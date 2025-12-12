@@ -38,9 +38,9 @@ pub use api::{
     batch, effect, memo, AlignItems, Color, Computed, Dimension, Effect, FlexDirection,
     JustifyContent, Signal, SignalId, Style, View, ViewId,
 };
-pub use backend::{HeadlessConfig, HeadlessContext, HeadlessError, Renderer};
+pub use backend::{HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer};
 pub use compositor::Compositor;
-pub use engine::Engine;
+pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, ViewTree};
 pub use text::{GlyphAtlas, TextRenderer};
 

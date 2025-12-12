@@ -18,4 +18,4 @@ mod renderer;
 pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 pub use readback::TextureReadback;
 pub use render_targets::{RenderTarget, RenderTargetManager};
-pub use renderer::{RenderError, Renderer};
+pub use renderer::{PresentationMode, RenderError, Renderer};

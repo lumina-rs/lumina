@@ -221,20 +221,34 @@ The SDF shader processes each quad instance through a multi-stage pipeline:
     - [x] `AccessibilityAction` enum and `convert_action()` for AT requests. *(in `a11y/tree.rs`)*
     - [x] View struct extended with `.label()`, `.role()`, `.a11y_description()`. *(in `api/view.rs`)*
 
-### Phase 6: The "High-Refresh" Engine (Performance)
+### Phase 6: The "High-Refresh" Engine (COMPLETE)
 
 *Goal: Guarantee 120fps+ on high-end displays.*
 
 - [x] **6.1. Decoupled Simulation:**
     - `Engine` struct with configurable tick rate (default 240Hz). *(in `engine/mod.rs`)*
     - `update()` returns tick count and interpolation alpha.
-    - [ ] **Interpolation:** Interpolate `pos` and `opacity` between physics ticks during the render pass.
-- [ ] **6.2. Mailbox Presentation:**
-    - Set `wgpu::SurfaceConfiguration.present_mode = PresentMode::Mailbox`.
-    - Allows uncapped framerates with lowest latency (discarding old frames).
-- [ ] **6.3. Damage Tracking (Dirty Rects):**
-    - Implement `Scissor Rect` optimization.
-    - If only a small area animates, only redraw the "Dirty" region.
+    - Helper methods: `consume_tick()`, `interpolation_alpha()`, `reset()`, `tick_rate_hz()`. *(4 tests)*
+- [x] **6.2. State Interpolation:**
+    - `QuadState` for interpolatable properties (position, size, opacity, rotation). *(in `engine/interpolation.rs`)*
+    - `InterpolatedQuad` tracks prev/current state for smooth transitions.
+    - `InterpolatedState` collection manages scene with advance_all() and render(). *(4 tests)*
+    - Angle interpolation handles wrap-around correctly.
+- [x] **6.3. Mailbox Presentation:**
+    - `PresentationMode` enum (Vsync, Mailbox, Immediate, FifoRelaxed). *(in `backend/renderer.rs`)*
+    - `Renderer::with_presentation_mode()` constructor for low-latency setup.
+    - `set_presentation_mode()` for runtime changes.
+    - Automatic fallback to best available mode per surface capabilities.
+- [x] **6.4. Damage Tracking (Dirty Rects):**
+    - `DamageRegion` with union/intersection/clamp/expand operations. *(in `engine/damage.rs` - 7 tests)*
+    - `DamageTracker` collects dirty regions during simulation.
+    - `compute_scissor_region()` returns optimal scissor rect for GPU.
+    - Automatic full redraw when damage exceeds configurable threshold.
+- [x] **6.5. Demo Example:**
+    - `high_refresh_demo.rs` showcasing 240Hz physics with interpolated rendering.
+    - Toggle interpolation on/off to see the difference.
+    - Cycle through presentation modes at runtime.
+    - Damage region visualization.
 
 ---
 

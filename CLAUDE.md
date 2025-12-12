@@ -155,7 +155,28 @@ The shader supports stylized rendering beyond clean rectangles:
   - [x] Tree builder for AccessKit nodes - `src/a11y/tree.rs` (4 tests)
   - [x] Action conversion for AT requests - `src/a11y/tree.rs`
 
-### Phase 6: See docs/IMPLEMENTATION_PLAN.md
+### Phase 6: High-Refresh Engine (COMPLETE)
+- [x] **Decoupled Simulation:**
+  - [x] Engine struct with configurable tick rate - `src/engine/mod.rs`
+  - [x] update() returns tick count and interpolation alpha
+  - [x] Helper methods: consume_tick(), interpolation_alpha(), reset()
+- [x] **State Interpolation:**
+  - [x] QuadState for interpolatable properties - `src/engine/interpolation.rs`
+  - [x] InterpolatedQuad for prev/current state tracking
+  - [x] InterpolatedState collection for managing scene - `src/engine/interpolation.rs` (4 tests)
+  - [x] Smooth position, size, opacity, rotation interpolation
+- [x] **Mailbox Presentation:**
+  - [x] PresentationMode enum (Vsync, Mailbox, Immediate, FifoRelaxed) - `src/backend/renderer.rs`
+  - [x] Renderer::with_presentation_mode() constructor
+  - [x] set_presentation_mode() for runtime changes
+  - [x] Automatic fallback to best available mode
+- [x] **Damage Tracking:**
+  - [x] DamageRegion with union/intersection/clamp - `src/engine/damage.rs` (7 tests)
+  - [x] DamageTracker for dirty rect collection
+  - [x] compute_scissor_region() for GPU optimization
+  - [x] Automatic full redraw when damage exceeds threshold
+- [x] **Demo Example:**
+  - [x] high_refresh_demo with 240Hz physics, interpolated rendering - `examples/high_refresh_demo.rs`
 
 ## Key Files
 
@@ -190,7 +211,9 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/text/atlas.rs` | Glyph atlas with shelf bin packing | 2 tests |
 | `src/math/blur.rs` | Gaussian weight calculation | 4 tests |
 | `src/math/spring.rs` | Spring physics for animations | 3 tests |
-| `src/engine/mod.rs` | Decoupled simulation/render engine | - |
+| `src/engine/mod.rs` | Decoupled simulation/render engine | 4 tests |
+| `src/engine/interpolation.rs` | State interpolation for smooth rendering | 4 tests |
+| `src/engine/damage.rs` | Dirty rect tracking for efficient redraws | 7 tests |
 | `src/layout/mod.rs` | Taffy layout integration | - |
 | `src/text/mod.rs` | Cosmic-text integration | - |
 | `tests/headless_render.rs` | Headless GPU golden image tests | 6 tests |
@@ -201,6 +224,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `examples/layout_demo.rs` | Flexbox layout demo with ViewTree | - |
 | `examples/state_demo.rs` | Reactive state management demo (terminal) | - |
 | `examples/state_ui_demo.rs` | Reactive state with live GPU rendering | - |
+| `examples/high_refresh_demo.rs` | 240Hz physics with interpolated 120fps+ rendering | - |
 | `docs/IMPLEMENTATION_PLAN.md` | Detailed roadmap | - |
 
 ### Style Properties Reference
