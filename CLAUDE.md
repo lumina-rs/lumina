@@ -23,7 +23,7 @@ This file provides context for AI assistants working on the Lumina project. Keep
 
 | Module | Purpose | Key Types |
 |--------|---------|-----------|
-| `api/` | Public user-facing API | `View`, `Style`, `Color`, `TextureId` |
+| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed` |
 | `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance` |
 | `compositor/` | Render graph orchestration | `Compositor` |
 | `engine/` | High-refresh loop logic | `Engine` |
@@ -130,11 +130,15 @@ The shader supports stylized rendering beyond clean rectangles:
 - [x] ViewTree with View-to-Taffy synchronization - `src/layout/mod.rs`
 - [x] Layout demo example - `examples/layout_demo.rs`
 
-### Phase 4: Developer API (SCAFFOLDED)
+### Phase 4: Developer API (COMPLETE)
 - [x] View struct with fluent API - `src/api/view.rs`
 - [x] Style builder - `src/api/style.rs`
 - [x] Spring physics - `src/math/spring.rs` (3 tests)
-- [ ] State management (signals/observers)
+- [x] State management (signals/observers) - `src/api/state.rs` (10 tests)
+  - [x] `Signal<T>` - Reactive value with automatic dependency tracking
+  - [x] `Effect` - Side effects that re-run when dependencies change
+  - [x] `Computed<T>` - Derived values computed from signals
+  - [x] Helper functions: `effect()`, `memo()`, `batch()`
 
 ### Phase 5-6: See docs/IMPLEMENTATION_PLAN.md
 
@@ -147,6 +151,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/api/view.rs` | Core View abstraction with `with_style()` closure API | - |
 | `src/api/style.rs` | Style builder (transforms, materials, distortion) | - |
 | `src/api/color.rs` | Color with HDR and sRGB support | - |
+| `src/api/state.rs` | Reactive state: Signal, Effect, Computed | 10 tests |
 | `src/backend/renderer.rs` | WGPU device/queue initialization | - |
 | `src/backend/buffers.rs` | QuadVertex and QuadInstance (extended attrs) | - |
 | `src/backend/render_targets.rs` | Offscreen texture management for multi-pass | 2 tests |
@@ -171,6 +176,8 @@ The shader supports stylized rendering beyond clean rectangles:
 | `examples/glass_demo.rs` | Multi-pass blur/glass effect demo | - |
 | `examples/text_demo.rs` | Text rendering demo with glyph atlas | - |
 | `examples/layout_demo.rs` | Flexbox layout demo with ViewTree | - |
+| `examples/state_demo.rs` | Reactive state management demo (terminal) | - |
+| `examples/state_ui_demo.rs` | Reactive state with live GPU rendering | - |
 | `docs/IMPLEMENTATION_PLAN.md` | Detailed roadmap | - |
 
 ### Style Properties Reference

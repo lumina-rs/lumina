@@ -190,8 +190,14 @@ The SDF shader processes each quad instance through a multi-stage pipeline:
     - Material builders: `.texture()`, `.grunge_texture()`, `.texture_scale()`, `.texture_tile()`.
     - Distortion builders: `.distortion()`, `.wobbly_edges()`.
     - Closure-based styling: `View::new().with_style(|s| s.skew(0.2).distortion(1.0))`.
-- [ ] **4.3. State Management:**
-    - Implement a simple Signal/Observer pattern for reactivity.
+- [x] **4.3. State Management:**
+    - `Signal<T>` - Reactive value with automatic dependency tracking. *(in `api/state.rs`)*
+    - `Effect` - Side effects that re-run when dependencies change.
+    - `Computed<T>` - Derived values computed from signals.
+    - Helper functions: `effect()`, `memo()`, `batch()`.
+    - **Test:** 10 unit tests covering get/set, dependency tracking, lifecycle. *(10 tests passing)*
+    - State demo example (terminal). *(in `examples/state_demo.rs`)*
+    - Interactive UI demo with live rendering. *(in `examples/state_ui_demo.rs`)*
 - [x] **4.4. Spring Physics:**
     - Implement `Spring` structs (`target`, `current`, `velocity`). *(in `math/spring.rs`)*
     - Ensure animations feel "organic" and interruptible, not linear. *(3 tests passing)*

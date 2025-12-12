@@ -28,7 +28,10 @@ pub mod layout;
 pub mod math;
 pub mod text;
 
-pub use api::{AlignItems, Color, Dimension, FlexDirection, JustifyContent, Style, View, ViewId};
+pub use api::{
+    batch, effect, memo, AlignItems, Color, Computed, Dimension, Effect, FlexDirection,
+    JustifyContent, Signal, SignalId, Style, View, ViewId,
+};
 pub use backend::Renderer;
 pub use compositor::Compositor;
 pub use engine::Engine;
