@@ -107,11 +107,15 @@ The shader supports stylized rendering beyond clean rectangles:
 - [x] Render loop implementation
 - [x] Verification: 10,000 animated quads at 60fps - `examples/benchmark.rs`
 
-### Phase 2: Compositor (SCAFFOLDED)
+### Phase 2: Compositor (COMPLETE)
 - [x] Gaussian blur weight calculation - `src/math/blur.rs` (4 tests)
-- [ ] Render target manager
-- [ ] Blur shader and ping-pong pipeline
-- [ ] Glass compositing
+- [x] Render target manager - `src/backend/render_targets.rs` (2 tests)
+- [x] Blur shader with separable Gaussian - `src/backend/shaders/blur.wgsl`
+- [x] Blit/composite shader - `src/backend/shaders/blit.wgsl`
+- [x] Blur pipeline with ping-pong passes - `src/backend/pipelines/blur.rs`
+- [x] Blit pipeline for copy/composite - `src/backend/pipelines/blit.rs`
+- [x] Compositor multi-pass rendering - `src/compositor/mod.rs`
+- [x] Glass demo example - `examples/glass_demo.rs`
 
 ### Phase 3: Text & Layout (SCAFFOLDED)
 - [x] Layout struct wrapping Taffy - `src/layout/mod.rs`
@@ -138,14 +142,23 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/api/color.rs` | Color with HDR and sRGB support | - |
 | `src/backend/renderer.rs` | WGPU device/queue initialization | - |
 | `src/backend/buffers.rs` | QuadVertex and QuadInstance (extended attrs) | - |
+| `src/backend/render_targets.rs` | Offscreen texture management for multi-pass | 2 tests |
 | `src/backend/pipelines/sdf.rs` | SDF render pipeline | - |
+| `src/backend/pipelines/blur.rs` | Separable Gaussian blur pipeline | - |
+| `src/backend/pipelines/blit.rs` | Blit/copy/composite pipeline | - |
 | `src/backend/shaders/sdf.wgsl` | SDF shader (transforms, uber-material, distortion) | - |
+| `src/backend/shaders/blur.wgsl` | Separable Gaussian blur shader | - |
+| `src/backend/shaders/blit.wgsl` | Full-screen blit/composite shader | - |
+| `src/compositor/mod.rs` | Multi-pass compositor with glass effects | - |
 | `src/math/blur.rs` | Gaussian weight calculation | 4 tests |
 | `src/math/spring.rs` | Spring physics for animations | 3 tests |
 | `src/engine/mod.rs` | Decoupled simulation/render engine | - |
 | `src/layout/mod.rs` | Taffy layout integration | - |
 | `src/text/mod.rs` | Cosmic-text integration | - |
 | `tests/headless_render.rs` | Integration test scaffolding | 1 test |
+| `examples/benchmark.rs` | 10k quad stress test | - |
+| `examples/hello_glass.rs` | Basic SDF rendering demo | - |
+| `examples/glass_demo.rs` | Multi-pass blur/glass effect demo | - |
 | `docs/IMPLEMENTATION_PLAN.md` | Detailed roadmap | - |
 
 ### Style Properties Reference

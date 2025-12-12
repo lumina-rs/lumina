@@ -131,24 +131,27 @@ The SDF shader processes each quad instance through a multi-stage pipeline:
     - **SDF Distortion:** FBM noise for wobbly/hand-painted edge effects.
     - **Grunge Masking:** Texture alpha modulates output for weathered aesthetics.
     - **Performance:** Branchless `mix()`/`step()` patterns throughout.
-- [ ] **1.5. Surface Integration:** Connect renderer to winit window surface.
-- [ ] **1.6. Verification:** Render 10,000 instanced quads at 60fps to prove baseline performance.
+- [x] **1.5. Surface Integration:** Connect renderer to winit window surface. *(in `backend/renderer.rs`)*
+- [x] **1.6. Verification:** Render 10,000 instanced quads at 60fps. *(in `examples/benchmark.rs`)*
 
 ### Phase 2: The Compositor (Blur & Effects)
 
 *Goal: Enable real-time background blur and compositing effects.*
 
-- [ ] **2.1. Render Target Manager:**
-    - Create a system to manage offscreen textures (`wgpu::TextureView`) matching the window size.
+- [x] **2.1. Render Target Manager:**
+    - Create a system to manage offscreen textures (`wgpu::TextureView`) matching the window size. *(in `backend/render_targets.rs`)*
     - Handle window resize events robustly.
 - [x] **2.2. Math Isolation:**
     - Implement `math::calculate_gaussian_weights(sigma)` in pure Rust. *(in `math/blur.rs`)*
     - **Test:** Unit test ensuring weights sum to ~1.0 (Conservation of Energy). *(4 tests passing)*
-- [ ] **2.3. The Blur Shader (`blur.wgsl`):**
-    - Implement a separable Gaussian Blur (Horizontal pass + Vertical pass).
+- [x] **2.3. The Blur Shader (`blur.wgsl`):**
+    - Implement a separable Gaussian Blur (Horizontal pass + Vertical pass). *(in `backend/shaders/blur.wgsl`)*
     - **Optimization:** Downsample the texture (1/2 or 1/4 size) before blurring to save bandwidth.
-- [ ] **2.4. The Ping-Pong Pipeline:**
-    - Implement the render pass logic: `Scene -> Copy -> Blur H -> Blur V -> Composite`.
+- [x] **2.4. The Ping-Pong Pipeline:**
+    - Implement the render pass logic: `Scene -> Copy -> Blur H -> Blur V -> Composite`. *(in `backend/pipelines/blur.rs`, `backend/pipelines/blit.rs`)*
+    - Compositor integration with multi-pass rendering. *(in `compositor/mod.rs`)*
+- [x] **2.5. Glass Demo Example:**
+    - Interactive demo showcasing blur effects with animated background. *(in `examples/glass_demo.rs`)*
 
 ### Phase 3: Text & Layout Bridge
 
