@@ -42,6 +42,14 @@ thread_local! {
     static CURRENT_EFFECT: RefCell<Option<Weak<EffectInner>>> = const { RefCell::new(None) };
 }
 
+// Thread-local storage for batching: defers effect execution until outermost batch completes
+thread_local! {
+    /// Nesting depth of batch() calls. When > 0, effects are queued instead of run immediately.
+    static BATCH_DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Queue of effects to run when the outermost batch completes.
+    static PENDING_EFFECTS: RefCell<Vec<Weak<EffectInner>>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Unique identifier for signals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignalId(u64);
@@ -173,16 +181,40 @@ impl<T: Clone> Signal<T> {
     }
 
     fn notify_observers(&self) {
-        // Clean up dead weak references and collect live effects
-        let effects: Vec<Rc<EffectInner>> = {
+        // Clean up dead weak references and collect live weak refs
+        let weak_effects: Vec<Weak<EffectInner>> = {
             let mut observers = self.inner.observers.borrow_mut();
             observers.retain(|weak| weak.strong_count() > 0);
-            observers.iter().filter_map(|weak| weak.upgrade()).collect()
+            observers.clone()
         };
 
-        // Run each effect outside the borrow
-        for effect in effects {
-            effect.run();
+        // Check if we're inside a batch
+        let batching = BATCH_DEPTH.with(|depth| depth.get() > 0);
+
+        if batching {
+            // Queue effects for later execution
+            PENDING_EFFECTS.with(|pending| {
+                let mut pending = pending.borrow_mut();
+                for weak in weak_effects {
+                    // Only add if not already queued (deduplicate by pointer equality)
+                    let dominated_already_queued = pending.iter().any(|queued| {
+                        match (queued.upgrade(), weak.upgrade()) {
+                            (Some(a), Some(b)) => Rc::ptr_eq(&a, &b),
+                            _ => false,
+                        }
+                    });
+                    if !dominated_already_queued {
+                        pending.push(weak);
+                    }
+                }
+            });
+        } else {
+            // Run effects immediately
+            for weak in weak_effects {
+                if let Some(effect) = weak.upgrade() {
+                    effect.run();
+                }
+            }
         }
     }
 }
@@ -420,33 +452,88 @@ where
 
 /// Batch multiple signal updates to only trigger effects once.
 ///
-/// **Note:** This is currently a placeholder that executes the closure immediately
-/// without batching. A full implementation that defers effect execution is planned.
-///
 /// By default, each signal update immediately triggers dependent effects.
-/// Use `batch` to group multiple updates and only run effects at the end.
+/// Use `batch` to group multiple updates and only run effects at the end,
+/// after all updates are complete. This is useful for:
+///
+/// - **Performance**: Avoid redundant effect executions when updating multiple signals
+/// - **Consistency**: Effects see the final state, not intermediate states
+/// - **Avoiding glitches**: Computed values based on multiple signals get consistent snapshots
+///
+/// # Nested Batches
+///
+/// Batches can be nested. Effects are only flushed when the outermost batch completes.
 ///
 /// # Example
 ///
 /// ```ignore
 /// let x = Signal::new(0);
 /// let y = Signal::new(0);
+/// let run_count = Rc::new(Cell::new(0));
 ///
-/// batch(|| {
-///     x.set(1);
-///     y.set(2);
-///     // Effects won't run until batch completes
+/// let _effect = Effect::new({
+///     let x = x.clone();
+///     let y = y.clone();
+///     let run_count = run_count.clone();
+///     move || {
+///         let _ = x.get() + y.get();
+///         run_count.set(run_count.get() + 1);
+///     }
 /// });
-/// // Effects run once with final values
+///
+/// // Without batch: effect runs twice (once per set)
+/// // With batch: effect runs once with final values
+/// batch(|| {
+///     x.set(1);  // effect deferred
+///     y.set(2);  // effect deferred
+/// });
+/// // Effect runs once here, seeing x=1, y=2
 /// ```
-#[doc(hidden)]
 pub fn batch<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
 {
-    // TODO: Implement proper batching that defers effect execution.
-    // For now, this is a no-op placeholder.
-    f()
+    // Increment batch depth
+    BATCH_DEPTH.with(|depth| depth.set(depth.get() + 1));
+
+    // Run the closure, capturing any panic to ensure we decrement depth
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+
+    // Decrement batch depth
+    let should_flush = BATCH_DEPTH.with(|depth| {
+        let new_depth = depth.get() - 1;
+        depth.set(new_depth);
+        new_depth == 0
+    });
+
+    // If we're exiting the outermost batch, flush pending effects
+    if should_flush {
+        flush_pending_effects();
+    }
+
+    // Re-throw any panic that occurred
+    match result {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Flushes all pending effects queued during a batch.
+///
+/// Effects are deduplicated so each effect runs at most once, even if
+/// multiple signals it depends on were updated.
+fn flush_pending_effects() {
+    // Take the pending effects (replacing with empty vec)
+    let pending = PENDING_EFFECTS.with(|p| std::mem::take(&mut *p.borrow_mut()));
+
+    // Run each effect that's still alive
+    // Note: We already deduplicated when adding to the queue, but effects may have
+    // been dropped since then, so we filter for live ones.
+    for weak in pending {
+        if let Some(effect) = weak.upgrade() {
+            effect.run();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -627,5 +714,163 @@ mod tests {
 
         assert_eq!(outer_count.get(), 2);
         assert_eq!(inner_count.get(), 2);
+    }
+
+    #[test]
+    fn batch_defers_effect_execution() {
+        let x = Signal::new(0);
+        let y = Signal::new(0);
+        let run_count = Rc::new(Cell::new(0));
+        let observed_sum = Rc::new(Cell::new(0));
+
+        let _effect = Effect::new({
+            let x = x.clone();
+            let y = y.clone();
+            let run_count = run_count.clone();
+            let observed_sum = observed_sum.clone();
+            move || {
+                observed_sum.set(x.get() + y.get());
+                run_count.set(run_count.get() + 1);
+            }
+        });
+
+        assert_eq!(run_count.get(), 1); // Initial run
+        assert_eq!(observed_sum.get(), 0);
+
+        // Without batch: would run twice
+        // With batch: runs once with final values
+        batch(|| {
+            x.set(10);
+            y.set(20);
+        });
+
+        assert_eq!(run_count.get(), 2); // Only one additional run
+        assert_eq!(observed_sum.get(), 30); // Sees final values
+    }
+
+    #[test]
+    fn batch_returns_value() {
+        let result = batch(|| 42);
+        assert_eq!(result, 42);
+
+        let signal = Signal::new(0);
+        let result = batch(|| {
+            signal.set(5);
+            signal.get_untracked() * 2
+        });
+        assert_eq!(result, 10);
+    }
+
+    #[test]
+    fn nested_batches_only_flush_at_outermost() {
+        let signal = Signal::new(0);
+        let run_count = Rc::new(Cell::new(0));
+
+        let _effect = Effect::new({
+            let signal = signal.clone();
+            let run_count = run_count.clone();
+            move || {
+                let _ = signal.get();
+                run_count.set(run_count.get() + 1);
+            }
+        });
+
+        assert_eq!(run_count.get(), 1); // Initial run
+
+        batch(|| {
+            signal.set(1);
+            // Effect still deferred
+
+            batch(|| {
+                signal.set(2);
+                // Still deferred (inner batch)
+            });
+            // Inner batch ends, but we're still in outer batch - no flush yet
+
+            signal.set(3);
+            // Still deferred
+        });
+        // Outer batch ends, effects flush now
+
+        assert_eq!(run_count.get(), 2); // Only one additional run total
+        assert_eq!(signal.get_untracked(), 3); // Final value
+    }
+
+    #[test]
+    fn batch_deduplicates_effects() {
+        let x = Signal::new(0);
+        let run_count = Rc::new(Cell::new(0));
+
+        let _effect = Effect::new({
+            let x = x.clone();
+            let run_count = run_count.clone();
+            move || {
+                let _ = x.get();
+                run_count.set(run_count.get() + 1);
+            }
+        });
+
+        assert_eq!(run_count.get(), 1); // Initial run
+
+        // Multiple updates to same signal - effect should only run once
+        batch(|| {
+            x.set(1);
+            x.set(2);
+            x.set(3);
+        });
+
+        assert_eq!(run_count.get(), 2); // Only one additional run
+    }
+
+    #[test]
+    fn batch_multiple_signals_same_effect() {
+        let x = Signal::new(0);
+        let y = Signal::new(0);
+        let run_count = Rc::new(Cell::new(0));
+
+        // One effect depending on both signals
+        let _effect = Effect::new({
+            let x = x.clone();
+            let y = y.clone();
+            let run_count = run_count.clone();
+            move || {
+                let _ = x.get() + y.get();
+                run_count.set(run_count.get() + 1);
+            }
+        });
+
+        assert_eq!(run_count.get(), 1); // Initial run
+
+        // Update both signals - effect should still only run once
+        batch(|| {
+            x.set(1);
+            y.set(2);
+        });
+
+        assert_eq!(run_count.get(), 2); // Only one additional run
+    }
+
+    #[test]
+    fn batch_with_no_changes() {
+        let signal = Signal::new(42);
+        let run_count = Rc::new(Cell::new(0));
+
+        let _effect = Effect::new({
+            let signal = signal.clone();
+            let run_count = run_count.clone();
+            move || {
+                let _ = signal.get();
+                run_count.set(run_count.get() + 1);
+            }
+        });
+
+        assert_eq!(run_count.get(), 1);
+
+        // Batch with no actual changes
+        batch(|| {
+            signal.set(42); // Same value, no change
+        });
+
+        assert_eq!(run_count.get(), 1); // No additional runs
     }
 }

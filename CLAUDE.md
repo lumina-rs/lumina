@@ -220,7 +220,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/api/view.rs` | Core View abstraction with `with_style()` closure API | - |
 | `src/api/style.rs` | Style builder (transforms, materials, distortion) | - |
 | `src/api/color.rs` | Color with HDR and sRGB support | - |
-| `src/api/state.rs` | Reactive state: Signal, Effect, Computed | 10 tests |
+| `src/api/state.rs` | Reactive state: Signal, Effect, Computed, batch() | 16 tests |
 | `src/api/display.rs` | HiDPI display configuration and coordinate conversion | 5 tests |
 | `src/backend/renderer.rs` | WGPU device/queue initialization | - |
 | `src/backend/buffers.rs` | QuadVertex and QuadInstance (extended attrs) | - |
