@@ -315,11 +315,12 @@ impl ApplicationHandler for GlassApp {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
 
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor with GPU resources
+        // Initialize compositor with GPU resources and set scale factor for HiDPI
         self.compositor.initialize(
             &gpu.device,
             &gpu.queue,
@@ -327,6 +328,7 @@ impl ApplicationHandler for GlassApp {
             size.height,
             gpu.surface_config.format,
         );
+        self.compositor.set_scale_factor(scale_factor);
 
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -393,11 +395,12 @@ impl ApplicationHandler for GlassApp {
                 };
 
                 let time = self.start_time.elapsed().as_secs_f32();
-                let (width, height) = (gpu.surface_config.width, gpu.surface_config.height);
+                // Use logical size for layout - compositor will scale to physical
+                let (width, height) = self.compositor.logical_size();
 
-                // Create instances
-                let background = create_background_instances(width as f32, height as f32, time);
-                let foreground = create_glass_panels(width as f32, height as f32, time);
+                // Create instances in logical coordinates
+                let background = create_background_instances(width, height, time);
+                let foreground = create_glass_panels(width, height, time);
 
                 // Ensure buffer capacity
                 let max_count = background.len().max(foreground.len());
@@ -407,7 +410,8 @@ impl ApplicationHandler for GlassApp {
                 let output = match gpu.surface.get_current_texture() {
                     Ok(tex) => tex,
                     Err(wgpu::SurfaceError::Lost) => {
-                        gpu.resize(width, height);
+                        let (pw, ph) = (gpu.surface_config.width, gpu.surface_config.height);
+                        gpu.resize(pw, ph);
                         return;
                     }
                     Err(wgpu::SurfaceError::OutOfMemory) => {
@@ -458,11 +462,6 @@ impl ApplicationHandler for GlassApp {
                         .into_iter()
                         .chain(foreground.into_iter())
                         .collect();
-                    gpu.queue.write_buffer(
-                        &gpu.instance_buffer,
-                        0,
-                        bytemuck::cast_slice(&all_instances),
-                    );
                     self.compositor.render_simple(
                         &mut encoder,
                         &gpu.queue,
@@ -472,7 +471,6 @@ impl ApplicationHandler for GlassApp {
                         &all_instances,
                         clear_color,
                         time,
-                        (width, height),
                     );
                 }
 

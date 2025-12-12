@@ -152,7 +152,8 @@ impl App {
             return Ok(());
         }
 
-        let (width, height) = gpu.size();
+        // Use logical size for layout - compositor will scale to physical
+        let (width, height) = self.compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Create background panels
@@ -160,7 +161,7 @@ impl App {
             // Main background panel
             QuadInstance {
                 position: [40.0, 40.0],
-                size: [width as f32 - 80.0, height as f32 - 80.0],
+                size: [width - 80.0, height - 80.0],
                 color: [0.15, 0.15, 0.2, 1.0],
                 radii: [16.0; 4],
                 border_width: 2.0,
@@ -173,7 +174,7 @@ impl App {
             // Accent bar
             QuadInstance {
                 position: [60.0, 60.0],
-                size: [width as f32 - 120.0, 6.0],
+                size: [width - 120.0, 6.0],
                 color: [0.4, 0.6, 1.0, 1.0],
                 radii: [3.0; 4],
                 ..QuadInstance::new()
@@ -182,7 +183,7 @@ impl App {
 
         // Create text content
         let mut all_text_instances = Vec::new();
-        let text_width = width as f32 - 160.0; // Padding on both sides
+        let text_width = width - 160.0; // Padding on both sides
 
         // Title (with width constraint for wrapping)
         let title_buffer = self.text_renderer.create_buffer_with_width(
@@ -259,7 +260,7 @@ impl App {
             &anim_buffer,
             &mut self.glyph_atlas.as_mut().unwrap(),
             &gpu.queue,
-            [80.0, height as f32 - 80.0],
+            [80.0, height - 80.0],
             [animated_color.0, animated_color.1, animated_color.2, 1.0],
         );
         all_text_instances.extend(anim_instances);
@@ -275,7 +276,7 @@ impl App {
             &stats_buffer,
             &mut self.glyph_atlas.as_mut().unwrap(),
             &gpu.queue,
-            [width as f32 - 200.0, height as f32 - 80.0],
+            [width - 200.0, height - 80.0],
             [0.5, 0.5, 0.6, 1.0],
         );
         all_text_instances.extend(stats_instances);
@@ -304,7 +305,6 @@ impl App {
                 a: 1.0,
             },
             time,
-            gpu.size(),
         );
 
         // Render text on top
@@ -317,7 +317,6 @@ impl App {
             atlas.texture_view(),
             &gpu.text_instance_buffer,
             &all_text_instances,
-            gpu.size(),
         );
 
         // Submit and present
@@ -355,11 +354,12 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
 
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor
+        // Initialize compositor and set scale factor for HiDPI
         self.compositor.initialize(
             &gpu.device,
             &gpu.queue,
@@ -367,6 +367,8 @@ impl ApplicationHandler for App {
             size.height,
             gpu.surface_config.format,
         );
+        self.compositor.set_scale_factor(scale_factor);
+        self.text_renderer.set_scale_factor(scale_factor);
 
         // Create glyph atlas
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));

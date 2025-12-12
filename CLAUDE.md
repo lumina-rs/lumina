@@ -24,7 +24,7 @@ This file provides context for AI assistants working on the Lumina project. Keep
 | Module | Purpose | Key Types |
 |--------|---------|-----------|
 | `a11y/` | Accessibility via AccessKit | `AccessibilityAttrs`, `Role`, `AccessibilityTreeBuilder` |
-| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed` |
+| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed`, `DisplayConfig` |
 | `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance`, `HeadlessContext` |
 | `compositor/` | Render graph orchestration | `Compositor` |
 | `engine/` | High-refresh loop logic | `Engine` |
@@ -39,6 +39,39 @@ This file provides context for AI assistants working on the Lumina project. Keep
 2. **Decoupled Loops**: Simulation (240Hz) and rendering (display refresh) run independently
 3. **State Interpolation**: Smooth animations by interpolating between simulation ticks
 4. **Instance Batching**: Single draw calls for thousands of shapes
+5. **Logical Coordinates**: All user-facing coordinates are in logical pixels; HiDPI scaling is automatic
+
+### HiDPI Support
+
+Lumina supports HiDPI/Retina displays transparently. All user-facing coordinates are in **logical pixels** (e.g., `padding = 24.0` means 24 logical pixels regardless of display density). The compositor and text renderer handle scaling internally.
+
+**Setup (once, during window creation):**
+```rust
+let scale_factor = window.scale_factor() as f32;
+compositor.set_scale_factor(scale_factor);
+text_renderer.set_scale_factor(scale_factor);
+```
+
+**Layout (use logical coordinates):**
+```rust
+// No manual division by scale factor!
+let (w, h) = compositor.logical_size();
+let padding = 24.0;
+let content_width = w - padding * 2.0;
+```
+
+**Mouse events (convert to logical):**
+```rust
+let (mx, my) = compositor.to_logical(physical_x, physical_y);
+```
+
+**Rendering (automatic scaling):**
+```rust
+// QuadInstance and TextInstance use logical coordinates
+// Compositor scales to physical pixels internally
+compositor.render_simple(&mut encoder, ..., &quads, ...);
+compositor.render_text(&mut encoder, ..., &text_instances);
+```
 
 ### Shader Architecture
 
@@ -188,6 +221,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/api/style.rs` | Style builder (transforms, materials, distortion) | - |
 | `src/api/color.rs` | Color with HDR and sRGB support | - |
 | `src/api/state.rs` | Reactive state: Signal, Effect, Computed | 10 tests |
+| `src/api/display.rs` | HiDPI display configuration and coordinate conversion | 5 tests |
 | `src/backend/renderer.rs` | WGPU device/queue initialization | - |
 | `src/backend/buffers.rs` | QuadVertex and QuadInstance (extended attrs) | - |
 | `src/backend/render_targets.rs` | Offscreen texture management for multi-pass | 2 tests |
@@ -225,6 +259,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `examples/state_demo.rs` | Reactive state management demo (terminal) | - |
 | `examples/state_ui_demo.rs` | Reactive state with live GPU rendering | - |
 | `examples/high_refresh_demo.rs` | 240Hz physics with interpolated 120fps+ rendering | - |
+| `examples/app_demo.rs` | Complete task manager app demonstrating HiDPI API | - |
 | `docs/IMPLEMENTATION_PLAN.md` | Detailed roadmap | - |
 
 ### Style Properties Reference

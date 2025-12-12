@@ -66,6 +66,21 @@ impl TextInstance {
             color,
         }
     }
+
+    /// Returns a new TextInstance with position and size scaled by the given factor.
+    ///
+    /// Used internally by the compositor for HiDPI rendering. Scales position
+    /// and size from logical to physical coordinates. UV coordinates and color
+    /// are preserved as-is.
+    #[inline]
+    pub fn scaled(&self, scale: f32) -> Self {
+        Self {
+            position: [self.position[0] * scale, self.position[1] * scale],
+            size: [self.size[0] * scale, self.size[1] * scale],
+            uv: self.uv,
+            color: self.color,
+        }
+    }
 }
 
 /// A vertex for the unit quad.
@@ -236,6 +251,43 @@ impl QuadInstance {
             shadow_offset: [0.0, 0.0],
             transform_style: [0.0, 0.0, 0.0, 0.0], // no skew, no rotation, pure vector, no distortion
             texture_params: [0.0, 1.0, 1.0, 0.0],  // no texture, 1:1 scale
+        }
+    }
+
+    /// Returns a new QuadInstance with all dimensional properties scaled.
+    ///
+    /// Used internally by the compositor for HiDPI rendering. Scales:
+    /// - position, size
+    /// - corner radii
+    /// - border width
+    /// - shadow softness and offset
+    ///
+    /// Preserved (non-dimensional):
+    /// - colors (background, border, shadow)
+    /// - transform_style (rotation/skew angles, texture mix, distortion strength)
+    /// - texture_params (texture ID and tiling)
+    #[inline]
+    pub fn scaled(&self, scale: f32) -> Self {
+        Self {
+            position: [self.position[0] * scale, self.position[1] * scale],
+            size: [self.size[0] * scale, self.size[1] * scale],
+            color: self.color,
+            radii: [
+                self.radii[0] * scale,
+                self.radii[1] * scale,
+                self.radii[2] * scale,
+                self.radii[3] * scale,
+            ],
+            border_width: self.border_width * scale,
+            border_color: self.border_color,
+            shadow_softness: self.shadow_softness * scale,
+            shadow_color: self.shadow_color,
+            shadow_offset: [
+                self.shadow_offset[0] * scale,
+                self.shadow_offset[1] * scale,
+            ],
+            transform_style: self.transform_style,
+            texture_params: self.texture_params,
         }
     }
 }

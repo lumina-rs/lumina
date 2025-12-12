@@ -5,6 +5,27 @@
 //! - Managing render passes (scene, blur, composite)
 //! - Handling offscreen render targets
 //! - Text rendering on top of effects
+//! - Automatic HiDPI scaling from logical to physical coordinates
+//!
+//! # HiDPI Support
+//!
+//! The compositor supports HiDPI/Retina displays transparently. Set the scale
+//! factor once via [`Compositor::set_scale_factor`], and all rendering methods
+//! will automatically scale coordinates from logical to physical pixels.
+//!
+//! ```ignore
+//! // Setup (once, in window creation)
+//! compositor.set_scale_factor(window.scale_factor() as f32);
+//!
+//! // In render loop - work entirely in logical coordinates
+//! let (w, h) = compositor.logical_size();
+//! let quad = QuadInstance {
+//!     position: [24.0, 24.0],  // logical pixels
+//!     size: [w - 48.0, 100.0], // logical pixels
+//!     ..QuadInstance::new()
+//! };
+//! compositor.render_simple(...);  // scaling handled automatically
+//! ```
 
 use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::backend::pipelines::{BlitPipeline, BlurPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
@@ -41,6 +62,13 @@ impl Default for GlassConfig {
 /// 4. Blur vertical: Apply vertical Gaussian blur
 /// 5. Composite: Blend blurred background with glass elements and foreground
 /// 6. Text pass: Render text on top of everything
+///
+/// # HiDPI Support
+///
+/// All coordinates passed to render methods are expected to be in **logical pixels**.
+/// The compositor automatically scales them to physical pixels based on the configured
+/// scale factor. This means you can write UI code once and it works correctly on
+/// both standard and HiDPI displays.
 pub struct Compositor {
     /// Render target manager for offscreen textures
     render_targets: Option<RenderTargetManager>,
@@ -56,6 +84,10 @@ pub struct Compositor {
     glass_enabled: bool,
     /// Cached surface format
     surface_format: Option<wgpu::TextureFormat>,
+    /// Physical viewport size in pixels
+    physical_size: (u32, u32),
+    /// Display scale factor (1.0 = standard, 2.0 = Retina)
+    scale_factor: f32,
 }
 
 impl Compositor {
@@ -69,12 +101,90 @@ impl Compositor {
             glass_config: GlassConfig::default(),
             glass_enabled: true,
             surface_format: None,
+            physical_size: (0, 0),
+            scale_factor: 1.0,
         }
     }
 
+    // =========================================================================
+    // HiDPI / Display Configuration
+    // =========================================================================
+
+    /// Sets the display scale factor for HiDPI rendering.
+    ///
+    /// On HiDPI/Retina displays, this is typically 2.0. Get this value from
+    /// `window.scale_factor()`.
+    ///
+    /// Once set, all render methods will automatically scale logical coordinates
+    /// to physical pixels. This allows you to work entirely in logical coordinates
+    /// (e.g., `padding = 24.0`) without manual scaling.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let scale = window.scale_factor() as f32;
+    /// compositor.set_scale_factor(scale);
+    /// ```
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        self.scale_factor = scale.max(0.001); // Prevent division by zero
+    }
+
+    /// Returns the current display scale factor.
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// Returns the logical viewport size.
+    ///
+    /// This is the physical size divided by the scale factor. Use this for
+    /// all layout calculations to ensure your UI scales correctly on HiDPI
+    /// displays.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let (w, h) = compositor.logical_size();
+    /// let padding = 24.0;
+    /// let content_width = w - padding * 2.0;
+    /// ```
+    pub fn logical_size(&self) -> (f32, f32) {
+        (
+            self.physical_size.0 as f32 / self.scale_factor,
+            self.physical_size.1 as f32 / self.scale_factor,
+        )
+    }
+
+    /// Returns the physical viewport size in pixels.
+    pub fn physical_size(&self) -> (u32, u32) {
+        self.physical_size
+    }
+
+    /// Converts physical coordinates to logical coordinates.
+    ///
+    /// Use this for mouse/touch events, which are typically reported in
+    /// physical pixels.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // In mouse event handler:
+    /// let (lx, ly) = compositor.to_logical(physical_x, physical_y);
+    /// // Now use lx, ly for hit testing against logical UI coordinates
+    /// ```
+    #[inline]
+    pub fn to_logical(&self, physical_x: f32, physical_y: f32) -> (f32, f32) {
+        (
+            physical_x / self.scale_factor,
+            physical_y / self.scale_factor,
+        )
+    }
+
+    // =========================================================================
+    // Initialization & Configuration
+    // =========================================================================
+
     /// Initializes GPU resources for the compositor.
     ///
-    /// This must be called before rendering with glass effects.
+    /// This must be called before rendering with glass effects. The `width` and
+    /// `height` parameters should be the **physical** pixel dimensions of the
+    /// render target (i.e., from `window.inner_size()`).
     pub fn initialize(
         &mut self,
         device: &wgpu::Device,
@@ -84,6 +194,7 @@ impl Compositor {
         surface_format: wgpu::TextureFormat,
     ) {
         self.surface_format = Some(surface_format);
+        self.physical_size = (width, height);
 
         self.render_targets = Some(RenderTargetManager::new(
             device,
@@ -109,7 +220,10 @@ impl Compositor {
     }
 
     /// Handles window resize by recreating render targets.
+    ///
+    /// The `width` and `height` should be **physical** pixel dimensions.
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.physical_size = (width, height);
         if let Some(ref mut targets) = self.render_targets {
             targets.resize(device, width, height);
         }
@@ -148,6 +262,10 @@ impl Compositor {
     /// 3. Composite blurred background with glass elements
     /// 4. Render foreground content
     ///
+    /// All instance coordinates should be in **logical pixels**. The compositor
+    /// automatically scales them to physical pixels based on the configured
+    /// scale factor.
+    ///
     /// # Arguments
     /// * `encoder` - Command encoder for recording GPU commands
     /// * `device` - WGPU device
@@ -155,8 +273,8 @@ impl Compositor {
     /// * `output_view` - The final render target (usually the surface texture)
     /// * `sdf_pipeline` - The SDF pipeline for rendering shapes
     /// * `instance_buffer` - Buffer containing quad instances
-    /// * `background_instances` - Instances to render as background (will be blurred)
-    /// * `foreground_instances` - Instances to render on top (won't be blurred)
+    /// * `background_instances` - Instances to render as background (will be blurred), in logical pixels
+    /// * `foreground_instances` - Instances to render on top (won't be blurred), in logical pixels
     /// * `clear_color` - Background clear color
     /// * `time` - Current time for animated effects
     #[allow(clippy::too_many_arguments)]
@@ -185,8 +303,10 @@ impl Compositor {
 
         let (width, height) = targets.size();
         let (blur_width, blur_height) = targets.blur_size();
+        let scale = self.scale_factor;
+        let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
-        // Update SDF uniforms
+        // Update SDF uniforms (always use physical size)
         let uniforms = Uniforms {
             viewport_size: [width as f32, height as f32],
             time,
@@ -194,9 +314,18 @@ impl Compositor {
         };
         sdf_pipeline.update_uniforms(queue, &uniforms);
 
-        // Upload instance data (background)
-        if !background_instances.is_empty() {
-            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(background_instances));
+        // Scale and upload background instance data
+        let bg_count = background_instances.len();
+        if bg_count > 0 {
+            if needs_scaling {
+                let scaled: Vec<QuadInstance> = background_instances
+                    .iter()
+                    .map(|i| i.scaled(scale))
+                    .collect();
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(background_instances));
+            }
         }
 
         // Pass 1: Render background to scene target
@@ -217,13 +346,13 @@ impl Compositor {
                 occlusion_query_set: None,
             });
 
-            if !background_instances.is_empty() {
+            if bg_count > 0 {
                 render_pass.set_pipeline(sdf_pipeline.pipeline());
                 render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-                render_pass.draw(0..6, 0..background_instances.len() as u32);
+                render_pass.draw(0..6, 0..bg_count as u32);
             }
         }
 
@@ -274,9 +403,18 @@ impl Compositor {
         );
 
         // Pass 6: Render foreground on top
-        if !foreground_instances.is_empty() {
-            // Upload foreground instance data
-            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(foreground_instances));
+        let fg_count = foreground_instances.len();
+        if fg_count > 0 {
+            // Scale and upload foreground instance data
+            if needs_scaling {
+                let scaled: Vec<QuadInstance> = foreground_instances
+                    .iter()
+                    .map(|i| i.scaled(scale))
+                    .collect();
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(foreground_instances));
+            }
 
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Scene Pass (Foreground)"),
@@ -299,13 +437,26 @@ impl Compositor {
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-            render_pass.draw(0..6, 0..foreground_instances.len() as u32);
+            render_pass.draw(0..6, 0..fg_count as u32);
         }
     }
 
     /// Simple render without glass effects (direct to output).
     ///
-    /// This is the fast path when glass is disabled.
+    /// This is the fast path when glass is disabled. All instance coordinates
+    /// should be in **logical pixels**. The compositor automatically scales
+    /// them to physical pixels based on the configured scale factor.
+    ///
+    /// # Arguments
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `queue` - WGPU queue
+    /// * `output_view` - The render target (usually the surface texture)
+    /// * `sdf_pipeline` - The SDF pipeline for rendering shapes
+    /// * `instance_buffer` - Buffer containing quad instances
+    /// * `instances` - Quad instances in logical pixels
+    /// * `clear_color` - Background clear color
+    /// * `time` - Current time for animated effects
+    #[allow(clippy::too_many_arguments)]
     pub fn render_simple(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -316,19 +467,31 @@ impl Compositor {
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
         time: f32,
-        viewport_size: (u32, u32),
     ) {
-        // Update SDF uniforms
+        let (width, height) = self.physical_size;
+        let scale = self.scale_factor;
+        let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Update SDF uniforms (always use physical size)
         let uniforms = Uniforms {
-            viewport_size: [viewport_size.0 as f32, viewport_size.1 as f32],
+            viewport_size: [width as f32, height as f32],
             time,
             _padding: 0.0,
         };
         sdf_pipeline.update_uniforms(queue, &uniforms);
 
-        // Upload instance data
-        if !instances.is_empty() {
-            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
+        // Scale and upload instance data
+        let count = instances.len();
+        if count > 0 {
+            if needs_scaling {
+                let scaled: Vec<QuadInstance> = instances
+                    .iter()
+                    .map(|i| i.scaled(scale))
+                    .collect();
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
+            }
         }
 
         // Single pass render
@@ -348,29 +511,31 @@ impl Compositor {
             occlusion_query_set: None,
         });
 
-        if !instances.is_empty() {
+        if count > 0 {
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-            render_pass.draw(0..6, 0..instances.len() as u32);
+            render_pass.draw(0..6, 0..count as u32);
         }
     }
 
     /// Renders text on top of existing content.
     ///
     /// This should be called after other rendering passes to ensure text
-    /// appears on top of all effects.
+    /// appears on top of all effects. All instance coordinates should be in
+    /// **logical pixels**. The compositor automatically scales them to physical
+    /// pixels based on the configured scale factor.
     ///
     /// # Arguments
     /// * `encoder` - Command encoder for recording GPU commands
+    /// * `device` - WGPU device
     /// * `queue` - WGPU queue
     /// * `output_view` - The render target
     /// * `atlas_view` - The glyph atlas texture view
     /// * `instance_buffer` - Buffer containing text instances
-    /// * `instances` - Text instances to render
-    /// * `viewport_size` - Current viewport dimensions
+    /// * `instances` - Text instances in logical pixels
     #[allow(clippy::too_many_arguments)]
     pub fn render_text(
         &self,
@@ -381,7 +546,6 @@ impl Compositor {
         atlas_view: &wgpu::TextureView,
         instance_buffer: &wgpu::Buffer,
         instances: &[TextInstance],
-        viewport_size: (u32, u32),
     ) {
         let Some(ref text_pipeline) = self.text_pipeline else {
             return;
@@ -391,15 +555,28 @@ impl Compositor {
             return;
         }
 
-        // Update text uniforms
+        let (width, height) = self.physical_size;
+        let scale = self.scale_factor;
+        let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Update text uniforms (always use physical size)
         let uniforms = TextUniforms {
-            viewport_size: [viewport_size.0 as f32, viewport_size.1 as f32],
+            viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
         text_pipeline.update_uniforms(queue, &uniforms);
 
-        // Upload instance data
-        queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
+        // Scale and upload instance data
+        let count = instances.len();
+        if needs_scaling {
+            let scaled: Vec<TextInstance> = instances
+                .iter()
+                .map(|i| i.scaled(scale))
+                .collect();
+            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+        } else {
+            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
+        }
 
         // Create atlas bind group
         let atlas_bind_group = text_pipeline.create_atlas_bind_group(device, atlas_view);
@@ -426,7 +603,7 @@ impl Compositor {
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..instances.len() as u32);
+        render_pass.draw(0..6, 0..count as u32);
     }
 }
 

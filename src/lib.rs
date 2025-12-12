@@ -35,8 +35,8 @@ pub mod testing;
 
 pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 pub use api::{
-    batch, effect, memo, AlignItems, Color, Computed, Dimension, Effect, FlexDirection,
-    JustifyContent, Signal, SignalId, Style, View, ViewId,
+    batch, effect, memo, AlignItems, Color, Computed, Dimension, DisplayConfig, Effect,
+    FlexDirection, JustifyContent, Signal, SignalId, Style, View, ViewId,
 };
 pub use backend::{HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer};
 pub use compositor::Compositor;

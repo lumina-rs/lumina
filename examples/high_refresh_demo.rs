@@ -366,20 +366,17 @@ impl HighRefreshApp {
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
-        // Get GPU size first
-        let (width, height) = match &self.gpu {
-            Some(gpu) => gpu.size(),
-            None => return Ok(()),
-        };
-
-        if self.glyph_atlas.is_none() {
+        if self.gpu.is_none() || self.glyph_atlas.is_none() {
             return Ok(());
         }
+
+        // Use logical size for layout - compositor will scale to physical
+        let (width, height) = self.compositor.logical_size();
 
         // Update engine timing and run physics ticks
         let (ticks, alpha) = self.engine.update();
         for _ in 0..ticks {
-            self.run_physics_tick(width as f32, height as f32);
+            self.run_physics_tick(width, height);
         }
 
         // Render with interpolation
@@ -558,7 +555,6 @@ impl HighRefreshApp {
                 a: 1.0,
             },
             0.0,
-            gpu.size(),
         );
 
         // Render text on top
@@ -570,7 +566,6 @@ impl HighRefreshApp {
             glyph_atlas.texture_view(),
             &gpu.text_instance_buffer,
             &text_instances,
-            gpu.size(),
         );
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
@@ -612,6 +607,7 @@ impl ApplicationHandler for HighRefreshApp {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
 
         let gpu = pollster::block_on(GpuState::new(
             window.clone(),
@@ -631,7 +627,7 @@ impl ApplicationHandler for HighRefreshApp {
         println!();
         println!("Controls shown on screen. Press Q or Escape to quit.");
 
-        // Initialize compositor
+        // Initialize compositor and set scale factor for HiDPI
         self.compositor.initialize(
             &gpu.device,
             &gpu.queue,
@@ -639,12 +635,16 @@ impl ApplicationHandler for HighRefreshApp {
             size.height,
             gpu.surface_config.format,
         );
+        self.compositor.set_scale_factor(scale_factor);
+        self.text_renderer.set_scale_factor(scale_factor);
 
         // Create glyph atlas
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
 
+        // Use logical size for layout
+        let (lw, lh) = self.compositor.logical_size();
         self.damage_tracker.resize(size.width, size.height);
-        self.init_balls(size.width as f32, size.height as f32);
+        self.init_balls(lw, lh);
 
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -689,7 +689,9 @@ impl ApplicationHandler for HighRefreshApp {
                     gpu.resize(size.width, size.height);
                     self.compositor.resize(&gpu.device, size.width, size.height);
                     self.damage_tracker.resize(size.width, size.height);
-                    self.init_balls(size.width as f32, size.height as f32);
+                    // Use logical size for layout
+                    let (lw, lh) = self.compositor.logical_size();
+                    self.init_balls(lw, lh);
                 }
             }
             WindowEvent::RedrawRequested => {

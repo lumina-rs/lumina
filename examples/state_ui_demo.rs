@@ -216,10 +216,9 @@ impl App {
             return Ok(());
         };
 
-        let (width, height) = gpu.size();
+        // Use logical size for layout - compositor will scale to physical
+        let (w, h) = self.compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
-        let w = width as f32;
-        let h = height as f32;
 
         // Read reactive state
         let is_dark = self.state.dark_mode.get();
@@ -489,7 +488,6 @@ impl App {
                 a: 1.0,
             },
             time,
-            gpu.size(),
         );
 
         self.compositor.render_text(
@@ -500,7 +498,6 @@ impl App {
             atlas.texture_view(),
             &gpu.text_instance_buffer,
             &text_instances,
-            gpu.size(),
         );
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
@@ -518,10 +515,12 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
 
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
+        // Initialize compositor and set scale factor for HiDPI
         self.compositor.initialize(
             &gpu.device,
             &gpu.queue,
@@ -529,6 +528,8 @@ impl ApplicationHandler for App {
             size.height,
             gpu.surface_config.format,
         );
+        self.compositor.set_scale_factor(scale_factor);
+        self.text_renderer.set_scale_factor(scale_factor);
 
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
         self.window = Some(window);
