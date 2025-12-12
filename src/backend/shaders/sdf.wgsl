@@ -24,10 +24,16 @@ struct InstanceInput {
     @location(8) shadow_softness: f32,
     @location(9) shadow_color: vec4<f32>,
     @location(10) shadow_offset: vec2<f32>,
-    // New: transform_style [skew_x, rotation, texture_mix, distortion_strength]
+    // transform_style [skew_x, rotation, texture_mix, distortion_strength]
     @location(11) transform_style: vec4<f32>,
-    // New: texture_params [texture_id, tile_scale_x, tile_scale_y, _reserved]
+    // texture_params [texture_id, tile_scale_x, tile_scale_y, _reserved]
     @location(12) texture_params: vec4<f32>,
+    // gradient_start [r, g, b, a]
+    @location(13) gradient_start: vec4<f32>,
+    // gradient_end [r, g, b, a]
+    @location(14) gradient_end: vec4<f32>,
+    // gradient_params [angle, enabled, _, _]
+    @location(15) gradient_params: vec4<f32>,
 }
 
 struct VertexOutput {
@@ -44,6 +50,9 @@ struct VertexOutput {
     @location(9) transform_style: vec4<f32>,
     @location(10) texture_params: vec4<f32>,
     @location(11) uv: vec2<f32>,
+    @location(12) gradient_start: vec4<f32>,
+    @location(13) gradient_end: vec4<f32>,
+    @location(14) gradient_params: vec4<f32>,
 }
 
 struct Uniforms {
@@ -128,6 +137,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.transform_style = instance.transform_style;
     out.texture_params = instance.texture_params;
     out.uv = vertex.uv;
+    out.gradient_start = instance.gradient_start;
+    out.gradient_end = instance.gradient_end;
+    out.gradient_params = instance.gradient_params;
 
     return out;
 }
@@ -264,18 +276,37 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let shape_alpha = 1.0 - smoothstep(-aa_width, aa_width, dist);
 
     // ========================================================================
-    // Uber Material: Texture + Color Mixing
+    // Uber Material: Gradient + Texture + Color Mixing
     // ========================================================================
+
+    // Calculate gradient color if enabled
+    let gradient_angle = in.gradient_params.x;
+    let gradient_enabled = in.gradient_params.y;
+
+    // Compute gradient direction from angle
+    let grad_dir = vec2<f32>(cos(gradient_angle), sin(gradient_angle));
+
+    // Calculate gradient t value based on local position
+    // Map from [-half_size, half_size] to [0, 1]
+    let normalized_pos = in.local_pos / in.size + 0.5;
+    let gradient_t = dot(normalized_pos - 0.5, grad_dir) + 0.5;
+    let gradient_t_clamped = clamp(gradient_t, 0.0, 1.0);
+
+    // Interpolate gradient colors
+    let gradient_color = mix(in.gradient_start, in.gradient_end, gradient_t_clamped);
+
+    // Choose between solid color and gradient based on enabled flag
+    let base_color = mix(in.color, gradient_color, step(0.5, gradient_enabled));
 
     // Sample texture if texture_mix > 0 and texture_id > 0
     let has_texture = step(0.001, texture_mix) * step(0.5, texture_id);
     let tex_uv = in.uv * tile_scale;
     let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
 
-    // Blend between vector color and texture based on texture_mix
-    // When texture_mix = 0: pure vector color
+    // Blend between vector color (or gradient) and texture based on texture_mix
+    // When texture_mix = 0: pure vector/gradient color
     // When texture_mix = 1: pure texture (can be grunge overlay, ornate pattern, etc.)
-    let blended_color = mix(in.color, tex_color, texture_mix * has_texture);
+    let blended_color = mix(base_color, tex_color, texture_mix * has_texture);
 
     // Support multiplicative grunge overlay mode:
     // If texture alpha < 1, use it as a mask/grunge effect

@@ -196,7 +196,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             shadow_color: [0.0, 0.0, 0.0, 0.4],
             shadow_offset: [4.0, 4.0],
             transform_style: [0.0, 0.0, 0.0, 0.0],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
+            ..QuadInstance::new()
         });
     }
 
@@ -218,7 +218,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             shadow_color: [0.0, 0.0, 0.0, 0.5],
             shadow_offset: [6.0, 6.0],
             transform_style: [0.0, 0.0, 0.0, 0.0],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
+            ..QuadInstance::new()
         });
     }
 
@@ -246,7 +246,7 @@ fn create_glass_panels(width: f32, height: f32, time: f32) -> Vec<QuadInstance> 
         shadow_color: [0.0, 0.0, 0.0, 0.0],
         shadow_offset: [0.0, 0.0],
         transform_style: [0.0, 0.0, 0.0, 0.0],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
+        ..QuadInstance::new()
     });
 
     // Inner content indicators
@@ -263,7 +263,7 @@ fn create_glass_panels(width: f32, height: f32, time: f32) -> Vec<QuadInstance> 
             shadow_color: [0.0, 0.0, 0.0, 0.0],
             shadow_offset: [0.0, 0.0],
             transform_style: [0.0, 0.0, 0.0, 0.0],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
+            ..QuadInstance::new()
         });
     }
 
@@ -280,7 +280,7 @@ fn create_glass_panels(width: f32, height: f32, time: f32) -> Vec<QuadInstance> 
         shadow_color: [0.0, 0.0, 0.0, 0.3],
         shadow_offset: [2.0, 2.0],
         transform_style: [0.0, 0.0, 0.0, 0.0],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
+        ..QuadInstance::new()
     });
 
     instances

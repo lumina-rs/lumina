@@ -269,7 +269,7 @@ impl HighRefreshApp {
                 shadow_color: [0.0, 0.0, 0.0, 0.4],
                 shadow_offset: [3.0, 4.0],
                 transform_style: [0.0, 0.0, 0.0, 0.0],
-                texture_params: [0.0, 1.0, 1.0, 0.0],
+                ..QuadInstance::new()
             };
 
             self.interpolated_state.push(base_instance, initial_state);
@@ -400,7 +400,7 @@ impl HighRefreshApp {
                 shadow_color: [0.0; 4],
                 shadow_offset: [0.0; 2],
                 transform_style: [0.0; 4],
-                texture_params: [0.0, 1.0, 1.0, 0.0],
+                ..QuadInstance::new()
             });
         }
 
@@ -417,7 +417,7 @@ impl HighRefreshApp {
             shadow_color: [0.0; 4],
             shadow_offset: [0.0; 2],
             transform_style: [0.0; 4],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
+            ..QuadInstance::new()
         });
 
         // Capture values for text rendering before borrowing glyph_atlas

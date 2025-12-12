@@ -31,6 +31,262 @@ pub struct TextInstance {
     pub origin: [f32; 4],
 }
 
+/// Instance data for a styled text glyph quad with outline and shadow effects.
+///
+/// This is an extended version of [`TextInstance`] that supports:
+/// - Text outlines/strokes with configurable width and color
+/// - Drop shadows with offset and blur
+/// - All the affine transforms from TextInstance (skew, rotation, scale)
+///
+/// Use this for stylized menu text, titles, and other effects where plain text
+/// isn't sufficient. For regular text rendering, use [`TextInstance`] which
+/// has lower memory overhead.
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct StyledTextInstance {
+    /// Position [x, y] in pixels (top-left corner)
+    pub position: [f32; 2],
+    /// Size [width, height] in pixels
+    pub size: [f32; 2],
+    /// UV coordinates [u0, v0, u1, v1] for atlas sampling (may be expanded for outline/shadow)
+    pub uv: [f32; 4],
+    /// Text fill color [r, g, b, a]
+    pub color: [f32; 4],
+    /// Transform parameters [skew_x, rotation, scale_x, scale_y]
+    pub transform: [f32; 4],
+    /// Transform origin offset [offset_x, offset_y, _, _]
+    pub origin: [f32; 4],
+    /// Outline/stroke color [r, g, b, a]
+    pub outline_color: [f32; 4],
+    /// Outline parameters [width, _, _, _]
+    /// - width: Outline thickness in pixels (0 = no outline)
+    pub outline_params: [f32; 4],
+    /// Shadow color [r, g, b, a]
+    pub shadow_color: [f32; 4],
+    /// Shadow parameters [offset_x, offset_y, blur, _]
+    /// - offset_x/y: Shadow displacement in pixels
+    /// - blur: Shadow softness (0 = hard edge)
+    pub shadow_params: [f32; 4],
+    /// Original glyph UV bounds [u0, v0, u1, v1] for sampling bounds
+    /// This is the actual glyph region in the atlas (before any expansion for outline/shadow).
+    pub glyph_uv_bounds: [f32; 4],
+}
+
+impl StyledTextInstance {
+    /// Vertex buffer layout for instanced rendering.
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &[
+            // position - location 2
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 0,
+                shader_location: 2,
+            },
+            // size - location 3
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 8,
+                shader_location: 3,
+            },
+            // uv - location 4
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16,
+                shader_location: 4,
+            },
+            // color - location 5
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 32,
+                shader_location: 5,
+            },
+            // transform - location 6
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 48,
+                shader_location: 6,
+            },
+            // origin - location 7
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 64,
+                shader_location: 7,
+            },
+            // outline_color - location 8
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 80,
+                shader_location: 8,
+            },
+            // outline_params - location 9
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 96,
+                shader_location: 9,
+            },
+            // shadow_color - location 10
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 112,
+                shader_location: 10,
+            },
+            // shadow_params - location 11
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 128,
+                shader_location: 11,
+            },
+            // glyph_uv_bounds - location 12
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 144,
+                shader_location: 12,
+            },
+        ],
+    };
+
+    /// Creates a new StyledTextInstance with no effects (equivalent to TextInstance).
+    pub const fn new(
+        position: [f32; 2],
+        size: [f32; 2],
+        uv: [f32; 4],
+        color: [f32; 4],
+    ) -> Self {
+        Self {
+            position,
+            size,
+            uv,
+            color,
+            transform: [0.0, 0.0, 1.0, 1.0],
+            origin: [0.0, 0.0, 0.0, 0.0],
+            outline_color: [0.0, 0.0, 0.0, 0.0],
+            outline_params: [0.0, 0.0, 0.0, 0.0],
+            shadow_color: [0.0, 0.0, 0.0, 0.0],
+            shadow_params: [0.0, 0.0, 0.0, 0.0],
+            glyph_uv_bounds: uv, // Same as uv when no expansion
+        }
+    }
+
+    /// Creates a StyledTextInstance with full styling parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn with_style(
+        position: [f32; 2],
+        size: [f32; 2],
+        uv: [f32; 4],
+        color: [f32; 4],
+        transform: [f32; 4],
+        origin: [f32; 2],
+        outline_color: [f32; 4],
+        outline_width: f32,
+        shadow_color: [f32; 4],
+        shadow_offset: [f32; 2],
+        shadow_blur: f32,
+    ) -> Self {
+        Self {
+            position,
+            size,
+            uv,
+            color,
+            transform,
+            origin: [origin[0], origin[1], 0.0, 0.0],
+            outline_color,
+            outline_params: [outline_width, 0.0, 0.0, 0.0],
+            shadow_color,
+            shadow_params: [shadow_offset[0], shadow_offset[1], shadow_blur, 0.0],
+            glyph_uv_bounds: uv, // Same as uv initially, prepare_buffer_styled will expand
+        }
+    }
+
+    // =========================================================================
+    // Builder Methods
+    // =========================================================================
+
+    /// Sets the outline/stroke color and width.
+    #[inline]
+    pub const fn outline(mut self, color: [f32; 4], width: f32) -> Self {
+        self.outline_color = color;
+        self.outline_params[0] = width;
+        self
+    }
+
+    /// Sets the drop shadow parameters.
+    #[inline]
+    pub const fn shadow(mut self, color: [f32; 4], offset: [f32; 2], blur: f32) -> Self {
+        self.shadow_color = color;
+        self.shadow_params = [offset[0], offset[1], blur, 0.0];
+        self
+    }
+
+    /// Sets the skew/shear factor for italic effect.
+    #[inline]
+    pub const fn skew(mut self, skew_x: f32) -> Self {
+        self.transform[0] = skew_x;
+        self
+    }
+
+    /// Sets rotation in radians.
+    #[inline]
+    pub const fn rotation(mut self, radians: f32) -> Self {
+        self.transform[1] = radians;
+        self
+    }
+
+    /// Sets scale factors.
+    #[inline]
+    pub const fn scale(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.transform[2] = scale_x;
+        self.transform[3] = scale_y;
+        self
+    }
+
+    /// Sets the transform origin offset from position.
+    #[inline]
+    pub const fn transform_origin(mut self, offset_x: f32, offset_y: f32) -> Self {
+        self.origin[0] = offset_x;
+        self.origin[1] = offset_y;
+        self
+    }
+
+    // =========================================================================
+    // Utility Methods
+    // =========================================================================
+
+    /// Returns a new StyledTextInstance with position, size, and origin scaled.
+    #[inline]
+    pub fn scaled(&self, scale: f32) -> Self {
+        Self {
+            position: [self.position[0] * scale, self.position[1] * scale],
+            size: [self.size[0] * scale, self.size[1] * scale],
+            uv: self.uv,
+            color: self.color,
+            transform: self.transform,
+            origin: [
+                self.origin[0] * scale,
+                self.origin[1] * scale,
+                0.0,
+                0.0,
+            ],
+            outline_color: self.outline_color,
+            outline_params: [
+                self.outline_params[0] * scale, // outline width scales
+                0.0,
+                0.0,
+                0.0,
+            ],
+            shadow_color: self.shadow_color,
+            shadow_params: [
+                self.shadow_params[0] * scale, // shadow offset x
+                self.shadow_params[1] * scale, // shadow offset y
+                self.shadow_params[2] * scale, // shadow blur
+                0.0,
+            ],
+            glyph_uv_bounds: self.glyph_uv_bounds, // UV bounds don't scale
+        }
+    }
+}
+
 impl TextInstance {
     /// Vertex buffer layout for instanced rendering.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
@@ -252,6 +508,14 @@ pub struct QuadInstance {
     /// Texture layer index and parameters [texture_id, tile_scale_x, tile_scale_y, _reserved]
     /// texture_id: Index into texture array (0 = no texture)
     pub texture_params: [f32; 4],
+    /// Gradient start color [r, g, b, a]
+    pub gradient_start: [f32; 4],
+    /// Gradient end color [r, g, b, a]
+    pub gradient_end: [f32; 4],
+    /// Gradient parameters [angle_radians, enabled, _, _]
+    /// - angle: Direction in radians (0 = left-to-right, PI/2 = top-to-bottom)
+    /// - enabled: 1.0 = use gradient, 0.0 = use solid color
+    pub gradient_params: [f32; 4],
 }
 
 impl QuadInstance {
@@ -326,10 +590,28 @@ impl QuadInstance {
                 offset: 112,
                 shader_location: 12,
             },
+            // gradient_start
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 128,
+                shader_location: 13,
+            },
+            // gradient_end
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 144,
+                shader_location: 14,
+            },
+            // gradient_params [angle, enabled, _, _]
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 160,
+                shader_location: 15,
+            },
         ],
     };
 
-    /// Creates a new QuadInstance with default values (no transforms, no texture).
+    /// Creates a new QuadInstance with default values (no transforms, no texture, no gradient).
     pub const fn new() -> Self {
         Self {
             position: [0.0, 0.0],
@@ -343,6 +625,9 @@ impl QuadInstance {
             shadow_offset: [0.0, 0.0],
             transform_style: [0.0, 0.0, 0.0, 0.0], // no skew, no rotation, pure vector, no distortion
             texture_params: [0.0, 1.0, 1.0, 0.0],  // no texture, 1:1 scale
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0], // no gradient
         }
     }
 
@@ -514,6 +799,48 @@ impl QuadInstance {
         self
     }
 
+    /// Sets a linear gradient fill.
+    ///
+    /// When enabled, the gradient replaces the solid color. The gradient
+    /// direction is controlled by the angle parameter.
+    ///
+    /// # Arguments
+    /// * `start` - Start color [r, g, b, a]
+    /// * `end` - End color [r, g, b, a]
+    ///
+    /// # Example
+    /// ```ignore
+    /// let quad = QuadInstance::new()
+    ///     .gradient([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0])  // Red to blue
+    ///     .gradient_angle(std::f32::consts::FRAC_PI_4);  // 45 degrees
+    /// ```
+    #[inline]
+    pub const fn gradient(mut self, start: [f32; 4], end: [f32; 4]) -> Self {
+        self.gradient_start = start;
+        self.gradient_end = end;
+        self.gradient_params[1] = 1.0; // enabled
+        self
+    }
+
+    /// Sets the gradient angle in radians.
+    ///
+    /// - 0.0: Left to right
+    /// - PI/2: Top to bottom
+    /// - PI: Right to left
+    /// - 3*PI/2: Bottom to top
+    #[inline]
+    pub const fn gradient_angle(mut self, radians: f32) -> Self {
+        self.gradient_params[0] = radians;
+        self
+    }
+
+    /// Disables the gradient, reverting to solid color.
+    #[inline]
+    pub const fn no_gradient(mut self) -> Self {
+        self.gradient_params[1] = 0.0;
+        self
+    }
+
     // =========================================================================
     // Utility Methods
     // =========================================================================
@@ -527,9 +854,10 @@ impl QuadInstance {
     /// - shadow softness and offset
     ///
     /// Preserved (non-dimensional):
-    /// - colors (background, border, shadow)
+    /// - colors (background, border, shadow, gradient)
     /// - transform_style (rotation/skew angles, texture mix, distortion strength)
     /// - texture_params (texture ID and tiling)
+    /// - gradient_params (angle and enabled flag)
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
@@ -552,6 +880,9 @@ impl QuadInstance {
             ],
             transform_style: self.transform_style,
             texture_params: self.texture_params,
+            gradient_start: self.gradient_start,
+            gradient_end: self.gradient_end,
+            gradient_params: self.gradient_params,
         }
     }
 }

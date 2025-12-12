@@ -194,6 +194,9 @@ impl ViewTree {
                     style.texture_scale[1],
                     0.0,
                 ],
+                gradient_start: [0.0, 0.0, 0.0, 0.0],
+                gradient_end: [0.0, 0.0, 0.0, 0.0],
+                gradient_params: [0.0, 0.0, 0.0, 0.0],
             });
         }
 

@@ -1,0 +1,260 @@
+// Styled text rendering shader with outline and shadow support.
+//
+// Renders textured quads from a grayscale glyph atlas with:
+// - Configurable text outlines (8-tap kernel: cardinal + diagonal)
+// - Drop shadows with offset and blur
+// - Affine transforms (skew, rotation, scale)
+// - UV bounds clamping to prevent atlas bleeding
+
+// Uniforms for viewport transformation
+struct Uniforms {
+    viewport_size: vec2<f32>,
+    _padding: vec2<f32>,
+}
+
+@group(0) @binding(0)
+var<uniform> uniforms: Uniforms;
+
+// Glyph atlas texture (grayscale)
+@group(1) @binding(0)
+var glyph_atlas: texture_2d<f32>;
+
+@group(1) @binding(1)
+var glyph_sampler: sampler;
+
+// Vertex inputs
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+}
+
+// Instance inputs (StyledTextInstance)
+struct InstanceInput {
+    @location(2) inst_position: vec2<f32>,
+    @location(3) inst_size: vec2<f32>,
+    @location(4) inst_uv: vec4<f32>,              // u0, v0, u1, v1 (may be expanded for outline/shadow)
+    @location(5) inst_color: vec4<f32>,
+    @location(6) inst_transform: vec4<f32>,       // [skew_x, rotation, scale_x, scale_y]
+    @location(7) inst_origin: vec4<f32>,          // [origin_x, origin_y, _, _]
+    @location(8) inst_outline_color: vec4<f32>,
+    @location(9) inst_outline_params: vec4<f32>,  // [width, _, _, _]
+    @location(10) inst_shadow_color: vec4<f32>,
+    @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, blur, _]
+    @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1] original glyph UV bounds
+}
+
+// Vertex outputs
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) outline_color: vec4<f32>,
+    @location(3) outline_width: f32,
+    @location(4) shadow_color: vec4<f32>,
+    @location(5) shadow_offset: vec2<f32>,
+    @location(6) shadow_blur: f32,
+    @location(7) uv_scale: vec2<f32>,  // For computing pixel offsets in UV space
+    @location(8) uv_bounds: vec4<f32>, // [uv_min.x, uv_min.y, uv_max.x, uv_max.y] for clamping
+}
+
+// Build 2D affine transform matrix: scale -> shear -> rotate
+fn build_transform(skew_x: f32, rotation: f32, scale: vec2<f32>) -> mat2x2<f32> {
+    let cos_r = cos(rotation);
+    let sin_r = sin(rotation);
+
+    // Scale matrix
+    let scale_mat = mat2x2<f32>(
+        vec2<f32>(scale.x, 0.0),
+        vec2<f32>(0.0, scale.y)
+    );
+
+    // Rotation matrix
+    let rot = mat2x2<f32>(
+        vec2<f32>(cos_r, sin_r),
+        vec2<f32>(-sin_r, cos_r)
+    );
+
+    // Shear/skew matrix (horizontal shear)
+    let shear = mat2x2<f32>(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(skew_x, 1.0)
+    );
+
+    // Combined: scale -> shear -> rotate
+    return rot * shear * scale_mat;
+}
+
+@vertex
+fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
+    var out: VertexOutput;
+
+    // Unpack transform parameters
+    let skew_x = instance.inst_transform.x;
+    let rotation = instance.inst_transform.y;
+    let scale = vec2<f32>(
+        select(instance.inst_transform.z, 1.0, instance.inst_transform.z == 0.0),
+        select(instance.inst_transform.w, 1.0, instance.inst_transform.w == 0.0)
+    );
+
+    let origin = instance.inst_origin.xy;
+
+    // Check if any transform is applied
+    let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
+                        abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
+
+    var pixel_pos: vec2<f32>;
+
+    if has_transform {
+        let transform = build_transform(skew_x, rotation, scale);
+        let local = vertex.position * instance.inst_size - origin;
+        let transformed = transform * local + origin;
+        pixel_pos = instance.inst_position + transformed;
+    } else {
+        pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
+    }
+
+    // Convert to NDC
+    let ndc = vec2<f32>(
+        (pixel_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
+        1.0 - (pixel_pos.y / uniforms.viewport_size.y) * 2.0
+    );
+
+    out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
+
+    // Interpolate UV coordinates
+    out.uv = mix(
+        instance.inst_uv.xy,
+        instance.inst_uv.zw,
+        vertex.uv
+    );
+
+    // Pass through styling parameters
+    out.color = instance.inst_color;
+    out.outline_color = instance.inst_outline_color;
+    out.outline_width = instance.inst_outline_params.x;
+    out.shadow_color = instance.inst_shadow_color;
+    out.shadow_offset = instance.inst_shadow_params.xy;
+    out.shadow_blur = instance.inst_shadow_params.z;
+
+    // Calculate UV scale for pixel-accurate offsets
+    // UV range / pixel size = texels per UV unit
+    let uv_range = instance.inst_uv.zw - instance.inst_uv.xy;
+    out.uv_scale = uv_range / instance.inst_size;
+
+    // Pass original glyph UV bounds for sampling bounds checking
+    // (This is the actual glyph region, not the expanded quad region)
+    out.uv_bounds = instance.inst_glyph_uv_bounds;
+
+    return out;
+}
+
+// Sample glyph alpha with offset (in pixels), returning 0 if outside UV bounds
+fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
+    let offset_uv = offset_px * uv_scale;
+    let sample_uv = uv + offset_uv;
+
+    // Return 0 if outside bounds (don't clamp - we want empty space outside the glyph)
+    if sample_uv.x < uv_bounds.x || sample_uv.x > uv_bounds.z ||
+       sample_uv.y < uv_bounds.y || sample_uv.y > uv_bounds.w {
+        return 0.0;
+    }
+
+    return textureSample(glyph_atlas, glyph_sampler, sample_uv).r;
+}
+
+// 8-tap outline kernel - samples at cardinal + diagonal directions
+fn outline_alpha(uv: vec2<f32>, width: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
+    // Sample at 4 cardinal directions
+    let a0 = sample_alpha_bounded(uv, vec2<f32>(-width, 0.0), uv_scale, uv_bounds);
+    let a1 = sample_alpha_bounded(uv, vec2<f32>(width, 0.0), uv_scale, uv_bounds);
+    let a2 = sample_alpha_bounded(uv, vec2<f32>(0.0, -width), uv_scale, uv_bounds);
+    let a3 = sample_alpha_bounded(uv, vec2<f32>(0.0, width), uv_scale, uv_bounds);
+
+    // Sample at 4 diagonal directions (scaled by 0.707 = 1/sqrt(2) for proper distance)
+    let diag = width * 0.707;
+    let a4 = sample_alpha_bounded(uv, vec2<f32>(-diag, -diag), uv_scale, uv_bounds);
+    let a5 = sample_alpha_bounded(uv, vec2<f32>(diag, -diag), uv_scale, uv_bounds);
+    let a6 = sample_alpha_bounded(uv, vec2<f32>(-diag, diag), uv_scale, uv_bounds);
+    let a7 = sample_alpha_bounded(uv, vec2<f32>(diag, diag), uv_scale, uv_bounds);
+
+    // Union of all samples (max for outline coverage)
+    let cardinal = max(max(a0, a1), max(a2, a3));
+    let diagonal = max(max(a4, a5), max(a6, a7));
+    return max(cardinal, diagonal);
+}
+
+// Shadow with optional blur (multi-sample for soft shadows)
+fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
+    let shadow_uv = uv - offset * uv_scale;
+
+    // Check if shadow center is within bounds
+    if shadow_uv.x < uv_bounds.x || shadow_uv.x > uv_bounds.z ||
+       shadow_uv.y < uv_bounds.y || shadow_uv.y > uv_bounds.w {
+        // Shadow is outside glyph bounds
+        if blur < 0.5 {
+            return 0.0;
+        }
+        // For blurred shadows, still sample the blur taps that might be in bounds
+    }
+
+    if blur < 0.5 {
+        // Hard shadow - single sample
+        return textureSample(glyph_atlas, glyph_sampler, shadow_uv).r;
+    }
+
+    // Soft shadow - 5-tap blur (center + 4 cardinal)
+    let center = sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
+    let s0 = sample_alpha_bounded(shadow_uv, vec2<f32>(-blur, 0.0), uv_scale, uv_bounds);
+    let s1 = sample_alpha_bounded(shadow_uv, vec2<f32>(blur, 0.0), uv_scale, uv_bounds);
+    let s2 = sample_alpha_bounded(shadow_uv, vec2<f32>(0.0, -blur), uv_scale, uv_bounds);
+    let s3 = sample_alpha_bounded(shadow_uv, vec2<f32>(0.0, blur), uv_scale, uv_bounds);
+
+    // Weighted average (center has more weight)
+    return (center * 2.0 + s0 + s1 + s2 + s3) / 6.0;
+}
+
+// Alpha composite helper: A over B (both non-premultiplied)
+// Returns non-premultiplied result
+fn alpha_over(a_rgb: vec3<f32>, a_a: f32, b_rgb: vec3<f32>, b_a: f32) -> vec4<f32> {
+    let out_a = a_a + b_a * (1.0 - a_a);
+    if out_a < 0.001 {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    let out_rgb = (a_rgb * a_a + b_rgb * b_a * (1.0 - a_a)) / out_a;
+    return vec4<f32>(out_rgb, out_a);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Sample the base glyph alpha
+    let fill_alpha = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
+    let fill_final_alpha = in.color.a * fill_alpha;
+
+    // Build layers from back to front: shadow -> outline -> fill
+    var result = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+
+    // Layer 1: Shadow (back layer)
+    if in.shadow_color.a > 0.0 {
+        let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
+        let shadow_final_alpha = in.shadow_color.a * shadow_a;
+        result = vec4<f32>(in.shadow_color.rgb, shadow_final_alpha);
+    }
+
+    // Layer 2: Outline (middle layer)
+    // The outline should only appear OUTSIDE the fill glyph (as a ring around it)
+    if in.outline_width > 0.0 {
+        let outline_a = outline_alpha(in.uv, in.outline_width, in.uv_scale, in.uv_bounds);
+        // Mask: outline is visible where the dilated glyph extends beyond the fill
+        let outline_ring_alpha = clamp(outline_a - fill_alpha, 0.0, 1.0);
+        let outline_final_alpha = in.outline_color.a * outline_ring_alpha;
+
+        // Composite outline over shadow
+        result = alpha_over(in.outline_color.rgb, outline_final_alpha, result.rgb, result.a);
+    }
+
+    // Layer 3: Fill (front layer)
+    // Composite fill over everything
+    result = alpha_over(in.color.rgb, fill_final_alpha, result.rgb, result.a);
+
+    return result;
+}

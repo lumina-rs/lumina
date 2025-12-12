@@ -11,6 +11,96 @@ impl TextureId {
     pub const NONE: Self = Self(0);
 }
 
+/// Blend mode for compositing layers.
+///
+/// Blend modes control how a shape's color combines with the background.
+/// These map to wgpu blend states for hardware-accelerated blending.
+///
+/// # Usage
+///
+/// Blend modes are applied via [`QuadInstance::blend_mode()`](crate::QuadInstance::blend_mode).
+/// Quads with different blend modes must be rendered in separate batches.
+///
+/// # Example
+/// ```ignore
+/// // Additive glow effect
+/// let glow = QuadInstance::new()
+///     .color(1.0, 0.5, 0.0, 0.8)
+///     .blend_mode(BlendMode::Additive);
+///
+/// // Darkening shadow overlay
+/// let shadow = QuadInstance::new()
+///     .color(0.0, 0.0, 0.0, 0.5)
+///     .blend_mode(BlendMode::Multiply);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlendMode {
+    /// Standard alpha blending (src over dst).
+    /// Output = src * src_alpha + dst * (1 - src_alpha)
+    #[default]
+    Normal,
+
+    /// Additive blending for light/glow effects.
+    /// Output = src * src_alpha + dst
+    /// Colors add together, brightening the result.
+    Additive,
+
+    /// Multiplicative blending for shadows/tinting.
+    /// Output = src * dst
+    /// Colors multiply, darkening the result.
+    Multiply,
+
+    /// Screen blending for soft highlights.
+    /// Output = 1 - (1 - src) * (1 - dst)
+    /// Inverted multiply - lightens without blowing out.
+    Screen,
+}
+
+impl BlendMode {
+    /// Converts to wgpu blend state.
+    pub fn to_wgpu_blend_state(&self) -> wgpu::BlendState {
+        match self {
+            BlendMode::Normal => wgpu::BlendState::ALPHA_BLENDING,
+            BlendMode::Additive => wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            },
+            BlendMode::Multiply => wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Dst,
+                    dst_factor: wgpu::BlendFactor::Zero,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::DstAlpha,
+                    dst_factor: wgpu::BlendFactor::Zero,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            },
+            BlendMode::Screen => wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            },
+        }
+    }
+}
+
 /// Flex direction for layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FlexDirection {

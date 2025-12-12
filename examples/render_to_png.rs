@@ -73,14 +73,7 @@ fn render_simple_quad(ctx: &mut HeadlessContext) {
         position: [100.0, 75.0],
         size: [200.0, 150.0],
         color: [1.0, 0.2, 0.2, 1.0], // Red
-        radii: [0.0; 4],
-        border_width: 0.0,
-        border_color: [0.0; 4],
-        shadow_softness: 0.0,
-        shadow_color: [0.0; 4],
-        shadow_offset: [0.0; 2],
-        transform_style: [0.0; 4],
-        texture_params: [0.0; 4],
+        ..QuadInstance::new()
     }];
 
     ctx.render(&instances, wgpu::Color::WHITE);
@@ -101,7 +94,7 @@ fn render_rounded_rect(ctx: &mut HeadlessContext) {
         shadow_color: [0.0; 4],
         shadow_offset: [0.0; 2],
         transform_style: [0.0; 4],
-        texture_params: [0.0; 4],
+        ..QuadInstance::new()
     }];
 
     ctx.render(&instances, wgpu::Color::WHITE);
@@ -122,7 +115,7 @@ fn render_shadow(ctx: &mut HeadlessContext) {
         shadow_color: [0.0, 0.0, 0.0, 0.4], // Semi-transparent black
         shadow_offset: [8.0, 8.0],
         transform_style: [0.0; 4],
-        texture_params: [0.0; 4],
+        ..QuadInstance::new()
     }];
 
     ctx.render(&instances, wgpu::Color::WHITE);
@@ -143,7 +136,7 @@ fn render_border(ctx: &mut HeadlessContext) {
         shadow_color: [0.0; 4],
         shadow_offset: [0.0; 2],
         transform_style: [0.0; 4],
-        texture_params: [0.0; 4],
+        ..QuadInstance::new()
     }];
 
     ctx.render(&instances, wgpu::Color {
@@ -171,7 +164,7 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
             shadow_color: [0.0, 0.0, 0.0, 0.2],
             shadow_offset: [4.0, 4.0],
             transform_style: [0.0; 4],
-            texture_params: [0.0; 4],
+            ..QuadInstance::new()
         },
         // Red button
         QuadInstance {
@@ -185,7 +178,7 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
             shadow_color: [0.0; 4],
             shadow_offset: [0.0; 2],
             transform_style: [0.0; 4],
-            texture_params: [0.0; 4],
+            ..QuadInstance::new()
         },
         // Green button
         QuadInstance {
@@ -199,7 +192,7 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
             shadow_color: [0.0; 4],
             shadow_offset: [0.0; 2],
             transform_style: [0.0; 4],
-            texture_params: [0.0; 4],
+            ..QuadInstance::new()
         },
         // Blue button
         QuadInstance {
@@ -213,7 +206,7 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
             shadow_color: [0.0; 4],
             shadow_offset: [0.0; 2],
             transform_style: [0.0; 4],
-            texture_params: [0.0; 4],
+            ..QuadInstance::new()
         },
     ];
 
@@ -253,7 +246,7 @@ fn render_colorful_grid(ctx: &mut HeadlessContext) {
                 shadow_color: [0.0, 0.0, 0.0, 0.15],
                 shadow_offset: [3.0, 3.0],
                 transform_style: [0.0; 4],
-                texture_params: [0.0; 4],
+                ..QuadInstance::new()
             });
         }
     }

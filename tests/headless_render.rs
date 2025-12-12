@@ -57,14 +57,7 @@ fn render_simple_quad() {
         position: [50.0, 50.0],
         size: [100.0, 100.0],
         color: [1.0, 0.0, 0.0, 1.0], // Red
-        radii: [0.0; 4],
-        border_width: 0.0,
-        border_color: [0.0; 4],
-        shadow_softness: 0.0,
-        shadow_color: [0.0; 4],
-        shadow_offset: [0.0; 2],
-        transform_style: [0.0; 4],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
+        ..QuadInstance::new()
     }];
 
     ctx.render(&instances, wgpu::Color::WHITE);
@@ -96,13 +89,7 @@ fn golden_image_rounded_rect() {
         size: [300.0, 200.0],
         color: [0.2, 0.4, 0.8, 1.0], // Blue
         radii: [16.0, 16.0, 16.0, 16.0],
-        border_width: 0.0,
-        border_color: [0.0; 4],
-        shadow_softness: 0.0,
-        shadow_color: [0.0; 4],
-        shadow_offset: [0.0; 2],
-        transform_style: [0.0; 4],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
+        ..QuadInstance::new()
     }];
 
     ctx.render(&instances, wgpu::Color::WHITE);
@@ -137,13 +124,10 @@ fn golden_image_shadow() {
         size: [240.0, 180.0],
         color: [1.0, 1.0, 1.0, 1.0], // White
         radii: [8.0, 8.0, 8.0, 8.0],
-        border_width: 0.0,
-        border_color: [0.0; 4],
         shadow_softness: 20.0,
         shadow_color: [0.0, 0.0, 0.0, 0.5],
         shadow_offset: [8.0, 8.0],
-        transform_style: [0.0; 4],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
+        ..QuadInstance::new()
     }];
 
     ctx.render(&instances, wgpu::Color { r: 0.95, g: 0.95, b: 0.95, a: 1.0 });
@@ -172,11 +156,7 @@ fn golden_image_border() {
         radii: [12.0, 12.0, 12.0, 12.0],
         border_width: 3.0,
         border_color: [0.2, 0.2, 0.2, 1.0], // Dark gray
-        shadow_softness: 0.0,
-        shadow_color: [0.0; 4],
-        shadow_offset: [0.0; 2],
-        transform_style: [0.0; 4],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
+        ..QuadInstance::new()
     }];
 
     ctx.render(&instances, wgpu::Color::WHITE);
@@ -202,40 +182,19 @@ fn render_multiple_quads() {
             position: [50.0, 50.0],
             size: [150.0, 150.0],
             color: [1.0, 0.0, 0.0, 0.8], // Red, semi-transparent
-            radii: [0.0; 4],
-            border_width: 0.0,
-            border_color: [0.0; 4],
-            shadow_softness: 0.0,
-            shadow_color: [0.0; 4],
-            shadow_offset: [0.0; 2],
-            transform_style: [0.0; 4],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
+            ..QuadInstance::new()
         },
         QuadInstance {
             position: [100.0, 75.0],
             size: [150.0, 150.0],
             color: [0.0, 1.0, 0.0, 0.8], // Green, semi-transparent
-            radii: [0.0; 4],
-            border_width: 0.0,
-            border_color: [0.0; 4],
-            shadow_softness: 0.0,
-            shadow_color: [0.0; 4],
-            shadow_offset: [0.0; 2],
-            transform_style: [0.0; 4],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
+            ..QuadInstance::new()
         },
         QuadInstance {
             position: [150.0, 100.0],
             size: [150.0, 150.0],
             color: [0.0, 0.0, 1.0, 0.8], // Blue, semi-transparent
-            radii: [0.0; 4],
-            border_width: 0.0,
-            border_color: [0.0; 4],
-            shadow_softness: 0.0,
-            shadow_color: [0.0; 4],
-            shadow_offset: [0.0; 2],
-            transform_style: [0.0; 4],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
+            ..QuadInstance::new()
         },
     ];
 

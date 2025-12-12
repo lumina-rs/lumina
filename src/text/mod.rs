@@ -40,7 +40,7 @@ pub use atlas::{GlyphAtlas, GlyphLocation, GlyphUv};
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
 
-use crate::backend::buffers::TextInstance;
+use crate::backend::buffers::{StyledTextInstance, TextInstance};
 
 /// Text transform options for stylized rendering.
 ///
@@ -169,6 +169,134 @@ impl TextTransform {
     pub const fn with_origin(mut self, x: f32, y: f32) -> Self {
         self.origin = (x, y);
         self
+    }
+}
+
+/// Text styling options for stylized UI rendering.
+///
+/// Combines fill color, outline, shadow, and transform settings into
+/// a single configuration that can be applied when preparing text for rendering.
+///
+/// # Example
+///
+/// ```ignore
+/// let style = TextStyle::new()
+///     .fill([1.0, 1.0, 1.0, 1.0])               // White fill
+///     .outline([0.1, 0.1, 0.2, 1.0], 2.0)       // Dark blue outline
+///     .shadow([0.0, 0.0, 0.0, 0.5], [3.0, 3.0]) // Drop shadow
+///     .transform(TextTransform::italic(-0.2));
+///
+/// let instances = text_renderer.prepare_buffer_styled(
+///     &buffer, atlas, queue, [100.0, 200.0], style,
+/// );
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct TextStyle {
+    /// Fill color [r, g, b, a]
+    pub fill: [f32; 4],
+    /// Outline color [r, g, b, a]
+    pub outline_color: [f32; 4],
+    /// Outline width in pixels (0 = no outline)
+    pub outline_width: f32,
+    /// Shadow color [r, g, b, a]
+    pub shadow_color: [f32; 4],
+    /// Shadow offset [x, y] in pixels
+    pub shadow_offset: [f32; 2],
+    /// Shadow blur radius (0 = hard shadow)
+    pub shadow_blur: f32,
+    /// Transform (skew, rotation, scale)
+    pub transform: TextTransform,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TextStyle {
+    /// Creates a new text style with white fill and no effects.
+    pub const fn new() -> Self {
+        Self {
+            fill: [1.0, 1.0, 1.0, 1.0],
+            outline_color: [0.0, 0.0, 0.0, 0.0],
+            outline_width: 0.0,
+            shadow_color: [0.0, 0.0, 0.0, 0.0],
+            shadow_offset: [0.0, 0.0],
+            shadow_blur: 0.0,
+            transform: TextTransform::new(),
+        }
+    }
+
+    /// Sets the fill color.
+    #[inline]
+    pub const fn fill(mut self, color: [f32; 4]) -> Self {
+        self.fill = color;
+        self
+    }
+
+    /// Sets the outline/stroke color and width.
+    ///
+    /// # Arguments
+    /// * `color` - Outline color [r, g, b, a]
+    /// * `width` - Outline thickness in pixels
+    #[inline]
+    pub const fn outline(mut self, color: [f32; 4], width: f32) -> Self {
+        self.outline_color = color;
+        self.outline_width = width;
+        self
+    }
+
+    /// Sets the drop shadow with hard edge.
+    ///
+    /// # Arguments
+    /// * `color` - Shadow color [r, g, b, a]
+    /// * `offset` - Shadow displacement [x, y] in pixels
+    #[inline]
+    pub const fn shadow(mut self, color: [f32; 4], offset: [f32; 2]) -> Self {
+        self.shadow_color = color;
+        self.shadow_offset = offset;
+        self.shadow_blur = 0.0;
+        self
+    }
+
+    /// Sets the drop shadow with blur.
+    ///
+    /// # Arguments
+    /// * `color` - Shadow color [r, g, b, a]
+    /// * `offset` - Shadow displacement [x, y] in pixels
+    /// * `blur` - Shadow softness radius in pixels
+    #[inline]
+    pub const fn shadow_blur(mut self, color: [f32; 4], offset: [f32; 2], blur: f32) -> Self {
+        self.shadow_color = color;
+        self.shadow_offset = offset;
+        self.shadow_blur = blur;
+        self
+    }
+
+    /// Sets the transform (skew, rotation, scale).
+    #[inline]
+    pub const fn transform(mut self, transform: TextTransform) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Sets italic skew transform.
+    ///
+    /// Shorthand for `.transform(TextTransform::italic(skew))`.
+    #[inline]
+    pub const fn italic(mut self, skew: f32) -> Self {
+        self.transform.skew = skew;
+        self
+    }
+
+    /// Returns true if this style has any effects (outline, shadow, or transform).
+    pub fn has_effects(&self) -> bool {
+        self.outline_width > 0.0
+            || self.shadow_color[3] > 0.0
+            || self.transform.skew != 0.0
+            || self.transform.rotation != 0.0
+            || self.transform.scale != (1.0, 1.0)
     }
 }
 
@@ -562,6 +690,225 @@ impl TextRenderer {
             color,
             TextTransform::italic(skew),
         )
+    }
+
+    /// Prepares styled text with outline and shadow effects.
+    ///
+    /// Returns [`StyledTextInstance`] quads for rendering with the
+    /// [`StyledTextPipeline`]. Use this for titles, menu text, and
+    /// other stylized text that needs outlines or shadows.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `atlas` - The glyph atlas to upload glyphs to
+    /// * `queue` - The GPU command queue for texture uploads
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `style` - Text styling (fill, outline, shadow, transform)
+    ///
+    /// # Example
+    /// ```ignore
+    /// let style = TextStyle::new()
+    ///     .fill([1.0, 1.0, 1.0, 1.0])
+    ///     .outline([0.1, 0.1, 0.3, 1.0], 2.0)
+    ///     .shadow([0.0, 0.0, 0.0, 0.6], [2.0, 2.0])
+    ///     .italic(-0.2);
+    ///
+    /// let instances = text_renderer.prepare_buffer_styled(
+    ///     &buffer, atlas, queue, [100.0, 200.0], style,
+    /// );
+    /// ```
+    pub fn prepare_buffer_styled(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        style: TextStyle,
+    ) -> Vec<StyledTextInstance> {
+        let mut instances = Vec::new();
+        let scale = self.scale_factor;
+        let inv_scale = 1.0 / scale;
+
+        let line_height = buffer.metrics().line_height * inv_scale;
+        let transform = style.transform;
+        let (scale_x, scale_y) = transform.scale;
+
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let cache_key = physical_glyph.cache_key;
+
+                let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
+                    Some(img) => img,
+                    None => continue,
+                };
+
+                let placement = &image.placement;
+                let width = placement.width;
+                let height = placement.height;
+
+                if width == 0 || height == 0 {
+                    continue;
+                }
+
+                let uv = if let Some(uv) = atlas.get_uv(&cache_key) {
+                    uv
+                } else {
+                    let data: Vec<u8> = match image.content {
+                        cosmic_text::SwashContent::Mask => image.data.clone(),
+                        cosmic_text::SwashContent::Color => {
+                            image.data.chunks(4).map(|rgba| rgba[3]).collect()
+                        }
+                        cosmic_text::SwashContent::SubpixelMask => {
+                            image.data.chunks(3).map(|rgb| {
+                                ((rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3) as u8
+                            }).collect()
+                        }
+                    };
+
+                    match atlas.insert(queue, cache_key, width, height, &data) {
+                        Some(uv) => uv,
+                        None => continue,
+                    }
+                };
+
+                // Calculate positions with scale applied
+                let offset_x = (physical_glyph.x as f32 + placement.left as f32) * inv_scale;
+                let offset_y = (run.line_y + physical_glyph.y as f32 - placement.top as f32) * inv_scale;
+
+                let glyph_x = position[0] + offset_x * scale_x;
+                let glyph_y = position[1] + offset_y * scale_y;
+                let glyph_w = width as f32 * inv_scale * scale_x;
+                let glyph_h = height as f32 * inv_scale * scale_y;
+
+                // Calculate padding needed for outline and shadow
+                // The quad needs to be expanded to have room for effects outside the glyph
+                let outline_pad = style.outline_width;
+                let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur;
+                let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur;
+                let pad_x = outline_pad.max(shadow_pad_x);
+                let pad_y = outline_pad.max(shadow_pad_y);
+
+                // Expanded quad position and size
+                let expanded_x = glyph_x - pad_x;
+                let expanded_y = glyph_y - pad_y;
+                let expanded_w = glyph_w + pad_x * 2.0;
+                let expanded_h = glyph_h + pad_y * 2.0;
+
+                // Calculate expanded UV coordinates
+                // UV per pixel for the original glyph
+                let uv_per_px_x = (uv.u1 - uv.u0) / glyph_w;
+                let uv_per_px_y = (uv.v1 - uv.v0) / glyph_h;
+
+                // Expand UV range (these may go "outside" the glyph, which is fine -
+                // the shader will return 0 when sampling outside glyph_uv_bounds)
+                let expanded_u0 = uv.u0 - pad_x * uv_per_px_x;
+                let expanded_v0 = uv.v0 - pad_y * uv_per_px_y;
+                let expanded_u1 = uv.u1 + pad_x * uv_per_px_x;
+                let expanded_v1 = uv.v1 + pad_y * uv_per_px_y;
+
+                let origin = if transform.origin == (0.0, 0.0) {
+                    // Adjust origin to account for padding
+                    [pad_x, line_height * scale_y + pad_y]
+                } else {
+                    [transform.origin.0 * scale_x + pad_x, transform.origin.1 * scale_y + pad_y]
+                };
+
+                let mut instance = StyledTextInstance::with_style(
+                    [expanded_x, expanded_y],
+                    [expanded_w, expanded_h],
+                    [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
+                    style.fill,
+                    [transform.skew, transform.rotation, 1.0, 1.0],
+                    origin,
+                    style.outline_color,
+                    style.outline_width,
+                    style.shadow_color,
+                    style.shadow_offset,
+                    style.shadow_blur,
+                );
+                // Set the original glyph UV bounds for sampling bounds checking
+                instance.glyph_uv_bounds = [uv.u0, uv.v0, uv.u1, uv.v1];
+                instances.push(instance);
+            }
+        }
+
+        instances
+    }
+
+    /// Prepares text with per-character instances for animation.
+    ///
+    /// Returns a vector of instances in character order. The index in the
+    /// returned vector corresponds to the character index, enabling staggered
+    /// animations (e.g., wave effects, typewriter reveals).
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `atlas` - The glyph atlas to upload glyphs to
+    /// * `queue` - The GPU command queue for texture uploads
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `color` - Text color [r, g, b, a]
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Prepare once
+    /// let char_instances = text_renderer.prepare_buffer_per_char(
+    ///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0],
+    /// );
+    ///
+    /// // Each frame - animate by character index
+    /// for (i, inst) in char_instances.iter_mut().enumerate() {
+    ///     let delay = i as f32 * 0.05;
+    ///     let t = (time - delay).max(0.0).min(1.0);
+    ///     // Apply wave effect
+    ///     inst.position[1] += (t * std::f32::consts::PI).sin() * 5.0;
+    /// }
+    /// ```
+    pub fn prepare_buffer_per_char(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+    ) -> Vec<TextInstance> {
+        // This is the same as prepare_buffer, but guaranteed to be in character order
+        // (which prepare_buffer already does, but this method makes the contract explicit)
+        self.prepare_buffer(buffer, atlas, queue, position, color)
+    }
+
+    /// Prepares styled text with per-character instances for animation.
+    ///
+    /// Combines styled rendering (outlines, shadows) with per-character
+    /// access for animated reveals and effects.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let style = TextStyle::new()
+    ///     .fill([1.0, 1.0, 1.0, 1.0])
+    ///     .outline([0.0, 0.0, 0.0, 1.0], 1.5);
+    ///
+    /// let char_instances = text_renderer.prepare_buffer_styled_per_char(
+    ///     &buffer, atlas, queue, [100.0, 200.0], style,
+    /// );
+    ///
+    /// // Animate each character
+    /// for (i, inst) in char_instances.iter_mut().enumerate() {
+    ///     let t = calculate_reveal_progress(i, time);
+    ///     inst.color[3] *= t; // Fade in
+    ///     inst.outline_color[3] *= t;
+    /// }
+    /// ```
+    pub fn prepare_buffer_styled_per_char(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        style: TextStyle,
+    ) -> Vec<StyledTextInstance> {
+        // Same as prepare_buffer_styled - instances are already in character order
+        self.prepare_buffer_styled(buffer, atlas, queue, position, style)
     }
 
     /// Measures the size of text without rendering.

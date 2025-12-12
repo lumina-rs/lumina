@@ -42,6 +42,9 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         shadow_offset: [0.0, 10.0],
         transform_style: [0.0, 0.0, 0.0, 0.0],
         texture_params: [0.0, 1.0, 1.0, 0.0],
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0],
     });
 
     // Animated floating card
@@ -58,6 +61,9 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         shadow_offset: [5.0, 8.0],
         transform_style: [0.0, 0.0, 0.0, 0.0],
         texture_params: [0.0, 1.0, 1.0, 0.0],
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0],
     });
 
     // Skewed card (slanted geometry)
@@ -73,6 +79,9 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         shadow_offset: [4.0, 6.0],
         transform_style: [0.2, 0.0, 0.0, 0.0], // skew_x = 0.2
         texture_params: [0.0, 1.0, 1.0, 0.0],
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0],
     });
 
     // Rotating card
@@ -89,6 +98,9 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         shadow_offset: [3.0, 5.0],
         transform_style: [0.0, rotation, 0.0, 0.0], // rotation
         texture_params: [0.0, 1.0, 1.0, 0.0],
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0],
     });
 
     // Wobbly/distorted card
@@ -104,6 +116,9 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         shadow_offset: [4.0, 7.0],
         transform_style: [0.0, 0.0, 0.0, 5.0], // distortion = 5.0
         texture_params: [0.0, 1.0, 1.0, 0.0],
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0],
     });
 
     // Pills/buttons row
@@ -126,6 +141,9 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             shadow_offset: [2.0, 3.0],
             transform_style: [0.0, 0.0, 0.0, 0.0],
             texture_params: [0.0, 1.0, 1.0, 0.0],
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0],
         });
     }
 
@@ -142,6 +160,9 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         shadow_offset: [0.0, 4.0],
         transform_style: [0.0, 0.0, 0.0, 0.0],
         texture_params: [0.0, 1.0, 1.0, 0.0],
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0],
     });
 
     instances

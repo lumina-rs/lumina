@@ -130,6 +130,9 @@ fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) 
             shadow_offset: [2.0, 3.0],
             transform_style: [skew, rotation, 0.0, 0.0],
             texture_params: [0.0, 1.0, 1.0, 0.0],
+            gradient_start: [0.0, 0.0, 0.0, 0.0],
+            gradient_end: [0.0, 0.0, 0.0, 0.0],
+            gradient_params: [0.0, 0.0, 0.0, 0.0],
         });
     }
 

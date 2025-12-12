@@ -5,6 +5,7 @@
 //! - `blur`: Gaussian blur for glass effects
 //! - `blit`: Full-screen texture copy/composite
 //! - `text`: Text rendering with texture atlas
+//! - `styled_text`: Text rendering with outlines and shadows
 
 mod blur;
 mod blit;
@@ -14,4 +15,4 @@ mod text;
 pub use blur::{BlurPipeline, BlurUniforms};
 pub use blit::BlitPipeline;
 pub use sdf::{SdfPipeline, Uniforms};
-pub use text::{TextPipeline, TextUniforms};
+pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};

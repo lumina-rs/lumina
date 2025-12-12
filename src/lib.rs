@@ -35,10 +35,11 @@ pub mod testing;
 
 pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 pub use api::{
-    batch, effect, memo, AlignItems, Color, Computed, Dimension, DisplayConfig, Effect,
+    batch, effect, memo, AlignItems, BlendMode, Color, Computed, Dimension, DisplayConfig, Effect,
     FlexDirection, JustifyContent, Signal, SignalId, Style, TextureId, View, ViewId,
 };
-pub use backend::buffers::{QuadInstance, TextInstance};
+pub use backend::buffers::{QuadInstance, StyledTextInstance, TextInstance};
+pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use backend::{
     HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError,
     TextureManager,
@@ -46,7 +47,7 @@ pub use backend::{
 pub use compositor::{Compositor, GlassConfig};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, ViewTree};
-pub use text::{GlyphAtlas, TextRenderer, TextTransform};
+pub use text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
