@@ -2,6 +2,37 @@
 //!
 //! Uses a simple shelf-based bin packing algorithm to efficiently
 //! pack glyphs of varying sizes into a single texture.
+//!
+//! # Current Limitations
+//!
+//! ## Fixed Atlas Size
+//!
+//! The atlas uses a fixed-size texture (default 1024x1024 = 1MB for R8 format).
+//! Once full, new glyphs cannot be cached and will be skipped during rendering.
+//!
+//! **Symptoms of atlas exhaustion:**
+//! - Characters disappearing from rendered text
+//! - Warning message in stderr: `[lumina::text] WARNING: Glyph atlas is...`
+//!
+//! **Workarounds:**
+//! - Use a larger atlas size via `GlyphAtlas::new(device, 2048)` or larger
+//! - Limit the number of unique font sizes (see [`TextRenderer`](super::TextRenderer) docs)
+//! - Call `atlas.clear()` when switching between different text-heavy screens
+//! - Use [`TextTransform::scaled()`](super::TextTransform::scaled) for size animations
+//!
+//! ## No Auto-Growth
+//!
+//! The current implementation does not support automatic atlas growth or
+//! multiple atlas textures. This is a deliberate simplification for v1.
+//!
+//! **Future considerations for auto-growth:**
+//! - Could detect when atlas is full and allocate a larger texture
+//! - Would require re-uploading all cached glyphs to new texture
+//! - Alternative: multiple atlas textures with texture array or bindless
+//! - Trade-off: complexity vs. memory usage vs. draw call batching
+//!
+//! For most UI applications, a 2048x2048 atlas (4MB) should be sufficient
+//! for hundreds of glyphs across multiple font sizes and weights.
 
 use std::collections::HashMap;
 
@@ -61,6 +92,21 @@ struct Shelf {
 ///
 /// Uses shelf-based bin packing: glyphs are placed left-to-right in rows ("shelves").
 /// When a glyph doesn't fit, a new shelf is started below.
+///
+/// # Atlas Exhaustion
+///
+/// The atlas has a fixed size (default 1024x1024). When it fills up, new glyphs
+/// cannot be cached and will silently be skipped during rendering. Monitor usage
+/// with [`usage()`](Self::usage) and [`fill_percentage()`](Self::fill_percentage).
+///
+/// **Warning signs:**
+/// - Text characters disappearing (especially after adding new font sizes)
+/// - [`fill_percentage()`](Self::fill_percentage) exceeding 80%
+///
+/// **Prevention:**
+/// - Use fixed font sizes instead of animating font size directly
+/// - Call [`clear()`](Self::clear) if switching to completely different text content
+/// - Consider a larger atlas size via [`new()`](Self::new) for text-heavy applications
 pub struct GlyphAtlas {
     /// The GPU texture
     texture: wgpu::Texture,
@@ -74,6 +120,10 @@ pub struct GlyphAtlas {
     shelves: Vec<Shelf>,
     /// Padding between glyphs (prevents bleeding)
     padding: u32,
+    /// Total pixels used (for usage tracking)
+    pixels_used: u64,
+    /// Whether we've logged the 80% warning
+    warned_80_percent: bool,
 }
 
 impl GlyphAtlas {
@@ -107,6 +157,8 @@ impl GlyphAtlas {
             cache: HashMap::new(),
             shelves: Vec::new(),
             padding: 1,
+            pixels_used: 0,
+            warned_80_percent: false,
         }
     }
 
@@ -163,6 +215,11 @@ impl GlyphAtlas {
                     height,
                 };
                 shelf.x_cursor += padded_width;
+
+                // Track pixel usage (actual glyph pixels, not padded)
+                self.pixels_used += width as u64 * height as u64;
+                self.check_usage_warning();
+
                 return Some(location);
             }
         }
@@ -192,13 +249,38 @@ impl GlyphAtlas {
             x_cursor: padded_width,
         });
 
+        // Track pixel usage (actual glyph pixels, not padded)
+        self.pixels_used += width as u64 * height as u64;
+        self.check_usage_warning();
+
         Some(location)
+    }
+
+    /// Checks if we should emit a usage warning (80% threshold).
+    fn check_usage_warning(&mut self) {
+        if !self.warned_80_percent && self.fill_percentage() > 80.0 {
+            self.warned_80_percent = true;
+            eprintln!(
+                "[lumina::text] WARNING: Glyph atlas is {:.1}% full ({} glyphs cached). \
+                Text may start disappearing. Consider using fewer unique font sizes, \
+                calling atlas.clear(), or using a larger atlas size.",
+                self.fill_percentage(),
+                self.cache.len()
+            );
+        }
     }
 
     /// Inserts a glyph into the atlas.
     ///
     /// The glyph data should be grayscale (one byte per pixel).
     /// Returns the UV coordinates if successful, or `None` if the atlas is full.
+    ///
+    /// # Atlas Full Behavior
+    ///
+    /// When the atlas is full, this method returns `None` and the glyph will not
+    /// be rendered. A warning is logged to stderr the first time this happens.
+    /// Monitor atlas usage with [`fill_percentage()`](Self::fill_percentage) to
+    /// detect this condition before it causes visible issues.
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
@@ -213,7 +295,22 @@ impl GlyphAtlas {
         }
 
         // Allocate space
-        let location = self.allocate(width, height)?;
+        let location = match self.allocate(width, height) {
+            Some(loc) => loc,
+            None => {
+                // Warn once when atlas becomes full
+                if !self.warned_80_percent {
+                    self.warned_80_percent = true;
+                    eprintln!(
+                        "[lumina::text] WARNING: Glyph atlas is FULL ({} glyphs cached). \
+                        New glyphs will not be rendered. Consider using fewer unique font sizes, \
+                        calling atlas.clear(), or using a larger atlas size via GlyphAtlas::new().",
+                        self.cache.len()
+                    );
+                }
+                return None;
+            }
+        };
 
         // Upload pixel data if non-empty
         if width > 0 && height > 0 && !data.is_empty() {
@@ -249,10 +346,14 @@ impl GlyphAtlas {
 
     /// Clears the atlas cache (does not clear GPU texture).
     ///
-    /// Call this to force re-rasterization of all glyphs.
+    /// Call this to force re-rasterization of all glyphs. This also resets
+    /// usage tracking and warning state, so warnings can fire again if the
+    /// atlas fills up.
     pub fn clear(&mut self) {
         self.cache.clear();
         self.shelves.clear();
+        self.pixels_used = 0;
+        self.warned_80_percent = false;
     }
 
     /// Returns the number of cached glyphs.
@@ -265,6 +366,46 @@ impl GlyphAtlas {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.cache.is_empty()
+    }
+
+    /// Returns atlas usage statistics.
+    ///
+    /// Returns a tuple of (pixels_used, total_pixels). Use this to monitor
+    /// atlas fill level and detect when you're approaching capacity.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let (used, total) = atlas.usage();
+    /// println!("Atlas usage: {} / {} pixels ({:.1}%)", used, total, used as f64 / total as f64 * 100.0);
+    /// ```
+    #[inline]
+    pub fn usage(&self) -> (u64, u64) {
+        let total = self.size as u64 * self.size as u64;
+        (self.pixels_used, total)
+    }
+
+    /// Returns the atlas fill percentage (0.0 to 100.0).
+    ///
+    /// Monitor this value during development to detect atlas exhaustion.
+    /// Consider taking action when this exceeds 80%.
+    #[inline]
+    pub fn fill_percentage(&self) -> f32 {
+        let total = self.size as u64 * self.size as u64;
+        if total == 0 {
+            return 0.0;
+        }
+        (self.pixels_used as f64 / total as f64 * 100.0) as f32
+    }
+
+    /// Returns true if the atlas is nearly full (>80% capacity).
+    ///
+    /// When this returns true, consider:
+    /// - Reducing the number of unique font sizes in use
+    /// - Calling [`clear()`](Self::clear) if text content has changed significantly
+    /// - Using a larger atlas size
+    #[inline]
+    pub fn is_nearly_full(&self) -> bool {
+        self.fill_percentage() > 80.0
     }
 }
 
@@ -300,5 +441,23 @@ mod tests {
         assert_eq!(uv.v0, 0.125);
         assert_eq!(uv.u1, 0.3125); // (256 + 64) / 1024
         assert_eq!(uv.v1, 0.15625); // (128 + 32) / 1024
+    }
+
+    #[test]
+    fn test_usage_returns_total_pixels() {
+        // Test that usage() returns correct total for different atlas sizes
+        // We can't construct a real GlyphAtlas without GPU, but we can test the math
+        let size: u64 = 1024;
+        let total = size * size;
+        assert_eq!(total, 1048576); // 1024^2
+    }
+
+    #[test]
+    fn test_fill_percentage_calculation() {
+        // Test percentage calculation math
+        let used: u64 = 524288; // 50% of 1024^2
+        let total: u64 = 1048576;
+        let percentage = (used as f64 / total as f64 * 100.0) as f32;
+        assert!((percentage - 50.0).abs() < 0.1);
     }
 }

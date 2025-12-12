@@ -104,9 +104,33 @@ impl TextTransform {
 
     /// Creates a scaled transform.
     ///
+    /// Use this for animating text size without exhausting the glyph atlas.
+    /// Unlike changing font size (which creates new cache entries), scaling
+    /// reuses existing cached glyphs and transforms them on the GPU.
+    ///
     /// # Arguments
     /// * `scale_x` - Horizontal scale (1.0 = normal)
     /// * `scale_y` - Vertical scale (1.0 = normal)
+    ///
+    /// # Example: Animated Menu Item
+    ///
+    /// ```ignore
+    /// // Create buffer once at base size
+    /// let buffer = text_renderer.create_buffer("Start Game", 24.0, 28.8);
+    ///
+    /// // In render loop, animate with transform (spring value 0.8 to 1.2)
+    /// let scale = spring.position().x;
+    /// let instances = text_renderer.prepare_buffer_with_transform(
+    ///     &buffer, atlas, queue, position, color,
+    ///     TextTransform::scaled(scale, scale),
+    /// );
+    /// ```
+    ///
+    /// # Trade-offs
+    ///
+    /// - **Pro:** No atlas exhaustion, smooth animation
+    /// - **Con:** Slight blur at non-1.0 scales (GPU bilinear filtering)
+    /// - **Tip:** For best quality at rest, return to scale 1.0
     pub const fn scaled(scale_x: f32, scale_y: f32) -> Self {
         Self {
             skew: 0.0,
@@ -201,6 +225,36 @@ impl TextRenderer {
     /// * `text` - The text content to render
     /// * `font_size` - Font size in logical pixels (e.g., 16.0 for body text)
     /// * `line_height` - Line height in logical pixels
+    ///
+    /// # Font Size Caching Behavior
+    ///
+    /// **Important:** Each unique font size creates separate glyph cache entries in
+    /// the atlas. This means:
+    ///
+    /// - `create_buffer("Hello", 16.0, 20.0)` caches glyphs at size 16
+    /// - `create_buffer("Hello", 16.5, 20.0)` caches **different** glyphs at size 16.5
+    /// - `create_buffer("Hello", 17.0, 20.0)` caches **different** glyphs at size 17
+    ///
+    /// **Avoid animating font sizes directly** (e.g., `font_size * spring_value`),
+    /// as this will rapidly exhaust the glyph atlas with hundreds of cached sizes.
+    ///
+    /// ## Recommended Pattern for Animated Text
+    ///
+    /// Use a fixed font size and apply [`TextTransform::scaled()`] for animation:
+    ///
+    /// ```ignore
+    /// // WRONG - exhausts atlas with unique sizes each frame
+    /// let animated_size = 24.0 * spring.position().x;
+    /// let buffer = text_renderer.create_buffer("Menu", animated_size, animated_size * 1.2);
+    ///
+    /// // CORRECT - single cached size, GPU-scaled animation
+    /// let buffer = text_renderer.create_buffer("Menu", 24.0, 28.8);
+    /// let scale = spring.position().x;
+    /// let instances = text_renderer.prepare_buffer_with_transform(
+    ///     &buffer, atlas, queue, pos, color,
+    ///     TextTransform::scaled(scale, scale),
+    /// );
+    /// ```
     pub fn create_buffer(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
         // Scale font metrics for HiDPI (internal physical resolution)
         let scale = self.scale_factor;
@@ -264,6 +318,16 @@ impl TextRenderer {
     /// * `queue` - The GPU command queue for texture uploads
     /// * `position` - Base position [x, y] in logical pixels
     /// * `color` - Text color [r, g, b, a]
+    ///
+    /// # Atlas Exhaustion
+    ///
+    /// If the glyph atlas is full, glyphs that cannot be cached will be silently
+    /// skipped, causing text to appear incomplete. The atlas will log a warning
+    /// to stderr when this occurs. To prevent this:
+    ///
+    /// - Use fixed font sizes (see [`create_buffer`](Self::create_buffer) documentation)
+    /// - Monitor atlas usage via [`GlyphAtlas::fill_percentage()`]
+    /// - Use [`TextTransform::scaled()`] for size animation instead of changing font size
     pub fn prepare_buffer(
         &mut self,
         buffer: &Buffer,

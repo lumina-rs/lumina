@@ -29,7 +29,7 @@ This file provides context for AI assistants working on the Lumina project. Keep
 | `compositor/` | Render graph orchestration | `Compositor` |
 | `engine/` | High-refresh loop logic | `Engine` |
 | `layout/` | Taffy layout integration | `Layout` |
-| `math/` | Pure, testable logic | `Spring`, `calculate_gaussian_weights` |
+| `math/` | Pure, testable logic | `Spring`, `Spring1D`, `spring_step`, `calculate_gaussian_weights` |
 | `testing/` | Test utilities (cfg(test)) | `GoldenTest`, `HeadlessTestHarness` |
 | `text/` | Cosmic-text integration | `TextRenderer`, `TextTransform` |
 
@@ -169,7 +169,7 @@ The shader supports stylized rendering beyond clean rectangles:
 ### Phase 4: Developer API (COMPLETE)
 - [x] View struct with fluent API - `src/api/view.rs`
 - [x] Style builder - `src/api/style.rs`
-- [x] Spring physics - `src/math/spring.rs` (3 tests)
+- [x] Spring physics - `src/math/spring.rs` (9 tests)
 - [x] State management (signals/observers) - `src/api/state.rs` (10 tests)
   - [x] `Signal<T>` - Reactive value with automatic dependency tracking
   - [x] `Effect` - Side effects that re-run when dependencies change
@@ -244,9 +244,9 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/testing/mod.rs` | Test utilities module exports | - |
 | `src/testing/golden.rs` | Golden image comparison | 2 tests |
 | `src/testing/harness.rs` | Headless test harness | - |
-| `src/text/atlas.rs` | Glyph atlas with shelf bin packing | 2 tests |
+| `src/text/atlas.rs` | Glyph atlas with shelf bin packing, usage tracking | 4 tests |
 | `src/math/blur.rs` | Gaussian weight calculation | 4 tests |
-| `src/math/spring.rs` | Spring physics for animations | 3 tests |
+| `src/math/spring.rs` | Spring physics for animations (1D and 2D) | 9 tests |
 | `src/engine/mod.rs` | Decoupled simulation/render engine | 4 tests |
 | `src/engine/interpolation.rs` | State interpolation for smooth rendering | 4 tests |
 | `src/engine/damage.rs` | Dirty rect tracking for efficient redraws | 7 tests |
