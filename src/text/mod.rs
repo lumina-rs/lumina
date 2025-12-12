@@ -386,6 +386,10 @@ impl TextRenderer {
         // Get line height for baseline-relative origin
         let line_height = buffer.metrics().line_height * inv_scale;
 
+        // Extract transform scale - we apply this CPU-side to both positions AND sizes
+        // This ensures proper kerning when scaling text
+        let (scale_x, scale_y) = transform.scale;
+
         for run in buffer.layout_runs() {
             for glyph in run.glyphs.iter() {
                 let physical_glyph = glyph.physical((0., 0.), 1.0);
@@ -425,28 +429,31 @@ impl TextRenderer {
                     }
                 };
 
-                let phys_glyph_x = physical_glyph.x as f32 + placement.left as f32;
-                let phys_glyph_y = run.line_y + physical_glyph.y as f32 - placement.top as f32;
+                // Calculate base offsets from text origin (in logical coords)
+                let offset_x = (physical_glyph.x as f32 + placement.left as f32) * inv_scale;
+                let offset_y = (run.line_y + physical_glyph.y as f32 - placement.top as f32) * inv_scale;
 
-                let glyph_x = position[0] + phys_glyph_x * inv_scale;
-                let glyph_y = position[1] + phys_glyph_y * inv_scale;
-                let glyph_w = width as f32 * inv_scale;
-                let glyph_h = height as f32 * inv_scale;
+                // Apply scale to BOTH positions and sizes (CPU-side for proper kerning)
+                let glyph_x = position[0] + offset_x * scale_x;
+                let glyph_y = position[1] + offset_y * scale_y;
+                let glyph_w = width as f32 * inv_scale * scale_x;
+                let glyph_h = height as f32 * inv_scale * scale_y;
 
-                // Calculate origin - if not specified, use bottom of glyph (baseline area)
+                // Calculate origin for skew/rotation (scale it too)
                 let origin = if transform.origin == (0.0, 0.0) {
                     // Default: transform around bottom-left (near baseline)
-                    [0.0, line_height]
+                    [0.0, line_height * scale_y]
                 } else {
-                    [transform.origin.0, transform.origin.1]
+                    [transform.origin.0 * scale_x, transform.origin.1 * scale_y]
                 };
 
+                // Pass skew/rotation to shader, but scale is already applied (use 1.0)
                 instances.push(TextInstance::with_transform(
                     [glyph_x, glyph_y],
                     [glyph_w, glyph_h],
                     [uv.u0, uv.v0, uv.u1, uv.v1],
                     color,
-                    [transform.skew, transform.rotation, transform.scale.0, transform.scale.1],
+                    [transform.skew, transform.rotation, 1.0, 1.0], // Scale already applied
                     origin,
                 ));
             }
