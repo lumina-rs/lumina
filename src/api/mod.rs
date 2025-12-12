@@ -16,6 +16,6 @@ mod view;
 
 pub use color::Color;
 pub use display::DisplayConfig;
-pub use state::{effect, memo, Computed, Effect, Signal, SignalId};
+pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
 pub use style::{AlignItems, Dimension, FlexDirection, JustifyContent, Style, TextureId};
 pub use view::{View, ViewId};

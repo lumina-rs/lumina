@@ -1,7 +1,7 @@
-// Text rendering shader for glyph atlas.
+// Text rendering shader with affine transform support.
 //
 // Renders textured quads from a grayscale glyph atlas.
-// Uses subpixel anti-aliasing via alpha blending.
+// Supports skew, rotation, and scale transforms for stylized text effects.
 
 // Uniforms for viewport transformation
 struct Uniforms {
@@ -29,8 +29,10 @@ struct VertexInput {
 struct InstanceInput {
     @location(2) inst_position: vec2<f32>,
     @location(3) inst_size: vec2<f32>,
-    @location(4) inst_uv: vec4<f32>,       // u0, v0, u1, v1
+    @location(4) inst_uv: vec4<f32>,           // u0, v0, u1, v1
     @location(5) inst_color: vec4<f32>,
+    @location(6) inst_transform: vec4<f32>,    // [skew_x, rotation, scale_x, scale_y]
+    @location(7) inst_origin: vec4<f32>,       // [origin_x, origin_y, _, _]
 }
 
 // Vertex outputs
@@ -40,12 +42,71 @@ struct VertexOutput {
     @location(1) color: vec4<f32>,
 }
 
+// Build 2D affine transform matrix: scale -> shear -> rotate
+fn build_transform(skew_x: f32, rotation: f32, scale: vec2<f32>) -> mat2x2<f32> {
+    let cos_r = cos(rotation);
+    let sin_r = sin(rotation);
+
+    // Scale matrix
+    let scale_mat = mat2x2<f32>(
+        vec2<f32>(scale.x, 0.0),
+        vec2<f32>(0.0, scale.y)
+    );
+
+    // Rotation matrix
+    let rot = mat2x2<f32>(
+        vec2<f32>(cos_r, sin_r),
+        vec2<f32>(-sin_r, cos_r)
+    );
+
+    // Shear/skew matrix (horizontal shear)
+    let shear = mat2x2<f32>(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(skew_x, 1.0)
+    );
+
+    // Combined: scale -> shear -> rotate
+    return rot * shear * scale_mat;
+}
+
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
 
-    // Calculate pixel position
-    let pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
+    // Unpack transform parameters
+    let skew_x = instance.inst_transform.x;
+    let rotation = instance.inst_transform.y;
+    // Default scale to 1.0 if zero (for backwards compatibility)
+    let scale = vec2<f32>(
+        select(instance.inst_transform.z, 1.0, instance.inst_transform.z == 0.0),
+        select(instance.inst_transform.w, 1.0, instance.inst_transform.w == 0.0)
+    );
+
+    // Transform origin (offset from position)
+    let origin = instance.inst_origin.xy;
+
+    // Check if any transform is applied (branchless fast path detection)
+    let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
+                        abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
+
+    var pixel_pos: vec2<f32>;
+
+    if has_transform {
+        // Build transform matrix
+        let transform = build_transform(skew_x, rotation, scale);
+
+        // Local position relative to origin
+        let local = vertex.position * instance.inst_size - origin;
+
+        // Apply transform around origin
+        let transformed = transform * local + origin;
+
+        // Final position
+        pixel_pos = instance.inst_position + transformed;
+    } else {
+        // Fast path: no transform
+        pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
+    }
 
     // Convert to NDC (normalized device coordinates)
     // Flip Y axis (GPU has Y pointing down in framebuffer)

@@ -6,8 +6,8 @@ use crate::api::TextureId;
 
 /// Instance data for a single text glyph quad.
 ///
-/// Simpler than QuadInstance - just position, size, UV, and color.
-/// Used for rendering glyphs from the texture atlas.
+/// Used for rendering glyphs from the texture atlas with optional affine
+/// transforms for stylized text effects (italic/skew, rotation, scale).
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct TextInstance {
@@ -19,6 +19,16 @@ pub struct TextInstance {
     pub uv: [f32; 4],
     /// Text color [r, g, b, a]
     pub color: [f32; 4],
+    /// Transform parameters [skew_x, rotation, scale_x, scale_y]
+    /// - skew_x: Horizontal shear factor (e.g., -0.3 for italic)
+    /// - rotation: Rotation in radians
+    /// - scale_x: Horizontal scale (1.0 = normal)
+    /// - scale_y: Vertical scale (1.0 = normal)
+    pub transform: [f32; 4],
+    /// Transform origin offset [offset_x, offset_y, _, _]
+    /// Allows transforms around text baseline or center.
+    /// Padded to vec4 for GPU alignment.
+    pub origin: [f32; 4],
 }
 
 impl TextInstance {
@@ -27,34 +37,46 @@ impl TextInstance {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &[
-            // position
+            // position - location 2
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x2,
                 offset: 0,
                 shader_location: 2,
             },
-            // size
+            // size - location 3
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x2,
                 offset: 8,
                 shader_location: 3,
             },
-            // uv
+            // uv - location 4
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 16,
                 shader_location: 4,
             },
-            // color
+            // color - location 5
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 32,
                 shader_location: 5,
             },
+            // transform - location 6
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 48,
+                shader_location: 6,
+            },
+            // origin - location 7
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 64,
+                shader_location: 7,
+            },
         ],
     };
 
-    /// Creates a new TextInstance.
+    /// Creates a new TextInstance with no transform (identity).
     pub const fn new(
         position: [f32; 2],
         size: [f32; 2],
@@ -66,14 +88,75 @@ impl TextInstance {
             size,
             uv,
             color,
+            transform: [0.0, 0.0, 1.0, 1.0], // no skew, no rotation, scale 1:1
+            origin: [0.0, 0.0, 0.0, 0.0],
         }
     }
 
-    /// Returns a new TextInstance with position and size scaled by the given factor.
+    /// Creates a new TextInstance with transform parameters.
+    pub const fn with_transform(
+        position: [f32; 2],
+        size: [f32; 2],
+        uv: [f32; 4],
+        color: [f32; 4],
+        transform: [f32; 4],
+        origin: [f32; 2],
+    ) -> Self {
+        Self {
+            position,
+            size,
+            uv,
+            color,
+            transform,
+            origin: [origin[0], origin[1], 0.0, 0.0],
+        }
+    }
+
+    // =========================================================================
+    // Builder Methods
+    // =========================================================================
+
+    /// Sets the skew/shear factor for italic effect.
+    /// Negative values skew left (standard italic), positive skew right.
+    #[inline]
+    pub const fn skew(mut self, skew_x: f32) -> Self {
+        self.transform[0] = skew_x;
+        self
+    }
+
+    /// Sets rotation in radians.
+    #[inline]
+    pub const fn rotation(mut self, radians: f32) -> Self {
+        self.transform[1] = radians;
+        self
+    }
+
+    /// Sets scale factors.
+    #[inline]
+    pub const fn scale(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.transform[2] = scale_x;
+        self.transform[3] = scale_y;
+        self
+    }
+
+    /// Sets the transform origin offset from position.
+    /// Use (0, line_height) to transform around baseline.
+    #[inline]
+    pub const fn transform_origin(mut self, offset_x: f32, offset_y: f32) -> Self {
+        self.origin[0] = offset_x;
+        self.origin[1] = offset_y;
+        self
+    }
+
+    // =========================================================================
+    // Utility Methods
+    // =========================================================================
+
+    /// Returns a new TextInstance with position, size, and origin scaled.
     ///
-    /// Used internally by the compositor for HiDPI rendering. Scales position
-    /// and size from logical to physical coordinates. UV coordinates and color
-    /// are preserved as-is.
+    /// Used internally by the compositor for HiDPI rendering. Scales position,
+    /// size, and transform origin from logical to physical coordinates.
+    /// UV coordinates, color, and transform angles/factors are preserved.
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
@@ -81,6 +164,13 @@ impl TextInstance {
             size: [self.size[0] * scale, self.size[1] * scale],
             uv: self.uv,
             color: self.color,
+            transform: self.transform, // angles and scale factors don't change
+            origin: [
+                self.origin[0] * scale,
+                self.origin[1] * scale,
+                0.0,
+                0.0,
+            ],
         }
     }
 }

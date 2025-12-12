@@ -31,7 +31,7 @@ This file provides context for AI assistants working on the Lumina project. Keep
 | `layout/` | Taffy layout integration | `Layout` |
 | `math/` | Pure, testable logic | `Spring`, `calculate_gaussian_weights` |
 | `testing/` | Test utilities (cfg(test)) | `GoldenTest`, `HeadlessTestHarness` |
-| `text/` | Cosmic-text integration | `TextRenderer` |
+| `text/` | Cosmic-text integration | `TextRenderer`, `TextTransform` |
 
 ### Design Patterns
 
@@ -251,12 +251,13 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/engine/interpolation.rs` | State interpolation for smooth rendering | 4 tests |
 | `src/engine/damage.rs` | Dirty rect tracking for efficient redraws | 7 tests |
 | `src/layout/mod.rs` | Taffy layout integration | - |
-| `src/text/mod.rs` | Cosmic-text integration | - |
+| `src/text/mod.rs` | Cosmic-text integration, TextTransform | 10 tests |
 | `tests/headless_render.rs` | Headless GPU golden image tests | 6 tests |
 | `examples/benchmark.rs` | 10k quad stress test | - |
 | `examples/hello_glass.rs` | Basic SDF rendering demo | - |
 | `examples/glass_demo.rs` | Multi-pass blur/glass effect demo | - |
 | `examples/text_demo.rs` | Text rendering demo with glyph atlas | - |
+| `examples/text_transform_demo.rs` | Italic, scale, rotation text transforms | - |
 | `examples/layout_demo.rs` | Flexbox layout demo with ViewTree | - |
 | `examples/state_demo.rs` | Reactive state management demo (terminal) | - |
 | `examples/state_ui_demo.rs` | Reactive state with live GPU rendering | - |
@@ -290,6 +291,17 @@ The shader supports stylized rendering beyond clean rectangles:
 | 88 | shadow_offset | Float32x2 |
 | 96 | transform_style | Float32x4 (skew_x, rotation, texture_mix, distortion) |
 | 112 | texture_params | Float32x4 (texture_id, tile_x, tile_y, reserved) |
+
+### TextInstance Layout (80 bytes)
+
+| Offset | Field | Format |
+|--------|-------|--------|
+| 0 | position | Float32x2 |
+| 8 | size | Float32x2 |
+| 16 | uv | Float32x4 (u0, v0, u1, v1) |
+| 32 | color | Float32x4 |
+| 48 | transform | Float32x4 (skew_x, rotation, scale_x, scale_y) |
+| 64 | origin | Float32x4 (offset_x, offset_y, reserved, reserved) |
 
 ## Dependency Rationale
 
