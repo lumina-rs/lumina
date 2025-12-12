@@ -12,15 +12,27 @@
 //! once via [`TextRenderer::set_scale_factor`], and text will be rendered at the
 //! appropriate resolution while all coordinates remain in logical pixels.
 //!
+//! ## Important: Both TextRenderer and Compositor Need Scale Factor
+//!
+//! If you're using text with the compositor, you must set the scale factor on
+//! **both** components to ensure consistent scaling:
+//!
 //! ```ignore
-//! // Setup (once, after window creation)
-//! text_renderer.set_scale_factor(window.scale_factor() as f32);
+//! // Setup (once, when creating renderers)
+//! let scale = window.scale_factor() as f32;
+//!
+//! // IMPORTANT: Set scale factor on BOTH text renderer and compositor
+//! text_renderer.set_scale_factor(scale);
+//! compositor.set_scale_factor(scale);
 //!
 //! // In render loop - work entirely in logical coordinates
 //! let buffer = text_renderer.create_buffer("Hello", 16.0, 24.0);  // logical font size
 //! let instances = text_renderer.prepare_buffer(&buffer, ..., [24.0, 50.0], ...);  // logical position
 //! // instances are in logical coordinates, compositor handles scaling
 //! ```
+//!
+//! If you forget to set the scale factor on either component, text or shapes
+//! will appear at the wrong size on HiDPI displays.
 
 mod atlas;
 

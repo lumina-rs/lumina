@@ -254,6 +254,124 @@ impl QuadInstance {
         }
     }
 
+    // =========================================================================
+    // Builder Methods
+    // =========================================================================
+
+    /// Sets the position (top-left corner) in pixels.
+    #[inline]
+    pub const fn at(mut self, x: f32, y: f32) -> Self {
+        self.position = [x, y];
+        self
+    }
+
+    /// Sets the size in pixels.
+    #[inline]
+    pub const fn size(mut self, width: f32, height: f32) -> Self {
+        self.size = [width, height];
+        self
+    }
+
+    /// Sets the background color as RGBA components (0.0-1.0).
+    #[inline]
+    pub const fn color(mut self, r: f32, g: f32, b: f32, a: f32) -> Self {
+        self.color = [r, g, b, a];
+        self
+    }
+
+    /// Sets the background color from an RGBA array.
+    #[inline]
+    pub const fn color_rgba(mut self, rgba: [f32; 4]) -> Self {
+        self.color = rgba;
+        self
+    }
+
+    /// Sets uniform corner radius for all corners.
+    #[inline]
+    pub const fn corner_radius(mut self, radius: f32) -> Self {
+        self.radii = [radius, radius, radius, radius];
+        self
+    }
+
+    /// Sets individual corner radii [top-left, top-right, bottom-right, bottom-left].
+    #[inline]
+    pub const fn corner_radii(mut self, radii: [f32; 4]) -> Self {
+        self.radii = radii;
+        self
+    }
+
+    /// Sets the border width and color.
+    #[inline]
+    pub const fn border(mut self, width: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
+        self.border_width = width;
+        self.border_color = [r, g, b, a];
+        self
+    }
+
+    /// Sets the border width and color from an RGBA array.
+    #[inline]
+    pub const fn border_rgba(mut self, width: f32, rgba: [f32; 4]) -> Self {
+        self.border_width = width;
+        self.border_color = rgba;
+        self
+    }
+
+    /// Sets the drop shadow properties.
+    #[inline]
+    pub const fn shadow(mut self, softness: f32, color: [f32; 4], offset: [f32; 2]) -> Self {
+        self.shadow_softness = softness;
+        self.shadow_color = color;
+        self.shadow_offset = offset;
+        self
+    }
+
+    /// Sets horizontal skew/shear for slanted geometry.
+    #[inline]
+    pub const fn skew(mut self, skew_x: f32) -> Self {
+        self.transform_style[0] = skew_x;
+        self
+    }
+
+    /// Sets rotation angle in radians.
+    #[inline]
+    pub const fn rotation(mut self, radians: f32) -> Self {
+        self.transform_style[1] = radians;
+        self
+    }
+
+    /// Sets texture blend factor (0.0 = pure color, 1.0 = pure texture).
+    #[inline]
+    pub const fn texture_mix(mut self, mix: f32) -> Self {
+        self.transform_style[2] = mix;
+        self
+    }
+
+    /// Sets SDF distortion strength for wobbly/hand-painted edges.
+    #[inline]
+    pub const fn distortion(mut self, strength: f32) -> Self {
+        self.transform_style[3] = strength;
+        self
+    }
+
+    /// Sets the texture ID for material rendering.
+    #[inline]
+    pub const fn texture_id(mut self, id: f32) -> Self {
+        self.texture_params[0] = id;
+        self
+    }
+
+    /// Sets texture tiling scale.
+    #[inline]
+    pub const fn texture_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.texture_params[1] = scale_x;
+        self.texture_params[2] = scale_y;
+        self
+    }
+
+    // =========================================================================
+    // Utility Methods
+    // =========================================================================
+
     /// Returns a new QuadInstance with all dimensional properties scaled.
     ///
     /// Used internally by the compositor for HiDPI rendering. Scales:

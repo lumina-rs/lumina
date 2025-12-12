@@ -57,42 +57,22 @@ impl HeadlessConfig {
 }
 
 /// Errors that can occur during headless rendering.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum HeadlessError {
     /// Failed to request a GPU adapter
+    #[error("failed to request GPU adapter")]
     AdapterRequest,
     /// Failed to request a device
-    DeviceRequest(wgpu::RequestDeviceError),
+    #[error("failed to request device: {0}")]
+    DeviceRequest(#[from] wgpu::RequestDeviceError),
     /// I/O error (e.g., saving PNG)
-    Io(std::io::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
     /// Image encoding error
+    #[error("image error: {0}")]
     ImageError(String),
 }
 
-impl std::fmt::Display for HeadlessError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AdapterRequest => write!(f, "failed to request GPU adapter"),
-            Self::DeviceRequest(e) => write!(f, "failed to request device: {}", e),
-            Self::Io(e) => write!(f, "I/O error: {}", e),
-            Self::ImageError(e) => write!(f, "image error: {}", e),
-        }
-    }
-}
-
-impl std::error::Error for HeadlessError {}
-
-impl From<std::io::Error> for HeadlessError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-impl From<wgpu::RequestDeviceError> for HeadlessError {
-    fn from(e: wgpu::RequestDeviceError) -> Self {
-        Self::DeviceRequest(e)
-    }
-}
 
 /// Headless rendering context for GPU rendering without a window.
 ///

@@ -332,8 +332,8 @@ impl Style {
 
     /// Sets individual margin values [top, right, bottom, left].
     #[inline]
-    pub const fn margin_trbl(mut self, margin: [f32; 4]) -> Self {
-        self.margin = margin;
+    pub const fn margin_edges(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        self.margin = [top, right, bottom, left];
         self
     }
 
@@ -386,8 +386,8 @@ impl Style {
 
     /// Sets individual padding values [top, right, bottom, left].
     #[inline]
-    pub const fn padding_trbl(mut self, padding: [f32; 4]) -> Self {
-        self.padding = padding;
+    pub const fn padding_edges(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        self.padding = [top, right, bottom, left];
         self
     }
 

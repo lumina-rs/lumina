@@ -13,19 +13,29 @@
 //! factor once via [`Compositor::set_scale_factor`], and all rendering methods
 //! will automatically scale coordinates from logical to physical pixels.
 //!
+//! ## Important: Both Compositor and TextRenderer Need Scale Factor
+//!
+//! If you're rendering text, you must set the scale factor on **both** the
+//! compositor and the text renderer to ensure consistent scaling:
+//!
 //! ```ignore
-//! // Setup (once, in window creation)
-//! compositor.set_scale_factor(window.scale_factor() as f32);
+//! // Setup (once, when creating renderers)
+//! let scale = window.scale_factor() as f32;
+//!
+//! // IMPORTANT: Set scale factor on BOTH compositor and text renderer
+//! compositor.set_scale_factor(scale);
+//! text_renderer.set_scale_factor(scale);
 //!
 //! // In render loop - work entirely in logical coordinates
 //! let (w, h) = compositor.logical_size();
-//! let quad = QuadInstance {
-//!     position: [24.0, 24.0],  // logical pixels
-//!     size: [w - 48.0, 100.0], // logical pixels
-//!     ..QuadInstance::new()
-//! };
+//! let quad = QuadInstance::new()
+//!     .at(24.0, 24.0)           // logical pixels
+//!     .size(w - 48.0, 100.0);   // logical pixels
 //! compositor.render_simple(...);  // scaling handled automatically
 //! ```
+//!
+//! If you forget to set the scale factor on the text renderer, text will
+//! appear at the wrong size on HiDPI displays.
 
 use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::backend::pipelines::{BlitPipeline, BlurPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
@@ -291,6 +301,12 @@ impl Compositor {
         clear_color: wgpu::Color,
         time: f32,
     ) {
+        debug_assert!(
+            self.is_initialized(),
+            "Compositor::render_with_glass() called before initialize(). \
+             Call compositor.initialize(device, queue, width, height, format) first."
+        );
+
         let Some(ref targets) = self.render_targets else {
             return;
         };
@@ -468,6 +484,12 @@ impl Compositor {
         clear_color: wgpu::Color,
         time: f32,
     ) {
+        debug_assert!(
+            self.physical_size != (0, 0),
+            "Compositor::render_simple() called with zero size. \
+             Call compositor.initialize(device, queue, width, height, format) first."
+        );
+
         let (width, height) = self.physical_size;
         let scale = self.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
@@ -547,6 +569,12 @@ impl Compositor {
         instance_buffer: &wgpu::Buffer,
         instances: &[TextInstance],
     ) {
+        debug_assert!(
+            self.text_pipeline.is_some(),
+            "Compositor::render_text() called before initialize(). \
+             Call compositor.initialize(device, queue, width, height, format) first."
+        );
+
         let Some(ref text_pipeline) = self.text_pipeline else {
             return;
         };

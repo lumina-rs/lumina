@@ -420,6 +420,9 @@ where
 
 /// Batch multiple signal updates to only trigger effects once.
 ///
+/// **Note:** This is currently a placeholder that executes the closure immediately
+/// without batching. A full implementation that defers effect execution is planned.
+///
 /// By default, each signal update immediately triggers dependent effects.
 /// Use `batch` to group multiple updates and only run effects at the end.
 ///
@@ -436,12 +439,13 @@ where
 /// });
 /// // Effects run once with final values
 /// ```
+#[doc(hidden)]
 pub fn batch<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
 {
-    // For now, batch is a no-op placeholder.
-    // A full implementation would defer effect execution.
+    // TODO: Implement proper batching that defers effect execution.
+    // For now, this is a no-op placeholder.
     f()
 }
 
