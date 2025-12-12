@@ -89,22 +89,23 @@ The shader supports stylized rendering beyond clean rectangles:
 
 ## Current Implementation Status
 
-### Phase 1: Visual Core (IN PROGRESS)
+### Phase 1: Visual Core (COMPLETE)
 - [x] Project structure and module scaffolding
 - [x] API types (View, Style, Color, TextureId) - `src/api/`
 - [x] Buffer definitions (QuadVertex, QuadInstance) - `src/backend/buffers.rs`
 - [x] SDF shader with shadows and borders - `src/backend/shaders/sdf.wgsl`
-- [x] SDF pipeline scaffolding - `src/backend/pipelines/sdf.rs`
-- [x] Renderer scaffolding (wgpu device/queue) - `src/backend/renderer.rs`
+- [x] SDF pipeline with uniform buffer and bind groups - `src/backend/pipelines/sdf.rs`
+- [x] Renderer with surface management - `src/backend/renderer.rs`
 - [x] **Stylized Rendering Pipeline:**
   - [x] QuadInstance extended with `transform_style` and `texture_params`
   - [x] Affine transforms (skew/rotation) in vertex shader
   - [x] Uber-material system (texture + color blending)
   - [x] SDF distortion via FBM noise for wobbly edges
   - [x] Grunge texture masking support
-- [ ] WGPU surface integration with winit
-- [ ] Instance buffer management
-- [ ] Render loop implementation
+- [x] WGPU surface integration with winit
+- [x] Instance buffer management (dynamic growth)
+- [x] Render loop implementation
+- [x] Verification: 10,000 animated quads at 60fps - `examples/benchmark.rs`
 
 ### Phase 2: Compositor (SCAFFOLDED)
 - [x] Gaussian blur weight calculation - `src/math/blur.rs` (4 tests)

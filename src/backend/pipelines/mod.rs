@@ -7,4 +7,4 @@
 
 mod sdf;
 
-pub use sdf::SdfPipeline;
+pub use sdf::{SdfPipeline, Uniforms};

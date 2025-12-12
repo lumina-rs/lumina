@@ -10,4 +10,4 @@ pub mod pipelines;
 
 mod renderer;
 
-pub use renderer::Renderer;
+pub use renderer::{RenderError, Renderer};

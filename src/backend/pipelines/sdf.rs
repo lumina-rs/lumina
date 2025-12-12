@@ -1,6 +1,30 @@
 //! SDF (Signed Distance Field) rendering pipeline.
 
+use bytemuck::{Pod, Zeroable};
+
 use crate::backend::buffers::{QuadInstance, QuadVertex};
+
+/// Uniform data passed to the SDF shader.
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct Uniforms {
+    /// Viewport size in pixels [width, height]
+    pub viewport_size: [f32; 2],
+    /// Time in seconds for animated effects
+    pub time: f32,
+    /// Padding to align to 16 bytes
+    pub _padding: f32,
+}
+
+impl Default for Uniforms {
+    fn default() -> Self {
+        Self {
+            viewport_size: [800.0, 600.0],
+            time: 0.0,
+            _padding: 0.0,
+        }
+    }
+}
 
 /// Pipeline for rendering SDF-based shapes.
 ///
@@ -8,19 +32,64 @@ use crate::backend::buffers::{QuadInstance, QuadVertex};
 pub struct SdfPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
+    uniform_buffer: wgpu::Buffer,
+    uniform_bind_group: wgpu::BindGroup,
+    texture_bind_group_layout: wgpu::BindGroupLayout,
+    /// Dummy texture bind group used when no texture is provided
+    dummy_texture_bind_group: wgpu::BindGroup,
 }
 
 impl SdfPipeline {
     /// Creates a new SDF pipeline.
-    pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, surface_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SDF Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sdf.wgsl").into()),
         });
 
+        // Create uniform bind group layout (group 0)
+        let uniform_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("SDF Uniform Bind Group Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+        // Create texture bind group layout (group 1)
+        let texture_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("SDF Texture Bind Group Layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Pipeline Layout"),
-            bind_group_layouts: &[],
+            bind_group_layouts: &[&uniform_bind_group_layout, &texture_bind_group_layout],
             push_constant_ranges: &[],
         });
 
@@ -58,16 +127,100 @@ impl SdfPipeline {
             cache: None,
         });
 
+        // Create and initialize vertex buffer with unit quad data
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("SDF Vertex Buffer"),
             size: std::mem::size_of_val(&QuadVertex::UNIT_QUAD) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&QuadVertex::UNIT_QUAD));
+
+        // Create uniform buffer
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF Uniform Buffer"),
+            size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Create uniform bind group
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SDF Uniform Bind Group"),
+            layout: &uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        // Create a 1x1 white dummy texture for when no texture is bound
+        let dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("SDF Dummy Texture"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &dummy_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255], // White pixel
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let dummy_texture_view = dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let dummy_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("SDF Dummy Sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let dummy_texture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SDF Dummy Texture Bind Group"),
+            layout: &texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&dummy_texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&dummy_sampler),
+                },
+            ],
+        });
 
         Self {
             pipeline,
             vertex_buffer,
+            uniform_buffer,
+            uniform_bind_group,
+            texture_bind_group_layout,
+            dummy_texture_bind_group,
         }
     }
 
@@ -81,5 +234,34 @@ impl SdfPipeline {
     #[inline]
     pub fn vertex_buffer(&self) -> &wgpu::Buffer {
         &self.vertex_buffer
+    }
+
+    /// Returns a reference to the uniform buffer.
+    #[inline]
+    pub fn uniform_buffer(&self) -> &wgpu::Buffer {
+        &self.uniform_buffer
+    }
+
+    /// Returns a reference to the uniform bind group.
+    #[inline]
+    pub fn uniform_bind_group(&self) -> &wgpu::BindGroup {
+        &self.uniform_bind_group
+    }
+
+    /// Returns a reference to the texture bind group layout.
+    #[inline]
+    pub fn texture_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.texture_bind_group_layout
+    }
+
+    /// Returns a reference to the dummy texture bind group.
+    #[inline]
+    pub fn dummy_texture_bind_group(&self) -> &wgpu::BindGroup {
+        &self.dummy_texture_bind_group
+    }
+
+    /// Updates the uniform buffer with new values.
+    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
     }
 }
