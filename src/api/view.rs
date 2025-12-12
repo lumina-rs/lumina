@@ -1,5 +1,6 @@
 //! The fundamental building block of UI composition.
 
+use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::{Color, Style, TextureId};
 
 /// A view in the UI hierarchy.
@@ -31,6 +32,8 @@ pub struct View {
     pub(crate) style: Style,
     /// Child views
     pub(crate) children: Vec<View>,
+    /// Accessibility attributes for screen readers
+    pub(crate) a11y: AccessibilityAttrs,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -45,6 +48,7 @@ impl View {
             id: ViewId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
             style: Style::new(),
             children: Vec::new(),
+            a11y: AccessibilityAttrs::default(),
         }
     }
 
@@ -130,6 +134,60 @@ impl View {
     #[inline]
     pub fn id(&self) -> ViewId {
         self.id
+    }
+
+    // === Accessibility Methods ===
+
+    /// Sets full accessibility attributes for this view.
+    #[inline]
+    pub fn accessibility(mut self, attrs: AccessibilityAttrs) -> Self {
+        self.a11y = attrs;
+        self
+    }
+
+    /// Sets the accessible label (name) for screen readers.
+    ///
+    /// This is the primary text that assistive technologies will announce.
+    #[inline]
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    /// Sets the accessible description for additional context.
+    #[inline]
+    pub fn a11y_description(mut self, desc: impl Into<String>) -> Self {
+        self.a11y.description = Some(desc.into());
+        self
+    }
+
+    /// Sets the semantic role for accessibility.
+    #[inline]
+    pub fn role(mut self, role: Role) -> Self {
+        self.a11y.role = role;
+        self
+    }
+
+    /// Marks this view as disabled for accessibility.
+    #[inline]
+    pub fn a11y_disabled(mut self, disabled: bool) -> Self {
+        self.a11y.disabled = disabled;
+        self
+    }
+
+    /// Hides this view from the accessibility tree.
+    ///
+    /// Use for decorative elements that don't convey meaningful information.
+    #[inline]
+    pub fn a11y_hidden(mut self, hidden: bool) -> Self {
+        self.a11y.hidden = hidden;
+        self
+    }
+
+    /// Returns a reference to the accessibility attributes.
+    #[inline]
+    pub fn a11y(&self) -> &AccessibilityAttrs {
+        &self.a11y
     }
 }
 

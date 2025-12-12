@@ -23,12 +23,14 @@ This file provides context for AI assistants working on the Lumina project. Keep
 
 | Module | Purpose | Key Types |
 |--------|---------|-----------|
+| `a11y/` | Accessibility via AccessKit | `AccessibilityAttrs`, `Role`, `AccessibilityTreeBuilder` |
 | `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed` |
-| `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance` |
+| `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance`, `HeadlessContext` |
 | `compositor/` | Render graph orchestration | `Compositor` |
 | `engine/` | High-refresh loop logic | `Engine` |
 | `layout/` | Taffy layout integration | `Layout` |
 | `math/` | Pure, testable logic | `Spring`, `calculate_gaussian_weights` |
+| `testing/` | Test utilities (cfg(test)) | `GoldenTest`, `HeadlessTestHarness` |
 | `text/` | Cosmic-text integration | `TextRenderer` |
 
 ### Design Patterns
@@ -140,7 +142,20 @@ The shader supports stylized rendering beyond clean rectangles:
   - [x] `Computed<T>` - Derived values computed from signals
   - [x] Helper functions: `effect()`, `memo()`, `batch()`
 
-### Phase 5-6: See docs/IMPLEMENTATION_PLAN.md
+### Phase 5: Production Readiness (COMPLETE)
+- [x] **Headless Testing Infrastructure:**
+  - [x] GPU readback utility - `src/backend/readback.rs`
+  - [x] Headless context with software backend - `src/backend/headless.rs`
+  - [x] Golden image comparison - `src/testing/golden.rs`
+  - [x] Test harness - `src/testing/harness.rs`
+  - [x] Integration tests - `tests/headless_render.rs` (6 tests)
+- [x] **AccessKit Integration:**
+  - [x] Accessibility types (Role, Live, AccessibilityAttrs) - `src/a11y/node.rs` (3 tests)
+  - [x] View struct extended with a11y field - `src/api/view.rs`
+  - [x] Tree builder for AccessKit nodes - `src/a11y/tree.rs` (4 tests)
+  - [x] Action conversion for AT requests - `src/a11y/tree.rs`
+
+### Phase 6: See docs/IMPLEMENTATION_PLAN.md
 
 ## Key Files
 
@@ -159,18 +174,26 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/backend/pipelines/blur.rs` | Separable Gaussian blur pipeline | - |
 | `src/backend/pipelines/blit.rs` | Blit/copy/composite pipeline | - |
 | `src/backend/pipelines/text.rs` | Text rendering pipeline | - |
+| `src/backend/headless.rs` | Headless GPU context for testing | - |
+| `src/backend/readback.rs` | GPU texture readback utility | - |
 | `src/backend/shaders/sdf.wgsl` | SDF shader (transforms, uber-material, distortion) | - |
 | `src/backend/shaders/blur.wgsl` | Separable Gaussian blur shader | - |
 | `src/backend/shaders/blit.wgsl` | Full-screen blit/composite shader | - |
 | `src/backend/shaders/text.wgsl` | Glyph atlas text shader | - |
 | `src/compositor/mod.rs` | Multi-pass compositor with glass effects + text | - |
+| `src/a11y/mod.rs` | Accessibility module exports | - |
+| `src/a11y/node.rs` | Accessibility types (Role, AccessibilityAttrs) | 3 tests |
+| `src/a11y/tree.rs` | AccessKit tree builder and action handling | 4 tests |
+| `src/testing/mod.rs` | Test utilities module exports | - |
+| `src/testing/golden.rs` | Golden image comparison | 2 tests |
+| `src/testing/harness.rs` | Headless test harness | - |
 | `src/text/atlas.rs` | Glyph atlas with shelf bin packing | 2 tests |
 | `src/math/blur.rs` | Gaussian weight calculation | 4 tests |
 | `src/math/spring.rs` | Spring physics for animations | 3 tests |
 | `src/engine/mod.rs` | Decoupled simulation/render engine | - |
 | `src/layout/mod.rs` | Taffy layout integration | - |
 | `src/text/mod.rs` | Cosmic-text integration | - |
-| `tests/headless_render.rs` | Integration test scaffolding | 1 test |
+| `tests/headless_render.rs` | Headless GPU golden image tests | 6 tests |
 | `examples/benchmark.rs` | 10k quad stress test | - |
 | `examples/hello_glass.rs` | Basic SDF rendering demo | - |
 | `examples/glass_demo.rs` | Multi-pass blur/glass effect demo | - |

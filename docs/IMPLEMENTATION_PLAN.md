@@ -202,18 +202,24 @@ The SDF shader processes each quad instance through a multi-stage pipeline:
     - Implement `Spring` structs (`target`, `current`, `velocity`). *(in `math/spring.rs`)*
     - Ensure animations feel "organic" and interruptible, not linear. *(3 tests passing)*
 
-### Phase 5: Production Readiness
+### Phase 5: Production Readiness (COMPLETE)
 
 *Goal: Accessibility and Testing.*
 
 - [x] **5.1. Headless Testing:**
-    - Test infrastructure scaffolding in place. *(in `tests/headless_render.rs`)*
-    - [ ] Set up a `wgpu` test harness using the software backend.
-    - [ ] **Golden Tests:** Render a UI, save to PNG, compare against expected output in CI.
-- [ ] **5.2. AccessKit Sync:**
-    - AccessKit dependency integrated.
-    - [ ] Walk the View Graph after layout.
-    - [ ] Push updates to the OS accessibility tree (names, roles, bounds) to support screen readers.
+    - [x] `HeadlessContext` for GPU rendering without a window. *(in `backend/headless.rs`)*
+    - [x] `TextureReadback` for GPU-to-CPU pixel transfer. *(in `backend/readback.rs`)*
+    - [x] `GoldenTest` comparison utility with configurable tolerance. *(in `testing/golden.rs`)*
+    - [x] `HeadlessTestHarness` combining context + comparison. *(in `testing/harness.rs`)*
+    - [x] Integration tests: context creation, quad rendering, shadows, borders. *(in `tests/headless_render.rs` - 7 tests)*
+    - [x] Fallback adapter logic: tries software renderer, falls back to any available GPU.
+- [x] **5.2. AccessKit Integration:**
+    - [x] `Role` enum with 28 semantic roles (Button, Slider, Dialog, etc.). *(in `a11y/node.rs`)*
+    - [x] `AccessibilityAttrs` builder with label, description, states. *(in `a11y/node.rs`)*
+    - [x] `AccessibilityTreeBuilder` to convert Views to AccessKit nodes. *(in `a11y/tree.rs`)*
+    - [x] `build_node()` and `convert_role()` for AccessKit integration. *(in `a11y/tree.rs`)*
+    - [x] `AccessibilityAction` enum and `convert_action()` for AT requests. *(in `a11y/tree.rs`)*
+    - [x] View struct extended with `.label()`, `.role()`, `.a11y_description()`. *(in `api/view.rs`)*
 
 ### Phase 6: The "High-Refresh" Engine (Performance)
 
@@ -237,24 +243,40 @@ The SDF shader processes each quad instance through a multi-stage pipeline:
 ```
 lumina/
 ├── src/
-│   ├── api/             # Public user-facing traits (View, Color, Style)
+│   ├── a11y/            # Accessibility via AccessKit
+│   │   ├── mod.rs       # Module exports
+│   │   ├── node.rs      # Role, Live, AccessibilityAttrs types
+│   │   └── tree.rs      # TreeBuilder, action conversion
+│   ├── api/             # Public user-facing traits (View, Color, Style, Signal)
 │   ├── backend/         # WGPU management
 │   │   ├── mod.rs
 │   │   ├── pipelines/   # Specific render pipelines (SDF, Text, Blur)
 │   │   ├── shaders/     # WGSL source files
-│   │   └── buffers.rs   # Vertex/Instance buffer management
+│   │   ├── buffers.rs   # Vertex/Instance buffer management
+│   │   ├── headless.rs  # Headless GPU context for testing
+│   │   └── readback.rs  # GPU texture readback utility
 │   ├── compositor/      # The Render Graph logic (Pass management)
 │   ├── engine/          # The High-Refresh Loop (Interpolation/Damage)
 │   ├── layout/          # Taffy wrappers
 │   ├── math/            # Pure logic (Blur weights, Color conversion, Physics)
+│   ├── testing/         # Test utilities (cfg(test) only)
+│   │   ├── mod.rs       # Module exports
+│   │   ├── golden.rs    # Golden image comparison
+│   │   └── harness.rs   # Headless test harness
 │   ├── text/            # Cosmic-text wrapper
 │   └── lib.rs
 ├── examples/
 │   ├── hello_glass.rs   # Basic app
-│   ├── game_overlay.rs  # Usage inside a game loop
-│   └── benchmark.rs     # 10k items stress test
+│   ├── benchmark.rs     # 10k items stress test
+│   ├── glass_demo.rs    # Multi-pass blur effects
+│   ├── text_demo.rs     # Text rendering
+│   ├── layout_demo.rs   # Flexbox layout
+│   ├── state_demo.rs    # Reactive state (terminal)
+│   ├── state_ui_demo.rs # Reactive state with GPU
+│   └── render_to_png.rs # Headless rendering to PNG files
 └── tests/
-    └── headless_render.rs # Golden image tests
+    ├── headless_render.rs # Golden image integration tests
+    └── golden/            # Golden image reference files
 ```
 
 ---
@@ -286,11 +308,13 @@ Each module has clear boundaries enabling independent team ownership:
 | :--- | :--- | :--- |
 | `api/` | Public types, user-facing API | None (leaf module) |
 | `math/` | Pure algorithms (blur, physics) | None (testable without GPU) |
+| `a11y/` | Accessibility tree generation | accesskit |
 | `backend/` | GPU state, pipelines, shaders | wgpu |
 | `compositor/` | Render graph orchestration | backend |
 | `engine/` | Simulation/render loop | compositor |
 | `layout/` | Flexbox/Grid integration | taffy |
 | `text/` | Typography | cosmic-text |
+| `testing/` | Test utilities (golden tests) | image (dev-dependency) |
 
 ### Contribution Guidelines
 

@@ -20,6 +20,7 @@
 #![warn(clippy::all)]
 #![deny(unsafe_code)]
 
+pub mod a11y;
 pub mod api;
 pub mod backend;
 pub mod compositor;
@@ -28,11 +29,16 @@ pub mod layout;
 pub mod math;
 pub mod text;
 
+// Test utilities (only available in tests)
+#[cfg(test)]
+pub mod testing;
+
+pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 pub use api::{
     batch, effect, memo, AlignItems, Color, Computed, Dimension, Effect, FlexDirection,
     JustifyContent, Signal, SignalId, Style, View, ViewId,
 };
-pub use backend::Renderer;
+pub use backend::{HeadlessConfig, HeadlessContext, HeadlessError, Renderer};
 pub use compositor::Compositor;
 pub use engine::Engine;
 pub use layout::{Layout, ViewTree};

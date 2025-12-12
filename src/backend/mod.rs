@@ -5,12 +5,17 @@
 //! - Render pipeline management
 //! - Buffer and texture handling
 //! - Render target management for multi-pass effects
+//! - Headless rendering for testing
 
 pub mod buffers;
+pub mod headless;
 pub mod pipelines;
+pub mod readback;
 pub mod render_targets;
 
 mod renderer;
 
+pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
+pub use readback::TextureReadback;
 pub use render_targets::{RenderTarget, RenderTargetManager};
 pub use renderer::{RenderError, Renderer};
