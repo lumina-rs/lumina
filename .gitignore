@@ -14,7 +14,6 @@
 
 # Local scratch/draft files
 /scratch/
-/docs/
 
 # Environment files
 .env
