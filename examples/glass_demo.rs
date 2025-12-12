@@ -322,6 +322,7 @@ impl ApplicationHandler for GlassApp {
         // Initialize compositor with GPU resources
         self.compositor.initialize(
             &gpu.device,
+            &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,

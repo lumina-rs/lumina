@@ -4,9 +4,10 @@
 //! - Building the render graph from the view hierarchy
 //! - Managing render passes (scene, blur, composite)
 //! - Handling offscreen render targets
+//! - Text rendering on top of effects
 
-use crate::backend::buffers::QuadInstance;
-use crate::backend::pipelines::{BlitPipeline, BlurPipeline, SdfPipeline, Uniforms};
+use crate::backend::buffers::{QuadInstance, TextInstance};
+use crate::backend::pipelines::{BlitPipeline, BlurPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
 use crate::backend::render_targets::RenderTargetManager;
 
 /// Configuration for glass/blur effects.
@@ -39,6 +40,7 @@ impl Default for GlassConfig {
 /// 3. Blur horizontal: Apply horizontal Gaussian blur
 /// 4. Blur vertical: Apply vertical Gaussian blur
 /// 5. Composite: Blend blurred background with glass elements and foreground
+/// 6. Text pass: Render text on top of everything
 pub struct Compositor {
     /// Render target manager for offscreen textures
     render_targets: Option<RenderTargetManager>,
@@ -46,6 +48,8 @@ pub struct Compositor {
     blur_pipeline: Option<BlurPipeline>,
     /// Blit/composite pipeline
     blit_pipeline: Option<BlitPipeline>,
+    /// Text rendering pipeline
+    text_pipeline: Option<TextPipeline>,
     /// Glass effect configuration
     glass_config: GlassConfig,
     /// Whether glass effects are enabled
@@ -61,6 +65,7 @@ impl Compositor {
             render_targets: None,
             blur_pipeline: None,
             blit_pipeline: None,
+            text_pipeline: None,
             glass_config: GlassConfig::default(),
             glass_enabled: true,
             surface_format: None,
@@ -73,6 +78,7 @@ impl Compositor {
     pub fn initialize(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         width: u32,
         height: u32,
         surface_format: wgpu::TextureFormat,
@@ -89,6 +95,12 @@ impl Compositor {
 
         self.blur_pipeline = Some(BlurPipeline::new(device, surface_format));
         self.blit_pipeline = Some(BlitPipeline::new(device, surface_format));
+        self.text_pipeline = Some(TextPipeline::new(device, queue, surface_format));
+    }
+
+    /// Returns a reference to the text pipeline.
+    pub fn text_pipeline(&self) -> Option<&TextPipeline> {
+        self.text_pipeline.as_ref()
     }
 
     /// Returns whether the compositor has been initialized.
@@ -344,6 +356,77 @@ impl Compositor {
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..instances.len() as u32);
         }
+    }
+
+    /// Renders text on top of existing content.
+    ///
+    /// This should be called after other rendering passes to ensure text
+    /// appears on top of all effects.
+    ///
+    /// # Arguments
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `queue` - WGPU queue
+    /// * `output_view` - The render target
+    /// * `atlas_view` - The glyph atlas texture view
+    /// * `instance_buffer` - Buffer containing text instances
+    /// * `instances` - Text instances to render
+    /// * `viewport_size` - Current viewport dimensions
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_text(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output_view: &wgpu::TextureView,
+        atlas_view: &wgpu::TextureView,
+        instance_buffer: &wgpu::Buffer,
+        instances: &[TextInstance],
+        viewport_size: (u32, u32),
+    ) {
+        let Some(ref text_pipeline) = self.text_pipeline else {
+            return;
+        };
+
+        if instances.is_empty() {
+            return;
+        }
+
+        // Update text uniforms
+        let uniforms = TextUniforms {
+            viewport_size: [viewport_size.0 as f32, viewport_size.1 as f32],
+            _padding: [0.0, 0.0],
+        };
+        text_pipeline.update_uniforms(queue, &uniforms);
+
+        // Upload instance data
+        queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
+
+        // Create atlas bind group
+        let atlas_bind_group = text_pipeline.create_atlas_bind_group(device, atlas_view);
+
+        // Render pass
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Text Render Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load, // Don't clear, blend on top
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(text_pipeline.pipeline());
+        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+        render_pass.draw(0..6, 0..instances.len() as u32);
     }
 }
 

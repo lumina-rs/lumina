@@ -28,11 +28,12 @@ pub mod layout;
 pub mod math;
 pub mod text;
 
-pub use api::{Color, Style, View};
+pub use api::{AlignItems, Color, Dimension, FlexDirection, JustifyContent, Style, View, ViewId};
 pub use backend::Renderer;
 pub use compositor::Compositor;
 pub use engine::Engine;
-pub use layout::Layout;
+pub use layout::{Layout, ViewTree};
+pub use text::{GlyphAtlas, TextRenderer};
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -32,6 +32,18 @@ impl Color {
         Self { r, g, b, a }
     }
 
+    /// Creates an opaque color from RGB float components (0.0-1.0).
+    #[inline]
+    pub const fn from_rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b, a: 1.0 }
+    }
+
+    /// Creates a color from RGBA float components (0.0-1.0).
+    #[inline]
+    pub const fn from_rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
     /// Creates a color from sRGB u8 components.
     #[inline]
     pub fn from_srgb_u8(r: u8, g: u8, b: u8, a: u8) -> Self {

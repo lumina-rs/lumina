@@ -11,5 +11,5 @@ mod style;
 mod view;
 
 pub use color::Color;
-pub use style::{Style, TextureId};
-pub use view::View;
+pub use style::{AlignItems, Dimension, FlexDirection, JustifyContent, Style, TextureId};
+pub use view::{View, ViewId};

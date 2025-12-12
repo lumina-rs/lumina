@@ -117,11 +117,18 @@ The shader supports stylized rendering beyond clean rectangles:
 - [x] Compositor multi-pass rendering - `src/compositor/mod.rs`
 - [x] Glass demo example - `examples/glass_demo.rs`
 
-### Phase 3: Text & Layout (SCAFFOLDED)
+### Phase 3: Text & Layout (COMPLETE)
 - [x] Layout struct wrapping Taffy - `src/layout/mod.rs`
-- [x] TextRenderer scaffolding - `src/text/mod.rs`
-- [ ] Text GPU texture atlas
-- [ ] View-to-layout synchronization
+- [x] TextRenderer with glyph rasterization - `src/text/mod.rs`
+- [x] GlyphAtlas with shelf-based bin packing - `src/text/atlas.rs`
+- [x] TextInstance buffer for glyph quads - `src/backend/buffers.rs`
+- [x] TextPipeline for text rendering - `src/backend/pipelines/text.rs`
+- [x] Text shader for atlas sampling - `src/backend/shaders/text.wgsl`
+- [x] Compositor text rendering integration - `src/compositor/mod.rs`
+- [x] Text demo example - `examples/text_demo.rs`
+- [x] Layout properties in Style (width, height, flex, gap, etc.) - `src/api/style.rs`
+- [x] ViewTree with View-to-Taffy synchronization - `src/layout/mod.rs`
+- [x] Layout demo example - `examples/layout_demo.rs`
 
 ### Phase 4: Developer API (SCAFFOLDED)
 - [x] View struct with fluent API - `src/api/view.rs`
@@ -146,10 +153,13 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/backend/pipelines/sdf.rs` | SDF render pipeline | - |
 | `src/backend/pipelines/blur.rs` | Separable Gaussian blur pipeline | - |
 | `src/backend/pipelines/blit.rs` | Blit/copy/composite pipeline | - |
+| `src/backend/pipelines/text.rs` | Text rendering pipeline | - |
 | `src/backend/shaders/sdf.wgsl` | SDF shader (transforms, uber-material, distortion) | - |
 | `src/backend/shaders/blur.wgsl` | Separable Gaussian blur shader | - |
 | `src/backend/shaders/blit.wgsl` | Full-screen blit/composite shader | - |
-| `src/compositor/mod.rs` | Multi-pass compositor with glass effects | - |
+| `src/backend/shaders/text.wgsl` | Glyph atlas text shader | - |
+| `src/compositor/mod.rs` | Multi-pass compositor with glass effects + text | - |
+| `src/text/atlas.rs` | Glyph atlas with shelf bin packing | 2 tests |
 | `src/math/blur.rs` | Gaussian weight calculation | 4 tests |
 | `src/math/spring.rs` | Spring physics for animations | 3 tests |
 | `src/engine/mod.rs` | Decoupled simulation/render engine | - |
@@ -159,6 +169,8 @@ The shader supports stylized rendering beyond clean rectangles:
 | `examples/benchmark.rs` | 10k quad stress test | - |
 | `examples/hello_glass.rs` | Basic SDF rendering demo | - |
 | `examples/glass_demo.rs` | Multi-pass blur/glass effect demo | - |
+| `examples/text_demo.rs` | Text rendering demo with glyph atlas | - |
+| `examples/layout_demo.rs` | Flexbox layout demo with ViewTree | - |
 | `docs/IMPLEMENTATION_PLAN.md` | Detailed roadmap | - |
 
 ### Style Properties Reference

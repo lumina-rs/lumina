@@ -153,7 +153,7 @@ The SDF shader processes each quad instance through a multi-stage pipeline:
 - [x] **2.5. Glass Demo Example:**
     - Interactive demo showcasing blur effects with animated background. *(in `examples/glass_demo.rs`)*
 
-### Phase 3: Text & Layout Bridge
+### Phase 3: Text & Layout Bridge (COMPLETE)
 
 *Goal: Make it usable for real content.*
 
@@ -162,10 +162,19 @@ The SDF shader processes each quad instance through a multi-stage pipeline:
     - Map flex properties (Padding, Align, Gap) to Taffy.
     - Run `taffy.compute_layout()` and sync results to `QuadInstance.pos/size`.
 - [x] **3.2. Cosmic-Text Integration:**
-    - `TextRenderer` scaffolding with font system and swash cache. *(in `text/mod.rs`)*
-    - [ ] Implement a `TextCache` that maintains a GPU texture atlas.
-    - [ ] Render text as "Textured Quads" (batching them separately from SDF quads).
-    - [ ] Ensure text sits *on top* of effect layers, not inside them.
+    - `TextRenderer` with font system and swash cache. *(in `text/mod.rs`)*
+    - [x] `GlyphAtlas` with shelf-based bin packing for GPU texture atlas. *(in `text/atlas.rs`)*
+    - [x] `TextInstance` buffer for glyph quad rendering. *(in `backend/buffers.rs`)*
+    - [x] `TextPipeline` for text rendering. *(in `backend/pipelines/text.rs`)*
+    - [x] `text.wgsl` shader for glyph atlas sampling. *(in `backend/shaders/text.wgsl`)*
+    - [x] Compositor `render_text()` method for text on top of effects. *(in `compositor/mod.rs`)*
+    - [x] Text demo example. *(in `examples/text_demo.rs`)*
+- [x] **3.3. View-to-Layout Synchronization:**
+    - [x] Layout properties in `Style` (width, height, flex_direction, gap, etc.). *(in `api/style.rs`)*
+    - [x] `ViewTree` struct to manage View hierarchy and Taffy nodes. *(in `layout/mod.rs`)*
+    - [x] Style-to-Taffy conversion with `convert_style_to_taffy()`.
+    - [x] `generate_quads()` method to convert computed layout to `QuadInstance` list.
+    - [x] Layout demo example showing responsive flexbox UI. *(in `examples/layout_demo.rs`)*
 
 ### Phase 4: Developer Experience (The API)
 

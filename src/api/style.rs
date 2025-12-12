@@ -11,6 +11,64 @@ impl TextureId {
     pub const NONE: Self = Self(0);
 }
 
+/// Flex direction for layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FlexDirection {
+    /// Items are placed in a row (left to right).
+    #[default]
+    Row,
+    /// Items are placed in a column (top to bottom).
+    Column,
+    /// Items are placed in a row, reversed (right to left).
+    RowReverse,
+    /// Items are placed in a column, reversed (bottom to top).
+    ColumnReverse,
+}
+
+/// Alignment along the main axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JustifyContent {
+    /// Items are packed at the start.
+    #[default]
+    Start,
+    /// Items are packed at the end.
+    End,
+    /// Items are centered.
+    Center,
+    /// Items are evenly distributed with space between them.
+    SpaceBetween,
+    /// Items are evenly distributed with space around them.
+    SpaceAround,
+    /// Items are evenly distributed with equal space.
+    SpaceEvenly,
+}
+
+/// Alignment along the cross axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlignItems {
+    /// Items are stretched to fill the container.
+    #[default]
+    Stretch,
+    /// Items are packed at the start.
+    Start,
+    /// Items are packed at the end.
+    End,
+    /// Items are centered.
+    Center,
+}
+
+/// Dimension value (fixed, percentage, or auto).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Dimension {
+    /// Automatic sizing based on content.
+    #[default]
+    Auto,
+    /// Fixed size in pixels.
+    Px(f32),
+    /// Percentage of parent size.
+    Percent(f32),
+}
+
 /// Style properties for a view.
 ///
 /// Uses a builder pattern for ergonomic styling:
@@ -24,6 +82,37 @@ impl TextureId {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Style {
+    // === Layout Properties ===
+
+    /// Width of the view.
+    pub width: Dimension,
+    /// Height of the view.
+    pub height: Dimension,
+    /// Minimum width.
+    pub min_width: Dimension,
+    /// Minimum height.
+    pub min_height: Dimension,
+    /// Maximum width.
+    pub max_width: Dimension,
+    /// Maximum height.
+    pub max_height: Dimension,
+    /// Flex direction for children.
+    pub flex_direction: FlexDirection,
+    /// Main axis alignment.
+    pub justify_content: JustifyContent,
+    /// Cross axis alignment.
+    pub align_items: AlignItems,
+    /// Flex grow factor.
+    pub flex_grow: f32,
+    /// Flex shrink factor.
+    pub flex_shrink: f32,
+    /// Gap between children in pixels.
+    pub gap: f32,
+    /// Margin [top, right, bottom, left].
+    pub margin: [f32; 4],
+
+    // === Visual Properties ===
+
     /// Background color
     pub background: Color,
     /// Corner radii [top-left, top-right, bottom-right, bottom-left]
@@ -74,6 +163,21 @@ impl Style {
     #[inline]
     pub const fn new() -> Self {
         Self {
+            // Layout defaults
+            width: Dimension::Auto,
+            height: Dimension::Auto,
+            min_width: Dimension::Auto,
+            min_height: Dimension::Auto,
+            max_width: Dimension::Auto,
+            max_height: Dimension::Auto,
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::Start,
+            align_items: AlignItems::Stretch,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            gap: 0.0,
+            margin: [0.0; 4],
+            // Visual defaults
             background: Color::TRANSPARENT,
             corner_radii: [0.0; 4],
             border_width: 0.0,
@@ -95,6 +199,145 @@ impl Style {
             distortion: 0.0,
         }
     }
+
+    // === Layout Builders ===
+
+    /// Sets fixed width in pixels.
+    #[inline]
+    pub const fn width(mut self, px: f32) -> Self {
+        self.width = Dimension::Px(px);
+        self
+    }
+
+    /// Sets fixed height in pixels.
+    #[inline]
+    pub const fn height(mut self, px: f32) -> Self {
+        self.height = Dimension::Px(px);
+        self
+    }
+
+    /// Sets both width and height in pixels.
+    #[inline]
+    pub const fn size(mut self, width: f32, height: f32) -> Self {
+        self.width = Dimension::Px(width);
+        self.height = Dimension::Px(height);
+        self
+    }
+
+    /// Sets width as percentage of parent.
+    #[inline]
+    pub const fn width_percent(mut self, percent: f32) -> Self {
+        self.width = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets height as percentage of parent.
+    #[inline]
+    pub const fn height_percent(mut self, percent: f32) -> Self {
+        self.height = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets width to fill available space (flex_grow = 1).
+    #[inline]
+    pub const fn width_fill(mut self) -> Self {
+        self.flex_grow = 1.0;
+        self
+    }
+
+    /// Sets minimum width in pixels.
+    #[inline]
+    pub const fn min_width(mut self, px: f32) -> Self {
+        self.min_width = Dimension::Px(px);
+        self
+    }
+
+    /// Sets minimum height in pixels.
+    #[inline]
+    pub const fn min_height(mut self, px: f32) -> Self {
+        self.min_height = Dimension::Px(px);
+        self
+    }
+
+    /// Sets flex direction for children layout.
+    #[inline]
+    pub const fn flex_direction(mut self, direction: FlexDirection) -> Self {
+        self.flex_direction = direction;
+        self
+    }
+
+    /// Sets layout direction to row (horizontal).
+    #[inline]
+    pub const fn row(mut self) -> Self {
+        self.flex_direction = FlexDirection::Row;
+        self
+    }
+
+    /// Sets layout direction to column (vertical).
+    #[inline]
+    pub const fn column(mut self) -> Self {
+        self.flex_direction = FlexDirection::Column;
+        self
+    }
+
+    /// Sets main axis alignment (justify-content).
+    #[inline]
+    pub const fn justify(mut self, justify: JustifyContent) -> Self {
+        self.justify_content = justify;
+        self
+    }
+
+    /// Sets cross axis alignment (align-items).
+    #[inline]
+    pub const fn align(mut self, align: AlignItems) -> Self {
+        self.align_items = align;
+        self
+    }
+
+    /// Centers children on both axes.
+    #[inline]
+    pub const fn center(mut self) -> Self {
+        self.justify_content = JustifyContent::Center;
+        self.align_items = AlignItems::Center;
+        self
+    }
+
+    /// Sets flex grow factor.
+    #[inline]
+    pub const fn flex_grow(mut self, grow: f32) -> Self {
+        self.flex_grow = grow;
+        self
+    }
+
+    /// Sets flex shrink factor.
+    #[inline]
+    pub const fn flex_shrink(mut self, shrink: f32) -> Self {
+        self.flex_shrink = shrink;
+        self
+    }
+
+    /// Sets gap between children in pixels.
+    #[inline]
+    pub const fn gap(mut self, px: f32) -> Self {
+        self.gap = px;
+        self
+    }
+
+    /// Sets uniform margin on all sides.
+    #[inline]
+    pub const fn margin(mut self, m: f32) -> Self {
+        self.margin = [m; 4];
+        self
+    }
+
+    /// Sets individual margin values [top, right, bottom, left].
+    #[inline]
+    pub const fn margin_trbl(mut self, margin: [f32; 4]) -> Self {
+        self.margin = margin;
+        self
+    }
+
+    // === Visual Builders ===
 
     /// Sets the background color.
     #[inline]

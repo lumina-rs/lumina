@@ -9,7 +9,9 @@
 mod blur;
 mod blit;
 mod sdf;
+mod text;
 
 pub use blur::{BlurPipeline, BlurUniforms};
 pub use blit::BlitPipeline;
 pub use sdf::{SdfPipeline, Uniforms};
+pub use text::{TextPipeline, TextUniforms};

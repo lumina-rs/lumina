@@ -2,6 +2,72 @@
 
 use bytemuck::{Pod, Zeroable};
 
+/// Instance data for a single text glyph quad.
+///
+/// Simpler than QuadInstance - just position, size, UV, and color.
+/// Used for rendering glyphs from the texture atlas.
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct TextInstance {
+    /// Position [x, y] in pixels (top-left corner)
+    pub position: [f32; 2],
+    /// Size [width, height] in pixels
+    pub size: [f32; 2],
+    /// UV coordinates [u0, v0, u1, v1] for atlas sampling
+    pub uv: [f32; 4],
+    /// Text color [r, g, b, a]
+    pub color: [f32; 4],
+}
+
+impl TextInstance {
+    /// Vertex buffer layout for instanced rendering.
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &[
+            // position
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 0,
+                shader_location: 2,
+            },
+            // size
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 8,
+                shader_location: 3,
+            },
+            // uv
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16,
+                shader_location: 4,
+            },
+            // color
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 32,
+                shader_location: 5,
+            },
+        ],
+    };
+
+    /// Creates a new TextInstance.
+    pub const fn new(
+        position: [f32; 2],
+        size: [f32; 2],
+        uv: [f32; 4],
+        color: [f32; 4],
+    ) -> Self {
+        Self {
+            position,
+            size,
+            uv,
+            color,
+        }
+    }
+}
+
 /// A vertex for the unit quad.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]

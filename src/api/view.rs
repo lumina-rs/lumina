@@ -23,6 +23,7 @@ use crate::api::{Color, Style, TextureId};
 ///         .grunge_texture(TextureId(1), 0.4)
 ///         .wobbly_edges(1.5))
 /// ```
+#[derive(Clone)]
 pub struct View {
     /// Unique identifier for this view
     pub(crate) id: ViewId,
@@ -30,8 +31,6 @@ pub struct View {
     pub(crate) style: Style,
     /// Child views
     pub(crate) children: Vec<View>,
-    /// Click handler
-    pub(crate) on_click: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -46,7 +45,6 @@ impl View {
             id: ViewId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
             style: Style::new(),
             children: Vec::new(),
-            on_click: None,
         }
     }
 
@@ -125,13 +123,6 @@ impl View {
     #[inline]
     pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
         self.children.extend(children);
-        self
-    }
-
-    /// Sets the click handler.
-    #[inline]
-    pub fn on_click(mut self, handler: impl Fn() + Send + Sync + 'static) -> Self {
-        self.on_click = Some(Box::new(handler));
         self
     }
 
