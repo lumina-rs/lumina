@@ -36,10 +36,13 @@ pub mod testing;
 pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 pub use api::{
     effect, memo, AlignItems, Color, Computed, Dimension, DisplayConfig, Effect,
-    FlexDirection, JustifyContent, Signal, SignalId, Style, View, ViewId,
+    FlexDirection, JustifyContent, Signal, SignalId, Style, TextureId, View, ViewId,
 };
 pub use backend::buffers::{QuadInstance, TextInstance};
-pub use backend::{HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer};
+pub use backend::{
+    HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError,
+    TextureManager,
+};
 pub use compositor::{Compositor, GlassConfig};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, ViewTree};

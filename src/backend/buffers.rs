@@ -2,6 +2,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::api::TextureId;
+
 /// Instance data for a single text glyph quad.
 ///
 /// Simpler than QuadInstance - just position, size, UV, and color.
@@ -363,6 +365,60 @@ impl QuadInstance {
     /// Sets texture tiling scale.
     #[inline]
     pub const fn texture_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.texture_params[1] = scale_x;
+        self.texture_params[2] = scale_y;
+        self
+    }
+
+    /// Sets the texture for this quad with a blend factor.
+    ///
+    /// This is a convenience method that sets both the texture ID and blend mix
+    /// in one call. The color specified via `.color()` or `.color_rgba()` acts
+    /// as a tint color that's blended with the texture.
+    ///
+    /// # Arguments
+    /// * `id` - The texture ID from [`TextureManager`](crate::TextureManager)
+    /// * `mix` - Blend factor (0.0 = pure color, 1.0 = pure texture)
+    ///
+    /// # Example
+    /// ```ignore
+    /// let quad = QuadInstance::new()
+    ///     .color(1.0, 0.5, 0.2, 1.0)  // Orange tint
+    ///     .with_texture(splash_texture, 0.8);  // 80% texture blend
+    /// ```
+    #[inline]
+    pub fn with_texture(mut self, id: TextureId, mix: f32) -> Self {
+        self.texture_params[0] = id.0 as f32;
+        self.transform_style[2] = mix;
+        self
+    }
+
+    /// Sets the texture as a grunge/alpha mask.
+    ///
+    /// Similar to [`with_texture`](Self::with_texture), but semantically intended
+    /// for grunge textures that add weathering, dirt, or painterly effects to
+    /// the quad's edges.
+    ///
+    /// # Arguments
+    /// * `id` - The texture ID from [`TextureManager`](crate::TextureManager)
+    /// * `intensity` - Effect intensity (0.0 = no effect, 1.0 = full grunge)
+    #[inline]
+    pub fn with_grunge(mut self, id: TextureId, intensity: f32) -> Self {
+        self.texture_params[0] = id.0 as f32;
+        self.transform_style[2] = intensity;
+        self
+    }
+
+    /// Sets texture tiling scale with a [`TextureId`] check.
+    ///
+    /// Convenience method for setting tiling scale. Values > 1.0 tile the
+    /// texture, values < 1.0 stretch it.
+    ///
+    /// # Arguments
+    /// * `scale_x` - Horizontal tiling scale
+    /// * `scale_y` - Vertical tiling scale
+    #[inline]
+    pub fn with_texture_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
         self.texture_params[1] = scale_x;
         self.texture_params[2] = scale_y;
         self

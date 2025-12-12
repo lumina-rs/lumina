@@ -555,6 +555,7 @@ impl HighRefreshApp {
                 a: 1.0,
             },
             0.0,
+            None, // texture bind group
         );
 
         // Render text on top

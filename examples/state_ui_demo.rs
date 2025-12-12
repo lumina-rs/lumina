@@ -488,6 +488,7 @@ impl App {
                 a: 1.0,
             },
             time,
+            None, // texture bind group
         );
 
         self.compositor.render_text(

@@ -471,6 +471,7 @@ impl ApplicationHandler for GlassApp {
                         &all_instances,
                         clear_color,
                         time,
+                        None, // texture bind group
                     );
                 }
 

@@ -472,6 +472,7 @@ impl Compositor {
     /// * `instances` - Quad instances in logical pixels
     /// * `clear_color` - Background clear color
     /// * `time` - Current time for animated effects
+    /// * `texture_bind_group` - Optional custom texture bind group from [`TextureManager`]
     #[allow(clippy::too_many_arguments)]
     pub fn render_simple(
         &self,
@@ -483,6 +484,7 @@ impl Compositor {
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
         time: f32,
+        texture_bind_group: Option<&wgpu::BindGroup>,
     ) {
         debug_assert!(
             self.physical_size != (0, 0),
@@ -534,9 +536,11 @@ impl Compositor {
         });
 
         if count > 0 {
+            let tex_bind_group = texture_bind_group
+                .unwrap_or_else(|| sdf_pipeline.dummy_texture_bind_group());
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
-            render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(1, tex_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);

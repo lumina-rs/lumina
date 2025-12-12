@@ -137,6 +137,7 @@ The shader supports stylized rendering beyond clean rectangles:
   - [x] Uber-material system (texture + color blending)
   - [x] SDF distortion via FBM noise for wobbly edges
   - [x] Grunge texture masking support
+  - [x] TextureManager for PNG/RGBA texture loading - `src/backend/textures.rs`
 - [x] WGPU surface integration with winit
 - [x] Instance buffer management (dynamic growth)
 - [x] Render loop implementation
@@ -231,6 +232,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/backend/pipelines/text.rs` | Text rendering pipeline | - |
 | `src/backend/headless.rs` | Headless GPU context for testing | - |
 | `src/backend/readback.rs` | GPU texture readback utility | - |
+| `src/backend/textures.rs` | TextureManager for PNG/RGBA loading | 2 tests |
 | `src/backend/shaders/sdf.wgsl` | SDF shader (transforms, uber-material, distortion) | - |
 | `src/backend/shaders/blur.wgsl` | Separable Gaussian blur shader | - |
 | `src/backend/shaders/blit.wgsl` | Full-screen blit/composite shader | - |
@@ -300,6 +302,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `cosmic-text` | 0.15 | Best-in-class text shaping, from System76 |
 | `accesskit` | 0.21 | OS accessibility integration |
 | `bytemuck` | 1.24 | Zero-cost GPU buffer casting |
+| `image` | 0.25 | PNG decoding for texture loading (PNG only) |
 
 ## Common Tasks
 

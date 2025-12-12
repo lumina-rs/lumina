@@ -493,6 +493,7 @@ impl App {
             &quads,
             wgpu::Color { r: theme.bg[0] as f64, g: theme.bg[1] as f64, b: theme.bg[2] as f64, a: 1.0 },
             time,
+            None, // texture bind group
         );
 
         // =====================================================================
