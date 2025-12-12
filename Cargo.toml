@@ -1,0 +1,87 @@
+[package]
+name = "lumina"
+version = "0.1.0"
+edition = "2024"
+authors = ["Lumina Contributors"]
+description = "A high-fidelity, pure Rust UI compositor for the post-C++ era"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/example/lumina"
+keywords = ["ui", "gpu", "wgpu", "graphics", "compositor"]
+categories = ["gui", "graphics", "rendering"]
+rust-version = "1.88"
+
+[lib]
+name = "lumina"
+path = "src/lib.rs"
+
+[dependencies]
+# GPU Core - Portable, safe graphics abstraction (Vulkan/Metal/DX12/WebGPU)
+wgpu = "27"
+
+# Windowing - Universal cross-platform window handling
+winit = "0.30"
+
+# Math - SIMD-optimized linear algebra for games/graphics
+glam = "0.30"
+
+# Layout - High-performance Flexbox/Grid engine
+taffy = "0.9"
+
+# Typography - Native-quality text shaping with font fallback
+cosmic-text = "0.15"
+
+# Accessibility - OS-level screen reader integration
+accesskit = "0.21"
+accesskit_winit = "0.29"
+
+# Utilities - Zero-cost safe data casting for GPU buffers
+bytemuck = { version = "1.24", features = ["derive"] }
+
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+# Error handling
+thiserror = "2"
+
+[dev-dependencies]
+# Testing utilities
+pollster = "0.4"
+image = "0.25"
+
+[features]
+default = []
+# Enable HDR composition with Rgba16Float textures for OLED displays
+hdr = []
+# Enable additional debug overlays and validation
+debug-overlay = []
+# Enable Vulkan backend (default on Linux/SteamOS)
+vulkan = ["wgpu/vulkan"]
+# Enable Metal backend (default on macOS/iOS)
+metal = ["wgpu/metal"]
+# Enable DX12 backend (Windows)
+dx12 = ["wgpu/dx12"]
+# Enable WebGPU backend for web builds
+webgpu = ["wgpu/webgpu"]
+
+# Performance-optimized release profile
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+panic = "abort"
+strip = "symbols"
+
+# Fast incremental dev builds with optimized dependencies
+[profile.dev]
+opt-level = 1
+debug = true
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Profile for profiling (release with debug info)
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = "none"

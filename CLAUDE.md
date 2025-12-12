@@ -1,0 +1,222 @@
+# Claude Code Context for Lumina
+
+This file provides context for AI assistants working on the Lumina project. Keep this file updated as the project evolves.
+
+## Project Overview
+
+**Lumina** is a high-performance, pure Rust UI compositor targeting 120fps+ rendering. It's designed to be a foundational library that other UI frameworks can build upon, capable of handling complex visual effects like blurs, shadows, and layered compositing.
+
+### Core Mission
+- Provide a type-safe, memory-safe UI rendering foundation
+- Enable "write once, run everywhere" for Desktop, Web, and Game Engine overlays
+- Future-proof architecture using SDFs for ray tracing compatibility
+
+### Target Platforms (Priority Order)
+1. Linux/SteamOS (Vulkan) - Primary target
+2. Windows (DX12/Vulkan)
+3. macOS (Metal)
+4. Web (WebGPU/WebGL2)
+
+## Architecture
+
+### Module Overview
+
+| Module | Purpose | Key Types |
+|--------|---------|-----------|
+| `api/` | Public user-facing API | `View`, `Style`, `Color`, `TextureId` |
+| `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance` |
+| `compositor/` | Render graph orchestration | `Compositor` |
+| `engine/` | High-refresh loop logic | `Engine` |
+| `layout/` | Taffy layout integration | `Layout` |
+| `math/` | Pure, testable logic | `Spring`, `calculate_gaussian_weights` |
+| `text/` | Cosmic-text integration | `TextRenderer` |
+
+### Design Patterns
+
+1. **Retained Mode View Graph**: Users declare UI structure; Lumina handles efficient updates
+2. **Decoupled Loops**: Simulation (240Hz) and rendering (display refresh) run independently
+3. **State Interpolation**: Smooth animations by interpolating between simulation ticks
+4. **Instance Batching**: Single draw calls for thousands of shapes
+
+### Shader Architecture
+
+- All shapes use Signed Distance Fields (SDFs)
+- Single unit quad (2 triangles) instanced for all rendering
+- Shadows computed analytically in shader (no geometry)
+- Shaders located in `src/backend/shaders/`
+
+#### Extended SDF Pipeline (sdf.wgsl)
+
+The shader supports stylized rendering beyond clean rectangles:
+
+**Vertex Shader:**
+- Affine transforms (skew/shear + rotation) applied around quad center
+- Shadow expansion for proper bounding
+- Pre-transform local coords passed for SDF calculation
+
+**Fragment Shader Stages:**
+1. **Distortion** - FBM noise offsets UV coords for wobbly/hand-painted edges
+2. **Shadow Pass** - Offset SDF with soft falloff
+3. **Main Shape SDF** - Per-corner radii, anti-aliased edges
+4. **Uber Material** - Texture/color blending with grunge alpha masking
+5. **Border Pass** - Inner SDF for border rendering
+6. **Composite** - Final shadow + shape mixing
+
+**Performance:** All stages use branchless `mix()`/`step()` patterns for GPU efficiency.
+
+## Development Guidelines
+
+### Code Standards
+
+1. **No unsafe in public API** - The `#![deny(unsafe_code)]` attribute enforces this
+2. **Testable math** - All pure logic in `math/` module, tested without GPU
+3. **Minimal dependencies** - Prefer standard library; justify each dependency
+4. **Document public items** - `#![warn(missing_docs)]` is enabled
+
+### Testing Strategy
+
+- **Unit tests**: Pure logic in `math/` module
+- **Integration tests**: In `tests/` directory
+- **Golden tests**: GPU rendering compared to known-good images (Phase 5)
+- **Headless testing**: Using wgpu software backend
+
+### Performance Considerations
+
+- Target: 10,000+ quads at 60fps baseline
+- Use instance batching, avoid per-shape draw calls
+- Downsample before blur operations
+- Implement damage tracking for partial redraws
+
+## Current Implementation Status
+
+### Phase 1: Visual Core (IN PROGRESS)
+- [x] Project structure and module scaffolding
+- [x] API types (View, Style, Color, TextureId) - `src/api/`
+- [x] Buffer definitions (QuadVertex, QuadInstance) - `src/backend/buffers.rs`
+- [x] SDF shader with shadows and borders - `src/backend/shaders/sdf.wgsl`
+- [x] SDF pipeline scaffolding - `src/backend/pipelines/sdf.rs`
+- [x] Renderer scaffolding (wgpu device/queue) - `src/backend/renderer.rs`
+- [x] **Stylized Rendering Pipeline:**
+  - [x] QuadInstance extended with `transform_style` and `texture_params`
+  - [x] Affine transforms (skew/rotation) in vertex shader
+  - [x] Uber-material system (texture + color blending)
+  - [x] SDF distortion via FBM noise for wobbly edges
+  - [x] Grunge texture masking support
+- [ ] WGPU surface integration with winit
+- [ ] Instance buffer management
+- [ ] Render loop implementation
+
+### Phase 2: Compositor (SCAFFOLDED)
+- [x] Gaussian blur weight calculation - `src/math/blur.rs` (4 tests)
+- [ ] Render target manager
+- [ ] Blur shader and ping-pong pipeline
+- [ ] Glass compositing
+
+### Phase 3: Text & Layout (SCAFFOLDED)
+- [x] Layout struct wrapping Taffy - `src/layout/mod.rs`
+- [x] TextRenderer scaffolding - `src/text/mod.rs`
+- [ ] Text GPU texture atlas
+- [ ] View-to-layout synchronization
+
+### Phase 4: Developer API (SCAFFOLDED)
+- [x] View struct with fluent API - `src/api/view.rs`
+- [x] Style builder - `src/api/style.rs`
+- [x] Spring physics - `src/math/spring.rs` (3 tests)
+- [ ] State management (signals/observers)
+
+### Phase 5-6: See docs/IMPLEMENTATION_PLAN.md
+
+## Key Files
+
+| File | Purpose | Tests |
+|------|---------|-------|
+| `Cargo.toml` | Dependencies and feature flags | - |
+| `src/lib.rs` | Crate root, public exports | - |
+| `src/api/view.rs` | Core View abstraction with `with_style()` closure API | - |
+| `src/api/style.rs` | Style builder (transforms, materials, distortion) | - |
+| `src/api/color.rs` | Color with HDR and sRGB support | - |
+| `src/backend/renderer.rs` | WGPU device/queue initialization | - |
+| `src/backend/buffers.rs` | QuadVertex and QuadInstance (extended attrs) | - |
+| `src/backend/pipelines/sdf.rs` | SDF render pipeline | - |
+| `src/backend/shaders/sdf.wgsl` | SDF shader (transforms, uber-material, distortion) | - |
+| `src/math/blur.rs` | Gaussian weight calculation | 4 tests |
+| `src/math/spring.rs` | Spring physics for animations | 3 tests |
+| `src/engine/mod.rs` | Decoupled simulation/render engine | - |
+| `src/layout/mod.rs` | Taffy layout integration | - |
+| `src/text/mod.rs` | Cosmic-text integration | - |
+| `tests/headless_render.rs` | Integration test scaffolding | 1 test |
+| `docs/IMPLEMENTATION_PLAN.md` | Detailed roadmap | - |
+
+### Style Properties Reference
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `skew_x` | `f32` | Horizontal shear factor |
+| `rotation` | `f32` | Rotation in radians |
+| `texture` | `TextureId` | Material texture reference |
+| `texture_mix` | `f32` | Color/texture blend (0.0-1.0) |
+| `texture_scale` | `[f32; 2]` | Texture tiling scale |
+| `distortion` | `f32` | SDF wobble strength |
+
+### QuadInstance Layout (128 bytes)
+
+| Offset | Field | Format |
+|--------|-------|--------|
+| 0 | position | Float32x2 |
+| 8 | size | Float32x2 |
+| 16 | color | Float32x4 |
+| 32 | radii | Float32x4 |
+| 48 | border_width | Float32 |
+| 52 | border_color | Float32x4 |
+| 68 | shadow_softness | Float32 |
+| 72 | shadow_color | Float32x4 |
+| 88 | shadow_offset | Float32x2 |
+| 96 | transform_style | Float32x4 (skew_x, rotation, texture_mix, distortion) |
+| 112 | texture_params | Float32x4 (texture_id, tile_x, tile_y, reserved) |
+
+## Dependency Rationale
+
+| Crate | Version | Why |
+|-------|---------|-----|
+| `wgpu` | 27 | Industry standard portable GPU API |
+| `winit` | 0.30 | Standard cross-platform windowing |
+| `glam` | 0.30 | SIMD-optimized math, Bevy ecosystem standard |
+| `taffy` | 0.9 | Pure Rust Flexbox/Grid, used by Bevy |
+| `cosmic-text` | 0.15 | Best-in-class text shaping, from System76 |
+| `accesskit` | 0.21 | OS accessibility integration |
+| `bytemuck` | 1.24 | Zero-cost GPU buffer casting |
+
+## Common Tasks
+
+### Adding a new pipeline
+1. Create new file in `src/backend/pipelines/`
+2. Add shader in `src/backend/shaders/`
+3. Export from `src/backend/pipelines/mod.rs`
+
+### Adding a new math utility
+1. Add to `src/math/`
+2. Include unit tests in same file
+3. Export from `src/math/mod.rs`
+
+### Modifying the public API
+1. Update types in `src/api/`
+2. Update exports in `src/lib.rs`
+3. Update this CLAUDE.md file
+4. Update README.md examples if needed
+
+## Governance
+
+Lumina is designed for eventual foundation stewardship:
+- Clear module boundaries enable team ownership
+- All decisions documented in commit history
+- No proprietary dependencies
+- MIT/Apache-2.0 dual license
+
+## Documentation Sync Checklist
+
+When making significant changes, update:
+- [ ] This file (CLAUDE.md)
+- [ ] README.md (if public API changes)
+- [ ] docs/IMPLEMENTATION_PLAN.md (if roadmap changes)
+- [ ] Module-level doc comments
+- [ ] CHANGELOG.md (when created)

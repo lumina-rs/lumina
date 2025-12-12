@@ -1,0 +1,38 @@
+//! # Lumina
+//!
+//! A high-performance, pure Rust UI compositor for the post-C++ era.
+//!
+//! Lumina provides a type-safe, memory-safe, and highly performant UI rendering
+//! foundation built on modern graphics APIs through `wgpu`.
+//!
+//! ## Features
+//!
+//! - **Performance**: Targets 120fps+ on 4K/High-DPI displays with instance batching
+//!   and efficient GPU utilization
+//! - **Visual Effects**: Supports complex effects like real-time blur, SDF shadows,
+//!   and layered compositing
+//! - **Portability**: Desktop (Vulkan/Metal/DX12), Web (WebGL2/WebGPU), and
+//!   embedded game engine overlays
+//! - **Future Proofing**: Built on Signed Distance Fields for infinite resolution
+//!   scaling and Ray Tracing compatibility
+
+#![warn(missing_docs)]
+#![warn(clippy::all)]
+#![deny(unsafe_code)]
+
+pub mod api;
+pub mod backend;
+pub mod compositor;
+pub mod engine;
+pub mod layout;
+pub mod math;
+pub mod text;
+
+pub use api::{Color, Style, View};
+pub use backend::Renderer;
+pub use compositor::Compositor;
+pub use engine::Engine;
+pub use layout::Layout;
+
+/// Library version
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

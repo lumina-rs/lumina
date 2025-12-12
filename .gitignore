@@ -1,0 +1,31 @@
+# Build artifacts
+/target/
+
+# Cargo lock for library crates (optional - remove if you want to commit it)
+# Cargo.lock
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Local scratch/draft files
+/scratch/
+
+# Environment files
+.env
+.env.local
+
+# Test outputs
+*.png
+!examples/assets/*.png
+
+# Profiling and debugging
+perf.data
+perf.data.old
+flamegraph.svg
+cachegrind.out.*
+callgrind.out.*

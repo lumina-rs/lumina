@@ -1,0 +1,76 @@
+//! Color representation with HDR support.
+
+use bytemuck::{Pod, Zeroable};
+
+/// A color in linear sRGB space with alpha.
+///
+/// Uses f32 components to support HDR values (brightness > 1.0).
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+#[repr(C)]
+pub struct Color {
+    /// Red component (0.0 - 1.0+)
+    pub r: f32,
+    /// Green component (0.0 - 1.0+)
+    pub g: f32,
+    /// Blue component (0.0 - 1.0+)
+    pub b: f32,
+    /// Alpha component (0.0 - 1.0)
+    pub a: f32,
+}
+
+impl Color {
+    /// Transparent black
+    pub const TRANSPARENT: Self = Self::new(0.0, 0.0, 0.0, 0.0);
+    /// Opaque black
+    pub const BLACK: Self = Self::new(0.0, 0.0, 0.0, 1.0);
+    /// Opaque white
+    pub const WHITE: Self = Self::new(1.0, 1.0, 1.0, 1.0);
+
+    /// Creates a new color from linear sRGB components.
+    #[inline]
+    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// Creates a color from sRGB u8 components.
+    #[inline]
+    pub fn from_srgb_u8(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self {
+            r: srgb_to_linear(r as f32 / 255.0),
+            g: srgb_to_linear(g as f32 / 255.0),
+            b: srgb_to_linear(b as f32 / 255.0),
+            a: a as f32 / 255.0,
+        }
+    }
+
+    /// Creates an opaque color from a hex value (0xRRGGBB).
+    #[inline]
+    pub fn from_hex(hex: u32) -> Self {
+        let r = ((hex >> 16) & 0xFF) as u8;
+        let g = ((hex >> 8) & 0xFF) as u8;
+        let b = (hex & 0xFF) as u8;
+        Self::from_srgb_u8(r, g, b, 255)
+    }
+
+    /// Returns this color with a new alpha value.
+    #[inline]
+    pub const fn with_alpha(self, a: f32) -> Self {
+        Self { a, ..self }
+    }
+}
+
+impl Default for Color {
+    fn default() -> Self {
+        Self::BLACK
+    }
+}
+
+/// Converts a single sRGB component to linear space.
+#[inline]
+fn srgb_to_linear(srgb: f32) -> f32 {
+    if srgb <= 0.04045 {
+        srgb / 12.92
+    } else {
+        ((srgb + 0.055) / 1.055).powf(2.4)
+    }
+}
