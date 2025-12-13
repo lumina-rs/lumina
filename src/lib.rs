@@ -52,6 +52,10 @@ pub use backend::{
 // Web-specific re-exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]
 pub use backend::{WebContext, WebError};
+#[cfg(target_arch = "wasm32")]
+pub use a11y::{
+    live_to_aria_string, role_to_aria_string, WebA11yError, WebA11yResult, WebAccessibilityBridge,
+};
 pub use compositor::{Compositor, CompositorError, GlassConfig};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, LayoutError, ViewTree};

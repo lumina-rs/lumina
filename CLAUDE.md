@@ -38,7 +38,7 @@ When implementing features, choose the more conservative, testable, and explicit
 
 | Module | Purpose | Key Types |
 |--------|---------|-----------|
-| `a11y/` | Accessibility via AccessKit | `AccessibilityAttrs`, `Role`, `AccessibilityTreeBuilder` |
+| `a11y/` | Accessibility via AccessKit and ARIA | `AccessibilityAttrs`, `Role`, `AccessibilityTreeBuilder`, `WebAccessibilityBridge` |
 | `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed`, `DisplayConfig` |
 | `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance`, `HeadlessContext`, `WebContext` |
 | `compositor/` | Render graph orchestration | `Compositor` |
@@ -47,7 +47,7 @@ When implementing features, choose the more conservative, testable, and explicit
 | `math/` | Pure, testable logic | `Spring`, `Spring1D`, `spring_step`, `calculate_gaussian_weights` |
 | `testing/` | Test utilities (cfg(test)) | `GoldenTest`, `HeadlessTestHarness` |
 | `text/` | Cosmic-text integration | `TextRenderer`, `TextTransform` |
-| `web/` | WASM/Browser integration (wasm32 only) | `LuminaApp`, `NumberSignal`, `StringSignal`, `BoolSignal` |
+| `web/` | WASM/Browser integration (wasm32 only) | `LuminaApp`, `NumberSignal`, `StringSignal`, `BoolSignal`, `WebAccessibilityBridge` |
 
 ### Design Patterns
 
@@ -253,10 +253,14 @@ The shader supports stylized rendering beyond clean rectangles:
   - [x] Animation helpers: `request_animation_frame()`, `cancel_animation_frame()`, `now()`
   - [x] Time tracking: `advance_time()`, `time()`
   - [x] 14 WASM tests (signals, timing, animation, dimensions)
-- [ ] **8.4: Browser Accessibility:**
-  - [ ] `WebAccessibilityBridge` for ARIA attributes - `src/a11y/web.rs`
-  - [ ] Role to ARIA string mapping
-  - [ ] Shadow DOM node management
+- [x] **8.4: Browser Accessibility (COMPLETE):**
+  - [x] `WebAccessibilityBridge` for ARIA attributes - `src/a11y/web.rs`
+  - [x] `role_to_aria_string()` and `live_to_aria_string()` mapping functions
+  - [x] Visually-hidden DOM node management for screen readers
+  - [x] Full ARIA attribute support (label, description, states, values)
+  - [x] Semantic HTML elements for better baseline accessibility
+  - [x] Focusable element tabindex management
+  - [x] 22 WASM tests for accessibility bridge
 - [ ] **8.5: Web Demo Example:**
   - [ ] Example with trunk build - `examples/web_demo.rs`
   - [ ] HTML shell and CSS
@@ -297,6 +301,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/a11y/mod.rs` | Accessibility module exports | - |
 | `src/a11y/node.rs` | Accessibility types (Role, AccessibilityAttrs) | 3 tests |
 | `src/a11y/tree.rs` | AccessKit tree builder and action handling | 4 tests |
+| `src/a11y/web.rs` | Web accessibility bridge using ARIA (wasm32 only) | 22 tests |
 | `src/testing/mod.rs` | Test utilities module exports | - |
 | `src/testing/golden.rs` | Golden image comparison | 2 tests |
 | `src/testing/harness.rs` | Headless test harness | - |

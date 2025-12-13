@@ -1,0 +1,957 @@
+//! Web accessibility bridge using ARIA attributes.
+//!
+//! This module provides browser-based accessibility support by syncing
+//! Lumina's accessibility tree to DOM elements with ARIA attributes.
+//! Screen readers can then navigate the application using standard
+//! browser accessibility APIs.
+//!
+//! # How It Works
+//!
+//! The [`WebAccessibilityBridge`] maintains a set of visually-hidden DOM elements
+//! that mirror the Lumina accessibility tree. These elements are positioned
+//! offscreen but remain accessible to assistive technologies.
+//!
+//! # Example
+//!
+//! ```javascript
+//! // Create a container for accessibility elements
+//! const container = document.createElement('div');
+//! container.id = 'lumina-a11y';
+//! document.body.appendChild(container);
+//!
+//! // In Rust, create the bridge
+//! let bridge = WebAccessibilityBridge::new(container)?;
+//!
+//! // Sync accessibility state each frame
+//! bridge.sync(&accessibility_nodes);
+//! ```
+
+use web_sys::{Document, Element};
+
+use crate::a11y::node::{AccessibilityAttrs, Live, Role};
+
+/// Error type for web accessibility operations.
+#[derive(Debug, Clone)]
+pub enum WebA11yError {
+    /// No window object available (not in browser context)
+    NoWindow,
+    /// No document object available
+    NoDocument,
+    /// Failed to create an element
+    ElementCreationFailed,
+    /// Failed to set an attribute
+    AttributeSetFailed(String),
+    /// Failed to append a child element
+    AppendChildFailed,
+}
+
+impl std::fmt::Display for WebA11yError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoWindow => write!(f, "No window object available"),
+            Self::NoDocument => write!(f, "No document object available"),
+            Self::ElementCreationFailed => write!(f, "Failed to create element"),
+            Self::AttributeSetFailed(attr) => write!(f, "Failed to set attribute: {}", attr),
+            Self::AppendChildFailed => write!(f, "Failed to append child element"),
+        }
+    }
+}
+
+impl std::error::Error for WebA11yError {}
+
+/// Result type for web accessibility operations.
+pub type WebA11yResult<T> = Result<T, WebA11yError>;
+
+/// Converts a Lumina [`Role`] to the corresponding ARIA role string.
+///
+/// Returns the ARIA role attribute value for the given semantic role.
+/// Some roles don't have direct ARIA equivalents and use the closest match.
+///
+/// # Examples
+///
+/// ```ignore
+/// assert_eq!(role_to_aria_string(Role::Button), "button");
+/// assert_eq!(role_to_aria_string(Role::Slider), "slider");
+/// ```
+pub fn role_to_aria_string(role: Role) -> &'static str {
+    match role {
+        Role::GenericContainer => "group",
+        Role::Button => "button",
+        Role::Label => "note", // ARIA doesn't have a direct "label" role for content
+        Role::TextField => "textbox",
+        Role::Checkbox => "checkbox",
+        Role::RadioButton => "radio",
+        Role::List => "list",
+        Role::ListItem => "listitem",
+        Role::Image => "img",
+        Role::Link => "link",
+        Role::Heading { level } => match level {
+            1 => "heading", // aria-level will be set separately
+            2 => "heading",
+            3 => "heading",
+            4 => "heading",
+            5 => "heading",
+            6 => "heading",
+            _ => "heading",
+        },
+        Role::StaticText => "none", // Presentational, text content is in element
+        Role::Group => "group",
+        Role::Main => "main",
+        Role::Navigation => "navigation",
+        Role::Search => "search",
+        Role::Slider => "slider",
+        Role::ProgressBar => "progressbar",
+        Role::Tab => "tab",
+        Role::TabPanel => "tabpanel",
+        Role::Menu => "menu",
+        Role::MenuItem => "menuitem",
+        Role::Dialog => "dialog",
+        Role::Alert => "alert",
+        Role::Toolbar => "toolbar",
+        Role::Tree => "tree",
+        Role::TreeItem => "treeitem",
+    }
+}
+
+/// Converts a Lumina [`Live`] region setting to the corresponding ARIA live value.
+///
+/// # Examples
+///
+/// ```ignore
+/// assert_eq!(live_to_aria_string(Live::Off), "off");
+/// assert_eq!(live_to_aria_string(Live::Polite), "polite");
+/// assert_eq!(live_to_aria_string(Live::Assertive), "assertive");
+/// ```
+pub fn live_to_aria_string(live: Live) -> &'static str {
+    match live {
+        Live::Off => "off",
+        Live::Polite => "polite",
+        Live::Assertive => "assertive",
+    }
+}
+
+/// CSS styles for visually hiding accessibility elements while keeping them
+/// accessible to screen readers.
+const VISUALLY_HIDDEN_STYLE: &str = "\
+    position: absolute; \
+    left: -10000px; \
+    top: auto; \
+    width: 1px; \
+    height: 1px; \
+    overflow: hidden; \
+    clip: rect(0, 0, 0, 0); \
+    white-space: nowrap; \
+    border: 0;";
+
+/// Syncs Lumina's accessibility tree to DOM ARIA attributes.
+///
+/// This bridge creates visually-hidden DOM elements that mirror the
+/// accessibility attributes of Lumina views. Screen readers interact
+/// with these elements while the user sees the GPU-rendered canvas.
+///
+/// # Thread Safety
+///
+/// This type is not `Send` or `Sync` because it holds references to
+/// DOM elements which are single-threaded in JavaScript.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::a11y::{AccessibilityAttrs, Role, WebAccessibilityBridge};
+///
+/// // Get the container element
+/// let container = document.get_element_by_id("a11y-container").unwrap();
+///
+/// // Create the bridge
+/// let mut bridge = WebAccessibilityBridge::new(container)?;
+///
+/// // Sync accessibility state
+/// let nodes = vec![
+///     AccessibilityAttrs::new()
+///         .role(Role::Button)
+///         .label("Submit Form"),
+/// ];
+/// bridge.sync(&nodes)?;
+/// ```
+pub struct WebAccessibilityBridge {
+    /// Container element where shadow a11y nodes are placed
+    container: Element,
+    /// Currently created shadow nodes
+    shadow_nodes: Vec<Element>,
+    /// Cached document reference
+    document: Document,
+}
+
+impl WebAccessibilityBridge {
+    /// Creates a new accessibility bridge attached to a container element.
+    ///
+    /// The container element should be added to the DOM (typically in the body)
+    /// and will hold the visually-hidden accessibility elements.
+    ///
+    /// # Arguments
+    ///
+    /// * `container` - The DOM element that will contain accessibility nodes
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the document cannot be accessed.
+    pub fn new(container: Element) -> WebA11yResult<Self> {
+        let document = web_sys::window()
+            .ok_or(WebA11yError::NoWindow)?
+            .document()
+            .ok_or(WebA11yError::NoDocument)?;
+
+        Ok(Self {
+            container,
+            shadow_nodes: Vec::new(),
+            document,
+        })
+    }
+
+    /// Creates a new accessibility bridge with a fresh container element.
+    ///
+    /// This convenience method creates a new container div element and
+    /// appends it to the document body. The container is styled to be
+    /// invisible but accessible.
+    ///
+    /// # Arguments
+    ///
+    /// * `container_id` - The DOM ID to assign to the container element
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the container cannot be created or appended.
+    pub fn create_with_container(container_id: &str) -> WebA11yResult<Self> {
+        let window = web_sys::window().ok_or(WebA11yError::NoWindow)?;
+        let document = window.document().ok_or(WebA11yError::NoDocument)?;
+        let body = document.body().ok_or(WebA11yError::NoDocument)?;
+
+        // Create the container
+        let container = document
+            .create_element("div")
+            .map_err(|_| WebA11yError::ElementCreationFailed)?;
+
+        container
+            .set_id(container_id);
+
+        // Set ARIA attributes on container
+        container
+            .set_attribute("aria-hidden", "false")
+            .map_err(|_| WebA11yError::AttributeSetFailed("aria-hidden".to_string()))?;
+
+        container
+            .set_attribute("role", "application")
+            .map_err(|_| WebA11yError::AttributeSetFailed("role".to_string()))?;
+
+        container
+            .set_attribute("aria-label", "Lumina Application")
+            .map_err(|_| WebA11yError::AttributeSetFailed("aria-label".to_string()))?;
+
+        // Append to body
+        body.append_child(&container)
+            .map_err(|_| WebA11yError::AppendChildFailed)?;
+
+        Ok(Self {
+            container,
+            shadow_nodes: Vec::new(),
+            document,
+        })
+    }
+
+    /// Updates the DOM with the current accessibility state.
+    ///
+    /// This method removes all previously created accessibility elements
+    /// and creates new ones based on the provided attributes. Call this
+    /// whenever the accessibility tree changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `nodes` - Slice of accessibility attributes to sync to the DOM
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if DOM manipulation fails.
+    ///
+    /// # Performance
+    ///
+    /// This method clears and recreates all nodes on each call. For
+    /// large trees with frequent updates, consider implementing
+    /// differential updates in the future.
+    pub fn sync(&mut self, nodes: &[AccessibilityAttrs]) -> WebA11yResult<()> {
+        // Clear previous shadow nodes
+        self.clear()?;
+
+        // Create new shadow nodes for each accessibility entry
+        for attrs in nodes {
+            // Skip hidden elements
+            if attrs.hidden {
+                continue;
+            }
+
+            let elem = self.create_a11y_element(attrs)?;
+            self.container
+                .append_child(&elem)
+                .map_err(|_| WebA11yError::AppendChildFailed)?;
+            self.shadow_nodes.push(elem);
+        }
+
+        Ok(())
+    }
+
+    /// Clears all accessibility nodes from the container.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if DOM manipulation fails.
+    pub fn clear(&mut self) -> WebA11yResult<()> {
+        for node in self.shadow_nodes.drain(..) {
+            node.remove();
+        }
+        Ok(())
+    }
+
+    /// Returns the number of currently active accessibility nodes.
+    pub fn node_count(&self) -> usize {
+        self.shadow_nodes.len()
+    }
+
+    /// Returns a reference to the container element.
+    pub fn container(&self) -> &Element {
+        &self.container
+    }
+
+    /// Creates a single accessibility element from attributes.
+    fn create_a11y_element(&self, attrs: &AccessibilityAttrs) -> WebA11yResult<Element> {
+        // Use appropriate element type based on role
+        let tag_name = self.element_tag_for_role(attrs.role);
+        let elem = self
+            .document
+            .create_element(tag_name)
+            .map_err(|_| WebA11yError::ElementCreationFailed)?;
+
+        // Set role attribute
+        let role_str = role_to_aria_string(attrs.role);
+        if role_str != "none" {
+            elem.set_attribute("role", role_str)
+                .map_err(|_| WebA11yError::AttributeSetFailed("role".to_string()))?;
+        }
+
+        // Set label (aria-label)
+        if let Some(label) = &attrs.label {
+            elem.set_attribute("aria-label", label)
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-label".to_string()))?;
+
+            // Also set text content for screen readers that prefer it
+            elem.set_text_content(Some(label));
+        }
+
+        // Set description (aria-description or aria-describedby with hidden text)
+        if let Some(desc) = &attrs.description {
+            elem.set_attribute("aria-description", desc)
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-description".to_string()))?;
+        }
+
+        // Set disabled state
+        if attrs.disabled {
+            elem.set_attribute("aria-disabled", "true")
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-disabled".to_string()))?;
+        }
+
+        // Set live region
+        if attrs.live != Live::Off {
+            elem.set_attribute("aria-live", live_to_aria_string(attrs.live))
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-live".to_string()))?;
+        }
+
+        // Set value
+        if let Some(value) = &attrs.value {
+            elem.set_attribute("aria-valuenow", value)
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-valuenow".to_string()))?;
+        }
+
+        // Set value range
+        if let Some(min) = attrs.value_min {
+            elem.set_attribute("aria-valuemin", &min.to_string())
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-valuemin".to_string()))?;
+        }
+        if let Some(max) = attrs.value_max {
+            elem.set_attribute("aria-valuemax", &max.to_string())
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-valuemax".to_string()))?;
+        }
+
+        // Set expanded state
+        if let Some(expanded) = attrs.expanded {
+            elem.set_attribute("aria-expanded", if expanded { "true" } else { "false" })
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-expanded".to_string()))?;
+        }
+
+        // Set selected state
+        if let Some(selected) = attrs.selected {
+            elem.set_attribute("aria-selected", if selected { "true" } else { "false" })
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-selected".to_string()))?;
+        }
+
+        // Set checked state
+        if let Some(checked) = attrs.checked {
+            elem.set_attribute("aria-checked", if checked { "true" } else { "false" })
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-checked".to_string()))?;
+        }
+
+        // Set required state
+        if attrs.required {
+            elem.set_attribute("aria-required", "true")
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-required".to_string()))?;
+        }
+
+        // Set keyboard shortcut
+        if let Some(shortcut) = &attrs.keyboard_shortcut {
+            elem.set_attribute("aria-keyshortcuts", shortcut)
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-keyshortcuts".to_string()))?;
+        }
+
+        // Set heading level
+        if let Role::Heading { level } = attrs.role {
+            elem.set_attribute("aria-level", &level.to_string())
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-level".to_string()))?;
+        }
+
+        // Apply visually hidden styles
+        elem.set_attribute("style", VISUALLY_HIDDEN_STYLE)
+            .map_err(|_| WebA11yError::AttributeSetFailed("style".to_string()))?;
+
+        // Set tabindex for focusable elements
+        if self.is_focusable_role(attrs.role) && !attrs.disabled {
+            elem.set_attribute("tabindex", "0")
+                .map_err(|_| WebA11yError::AttributeSetFailed("tabindex".to_string()))?;
+        }
+
+        Ok(elem)
+    }
+
+    /// Returns the appropriate HTML element tag for a role.
+    ///
+    /// Using semantic HTML elements where possible improves accessibility
+    /// baseline behavior.
+    fn element_tag_for_role(&self, role: Role) -> &'static str {
+        match role {
+            Role::Button => "button",
+            Role::Link => "a",
+            Role::TextField => "input",
+            Role::Checkbox => "input",
+            Role::RadioButton => "input",
+            Role::Heading { .. } => "div", // We'll set aria-level
+            Role::List => "ul",
+            Role::ListItem => "li",
+            Role::Image => "img",
+            Role::Main => "main",
+            Role::Navigation => "nav",
+            Role::Search => "search",
+            Role::Menu => "menu",
+            Role::MenuItem => "menuitem",
+            Role::Dialog => "dialog",
+            Role::Alert => "div",
+            Role::ProgressBar => "progress",
+            _ => "div",
+        }
+    }
+
+    /// Returns whether a role is typically focusable.
+    fn is_focusable_role(&self, role: Role) -> bool {
+        matches!(
+            role,
+            Role::Button
+                | Role::Link
+                | Role::TextField
+                | Role::Checkbox
+                | Role::RadioButton
+                | Role::Slider
+                | Role::Tab
+                | Role::MenuItem
+                | Role::TreeItem
+        )
+    }
+}
+
+impl Drop for WebAccessibilityBridge {
+    fn drop(&mut self) {
+        // Clean up all shadow nodes when the bridge is dropped
+        let _ = self.clear();
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
+mod tests {
+    use super::*;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    /// Helper to create a test container
+    fn create_test_container(id: &str) -> Element {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let container = document.create_element("div").unwrap();
+        container.set_id(id);
+        document.body().unwrap().append_child(&container).unwrap();
+        container
+    }
+
+    /// Helper to clean up a test container
+    fn cleanup_container(container: &Element) {
+        container.remove();
+    }
+
+    #[wasm_bindgen_test]
+    fn role_to_aria_string_button() {
+        assert_eq!(role_to_aria_string(Role::Button), "button");
+    }
+
+    #[wasm_bindgen_test]
+    fn role_to_aria_string_slider() {
+        assert_eq!(role_to_aria_string(Role::Slider), "slider");
+    }
+
+    #[wasm_bindgen_test]
+    fn role_to_aria_string_heading() {
+        assert_eq!(role_to_aria_string(Role::Heading { level: 1 }), "heading");
+        assert_eq!(role_to_aria_string(Role::Heading { level: 3 }), "heading");
+    }
+
+    #[wasm_bindgen_test]
+    fn role_to_aria_string_all_roles() {
+        // Verify all roles have mappings (doesn't panic)
+        let roles = [
+            Role::GenericContainer,
+            Role::Button,
+            Role::Label,
+            Role::TextField,
+            Role::Checkbox,
+            Role::RadioButton,
+            Role::List,
+            Role::ListItem,
+            Role::Image,
+            Role::Link,
+            Role::Heading { level: 1 },
+            Role::StaticText,
+            Role::Group,
+            Role::Main,
+            Role::Navigation,
+            Role::Search,
+            Role::Slider,
+            Role::ProgressBar,
+            Role::Tab,
+            Role::TabPanel,
+            Role::Menu,
+            Role::MenuItem,
+            Role::Dialog,
+            Role::Alert,
+            Role::Toolbar,
+            Role::Tree,
+            Role::TreeItem,
+        ];
+
+        for role in roles {
+            let aria = role_to_aria_string(role);
+            assert!(!aria.is_empty(), "Role {:?} should have non-empty ARIA string", role);
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn live_to_aria_string_all_values() {
+        assert_eq!(live_to_aria_string(Live::Off), "off");
+        assert_eq!(live_to_aria_string(Live::Polite), "polite");
+        assert_eq!(live_to_aria_string(Live::Assertive), "assertive");
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_creation() {
+        let container = create_test_container("a11y-test-1");
+        let result = WebAccessibilityBridge::new(container.clone());
+        assert!(result.is_ok());
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_create_with_container() {
+        let result = WebAccessibilityBridge::create_with_container("a11y-auto-container");
+        assert!(result.is_ok());
+
+        let bridge = result.unwrap();
+        let container = bridge.container();
+
+        // Verify container was created with correct attributes
+        assert_eq!(container.get_attribute("role"), Some("application".to_string()));
+        assert_eq!(container.get_attribute("aria-label"), Some("Lumina Application".to_string()));
+
+        // Clean up
+        container.remove();
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sync_creates_aria_elements() {
+        let container = create_test_container("a11y-test-2");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Click me"),
+        ];
+
+        let result = bridge.sync(&nodes);
+        assert!(result.is_ok());
+        assert_eq!(bridge.node_count(), 1);
+
+        // Check that ARIA element was created
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("role"), Some("button".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-label"), Some("Click me".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sync_with_description() {
+        let container = create_test_container("a11y-test-desc");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Submit")
+                .description("Submit the form and send data"),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(
+            aria_elem.get_attribute("aria-description"),
+            Some("Submit the form and send data".to_string())
+        );
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sync_clears_previous_nodes() {
+        let container = create_test_container("a11y-test-3");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        // First sync with 3 nodes
+        let nodes1 = vec![
+            AccessibilityAttrs::new().role(Role::Button).label("A"),
+            AccessibilityAttrs::new().role(Role::Button).label("B"),
+            AccessibilityAttrs::new().role(Role::Button).label("C"),
+        ];
+        bridge.sync(&nodes1).unwrap();
+        assert_eq!(bridge.node_count(), 3);
+        assert_eq!(container.child_element_count(), 3);
+
+        // Second sync with 1 node
+        let nodes2 = vec![
+            AccessibilityAttrs::new().role(Role::Button).label("X"),
+        ];
+        bridge.sync(&nodes2).unwrap();
+        assert_eq!(bridge.node_count(), 1);
+        assert_eq!(container.child_element_count(), 1);
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_skips_hidden_elements() {
+        let container = create_test_container("a11y-test-hidden");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new().role(Role::Button).label("Visible"),
+            AccessibilityAttrs::new().role(Role::Button).label("Hidden").hidden(true),
+            AccessibilityAttrs::new().role(Role::Button).label("Also Visible"),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+        assert_eq!(bridge.node_count(), 2); // Only non-hidden elements
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_disabled_state() {
+        let container = create_test_container("a11y-test-disabled");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Disabled Button")
+                .disabled(true),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-disabled"), Some("true".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_live_region() {
+        let container = create_test_container("a11y-test-live");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Alert)
+                .label("Status update")
+                .live(Live::Assertive),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-live"), Some("assertive".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_slider_values() {
+        let container = create_test_container("a11y-test-slider");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Slider)
+                .label("Volume")
+                .value("50")
+                .value_range(0.0, 100.0),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("role"), Some("slider".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-valuenow"), Some("50".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-valuemin"), Some("0".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-valuemax"), Some("100".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_expanded_state() {
+        let container = create_test_container("a11y-test-expanded");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Menu")
+                .expanded(true),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-expanded"), Some("true".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_selected_state() {
+        let container = create_test_container("a11y-test-selected");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Tab)
+                .label("Tab 1")
+                .selected(true),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-selected"), Some("true".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_checked_state() {
+        let container = create_test_container("a11y-test-checked");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Checkbox)
+                .label("Accept Terms")
+                .checked(true),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-checked"), Some("true".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_required_state() {
+        let container = create_test_container("a11y-test-required");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .label("Email")
+                .required(true),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-required"), Some("true".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_keyboard_shortcut() {
+        let container = create_test_container("a11y-test-shortcut");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Save")
+                .keyboard_shortcut("Ctrl+S"),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-keyshortcuts"), Some("Ctrl+S".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_heading_level() {
+        let container = create_test_container("a11y-test-heading");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::Heading { level: 2 })
+                .label("Section Title"),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("role"), Some("heading".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-level"), Some("2".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_uses_semantic_html() {
+        let container = create_test_container("a11y-test-semantic");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new().role(Role::Button).label("Button"),
+            AccessibilityAttrs::new().role(Role::Link).label("Link"),
+            AccessibilityAttrs::new().role(Role::Main).label("Main"),
+            AccessibilityAttrs::new().role(Role::Navigation).label("Nav"),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let children: Vec<_> = (0..container.child_element_count())
+            .filter_map(|i| container.children().item(i))
+            .collect();
+
+        assert_eq!(children[0].tag_name().to_lowercase(), "button");
+        assert_eq!(children[1].tag_name().to_lowercase(), "a");
+        assert_eq!(children[2].tag_name().to_lowercase(), "main");
+        assert_eq!(children[3].tag_name().to_lowercase(), "nav");
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_focusable_tabindex() {
+        let container = create_test_container("a11y-test-tabindex");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            // Focusable role, enabled
+            AccessibilityAttrs::new().role(Role::Button).label("Enabled"),
+            // Focusable role, disabled (should not get tabindex)
+            AccessibilityAttrs::new().role(Role::Button).label("Disabled").disabled(true),
+            // Non-focusable role
+            AccessibilityAttrs::new().role(Role::Label).label("Label"),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let children: Vec<_> = (0..container.child_element_count())
+            .filter_map(|i| container.children().item(i))
+            .collect();
+
+        // Enabled button should have tabindex
+        assert_eq!(children[0].get_attribute("tabindex"), Some("0".to_string()));
+        // Disabled button should not have tabindex
+        assert_eq!(children[1].get_attribute("tabindex"), None);
+        // Label should not have tabindex
+        assert_eq!(children[2].get_attribute("tabindex"), None);
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_clear_removes_all_nodes() {
+        let container = create_test_container("a11y-test-clear");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new().role(Role::Button).label("A"),
+            AccessibilityAttrs::new().role(Role::Button).label("B"),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+        assert_eq!(bridge.node_count(), 2);
+        assert_eq!(container.child_element_count(), 2);
+
+        bridge.clear().unwrap();
+        assert_eq!(bridge.node_count(), 0);
+        assert_eq!(container.child_element_count(), 0);
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn error_display_messages() {
+        let err = WebA11yError::NoWindow;
+        assert!(err.to_string().contains("window"));
+
+        let err = WebA11yError::NoDocument;
+        assert!(err.to_string().contains("document"));
+
+        let err = WebA11yError::ElementCreationFailed;
+        assert!(err.to_string().contains("create"));
+
+        let err = WebA11yError::AttributeSetFailed("role".to_string());
+        assert!(err.to_string().contains("role"));
+
+        let err = WebA11yError::AppendChildFailed;
+        assert!(err.to_string().contains("append"));
+    }
+}
