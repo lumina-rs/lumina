@@ -3,32 +3,217 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Lumina Web Demo</title>
+    <title>Lumina Dashboard Demo</title>
     <link data-trunk rel="css" href="style.css" />
 </head>
 <body>
-    <canvas id="lumina-canvas"></canvas>
+    <!-- GPU-rendered background canvas -->
+    <canvas id="lumina-canvas" aria-hidden="true"></canvas>
 
-    <!-- Accessibility container for screen readers -->
+    <!-- HTML UI layer with real text (overlaid on canvas) -->
+    <div id="app" class="app-container">
+        <!-- Sidebar -->
+        <aside class="sidebar" role="navigation" aria-label="Main navigation">
+            <div class="logo">
+                <div class="logo-icon" id="logo-glow"></div>
+                <div class="logo-text">
+                    <span class="logo-name">Lumina</span>
+                    <span class="logo-tagline">UI Framework</span>
+                </div>
+            </div>
+
+            <nav class="nav-menu">
+                <a href="#" class="nav-item active" data-nav="dashboard">
+                    <span class="nav-icon"></span>
+                    <span class="nav-label">Dashboard</span>
+                </a>
+                <a href="#" class="nav-item" data-nav="analytics">
+                    <span class="nav-icon"></span>
+                    <span class="nav-label">Analytics</span>
+                </a>
+                <a href="#" class="nav-item" data-nav="reports">
+                    <span class="nav-icon"></span>
+                    <span class="nav-label">Reports</span>
+                </a>
+                <a href="#" class="nav-item" data-nav="projects">
+                    <span class="nav-icon"></span>
+                    <span class="nav-label">Projects</span>
+                </a>
+                <a href="#" class="nav-item" data-nav="settings">
+                    <span class="nav-icon"></span>
+                    <span class="nav-label">Settings</span>
+                </a>
+            </nav>
+
+            <div class="user-section">
+                <div class="user-avatar"></div>
+                <div class="user-info">
+                    <span class="user-name">Demo User</span>
+                    <span class="user-role">Developer</span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main content -->
+        <main class="main-content">
+            <!-- Header -->
+            <header class="header">
+                <h1 class="page-title">Dashboard</h1>
+                <div class="header-actions">
+                    <div class="search-bar">
+                        <input type="search" placeholder="Search..." aria-label="Search">
+                    </div>
+                    <button class="notification-btn" aria-label="Notifications">
+                        <span class="notification-badge">3</span>
+                    </button>
+                    <div class="header-avatar"></div>
+                </div>
+            </header>
+
+            <!-- Stats row -->
+            <section class="stats-row" aria-label="Key metrics">
+                <div class="stat-card" data-stat="users">
+                    <div class="stat-accent accent-blue"></div>
+                    <div class="stat-content">
+                        <span class="stat-value" id="stat-users">24,847</span>
+                        <span class="stat-label">Active Users</span>
+                        <span class="stat-change positive">+12.4%</span>
+                    </div>
+                    <div class="stat-progress" id="progress-users"></div>
+                </div>
+
+                <div class="stat-card" data-stat="revenue">
+                    <div class="stat-accent accent-green"></div>
+                    <div class="stat-content">
+                        <span class="stat-value" id="stat-revenue">$82,471</span>
+                        <span class="stat-label">Revenue</span>
+                        <span class="stat-change positive">+8.2%</span>
+                    </div>
+                    <div class="stat-progress" id="progress-revenue"></div>
+                </div>
+
+                <div class="stat-card" data-stat="requests">
+                    <div class="stat-accent accent-orange"></div>
+                    <div class="stat-content">
+                        <span class="stat-value" id="stat-requests">1.2M</span>
+                        <span class="stat-label">API Requests</span>
+                        <span class="stat-change neutral">+3.1%</span>
+                    </div>
+                    <div class="stat-progress" id="progress-requests"></div>
+                </div>
+
+                <div class="stat-card" data-stat="latency">
+                    <div class="stat-accent accent-red"></div>
+                    <div class="stat-content">
+                        <span class="stat-value" id="stat-latency">42ms</span>
+                        <span class="stat-label">Avg Latency</span>
+                        <span class="stat-change positive">-5.2%</span>
+                    </div>
+                    <div class="stat-progress" id="progress-latency"></div>
+                </div>
+            </section>
+
+            <!-- Content grid -->
+            <div class="content-grid">
+                <!-- Chart panel (GPU-rendered area) -->
+                <section class="panel chart-panel" aria-label="Performance chart">
+                    <div class="panel-header">
+                        <h2>Performance Overview</h2>
+                        <div class="panel-tabs">
+                            <button class="tab active">1H</button>
+                            <button class="tab">1D</button>
+                            <button class="tab">1W</button>
+                            <button class="tab">1M</button>
+                        </div>
+                    </div>
+                    <div class="chart-info">
+                        <span class="chart-price" id="chart-value">98.7%</span>
+                        <span class="chart-change positive" id="chart-change">Uptime</span>
+                    </div>
+                    <!-- Chart area is rendered by Lumina on the canvas below -->
+                    <div class="chart-area" id="chart-area"></div>
+                </section>
+
+                <!-- Activity panel -->
+                <section class="panel activity-panel" aria-label="Recent activity">
+                    <div class="panel-header">
+                        <h2>Recent Activity</h2>
+                    </div>
+                    <ul class="activity-list" id="activity-list">
+                        <li class="activity-item">
+                            <span class="activity-status status-success"></span>
+                            <div class="activity-content">
+                                <span class="activity-title">Deployment Complete</span>
+                                <span class="activity-desc">v2.4.1 deployed to production</span>
+                                <span class="activity-time">2 min ago</span>
+                            </div>
+                        </li>
+                        <li class="activity-item">
+                            <span class="activity-status status-info"></span>
+                            <div class="activity-content">
+                                <span class="activity-title">New User Milestone</span>
+                                <span class="activity-desc">Reached 25,000 users</span>
+                                <span class="activity-time">15 min ago</span>
+                            </div>
+                        </li>
+                        <li class="activity-item">
+                            <span class="activity-status status-warning"></span>
+                            <div class="activity-content">
+                                <span class="activity-title">High CPU Usage</span>
+                                <span class="activity-desc">Server-03 at 85% capacity</span>
+                                <span class="activity-time">32 min ago</span>
+                            </div>
+                        </li>
+                        <li class="activity-item">
+                            <span class="activity-status status-success"></span>
+                            <div class="activity-content">
+                                <span class="activity-title">Database Backup</span>
+                                <span class="activity-desc">Daily backup completed</span>
+                                <span class="activity-time">1 hour ago</span>
+                            </div>
+                        </li>
+                        <li class="activity-item">
+                            <span class="activity-status status-error"></span>
+                            <div class="activity-content">
+                                <span class="activity-title">API Rate Limit</span>
+                                <span class="activity-desc">Client exceeded quota</span>
+                                <span class="activity-time">2 hours ago</span>
+                            </div>
+                        </li>
+                    </ul>
+                </section>
+            </div>
+
+            <!-- Footer with FPS counter -->
+            <footer class="footer">
+                <span class="fps-counter">FPS: <span id="fps-value">60</span></span>
+                <span class="status-indicator">
+                    <span class="status-dot"></span>
+                    GPU Accelerated
+                </span>
+            </footer>
+        </main>
+    </div>
+
+    <!-- Accessibility container for screen readers (canvas-rendered elements) -->
     <div id="lumina-a11y"
          role="application"
          aria-label="Lumina Graphics Application"
          style="position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden;">
     </div>
 
-    <!-- Loading indicator (hidden once WASM loads) -->
+    <!-- Loading indicator -->
     <div id="loading">
         <div class="spinner"></div>
-        <p>Loading Lumina...</p>
+        <p>Initializing Lumina...</p>
     </div>
 
-    <!-- Trunk will inject the WASM module here -->
+    <!-- Trunk injects WASM here -->
     <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="z" />
 
     <script>
         // Hide loading indicator once WASM is ready
         window.addEventListener('load', () => {
-            // Give WASM a moment to initialize
             setTimeout(() => {
                 const loading = document.getElementById('loading');
                 if (loading) {
@@ -38,13 +223,11 @@
             }, 100);
         });
 
-        // Handle window resize
+        // Handle window resize - notify Lumina
         window.addEventListener('resize', () => {
             const canvas = document.getElementById('lumina-canvas');
-            if (canvas) {
-                const dpr = window.devicePixelRatio || 1;
-                canvas.width = window.innerWidth * dpr;
-                canvas.height = window.innerHeight * dpr;
+            if (canvas && window.luminaResize) {
+                window.luminaResize();
             }
         });
     </script>
