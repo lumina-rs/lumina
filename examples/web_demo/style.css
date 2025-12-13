@@ -222,6 +222,7 @@ html, body {
     flex-direction: column;
     height: 100vh;
     overflow: hidden;
+    min-width: 0; /* Prevent flex overflow */
 }
 
 /* Header */
@@ -722,5 +723,197 @@ html, body {
 
     .stats-row {
         grid-template-columns: repeat(2, 1fr);
+    }
+
+    .header {
+        padding: 0 var(--padding);
+    }
+
+    .stats-row {
+        padding: var(--padding);
+    }
+
+    .content-grid {
+        padding: var(--padding);
+    }
+
+    .search-bar input {
+        width: 150px;
+    }
+
+    .chart-panel {
+        min-height: 280px;
+    }
+
+    .chart-area {
+        min-height: 150px;
+    }
+}
+
+@media (max-width: 600px) {
+    .main-content {
+        overflow-y: auto;
+        overflow-x: hidden;
+    }
+
+    .content-grid {
+        display: flex;
+        flex-direction: column;
+        overflow: visible;
+    }
+
+    .stats-row {
+        grid-template-columns: 1fr;
+        gap: 12px;
+    }
+
+    .stat-card {
+        padding: 14px;
+    }
+
+    .stat-value {
+        font-size: 20px;
+    }
+
+    .header-actions {
+        gap: 8px;
+    }
+
+    .search-bar {
+        display: none;
+    }
+
+    .page-title {
+        font-size: 18px;
+    }
+
+    .chart-price {
+        font-size: 22px;
+    }
+
+    .chart-info {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .panel-header {
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+
+    .panel-header h2 {
+        font-size: 14px;
+    }
+
+    .panel-tabs {
+        flex-wrap: wrap;
+    }
+
+    .tab {
+        padding: 5px 10px;
+        font-size: 11px;
+    }
+
+    .footer {
+        flex-direction: column;
+        gap: 8px;
+        text-align: center;
+        padding: 12px var(--padding);
+    }
+
+    .chart-panel {
+        min-height: 300px;
+    }
+
+    .chart-area {
+        min-height: 150px;
+    }
+
+    .activity-panel {
+        max-height: 300px;
+    }
+}
+
+@media (max-width: 400px) {
+    :root {
+        --padding: 12px;
+    }
+
+    html, body {
+        overflow: auto;
+    }
+
+    .app-container {
+        height: auto;
+        min-height: 100vh;
+    }
+
+    .main-content {
+        height: auto;
+        min-height: 100vh;
+    }
+
+    .header {
+        height: auto;
+        min-height: var(--header-height);
+        padding: 12px;
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+
+    .page-title {
+        font-size: 16px;
+    }
+
+    .stat-value {
+        font-size: 18px;
+    }
+
+    .stat-label {
+        font-size: 12px;
+    }
+
+    .stat-change {
+        font-size: 11px;
+        padding: 2px 6px;
+    }
+
+    .chart-price {
+        font-size: 20px;
+    }
+
+    .chart-info {
+        padding: 12px;
+    }
+
+    .panel-header {
+        padding: 12px;
+    }
+
+    .activity-item {
+        padding: 10px;
+    }
+
+    .activity-title {
+        font-size: 12px;
+    }
+
+    .activity-desc {
+        font-size: 11px;
+    }
+
+    .notification-btn {
+        width: 32px;
+        height: 32px;
+    }
+
+    .header-avatar {
+        width: 28px;
+        height: 28px;
+    }
+
+    .footer {
+        padding: 10px var(--padding);
+        font-size: 11px;
     }
 }
