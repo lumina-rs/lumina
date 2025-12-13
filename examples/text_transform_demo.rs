@@ -492,7 +492,7 @@ impl App {
             wgpu::Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 },
             time,
             None,
-        );
+        ).expect("render_simple failed");
 
         // Render text
         let atlas = self.glyph_atlas.as_ref().unwrap();
@@ -504,7 +504,7 @@ impl App {
             atlas.texture_view(),
             &gpu.text_instance_buffer,
             &all_text_instances,
-        );
+        ).expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();

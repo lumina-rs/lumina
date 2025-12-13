@@ -507,7 +507,7 @@ impl App {
         // =====================================================================
         let ui = build_ui(&theme, w, h, &tasks, self.hovered_task);
         let mut tree = ViewTree::new(ui);
-        tree.compute_layout(w, h);
+        tree.compute_layout(w, h).expect("layout computation failed");
 
         // =====================================================================
         // KEY API: Generate QuadInstances automatically from the view tree
@@ -638,7 +638,7 @@ impl App {
             },
             time,
             None, // texture bind group
-        );
+        ).expect("render_simple failed");
 
         // Render text on top
         self.compositor.render_text(
@@ -649,7 +649,7 @@ impl App {
             atlas.texture_view(),
             &gpu.text_buffer,
             &text,
-        );
+        ).expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();

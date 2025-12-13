@@ -360,7 +360,7 @@ impl App {
             },
             time,
             None,
-        );
+        ).expect("render_simple failed");
 
         // Render styled text
         self.render_styled_text(

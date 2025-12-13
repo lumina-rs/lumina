@@ -276,7 +276,8 @@ impl App {
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Compute layout for current window size
-        view_tree.compute_layout(width as f32, height as f32);
+        view_tree.compute_layout(width as f32, height as f32)
+            .expect("layout computation failed");
 
         // Generate quads from the view tree
         let quads = view_tree.generate_quads();

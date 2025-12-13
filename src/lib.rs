@@ -44,9 +44,9 @@ pub use backend::{
     HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError,
     TextureManager,
 };
-pub use compositor::{Compositor, GlassConfig};
+pub use compositor::{Compositor, CompositorError, GlassConfig};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
-pub use layout::{Layout, ViewTree};
+pub use layout::{Layout, LayoutError, ViewTree};
 pub use text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
 
 /// Library version

@@ -302,7 +302,7 @@ impl App {
             },
             time,
             None, // texture bind group
-        );
+        ).expect("render_simple failed");
 
         // Render text on top
         let atlas = self.glyph_atlas.as_ref().unwrap();
@@ -314,7 +314,7 @@ impl App {
             atlas.texture_view(),
             &gpu.text_instance_buffer,
             &all_text_instances,
-        );
+        ).expect("render_text failed");
 
         // Submit and present
         gpu.queue.submit(std::iter::once(encoder.finish()));

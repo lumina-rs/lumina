@@ -31,7 +31,7 @@
 //! let quad = QuadInstance::new()
 //!     .at(24.0, 24.0)           // logical pixels
 //!     .size(w - 48.0, 100.0);   // logical pixels
-//! compositor.render_simple(...);  // scaling handled automatically
+//! compositor.render_simple(...)?;  // returns Result, scaling handled automatically
 //! ```
 //!
 //! If you forget to set the scale factor on the text renderer, text will
@@ -40,6 +40,29 @@
 use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::backend::pipelines::{BlitPipeline, BlurPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
 use crate::backend::render_targets::RenderTargetManager;
+
+/// Errors that can occur during compositor operations.
+#[derive(Debug, thiserror::Error)]
+pub enum CompositorError {
+    /// The compositor has not been initialized.
+    ///
+    /// Call [`Compositor::initialize`] before attempting to render.
+    #[error("Compositor not initialized - call initialize(device, queue, width, height, format) first")]
+    NotInitialized,
+
+    /// The compositor has zero physical size.
+    ///
+    /// This typically means [`Compositor::initialize`] was not called, or
+    /// the window has been minimized to zero size.
+    #[error("Compositor has zero size - call initialize() or check window is not minimized")]
+    ZeroSize,
+
+    /// The text pipeline is not available.
+    ///
+    /// Call [`Compositor::initialize`] to set up the text pipeline.
+    #[error("Text pipeline not initialized - call initialize() first")]
+    TextPipelineNotInitialized,
+}
 
 /// Configuration for glass/blur effects.
 #[derive(Debug, Clone, Copy)]
@@ -287,6 +310,11 @@ impl Compositor {
     /// * `foreground_instances` - Instances to render on top (won't be blurred), in logical pixels
     /// * `clear_color` - Background clear color
     /// * `time` - Current time for animated effects
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::NotInitialized`] if [`initialize`](Self::initialize)
+    /// has not been called.
     #[allow(clippy::too_many_arguments)]
     pub fn render_with_glass(
         &self,
@@ -300,22 +328,13 @@ impl Compositor {
         foreground_instances: &[QuadInstance],
         clear_color: wgpu::Color,
         time: f32,
-    ) {
-        debug_assert!(
-            self.is_initialized(),
-            "Compositor::render_with_glass() called before initialize(). \
-             Call compositor.initialize(device, queue, width, height, format) first."
-        );
-
-        let Some(ref targets) = self.render_targets else {
-            return;
-        };
-        let Some(ref blur_pipeline) = self.blur_pipeline else {
-            return;
-        };
-        let Some(ref blit_pipeline) = self.blit_pipeline else {
-            return;
-        };
+    ) -> Result<(), CompositorError> {
+        let targets = self.render_targets.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let blur_pipeline = self.blur_pipeline.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let blit_pipeline = self.blit_pipeline.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
 
         let (width, height) = targets.size();
         let (blur_width, blur_height) = targets.blur_size();
@@ -455,6 +474,8 @@ impl Compositor {
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..fg_count as u32);
         }
+
+        Ok(())
     }
 
     /// Simple render without glass effects (direct to output).
@@ -473,6 +494,11 @@ impl Compositor {
     /// * `clear_color` - Background clear color
     /// * `time` - Current time for animated effects
     /// * `texture_bind_group` - Optional custom texture bind group from [`TextureManager`]
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::ZeroSize`] if the compositor has not been
+    /// initialized or has zero dimensions.
     #[allow(clippy::too_many_arguments)]
     pub fn render_simple(
         &self,
@@ -485,12 +511,10 @@ impl Compositor {
         clear_color: wgpu::Color,
         time: f32,
         texture_bind_group: Option<&wgpu::BindGroup>,
-    ) {
-        debug_assert!(
-            self.physical_size != (0, 0),
-            "Compositor::render_simple() called with zero size. \
-             Call compositor.initialize(device, queue, width, height, format) first."
-        );
+    ) -> Result<(), CompositorError> {
+        if self.physical_size == (0, 0) {
+            return Err(CompositorError::ZeroSize);
+        }
 
         let (width, height) = self.physical_size;
         let scale = self.scale_factor;
@@ -545,6 +569,8 @@ impl Compositor {
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);
         }
+
+        Ok(())
     }
 
     /// Renders text on top of existing content.
@@ -562,6 +588,11 @@ impl Compositor {
     /// * `atlas_view` - The glyph atlas texture view
     /// * `instance_buffer` - Buffer containing text instances
     /// * `instances` - Text instances in logical pixels
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::TextPipelineNotInitialized`] if
+    /// [`initialize`](Self::initialize) has not been called.
     #[allow(clippy::too_many_arguments)]
     pub fn render_text(
         &self,
@@ -572,19 +603,12 @@ impl Compositor {
         atlas_view: &wgpu::TextureView,
         instance_buffer: &wgpu::Buffer,
         instances: &[TextInstance],
-    ) {
-        debug_assert!(
-            self.text_pipeline.is_some(),
-            "Compositor::render_text() called before initialize(). \
-             Call compositor.initialize(device, queue, width, height, format) first."
-        );
-
-        let Some(ref text_pipeline) = self.text_pipeline else {
-            return;
-        };
+    ) -> Result<(), CompositorError> {
+        let text_pipeline = self.text_pipeline.as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
 
         if instances.is_empty() {
-            return;
+            return Ok(());
         }
 
         let (width, height) = self.physical_size;
@@ -636,11 +660,90 @@ impl Compositor {
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
         render_pass.draw(0..6, 0..count as u32);
+
+        Ok(())
     }
 }
 
 impl Default for Compositor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compositor_error_not_initialized_display() {
+        let error = CompositorError::NotInitialized;
+        let msg = format!("{}", error);
+        assert!(msg.contains("not initialized"));
+        assert!(msg.contains("initialize"));
+    }
+
+    #[test]
+    fn compositor_error_zero_size_display() {
+        let error = CompositorError::ZeroSize;
+        let msg = format!("{}", error);
+        assert!(msg.contains("zero size"));
+    }
+
+    #[test]
+    fn compositor_error_text_pipeline_display() {
+        let error = CompositorError::TextPipelineNotInitialized;
+        let msg = format!("{}", error);
+        assert!(msg.contains("Text pipeline"));
+    }
+
+    #[test]
+    fn compositor_new_is_not_initialized() {
+        let compositor = Compositor::new();
+        assert!(!compositor.is_initialized());
+    }
+
+    #[test]
+    fn compositor_new_has_zero_size() {
+        let compositor = Compositor::new();
+        assert_eq!(compositor.physical_size(), (0, 0));
+        assert_eq!(compositor.logical_size(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn compositor_default_scale_factor() {
+        let compositor = Compositor::new();
+        assert!((compositor.scale_factor() - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn compositor_set_scale_factor() {
+        let mut compositor = Compositor::new();
+        compositor.set_scale_factor(2.0);
+        assert!((compositor.scale_factor() - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn compositor_scale_factor_clamps_to_positive() {
+        let mut compositor = Compositor::new();
+        compositor.set_scale_factor(0.0);
+        assert!(compositor.scale_factor() > 0.0);
+        compositor.set_scale_factor(-1.0);
+        assert!(compositor.scale_factor() > 0.0);
+    }
+
+    #[test]
+    fn compositor_glass_config_default() {
+        let compositor = Compositor::new();
+        assert!(compositor.glass_enabled());
+    }
+
+    #[test]
+    fn compositor_toggle_glass() {
+        let mut compositor = Compositor::new();
+        compositor.set_glass_enabled(false);
+        assert!(!compositor.glass_enabled());
+        compositor.set_glass_enabled(true);
+        assert!(compositor.glass_enabled());
     }
 }

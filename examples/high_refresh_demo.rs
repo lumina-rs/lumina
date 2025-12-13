@@ -556,7 +556,7 @@ impl HighRefreshApp {
             },
             0.0,
             None, // texture bind group
-        );
+        ).expect("render_simple failed");
 
         // Render text on top
         self.compositor.render_text(
@@ -567,7 +567,7 @@ impl HighRefreshApp {
             glyph_atlas.texture_view(),
             &gpu.text_instance_buffer,
             &text_instances,
-        );
+        ).expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();

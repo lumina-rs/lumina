@@ -10,6 +10,22 @@ use taffy::prelude::*;
 use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, View, ViewId};
 use crate::backend::buffers::QuadInstance;
 
+/// Errors that can occur during layout operations.
+#[derive(Debug, thiserror::Error)]
+pub enum LayoutError {
+    /// Failed to create a layout node.
+    #[error("Failed to create layout node: {0}")]
+    NodeCreation(#[from] taffy::TaffyError),
+
+    /// The specified node was not found in the layout tree.
+    #[error("Node not found in layout tree: {0:?}")]
+    NodeNotFound(NodeId),
+
+    /// Layout computation failed.
+    #[error("Layout computation failed: {0}")]
+    ComputationFailed(String),
+}
+
 /// Layout context that manages the Taffy layout tree.
 pub struct Layout {
     taffy: TaffyTree,
@@ -24,34 +40,61 @@ impl Layout {
     }
 
     /// Creates a new layout node with the given style.
-    pub fn create_node(&mut self, style: Style) -> NodeId {
-        self.taffy.new_leaf(style).expect("failed to create node")
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeCreation`] if the node could not be created.
+    pub fn create_node(&mut self, style: Style) -> Result<NodeId, LayoutError> {
+        Ok(self.taffy.new_leaf(style)?)
     }
 
     /// Creates a new layout node with children.
-    pub fn create_node_with_children(&mut self, style: Style, children: &[NodeId]) -> NodeId {
-        self.taffy
-            .new_with_children(style, children)
-            .expect("failed to create node with children")
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeCreation`] if the node could not be created.
+    pub fn create_node_with_children(
+        &mut self,
+        style: Style,
+        children: &[NodeId],
+    ) -> Result<NodeId, LayoutError> {
+        Ok(self.taffy.new_with_children(style, children)?)
     }
 
     /// Updates the style of an existing node.
-    pub fn set_style(&mut self, node: NodeId, style: Style) {
-        self.taffy
-            .set_style(node, style)
-            .expect("failed to set style");
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeCreation`] if the style could not be set
+    /// (e.g., if the node doesn't exist).
+    pub fn set_style(&mut self, node: NodeId, style: Style) -> Result<(), LayoutError> {
+        self.taffy.set_style(node, style)?;
+        Ok(())
     }
 
     /// Computes the layout for a tree starting at the given root.
-    pub fn compute(&mut self, root: NodeId, available_space: Size<AvailableSpace>) {
-        self.taffy
-            .compute_layout(root, available_space)
-            .expect("failed to compute layout");
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeCreation`] if the layout computation failed.
+    pub fn compute(
+        &mut self,
+        root: NodeId,
+        available_space: Size<AvailableSpace>,
+    ) -> Result<(), LayoutError> {
+        self.taffy.compute_layout(root, available_space)?;
+        Ok(())
     }
 
     /// Returns the computed layout for a node.
-    pub fn get_layout(&self, node: NodeId) -> &taffy::Layout {
-        self.taffy.layout(node).expect("node not found")
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeNotFound`] if the node doesn't exist.
+    pub fn get_layout(&self, node: NodeId) -> Result<&taffy::Layout, LayoutError> {
+        self.taffy
+            .layout(node)
+            .map_err(|_| LayoutError::NodeNotFound(node))
     }
 
     /// Returns a mutable reference to the underlying TaffyTree.
@@ -112,10 +155,13 @@ impl ViewTree {
             .collect();
 
         let node = if child_nodes.is_empty() {
-            self.layout.create_node(taffy_style)
+            self.layout
+                .create_node(taffy_style)
+                .expect("failed to create layout node - this is a Lumina bug")
         } else {
             self.layout
                 .create_node_with_children(taffy_style, &child_nodes)
+                .expect("failed to create layout node with children - this is a Lumina bug")
         };
 
         self.view_to_node.insert(view.id(), node);
@@ -123,7 +169,11 @@ impl ViewTree {
     }
 
     /// Computes the layout for the given available space.
-    pub fn compute_layout(&mut self, width: f32, height: f32) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError`] if layout computation fails.
+    pub fn compute_layout(&mut self, width: f32, height: f32) -> Result<(), LayoutError> {
         if let Some(root) = self.root_node {
             self.layout.compute(
                 root,
@@ -131,8 +181,9 @@ impl ViewTree {
                     width: AvailableSpace::Definite(width),
                     height: AvailableSpace::Definite(height),
                 },
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// Generates QuadInstances for rendering the view tree.
@@ -158,7 +209,9 @@ impl ViewTree {
             return;
         };
 
-        let layout = self.layout.get_layout(node);
+        let Ok(layout) = self.layout.get_layout(node) else {
+            return;
+        };
         let x = parent_x + layout.location.x;
         let y = parent_y + layout.location.y;
         let width = layout.size.width;
@@ -293,5 +346,108 @@ fn convert_align_items(ai: AlignItems) -> taffy::AlignItems {
         AlignItems::Start => taffy::AlignItems::Start,
         AlignItems::End => taffy::AlignItems::End,
         AlignItems::Center => taffy::AlignItems::Center,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_create_node_succeeds() {
+        let mut layout = Layout::new();
+        let style = Style::default();
+        let result = layout.create_node(style);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn layout_create_node_with_children_succeeds() {
+        let mut layout = Layout::new();
+        let child1 = layout.create_node(Style::default()).unwrap();
+        let child2 = layout.create_node(Style::default()).unwrap();
+        let parent = layout.create_node_with_children(Style::default(), &[child1, child2]);
+        assert!(parent.is_ok());
+    }
+
+    #[test]
+    fn layout_set_style_succeeds() {
+        let mut layout = Layout::new();
+        let node = layout.create_node(Style::default()).unwrap();
+        let result = layout.set_style(node, Style::default());
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn layout_compute_succeeds() {
+        let mut layout = Layout::new();
+        let node = layout.create_node(Style::default()).unwrap();
+        let result = layout.compute(
+            node,
+            Size {
+                width: AvailableSpace::Definite(800.0),
+                height: AvailableSpace::Definite(600.0),
+            },
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn layout_get_layout_succeeds() {
+        let mut layout = Layout::new();
+        let node = layout.create_node(Style::default()).unwrap();
+        layout
+            .compute(
+                node,
+                Size {
+                    width: AvailableSpace::Definite(800.0),
+                    height: AvailableSpace::Definite(600.0),
+                },
+            )
+            .unwrap();
+        let result = layout.get_layout(node);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn layout_error_display() {
+        let error = LayoutError::NodeNotFound(NodeId::new(42));
+        let msg = format!("{}", error);
+        assert!(msg.contains("Node not found"));
+    }
+
+    #[test]
+    fn view_tree_compute_layout_succeeds() {
+        let view = View::new();
+        let mut tree = ViewTree::new(view);
+        let result = tree.compute_layout(800.0, 600.0);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn view_tree_generate_quads_empty_view() {
+        let view = View::new();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+        // Empty view with no background should generate no quads
+        assert!(quads.is_empty());
+    }
+
+    #[test]
+    fn view_tree_generate_quads_with_background() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+        // View with visible background should generate a quad
+        assert_eq!(quads.len(), 1);
     }
 }

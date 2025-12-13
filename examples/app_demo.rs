@@ -494,7 +494,7 @@ impl App {
             wgpu::Color { r: theme.bg[0] as f64, g: theme.bg[1] as f64, b: theme.bg[2] as f64, a: 1.0 },
             time,
             None, // texture bind group
-        );
+        ).expect("render_simple failed");
 
         // =====================================================================
         // KEY API: render_text also takes logical coordinates
@@ -507,7 +507,7 @@ impl App {
             atlas.texture_view(),
             &gpu.text_buffer,
             &text,
-        );
+        ).expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();

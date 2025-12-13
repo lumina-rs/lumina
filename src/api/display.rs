@@ -22,7 +22,13 @@
 //!
 //! // Convert mouse position from physical to logical
 //! let (mx, my) = config.to_logical(physical_x, physical_y);
+//!
+//! // Apply scale factor to both compositor and text renderer at once
+//! config.apply_scale(&mut compositor, &mut text_renderer);
 //! ```
+
+use crate::compositor::Compositor;
+use crate::text::TextRenderer;
 
 /// Display configuration for HiDPI rendering.
 ///
@@ -135,6 +141,29 @@ impl DisplayConfig {
     pub fn set_scale_factor(&mut self, scale: f32) {
         self.scale_factor = scale.max(0.001);
     }
+
+    /// Applies the scale factor to both the compositor and text renderer.
+    ///
+    /// This is a convenience method that ensures both renderers use the same
+    /// scale factor, preventing HiDPI inconsistencies between shapes and text.
+    ///
+    /// # Example
+    /// ```ignore
+    /// use lumina::DisplayConfig;
+    ///
+    /// // Get display info from window
+    /// let size = window.inner_size();
+    /// let scale = window.scale_factor() as f32;
+    /// let config = DisplayConfig::new(size.width, size.height, scale);
+    ///
+    /// // Apply to both renderers at once
+    /// config.apply_scale(&mut compositor, &mut text_renderer);
+    /// ```
+    #[inline]
+    pub fn apply_scale(&self, compositor: &mut Compositor, text_renderer: &mut TextRenderer) {
+        compositor.set_scale_factor(self.scale_factor);
+        text_renderer.set_scale_factor(self.scale_factor);
+    }
 }
 
 impl Default for DisplayConfig {
@@ -188,5 +217,60 @@ mod tests {
         let config = DisplayConfig::new(1920, 1080, 0.0);
         // Should be clamped to prevent division by zero
         assert!(config.scale_factor() > 0.0);
+    }
+
+    #[test]
+    fn test_negative_scale_factor_clamped() {
+        let config = DisplayConfig::new(1920, 1080, -2.0);
+        assert!(config.scale_factor() > 0.0);
+    }
+
+    #[test]
+    fn test_set_physical_size() {
+        let mut config = DisplayConfig::new(1920, 1080, 1.0);
+        config.set_physical_size(2560, 1440);
+        assert_eq!(config.physical_size(), (2560, 1440));
+        assert_eq!(config.logical_size(), (2560.0, 1440.0));
+    }
+
+    #[test]
+    fn test_set_scale_factor() {
+        let mut config = DisplayConfig::new(1920, 1080, 1.0);
+        config.set_scale_factor(1.5);
+        assert!((config.scale_factor() - 1.5).abs() < 0.001);
+        assert_eq!(config.logical_size(), (1280.0, 720.0));
+    }
+
+    #[test]
+    fn test_set_scale_factor_clamped() {
+        let mut config = DisplayConfig::new(1920, 1080, 1.0);
+        config.set_scale_factor(0.0);
+        assert!(config.scale_factor() > 0.0);
+    }
+
+    #[test]
+    fn test_default_config() {
+        let config = DisplayConfig::default();
+        assert_eq!(config.physical_size(), (1920, 1080));
+        assert!((config.scale_factor() - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_high_dpi_scale_factors() {
+        // Test various common scale factors
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            let config = DisplayConfig::new(1920, 1080, scale);
+            assert!((config.scale_factor() - scale).abs() < 0.001);
+            let (lw, lh) = config.logical_size();
+            assert!((lw - 1920.0 / scale).abs() < 0.001);
+            assert!((lh - 1080.0 / scale).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn test_to_physical_conversion() {
+        let config = DisplayConfig::new(2880, 1800, 2.0);
+        let (px, py) = config.to_physical(100.0, 50.0);
+        assert_eq!((px, py), (200.0, 100.0));
     }
 }

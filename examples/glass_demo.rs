@@ -455,7 +455,7 @@ impl ApplicationHandler for GlassApp {
                         &foreground,
                         clear_color,
                         time,
-                    );
+                    ).expect("render_with_glass failed");
                 } else {
                     // Simple single-pass rendering
                     let all_instances: Vec<_> = background
@@ -472,7 +472,7 @@ impl ApplicationHandler for GlassApp {
                         clear_color,
                         time,
                         None, // texture bind group
-                    );
+                    ).expect("render_simple failed");
                 }
 
                 gpu.queue.submit(std::iter::once(encoder.finish()));

@@ -706,7 +706,7 @@ impl App {
             wgpu::Color { r: 0.04, g: 0.02, b: 0.04, a: 1.0 },
             time,
             None,
-        );
+        ).expect("render_simple failed");
 
         // Render text
         self.compositor.render_text(
@@ -717,7 +717,7 @@ impl App {
             atlas.texture_view(),
             &gpu.text_instance_buffer,
             &text_instances,
-        );
+        ).expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
