@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lumina Web Demo</title>
+    <link data-trunk rel="css" href="style.css" />
+</head>
+<body>
+    <canvas id="lumina-canvas"></canvas>
+
+    <!-- Accessibility container for screen readers -->
+    <div id="lumina-a11y"
+         role="application"
+         aria-label="Lumina Graphics Application"
+         style="position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden;">
+    </div>
+
+    <!-- Loading indicator (hidden once WASM loads) -->
+    <div id="loading">
+        <div class="spinner"></div>
+        <p>Loading Lumina...</p>
+    </div>
+
+    <!-- Trunk will inject the WASM module here -->
+    <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="z" />
+
+    <script>
+        // Hide loading indicator once WASM is ready
+        window.addEventListener('load', () => {
+            // Give WASM a moment to initialize
+            setTimeout(() => {
+                const loading = document.getElementById('loading');
+                if (loading) {
+                    loading.style.opacity = '0';
+                    setTimeout(() => loading.remove(), 300);
+                }
+            }, 100);
+        });
+
+        // Handle window resize
+        window.addEventListener('resize', () => {
+            const canvas = document.getElementById('lumina-canvas');
+            if (canvas) {
+                const dpr = window.devicePixelRatio || 1;
+                canvas.width = window.innerWidth * dpr;
+                canvas.height = window.innerHeight * dpr;
+            }
+        });
+    </script>
+</body>
+</html>

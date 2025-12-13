@@ -229,7 +229,7 @@ The shader supports stylized rendering beyond clean rectangles:
 - [x] **Demo Example:**
   - [x] high_refresh_demo with 240Hz physics, interpolated rendering - `examples/high_refresh_demo.rs`
 
-### Phase 8: WASM/Web Target (IN PROGRESS)
+### Phase 8: WASM/Web Target (COMPLETE)
 - [x] **8.1: WASM Dependencies:**
   - [x] Added `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` - `Cargo.toml`
   - [x] Added `web-sys` with required features (Window, Document, HtmlCanvasElement, etc.)
@@ -261,13 +261,22 @@ The shader supports stylized rendering beyond clean rectangles:
   - [x] Semantic HTML elements for better baseline accessibility
   - [x] Focusable element tabindex management
   - [x] 22 WASM tests for accessibility bridge
-- [ ] **8.5: Web Demo Example:**
-  - [ ] Example with trunk build - `examples/web_demo.rs`
-  - [ ] HTML shell and CSS
-- [ ] **8.6: TypeScript Definitions:**
-  - [ ] Type definitions for exported API
-- [ ] **8.7: Framework Integration Docs:**
-  - [ ] React/Vue/Svelte integration guide - `docs/WEB_INTEGRATION.md`
+- [x] **8.5: Web Demo Example (COMPLETE):**
+  - [x] Standalone crate with trunk build - `examples/web_demo/`
+  - [x] Animated demo with orbiting cards and pulsing center
+  - [x] HTML shell with loading indicator - `examples/web_demo/index.html`
+  - [x] CSS with HiDPI and accessibility support - `examples/web_demo/style.css`
+  - [x] Trunk configuration - `examples/web_demo/Trunk.toml`
+- [x] **8.6: TypeScript Definitions (COMPLETE):**
+  - [x] Complete type definitions - `examples/web_demo/lumina.d.ts`
+  - [x] LuminaApp, Signal types, accessibility types
+  - [x] Note about wasm-pack auto-generation for production
+- [x] **8.7: Framework Integration Docs (COMPLETE):**
+  - [x] React integration guide with hooks - `docs/WEB_INTEGRATION.md`
+  - [x] Vue 3 Composition and Options API examples
+  - [x] Svelte 4 and Svelte 5 (Runes) examples
+  - [x] Vanilla JavaScript example
+  - [x] Accessibility, performance tips, troubleshooting
 
 ## Key Files
 
@@ -324,7 +333,10 @@ The shader supports stylized rendering beyond clean rectangles:
 | `examples/state_ui_demo.rs` | Reactive state with live GPU rendering | - |
 | `examples/high_refresh_demo.rs` | 240Hz physics with interpolated 120fps+ rendering | - |
 | `examples/app_demo.rs` | Complete task manager app demonstrating HiDPI API | - |
+| `examples/web_demo/` | WASM web demo with trunk build | - |
+| `examples/web_demo/lumina.d.ts` | TypeScript type definitions | - |
 | `docs/MASTER_IMPLEMENTATION_PLAN.md` | Detailed roadmap (Phases 7-13) | - |
+| `docs/WEB_INTEGRATION.md` | React/Vue/Svelte integration guide | - |
 
 ### Style Properties Reference
 
