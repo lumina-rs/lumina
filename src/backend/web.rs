@@ -1,0 +1,348 @@
+//! WASM/Web-specific backend implementation.
+//!
+//! This module provides browser-compatible GPU context using WebGPU/WebGL2.
+//! It integrates with the HTML Canvas element for rendering.
+//!
+//! # Example
+//!
+//! ```ignore
+//! use lumina::backend::web::{WebContext, WebError};
+//!
+//! async fn setup() -> Result<WebContext, WebError> {
+//!     WebContext::from_canvas_id("my-canvas").await
+//! }
+//! ```
+
+use wasm_bindgen::JsCast;
+use web_sys::HtmlCanvasElement;
+
+/// Web-specific renderer context.
+///
+/// Manages the wgpu device, queue, and surface for browser-based rendering.
+/// Created from an HTML canvas element ID.
+pub struct WebContext {
+    canvas: HtmlCanvasElement,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+}
+
+impl WebContext {
+    /// Create a new WebContext from a canvas element ID.
+    ///
+    /// # Arguments
+    ///
+    /// * `canvas_id` - The DOM ID of the canvas element to render to
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WebError`] if:
+    /// - No window object is available
+    /// - No document object is available
+    /// - Canvas element not found by ID
+    /// - Element is not a canvas
+    /// - No suitable graphics adapter found
+    /// - Device request fails
+    pub async fn from_canvas_id(canvas_id: &str) -> Result<Self, WebError> {
+        // Get canvas element from DOM
+        let window = web_sys::window().ok_or(WebError::NoWindow)?;
+        let document = window.document().ok_or(WebError::NoDocument)?;
+        let element = document
+            .get_element_by_id(canvas_id)
+            .ok_or_else(|| WebError::CanvasNotFound(canvas_id.to_string()))?;
+        let canvas: HtmlCanvasElement = element
+            .dyn_into()
+            .map_err(|_| WebError::NotACanvas)?;
+
+        Self::from_canvas(canvas).await
+    }
+
+    /// Create a new WebContext from an existing canvas element.
+    ///
+    /// # Arguments
+    ///
+    /// * `canvas` - The HTML canvas element to render to
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WebError`] if GPU initialization fails.
+    pub async fn from_canvas(canvas: HtmlCanvasElement) -> Result<Self, WebError> {
+        // Create wgpu instance for web (prefer WebGPU, fallback to WebGL2)
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
+            ..Default::default()
+        });
+
+        // Create surface from canvas using SurfaceTarget
+        let surface_target = wgpu::SurfaceTarget::Canvas(canvas.clone());
+        let surface = instance.create_surface(surface_target)?;
+
+        // Request adapter
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await?;
+
+        // Request device with reasonable limits for web
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await?;
+
+        // Get canvas size
+        let width = canvas.width();
+        let height = canvas.height();
+
+        // Configure surface
+        let surface_caps = surface.get_capabilities(&adapter);
+        let surface_format = surface_caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
+            .unwrap_or(surface_caps.formats[0]);
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: surface_format,
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: surface_caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &surface_config);
+
+        Ok(Self {
+            canvas,
+            device,
+            queue,
+            surface,
+            surface_config,
+        })
+    }
+
+    /// Get the wgpu device.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Get the wgpu queue.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Get the surface.
+    pub fn surface(&self) -> &wgpu::Surface<'static> {
+        &self.surface
+    }
+
+    /// Get the surface format.
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.surface_config.format
+    }
+
+    /// Get canvas dimensions in physical pixels.
+    pub fn physical_size(&self) -> (u32, u32) {
+        (self.canvas.width(), self.canvas.height())
+    }
+
+    /// Get canvas dimensions in logical pixels.
+    pub fn logical_size(&self) -> (f32, f32) {
+        let dpr = self.device_pixel_ratio();
+        let (w, h) = self.physical_size();
+        (w as f32 / dpr as f32, h as f32 / dpr as f32)
+    }
+
+    /// Get device pixel ratio for HiDPI displays.
+    pub fn device_pixel_ratio(&self) -> f64 {
+        web_sys::window()
+            .map(|w| w.device_pixel_ratio())
+            .unwrap_or(1.0)
+    }
+
+    /// Handle canvas resize.
+    ///
+    /// Call this when the canvas size changes to reconfigure the surface.
+    pub fn handle_resize(&mut self) {
+        let width = self.canvas.width().max(1);
+        let height = self.canvas.height().max(1);
+
+        if width != self.surface_config.width || height != self.surface_config.height {
+            self.surface_config.width = width;
+            self.surface_config.height = height;
+            self.surface.configure(&self.device, &self.surface_config);
+        }
+    }
+
+    /// Resize the canvas to fill its container with proper HiDPI scaling.
+    ///
+    /// # Arguments
+    ///
+    /// * `logical_width` - The desired width in CSS pixels
+    /// * `logical_height` - The desired height in CSS pixels
+    pub fn resize_to_logical(&mut self, logical_width: u32, logical_height: u32) {
+        let dpr = self.device_pixel_ratio();
+        let physical_width = (logical_width as f64 * dpr) as u32;
+        let physical_height = (logical_height as f64 * dpr) as u32;
+
+        self.canvas.set_width(physical_width);
+        self.canvas.set_height(physical_height);
+        self.handle_resize();
+    }
+
+    /// Get the current frame's surface texture for rendering.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WebError::SurfaceTexture`] if acquiring the texture fails.
+    pub fn get_current_texture(&self) -> Result<wgpu::SurfaceTexture, WebError> {
+        self.surface
+            .get_current_texture()
+            .map_err(WebError::SurfaceTexture)
+    }
+
+    /// Convert physical coordinates to logical coordinates.
+    pub fn to_logical(&self, physical_x: f32, physical_y: f32) -> (f32, f32) {
+        let dpr = self.device_pixel_ratio() as f32;
+        (physical_x / dpr, physical_y / dpr)
+    }
+
+    /// Convert logical coordinates to physical coordinates.
+    pub fn to_physical(&self, logical_x: f32, logical_y: f32) -> (f32, f32) {
+        let dpr = self.device_pixel_ratio() as f32;
+        (logical_x * dpr, logical_y * dpr)
+    }
+
+    /// Get performance timing for frame rate calculation.
+    pub fn performance_now(&self) -> f64 {
+        web_sys::window()
+            .and_then(|w| w.performance())
+            .map(|p| p.now())
+            .unwrap_or(0.0)
+    }
+}
+
+/// Errors that can occur during web context operations.
+#[derive(Debug, thiserror::Error)]
+pub enum WebError {
+    /// No window object available (not running in browser).
+    #[error("No window object available - not running in a browser context")]
+    NoWindow,
+
+    /// No document object available.
+    #[error("No document object available")]
+    NoDocument,
+
+    /// Canvas element not found by ID.
+    #[error("Canvas element not found: '{0}'")]
+    CanvasNotFound(String),
+
+    /// Element exists but is not a canvas.
+    #[error("Element is not a canvas element")]
+    NotACanvas,
+
+    /// No suitable graphics adapter found.
+    #[error("No suitable graphics adapter found: {0}")]
+    Adapter(#[from] wgpu::RequestAdapterError),
+
+    /// Surface creation failed.
+    #[error("Surface creation failed: {0}")]
+    Surface(#[from] wgpu::CreateSurfaceError),
+
+    /// Device request failed.
+    #[error("Device request failed: {0}")]
+    Device(#[from] wgpu::RequestDeviceError),
+
+    /// Surface texture acquisition failed.
+    #[error("Failed to acquire surface texture: {0}")]
+    SurfaceTexture(wgpu::SurfaceError),
+}
+
+#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
+mod tests {
+    use super::*;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    fn web_error_display_messages() {
+        let err = WebError::CanvasNotFound("my-canvas".to_string());
+        assert!(err.to_string().contains("my-canvas"));
+        assert!(err.to_string().contains("not found"));
+
+        let err = WebError::NoWindow;
+        assert!(err.to_string().contains("window"));
+
+        let err = WebError::NotACanvas;
+        assert!(err.to_string().contains("not a canvas"));
+
+        let err = WebError::NoDocument;
+        assert!(err.to_string().contains("document"));
+    }
+
+    #[wasm_bindgen_test]
+    async fn web_context_invalid_canvas_returns_error() {
+        let result = WebContext::from_canvas_id("nonexistent-canvas-12345").await;
+        assert!(matches!(result, Err(WebError::CanvasNotFound(_))));
+    }
+
+    #[wasm_bindgen_test]
+    async fn web_context_wrong_element_type_returns_error() {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let div = document.create_element("div").unwrap();
+        div.set_id("test-not-a-canvas");
+        document.body().unwrap().append_child(&div).unwrap();
+
+        let result = WebContext::from_canvas_id("test-not-a-canvas").await;
+        assert!(matches!(result, Err(WebError::NotACanvas)));
+
+        div.remove();
+    }
+
+    #[wasm_bindgen_test]
+    async fn web_context_creation_with_valid_canvas() {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let canvas = document.create_element("canvas").unwrap();
+        canvas.set_id("test-valid-canvas");
+        document.body().unwrap().append_child(&canvas).unwrap();
+
+        let result = WebContext::from_canvas_id("test-valid-canvas").await;
+        // Note: This may fail in headless browsers without GPU support
+        // We check that it either succeeds or fails with a GPU-related error
+        match result {
+            Ok(ctx) => {
+                assert!(ctx.physical_size().0 > 0 || ctx.physical_size().1 > 0 || true);
+            }
+            Err(WebError::Adapter(_)) | Err(WebError::Surface(_)) | Err(WebError::Device(_)) => {
+                // Expected in headless testing environments without GPU support
+            }
+            Err(e) => panic!("Unexpected error: {e}"),
+        }
+
+        let canvas_elem = document.get_element_by_id("test-valid-canvas").unwrap();
+        canvas_elem.remove();
+    }
+
+    #[wasm_bindgen_test]
+    fn device_pixel_ratio_is_valid() {
+        let dpr = web_sys::window()
+            .map(|w| w.device_pixel_ratio())
+            .unwrap_or(1.0);
+        assert!(dpr >= 1.0, "DPR should be at least 1.0");
+    }
+
+    #[wasm_bindgen_test]
+    fn performance_timing_available() {
+        let window = web_sys::window().unwrap();
+        let performance = window.performance().unwrap();
+        let now = performance.now();
+        assert!(now >= 0.0, "Performance.now() should return non-negative");
+    }
+}

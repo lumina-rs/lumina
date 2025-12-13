@@ -40,13 +40,14 @@ When implementing features, choose the more conservative, testable, and explicit
 |--------|---------|-----------|
 | `a11y/` | Accessibility via AccessKit | `AccessibilityAttrs`, `Role`, `AccessibilityTreeBuilder` |
 | `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed`, `DisplayConfig` |
-| `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance`, `HeadlessContext` |
+| `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance`, `HeadlessContext`, `WebContext` |
 | `compositor/` | Render graph orchestration | `Compositor` |
 | `engine/` | High-refresh loop logic | `Engine` |
 | `layout/` | Taffy layout integration | `Layout` |
 | `math/` | Pure, testable logic | `Spring`, `Spring1D`, `spring_step`, `calculate_gaussian_weights` |
 | `testing/` | Test utilities (cfg(test)) | `GoldenTest`, `HeadlessTestHarness` |
 | `text/` | Cosmic-text integration | `TextRenderer`, `TextTransform` |
+| `web/` | WASM/Browser integration (wasm32 only) | `LuminaApp`, `NumberSignal`, `StringSignal`, `BoolSignal` |
 
 ### Design Patterns
 
@@ -122,6 +123,7 @@ The shader supports stylized rendering beyond clean rectangles:
 2. **Testable math** - All pure logic in `math/` module, tested without GPU
 3. **Minimal dependencies** - Prefer standard library; justify each dependency
 4. **Document public items** - `#![warn(missing_docs)]` is enabled
+5. **No unused code** - Never leave unused fields, variables, or functions. If adding infrastructure for future use, ensure it's immediately usable (add getter methods, etc.) so the code is actually exercised
 
 ### Testing Strategy
 
@@ -227,6 +229,42 @@ The shader supports stylized rendering beyond clean rectangles:
 - [x] **Demo Example:**
   - [x] high_refresh_demo with 240Hz physics, interpolated rendering - `examples/high_refresh_demo.rs`
 
+### Phase 8: WASM/Web Target (IN PROGRESS)
+- [x] **8.1: WASM Dependencies:**
+  - [x] Added `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` - `Cargo.toml`
+  - [x] Added `web-sys` with required features (Window, Document, HtmlCanvasElement, etc.)
+  - [x] Added `console_error_panic_hook` for better error messages
+  - [x] Added `wasm-bindgen-test` for browser testing
+  - [x] Added `wasm` and `webgl` feature flags
+  - [x] Verified: `cargo check --target wasm32-unknown-unknown` succeeds
+- [x] **8.2: WASM Backend (WebContext):**
+  - [x] `WebContext` struct with canvas/device/queue/surface - `src/backend/web.rs`
+  - [x] `WebError` enum with thiserror - `src/backend/web.rs`
+  - [x] Conditional exports in `src/backend/mod.rs`
+  - [x] Re-exports from crate root (`WebContext`, `WebError`)
+  - [x] HiDPI support (device_pixel_ratio, to_logical, to_physical)
+  - [x] 6 WASM tests (wasm-bindgen-test)
+- [x] **8.3: JS Bridge (COMPLETE):**
+  - [x] `LuminaApp` struct exposed to JavaScript - `src/web/bridge.rs`
+  - [x] `NumberSignal`, `StringSignal`, `BoolSignal` wrappers
+  - [x] Signal registration methods
+  - [x] Resize handling, FPS tracking, HiDPI support
+  - [x] Render methods: `render_clear()`, `render_rect()`, `render_styled_rect()`
+  - [x] Animation helpers: `request_animation_frame()`, `cancel_animation_frame()`, `now()`
+  - [x] Time tracking: `advance_time()`, `time()`
+  - [x] 14 WASM tests (signals, timing, animation, dimensions)
+- [ ] **8.4: Browser Accessibility:**
+  - [ ] `WebAccessibilityBridge` for ARIA attributes - `src/a11y/web.rs`
+  - [ ] Role to ARIA string mapping
+  - [ ] Shadow DOM node management
+- [ ] **8.5: Web Demo Example:**
+  - [ ] Example with trunk build - `examples/web_demo.rs`
+  - [ ] HTML shell and CSS
+- [ ] **8.6: TypeScript Definitions:**
+  - [ ] Type definitions for exported API
+- [ ] **8.7: Framework Integration Docs:**
+  - [ ] React/Vue/Svelte integration guide - `docs/WEB_INTEGRATION.md`
+
 ## Key Files
 
 | File | Purpose | Tests |
@@ -248,6 +286,9 @@ The shader supports stylized rendering beyond clean rectangles:
 | `src/backend/headless.rs` | Headless GPU context for testing | - |
 | `src/backend/readback.rs` | GPU texture readback utility | - |
 | `src/backend/textures.rs` | TextureManager for PNG/RGBA loading | 2 tests |
+| `src/backend/web.rs` | WASM/Web context with canvas integration (wasm32 only) | 6 tests |
+| `src/web/mod.rs` | Web module exports (wasm32 only) | - |
+| `src/web/bridge.rs` | JS bridge: LuminaApp, Signal wrappers, render methods (wasm32 only) | 14 tests |
 | `src/backend/shaders/sdf.wgsl` | SDF shader (transforms, uber-material, distortion) | - |
 | `src/backend/shaders/blur.wgsl` | Separable Gaussian blur shader | - |
 | `src/backend/shaders/blit.wgsl` | Full-screen blit/composite shader | - |

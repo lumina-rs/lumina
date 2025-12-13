@@ -51,6 +51,31 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Testing utilities
 pollster = "0.4"
 
+# WASM-specific dependencies (only compiled for wasm32 targets)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "WebGl2RenderingContext",
+    "Performance",
+    "console",
+    # For accessibility
+    "DomTokenList",
+    "CssStyleDeclaration",
+    # For animation loop
+    "HtmlElement",
+] }
+
+# WASM testing dependencies
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
 [features]
 default = []
 # Enable HDR composition with Rgba16Float textures for OLED displays
@@ -65,6 +90,10 @@ metal = ["wgpu/metal"]
 dx12 = ["wgpu/dx12"]
 # Enable WebGPU backend for web builds
 webgpu = ["wgpu/webgpu"]
+# Enable WebGL2 backend for broader browser compatibility
+webgl = ["wgpu/webgl"]
+# WASM/Web target support (automatically enabled for wasm32 builds)
+wasm = []
 
 # Performance-optimized release profile
 [profile.release]

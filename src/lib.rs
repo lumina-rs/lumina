@@ -29,6 +29,10 @@ pub mod layout;
 pub mod math;
 pub mod text;
 
+// Web-specific module (only on wasm32)
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+
 // Test utilities (only available in tests)
 #[cfg(test)]
 pub mod testing;
@@ -44,6 +48,10 @@ pub use backend::{
     HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError,
     TextureManager,
 };
+
+// Web-specific re-exports (only on wasm32)
+#[cfg(target_arch = "wasm32")]
+pub use backend::{WebContext, WebError};
 pub use compositor::{Compositor, CompositorError, GlassConfig};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, LayoutError, ViewTree};
