@@ -33,6 +33,10 @@ pub mod text;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+// Platform integration module (DRM/KMS, evdev input)
+#[cfg(all(target_os = "linux", feature = "platform-drm"))]
+pub mod platform;
+
 // Test utilities (only available in tests)
 #[cfg(test)]
 pub mod testing;
@@ -65,6 +69,17 @@ pub use compositor::{Compositor, CompositorError, GlassConfig};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, LayoutError, ViewTree};
 pub use text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
+
+// Platform integration re-exports (Linux DRM/KMS only)
+#[cfg(all(target_os = "linux", feature = "platform-drm"))]
+pub use platform::{
+    ConnectorHandle, ConnectorInfo, CrtcHandle, DisplayConfig as DrmDisplayConfig,
+    DrmDevice, DrmError, DumbBuffer, InputError, InputEvent, InputProcessor,
+    ModeInfo, TouchGesture, TouchState,
+};
+
+#[cfg(all(target_os = "linux", feature = "platform-gbm"))]
+pub use platform::GbmBuffer;
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

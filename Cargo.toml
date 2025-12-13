@@ -76,6 +76,19 @@ web-sys = { version = "0.3", features = [
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
 
+# Linux platform dependencies (DRM/KMS, evdev input)
+[target.'cfg(target_os = "linux")'.dependencies]
+# Direct Rendering Manager - Safe Rust bindings (from Smithay)
+drm = { version = "0.14", optional = true }
+# DRM pixel format definitions
+drm-fourcc = { version = "2.2", optional = true }
+# Pure Rust evdev (input devices) - no C library required
+evdev = { version = "0.13", optional = true }
+# GBM (Generic Buffer Management) for GPU buffers - requires libgbm system library
+gbm = { version = "0.18", optional = true, default-features = false, features = ["drm-support"] }
+# Unix utilities (ioctl, mmap, etc.)
+nix = { version = "0.29", optional = true, features = ["ioctl", "mman", "fs"] }
+
 [features]
 default = []
 # Enable HDR composition with Rgba16Float textures for OLED displays
@@ -94,6 +107,18 @@ webgpu = ["wgpu/webgpu"]
 webgl = ["wgpu/webgl"]
 # WASM/Web target support (automatically enabled for wasm32 builds)
 wasm = []
+
+# Platform integration features (Linux only)
+# DRM/KMS direct rendering - for kiosk, embedded, and compositor use cases
+# Includes evdev input handling. No C library dependencies.
+platform-drm = ["drm", "drm-fourcc", "evdev", "nix"]
+# GBM buffer support for zero-copy GPU rendering on DRM/KMS
+# Requires libgbm system library (part of Mesa)
+platform-gbm = ["platform-drm", "gbm"]
+# Convenience alias for embedded/kiosk builds
+embedded = ["platform-drm"]
+# Full platform integration with GPU buffer support
+platform-full = ["platform-gbm"]
 
 # Performance-optimized release profile
 [profile.release]

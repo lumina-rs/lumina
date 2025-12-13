@@ -359,6 +359,56 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
   - [x] Vanilla JavaScript example
   - [x] Accessibility, performance tips, troubleshooting
 
+### Phase 9: Platform Integration (COMPLETE)
+- [x] **9.1: Platform Dependencies:**
+  - [x] Added `drm` (0.14), `drm-fourcc` (2.2), `evdev` (0.13), `gbm` (0.18), `nix` (0.29) - `Cargo.toml`
+  - [x] Feature flags: `platform-drm`, `platform-gbm`, `embedded`
+  - [x] Linux-only conditional compilation
+- [x] **9.2: Platform Module Structure:**
+  - [x] `src/platform/mod.rs` - Platform abstraction and exports
+  - [x] `src/platform/drm/mod.rs` - DRM module
+  - [x] `src/platform/input/mod.rs` - Input module
+- [x] **9.3: DRM Device Enumeration:**
+  - [x] `DrmDevice` with `open()`, `open_default()`, `connectors()` - `src/platform/drm/device.rs`
+  - [x] `DrmError` with descriptive variants including permission hints
+  - [x] `ConnectorInfo`, `ModeInfo`, `ConnectorType` types
+  - [x] 8 unit tests
+- [x] **9.4: Modesetting:**
+  - [x] `DisplayConfig` for CRTC/connector binding - `src/platform/drm/modesetting.rs`
+  - [x] `set_framebuffer()`, `page_flip()`, `wait_vblank()`
+  - [x] CRTC allocation algorithm
+  - [x] 4 unit tests
+- [x] **9.5: Framebuffer Management:**
+  - [x] `DumbBuffer` for CPU rendering - `src/platform/drm/buffer.rs`
+  - [x] Pixel operations: `clear()`, `set_pixel()`, `fill_rect()`
+  - [x] ARGB8888 format support
+  - [x] 6 unit tests
+- [x] **9.6: GBM Buffer Integration:**
+  - [x] `GbmBuffer` for zero-copy GPU rendering - `src/platform/drm/buffer.rs`
+  - [x] Feature-gated behind `platform-gbm`
+  - [x] Framebuffer creation from GBM buffer objects
+- [x] **9.7: evdev Input Handling:**
+  - [x] `InputProcessor` with device enumeration - `src/platform/input/evdev.rs`
+  - [x] `InputEvent` enum (PointerMotion, KeyPress, Touch, etc.)
+  - [x] Key and button code constants
+  - [x] 10 unit tests
+- [x] **9.8: Touchscreen Gesture Recognition:**
+  - [x] `GestureRecognizer` - `src/platform/input/touch.rs`
+  - [x] `TouchGesture` (Tap, LongPress, Swipe, Pan, Pinch, Rotate, TwoFingerTap)
+  - [x] `TouchState` for multi-touch tracking
+  - [x] 13 unit tests
+- [x] **9.9: Mock Infrastructure:**
+  - [x] `MockDrmDevice`, `MockConnector`, `MockMode` - `src/platform/drm/mock.rs`
+  - [x] `MockInputDevice`, `MockInputProcessor` - `src/platform/input/mock.rs`
+  - [x] Full mock coverage for CI testing without hardware
+  - [x] 16 mock tests
+- [x] **9.10: Demo Examples:**
+  - [x] `kiosk_demo.rs` - DRM/KMS kiosk with input handling
+  - [x] `compositor_demo.rs` - Window decoration rendering demo
+- [x] **9.11: Integration Tests:**
+  - [x] `tests/platform_linux.rs` - 57 tests total (exceeds 40+ target)
+  - [x] Real hardware tests marked `#[ignore]`
+
 ## Key Files
 
 | File | Purpose | Tests |
@@ -392,6 +442,16 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `src/a11y/node.rs` | Accessibility types (Role, AccessibilityAttrs) | 3 tests |
 | `src/a11y/tree.rs` | AccessKit tree builder and action handling | 4 tests |
 | `src/a11y/web.rs` | Web accessibility bridge using ARIA (wasm32 only) | 22 tests |
+| `src/platform/mod.rs` | Platform integration exports (Linux DRM/KMS only) | - |
+| `src/platform/drm/mod.rs` | DRM module exports | - |
+| `src/platform/drm/device.rs` | DRM device enumeration and opening | 8 tests |
+| `src/platform/drm/modesetting.rs` | KMS display configuration | 4 tests |
+| `src/platform/drm/buffer.rs` | DumbBuffer and GbmBuffer framebuffer management | 6 tests |
+| `src/platform/drm/mock.rs` | Mock DRM types for CI testing | 16 tests |
+| `src/platform/input/mod.rs` | Input module exports | - |
+| `src/platform/input/evdev.rs` | evdev input device handling | 10 tests |
+| `src/platform/input/touch.rs` | Touchscreen gesture recognition | 13 tests |
+| `src/platform/input/mock.rs` | Mock input types for CI testing | - |
 | `src/testing/mod.rs` | Test utilities module exports | - |
 | `src/testing/golden.rs` | Golden image comparison | 2 tests |
 | `src/testing/harness.rs` | Headless test harness | - |
@@ -404,6 +464,7 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `src/layout/mod.rs` | Taffy layout integration | - |
 | `src/text/mod.rs` | Cosmic-text integration, TextTransform | 10 tests |
 | `tests/headless_render.rs` | Headless GPU golden image tests | 6 tests |
+| `tests/platform_linux.rs` | DRM/KMS and evdev platform integration tests (Linux only) | 57 tests |
 | `examples/benchmark.rs` | 10k quad stress test | - |
 | `examples/hello_glass.rs` | Basic SDF rendering demo | - |
 | `examples/glass_demo.rs` | Multi-pass blur/glass effect demo | - |
@@ -414,6 +475,8 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `examples/state_ui_demo.rs` | Reactive state with live GPU rendering | - |
 | `examples/high_refresh_demo.rs` | 240Hz physics with interpolated 120fps+ rendering | - |
 | `examples/app_demo.rs` | Complete task manager app demonstrating HiDPI API | - |
+| `examples/kiosk_demo.rs` | DRM/KMS kiosk mode with input handling (Linux only) | - |
+| `examples/compositor_demo.rs` | Window decoration rendering demo | - |
 | `examples/web_demo/` | WASM web demo with trunk build | - |
 | `examples/web_demo/lumina.d.ts` | TypeScript type definitions | - |
 | `docs/MASTER_IMPLEMENTATION_PLAN.md` | Detailed roadmap (Phases 7-13) | - |
