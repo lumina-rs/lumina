@@ -297,18 +297,24 @@ lumina/
 
 ## Roadmap
 
-See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the detailed implementation roadmap.
+See [docs/MASTER_IMPLEMENTATION_PLAN.md](docs/MASTER_IMPLEMENTATION_PLAN.md) for the detailed implementation roadmap.
 
 ### Current Status
 
 | Phase | Description | Status |
 |-------|-------------|--------|
-| **Phase 1** | Visual Core (SDF Renderer) | **In Progress** |
-| Phase 2 | Compositor (Blur & Effects) | Scaffolded |
-| Phase 3 | Text & Layout Integration | Scaffolded |
-| Phase 4 | Developer API | Scaffolded |
-| Phase 5 | Production Readiness | Not Started |
-| Phase 6 | High-Refresh Engine | Scaffolded |
+| Phase 1 | Visual Core (SDF Renderer) | ✅ Complete |
+| Phase 2 | Compositor (Blur & Effects) | ✅ Complete |
+| Phase 3 | Text & Layout Integration | ✅ Complete |
+| Phase 4 | Developer API | ✅ Complete |
+| Phase 5 | Production Readiness | ✅ Complete |
+| Phase 6 | High-Refresh Engine | ✅ Complete |
+| **Phase 7** | API Ergonomics & Widget System | **Next** |
+| Phase 8 | WASM/Web Platform | Planned |
+| Phase 9 | Platform Integration | Planned |
+| Phase 10 | Developer Tooling | Planned |
+| Phase 11 | Game Engine Integration | Planned |
+| Phase 12 | Embedded Systems | Planned |
 
 ### Completed
 - [x] Project structure and module scaffolding

@@ -278,7 +278,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `examples/state_ui_demo.rs` | Reactive state with live GPU rendering | - |
 | `examples/high_refresh_demo.rs` | 240Hz physics with interpolated 120fps+ rendering | - |
 | `examples/app_demo.rs` | Complete task manager app demonstrating HiDPI API | - |
-| `docs/IMPLEMENTATION_PLAN.md` | Detailed roadmap | - |
+| `docs/MASTER_IMPLEMENTATION_PLAN.md` | Detailed roadmap (Phases 7-12) | - |
 
 ### Style Properties Reference
 
@@ -361,7 +361,14 @@ Lumina is designed for eventual foundation stewardship:
 
 When making significant changes, update:
 - [ ] This file (CLAUDE.md)
-- [ ] README.md (if public API changes)
-- [ ] docs/IMPLEMENTATION_PLAN.md (if roadmap changes)
+- [ ] README.md - **ALWAYS keep in sync with CLAUDE.md**:
+  - Roadmap status table must match actual phase completion
+  - Feature list must reflect current capabilities
+  - Examples must work with current API
+- [ ] docs/MASTER_IMPLEMENTATION_PLAN.md (if roadmap changes)
 - [ ] Module-level doc comments
 - [ ] CHANGELOG.md (when created)
+
+**README/CLAUDE.md Sync Rule**: When updating implementation status in CLAUDE.md,
+always update the README.md roadmap table to match. The README is the public face
+of the project and must accurately reflect current status.
