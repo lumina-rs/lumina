@@ -1,6 +1,9 @@
 # Lumina Master Implementation Plan
 
-This document outlines the path from current state (~65% user story coverage) to 100% fulfillment of all five user stories and universal ergonomics defined in `docs/user_stories.md`.
+This document outlines the path from current state (~75% user story coverage) to 100% fulfillment of all five user stories and universal ergonomics defined in `docs/user_stories.md`.
+
+> **Note:** Lumina is a rendering compositor foundation. For ready-to-use widgets (text input, buttons, etc.),
+> see the companion crate [lumina-widgets](https://github.com/example/lumina-widgets).
 
 ---
 
@@ -35,12 +38,12 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 
 ---
 
-## Current State (Post-Phase 6)
+## Current State (Post-Phase 8)
 
 | User Story | Current | Target | Gap |
 |-----------|---------|--------|-----|
-| 1. Web WASM Developer | 30% | 100% | WASM integration, Canvas glue, browser a11y |
-| 2. Indie Desktop Tool | 70% | 100% | Desktop integration (shortcuts, dialogs, tray, menus) |
+| 1. Web WASM Developer | 80% | 100% | IME support, text input widgets |
+| 2. Indie Desktop Tool | 70% | 100% | Desktop integration (shortcuts, dialogs, tray, menus), IME |
 | 3. OS Compositor | 10% | 100% | DRM/KMS, direct framebuffer, window composition |
 | 4. Game UI Integrator | 60% | 100% | Integration guide, render target API |
 | 5. Embedded Kiosk | 40% | 100% | DRM/KMS, evdev input, embedded profiles |
@@ -52,7 +55,9 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 | Hot-Reload Styles | 0% | 100% |
 | Visual Inspector | 0% | 100% |
 | Physics Recorder | 0% | 100% |
+| IME Support | 0% | 100% |
 | Figma Bridge | 0% | Separate crate (deferred) |
+| Widget Library | 0% | Separate crate (lumina-widgets) |
 
 ## Implementation Phases
 
@@ -67,11 +72,11 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 **Initial Pass (7.x):**
 - 7.1: Replace silent failures with `Result` types
 - 7.2: Replace panics with `Result` in Layout
-- 7.3: Re-export key types from crate root
+- 7.3: Re-export key types from crate root ✅ (done)
 - 7.4: Add builder pattern to `QuadInstance` and `TextInstance`
-- 7.5: Unify HiDPI scale factor API
+- 7.5: Unify HiDPI scale factor API ✅ (DisplayConfig implemented)
 - 7.6: Standardize naming conventions
-- 7.7: Implement `batch()` properly or remove
+- 7.7: ~~Implement `batch()` properly or remove~~ ✅ (already implemented in `src/api/state.rs`)
 
 **Review Checklist (apply after each phase):**
 - [ ] All new public types re-exported from crate root
@@ -86,20 +91,59 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 
 ---
 
-### Phase 8: WASM/Web Target
+### Phase 8: WASM/Web Target ✅ COMPLETE
 **Goal:** Full browser support with TypeScript interop
 **Sub-plan:** [PHASE_8_WASM_WEB.md](./PHASE_8_WASM_WEB.md)
 
-- 8.1: Add wasm-bindgen and web-sys dependencies
-- 8.2: Create WASM-specific backend (Canvas/WebGL2/WebGPU)
-- 8.3: Implement JS↔Rust bridge for state updates
-- 8.4: Browser accessibility tree integration
-- 8.5: Create `examples/web_demo/` with trunk build
-- 8.6: TypeScript type definitions and npm package structure
-- 8.7: Documentation for React/Vue/Svelte integration
+- 8.1: ✅ Add wasm-bindgen and web-sys dependencies
+- 8.2: ✅ Create WASM-specific backend (WebContext in `src/backend/web.rs`)
+- 8.3: ✅ Implement JS↔Rust bridge (`LuminaApp`, signal wrappers in `src/web/bridge.rs`)
+- 8.4: ✅ Browser accessibility tree integration (`WebAccessibilityBridge` in `src/a11y/web.rs`)
+- 8.5: ✅ Create `examples/web_demo/` with trunk build
+- 8.6: ✅ TypeScript type definitions (`examples/web_demo/lumina.d.ts`)
+- 8.7: ✅ Documentation for React/Vue/Svelte integration (`docs/WEB_INTEGRATION.md`)
 
 **New Dependencies:** `wasm-bindgen`, `web-sys`, `js-sys`, `console_error_panic_hook`
 **Affects Stories:** 1 (Web WASM Developer)
+**Tests:** 42 WASM tests (6 WebContext + 14 bridge + 22 accessibility)
+
+---
+
+### Phase 8.5: IME & International Text Input (NEW)
+**Goal:** Full support for international text input methods (CJK, etc.)
+**Motivation:** [2025 Survey of Rust GUI Libraries](https://www.boringcactus.com/2025/04/13/2025-survey-of-rust-gui-libraries.html) identifies IME support as a critical differentiator. Most Rust GUI libraries fail Japanese IME testing.
+
+> **Success Criterion:** User can type `東京` (Tokyo) using Windows Japanese IME, macOS Japanese input, or IBus/Fcitx on Linux.
+
+- 8.5.1: IME composition state tracking (`ImeState` struct)
+- 8.5.2: Pre-edit text rendering (underlined composition text)
+- 8.5.3: Candidate window positioning hints
+- 8.5.4: winit IME event handling (`Ime::Preedit`, `Ime::Commit`)
+- 8.5.5: Platform-specific integration
+  - Windows: IMM32/TSF
+  - macOS: NSTextInputClient
+  - Linux: IBus/Fcitx via winit
+  - Web: CompositionEvent API
+- 8.5.6: Integration with lumina-widgets `TextInput`
+
+**New Dependencies:** None (winit handles platform IME)
+**Affects Stories:** 1 (Web), 2 (Desktop), 5 (Embedded with touch keyboards)
+
+**Key Types:**
+```rust
+pub struct ImeState {
+    pub preedit: Option<String>,
+    pub cursor_position: Option<usize>,
+    pub composing: bool,
+}
+
+pub enum ImeEvent {
+    Preedit { text: String, cursor: Option<usize> },
+    Commit(String),
+    Enabled,
+    Disabled,
+}
+```
 
 ---
 
@@ -509,5 +553,6 @@ test:
 - [User Stories](./user_stories.md)
 - [Implementation Plan (Phases 1-6)](./IMPLEMENTATION_PLAN.md)
 - [Developer Ergonomics Audit](./DEVELOPER_ERGONOMICS_AUDIT.md)
+- [RISC-V Support Plan](./RISC_V_SUPPORT.md)
 - [drm-rs documentation](https://docs.rs/drm)
 - [Smithay/drm-rs GitHub](https://github.com/Smithay/drm-rs)

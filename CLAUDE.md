@@ -2,35 +2,102 @@
 
 This file provides context for AI assistants working on the Lumina project. Keep this file updated as the project evolves.
 
-## Project Overview
+## Why Lumina Exists
 
-**Lumina** is a high-performance, pure Rust UI compositor targeting 120fps+ rendering. It's designed to be a foundational library that other UI frameworks can build upon, capable of handling complex visual effects like blurs, shadows, and layered compositing.
+The Rust UI ecosystem has come a long way. Projects like Iced, egui, Slint, Dioxus, and many others have done tremendous work—each solving real problems, each pushing the ecosystem forward. Thanks to their efforts, building UIs in Rust is more viable today than it's ever been.
 
-### Core Mission
-- Provide a type-safe, memory-safe UI rendering foundation
-- Enable "write once, run everywhere" for Desktop, Web, and Game Engine overlays
-- Future-proof architecture using SDFs for ray tracing compatibility
+But there's a pattern: every framework ends up reimplementing the same low-level rendering infrastructure. GPU pipelines, text shaping, blur effects, accessibility bridges—these hard problems get solved independently by each team, duplicating effort that could be shared.
 
-### Project Philosophy: Dependable UI Infrastructure
+**Lumina aims to be that shared foundation.**
 
-**Lumina's goal is to be fully secure, safe software that people can depend on.**
+We're building the compositor layer—the rendering infrastructure that handles GPU acceleration, visual effects, text, and accessibility—so framework authors can focus on what makes their projects unique: the declarative APIs, state management, and developer experience that users actually interact with.
 
-UI should not be a development concern—it should "just work." Developers using Lumina should focus their attention on higher-level app development, confident that the UI layer is reliable, predictable, and correct.
+This is infrastructure designed to outlast any individual contributor—battle-tested, foundation-ready, built to be a reliable dependency for the broader ecosystem.
 
-**Core Principles:**
-1. **Memory Safety by Default**: Pure Rust with `#![deny(unsafe_code)]` in public API
-2. **Predictable Behavior**: Every operation succeeds or returns a clear, actionable error
-3. **Exhaustive Testing**: 100% test coverage target—if it's not tested, it doesn't ship
-4. **API Stability**: Clear versioning and migration guides for breaking changes
-5. **Platform Consistency**: Same behavior across Desktop, Web, Game Engine, and Embedded
+## The Mission
 
-When implementing features, choose the more conservative, testable, and explicit approach. Lumina is infrastructure—reliability matters more than cleverness.
+### What We're Building
 
-### Target Platforms (Priority Order)
-1. Linux/SteamOS (Vulkan) - Primary target
+Lumina is a high-performance, pure Rust UI compositor targeting 120fps+ rendering. It's the foundational layer that UI frameworks build upon—handling the hard problems (GPU acceleration, text shaping, accessibility, high-refresh displays) so developers can focus on their applications.
+
+### Who We're Building For
+
+We're building for the people doing the hard work across the Rust UI ecosystem:
+
+- **Framework authors** (Iced, Dioxus, egui, Slint, and others) who could benefit from shared rendering infrastructure instead of reimplementing it independently
+- **Application developers** who want to build on a solid foundation without worrying about low-level rendering details
+- **Linux users** who deserve the same visual quality that other platforms enjoy—projects like COSMIC are proving this is achievable
+- **The broader Rust community** which benefits when foundational infrastructure is shared, maintained, and reliable
+
+### The Quality Bar
+
+We aspire to the level of polish users experience on the best platforms—macOS, iOS, modern Android. Not because those platforms are perfect, but because they demonstrate what's achievable when UI is treated as a first-class concern:
+
+- Silky 120fps animations
+- Proper HiDPI that just works
+- Real-time blur and glass effects
+- Pixel-perfect typography
+- Accessibility built in, not bolted on
+
+This bar is ambitious, but projects like COSMIC, Iced, and others have shown that the Rust ecosystem can achieve this level of quality. We're aiming to make it easier by handling the rendering layer well.
+
+## Core Principles
+
+### 1. Excellence Over Expedience
+
+Every detail matters. Anti-aliasing quality. Frame pacing. Text rendering. Animation curves. These aren't nice-to-haves—they're the difference between UI that feels premium and UI that feels like a compromise.
+
+When faced with a choice between "good enough" and "correct," choose correct. When faced with a choice between "fast to implement" and "fast to run," choose fast to run. Users will interact with this code millions of times; the extra effort compounds.
+
+### 2. Linux First, Not Linux Also
+
+Linux/Vulkan is the **primary** target. Not an afterthought. Not "also supported." First-class.
+
+This means:
+- SteamOS/Steam Deck is a priority deployment target
+- Wayland-native architecture (no X11 assumptions)
+- DRM/KMS support for embedded and kiosk (Phase 9)
+- Tested on real Linux hardware, not just CI containers
+
+### 3. Reliability as a Feature
+
+Lumina is infrastructure. It should disappear. When developers build on Lumina, UI rendering becomes a solved problem—they don't debug compositor issues, don't chase rendering glitches, don't wait for platform support.
+
+This requires:
+- **Memory Safety**: Pure Rust with `#![deny(unsafe_code)]` in public API
+- **Predictable Behavior**: Every operation succeeds or returns a clear, actionable error
+- **Exhaustive Testing**: 100% coverage target—if it's not tested, it doesn't ship
+- **API Stability**: Clear versioning and migration guides for breaking changes
+
+### 4. Community Ownership
+
+Lumina is designed to be a shared resource for the ecosystem, not a single team's project. We've structured it for long-term sustainability and eventual foundation stewardship:
+
+- Clear module boundaries enable independent contributions
+- All decisions documented in commit history
+- MIT/Apache-2.0 dual license (matching the ecosystem norm)
+- Dependency choices favor established ecosystem standards (wgpu, taffy, cosmic-text, AccessKit)
+- No proprietary dependencies, no single point of failure
+
+### 5. Accessibility is Non-Negotiable
+
+Accessibility isn't a checkbox. It's not Phase 47. It's built into the architecture from day one:
+- AccessKit integration on desktop (Windows, macOS, Linux)
+- ARIA bridge on web with semantic HTML generation
+- Screen reader tested with NVDA, VoiceOver, Orca
+- Controller-friendly patterns for Steam Deck and gamepad users
+
+If it's not accessible, it's not done.
+
+## Target Platforms (Priority Order)
+
+1. **Linux/SteamOS (Vulkan)** - Primary target
 2. Windows (DX12/Vulkan)
 3. macOS (Metal)
 4. Web (WebGPU/WebGL2)
+5. iOS (Metal) - Planned
+6. Android (Vulkan) - Planned
+7. RISC-V Linux (Vulkan/GL) - Experimental, see `docs/RISC_V_SUPPORT.md`
 
 ## Architecture
 
@@ -124,6 +191,18 @@ The shader supports stylized rendering beyond clean rectangles:
 3. **Minimal dependencies** - Prefer standard library; justify each dependency
 4. **Document public items** - `#![warn(missing_docs)]` is enabled
 5. **No unused code** - Never leave unused fields, variables, or functions. If adding infrastructure for future use, ensure it's immediately usable (add getter methods, etc.) so the code is actually exercised
+6. **No shortcuts** - If something feels hacky, it probably is. Take the time to do it right.
+
+### The Quality Test
+
+Before considering any feature complete, ask: "Would this hold up next to the best UI work in the industry?" This means applying real scrutiny to:
+
+- Visual polish (anti-aliasing, animation smoothness, color accuracy)
+- Performance (consistent frame times, efficient GPU usage)
+- Developer experience (clear errors, intuitive APIs, good documentation)
+- Accessibility (screen reader support, keyboard navigation, high contrast)
+
+The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu, and AccessKit are world-class. We should hold ourselves to the same standard.
 
 ### Testing Strategy
 
@@ -131,6 +210,7 @@ The shader supports stylized rendering beyond clean rectangles:
 - **Integration tests**: In `tests/` directory
 - **Golden tests**: GPU rendering compared to known-good images (Phase 5)
 - **Headless testing**: Using wgpu software backend
+- **Real hardware testing**: Not just CI—test on actual Linux machines, Steam Deck, etc.
 
 ### Performance Considerations
 
@@ -138,6 +218,7 @@ The shader supports stylized rendering beyond clean rectangles:
 - Use instance batching, avoid per-shape draw calls
 - Downsample before blur operations
 - Implement damage tracking for partial redraws
+- Zero allocations in the hot render path
 
 ## Current Implementation Status
 
@@ -337,6 +418,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `examples/web_demo/lumina.d.ts` | TypeScript type definitions | - |
 | `docs/MASTER_IMPLEMENTATION_PLAN.md` | Detailed roadmap (Phases 7-13) | - |
 | `docs/WEB_INTEGRATION.md` | React/Vue/Svelte integration guide | - |
+| `docs/RISC_V_SUPPORT.md` | RISC-V platform support plan | - |
 
 ### Style Properties Reference
 
@@ -378,16 +460,20 @@ The shader supports stylized rendering beyond clean rectangles:
 
 ## Dependency Rationale
 
+Every dependency must justify its existence. We choose ecosystem standards where possible:
+
 | Crate | Version | Why |
 |-------|---------|-----|
-| `wgpu` | 27 | Industry standard portable GPU API |
-| `winit` | 0.30 | Standard cross-platform windowing |
+| `wgpu` | 27 | Industry standard portable GPU API—the only serious choice |
+| `winit` | 0.30 | Standard cross-platform windowing, used by the entire ecosystem |
 | `glam` | 0.30 | SIMD-optimized math, Bevy ecosystem standard |
-| `taffy` | 0.9 | Pure Rust Flexbox/Grid, used by Bevy |
-| `cosmic-text` | 0.15 | Best-in-class text shaping, from System76 |
-| `accesskit` | 0.21 | OS accessibility integration |
-| `bytemuck` | 1.24 | Zero-cost GPU buffer casting |
-| `image` | 0.25 | PNG decoding for texture loading (PNG only) |
+| `taffy` | 0.9 | Pure Rust Flexbox/Grid, used by Bevy and Dioxus |
+| `cosmic-text` | 0.15 | Best-in-class text shaping, from System76 (powers COSMIC desktop) |
+| `accesskit` | 0.21 | The standard for Rust accessibility |
+| `bytemuck` | 1.24 | Zero-cost GPU buffer casting, universally used |
+| `image` | 0.25 | PNG decoding for texture loading (PNG feature only) |
+
+**No C dependencies in the core. No cmake. No pkg-config nightmares.**
 
 ## Common Tasks
 
@@ -407,14 +493,6 @@ The shader supports stylized rendering beyond clean rectangles:
 3. Update this CLAUDE.md file
 4. Update README.md examples if needed
 
-## Governance
-
-Lumina is designed for eventual foundation stewardship:
-- Clear module boundaries enable team ownership
-- All decisions documented in commit history
-- No proprietary dependencies
-- MIT/Apache-2.0 dual license
-
 ## Documentation Sync Checklist
 
 When making significant changes, update:
@@ -430,3 +508,13 @@ When making significant changes, update:
 **README/CLAUDE.md Sync Rule**: When updating implementation status in CLAUDE.md,
 always update the README.md roadmap table to match. The README is the public face
 of the project and must accurately reflect current status.
+
+---
+
+## Remember
+
+We're building on the work of many others—wgpu, cosmic-text, taffy, AccessKit, and the broader Rust ecosystem. We're also building *for* others—the framework authors and application developers who could benefit from solid rendering infrastructure.
+
+When in doubt, choose quality. When facing a shortcut, take the long way. When something feels "good enough," ask if we can make it excellent.
+
+This is infrastructure meant to be shared. The extra effort compounds—not just for us, but for everyone who builds on top of it.

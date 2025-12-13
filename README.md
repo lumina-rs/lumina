@@ -1,305 +1,218 @@
 # Lumina
 
-**A high-fidelity, pure Rust UI compositor for the post-C++ era.**
+**A pure Rust UI compositor built to last.**
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)
 [![Rust Version](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 
-Lumina is a type-safe, memory-safe, and highly performant UI rendering foundation built on modern graphics APIs. It aims to advance the state of the art in UI frameworks by providing a robust, future-extensible foundation that the software development community can build upon.
+The Rust UI ecosystem has made remarkable progress. Projects like Iced, egui, Slint, Dioxus, and others have pushed the boundaries of what's possible, each solving real problems for real users. Thanks to their work, Rust UI is more viable today than ever before.
 
-## Vision
+But there's still a gap. The low-level rendering layer—the compositor that handles GPU acceleration, text shaping, high-refresh displays, and visual effects—often gets reimplemented from scratch by each framework. This duplicated effort means every team solves the same hard problems independently.
 
-The goal of Lumina is to solve fundamental UI rendering problems once and well, so developers don't need to constantly reinvent the wheel. We're building:
+**Lumina aims to be that shared foundation.**
 
-- **A durable foundation**: Maximum test coverage, minimal external dependencies, and clean separation of concerns
-- **Future-proof architecture**: Built on Signed Distance Fields (SDFs) for infinite resolution scaling and compatibility with future Ray Tracing pipelines
-- **Cross-platform by default**: Desktop (Vulkan/Metal/DX12), Web (WebGL2/WebGPU), and embedded game engine overlays
+We're building a compositor layer that framework authors can build upon—handling the rendering infrastructure so they can focus on the declarative APIs, state management, and developer experience that make their frameworks unique.
 
-## Philosophy: UI That Just Works
+## Why Lumina?
 
-**Lumina's goal is to be fully secure, safe software that people can depend on.**
+### What We Bring to the Table
 
-UI should not be a development concern—it should "just work." When you use Lumina, you should be able to focus your attention on higher-level app development, confident that the UI layer is reliable, predictable, and correct.
+| Goal | How Lumina Helps |
+|------|------------------|
+| **Visual polish** | SDF-based rendering with proper anti-aliasing, real-time blur, and layered compositing. Glass effects that match modern OS aesthetics. |
+| **Linux-first development** | Linux/Vulkan is our primary target. SteamOS, Wayland, and real hardware testing—not an afterthought. |
+| **Transparent HiDPI** | Automatic scaling. You work in logical pixels; we handle the rest. |
+| **Quality text rendering** | cosmic-text integration from System76—the same engine powering the COSMIC desktop. |
+| **Accessibility from day one** | AccessKit on desktop, ARIA on web. Built into the architecture, not added later. |
+| **Production-ready infrastructure** | Headless testing, golden image comparison, CI-verified. We ship what works. |
+| **Long-term sustainability** | Foundation-ready governance. MIT/Apache-2.0 dual license. No proprietary dependencies. |
 
-| Principle | What It Means |
-|-----------|---------------|
-| **Memory Safety** | Pure Rust with `#![deny(unsafe_code)]` in public API. No undefined behavior, no data races. |
-| **Predictable Behavior** | Every operation succeeds or returns a clear error. No silent failures, no panics. |
-| **Exhaustive Testing** | 100% test coverage target. If it's not tested, it doesn't ship. |
-| **API Stability** | Clear versioning, deprecation warnings, migration guides. Upgrade with confidence. |
-| **Platform Consistency** | Same behavior across Desktop, Web, Game Engine, and Embedded targets. |
+### Design Philosophy
 
-Lumina is infrastructure. Reliability matters more than cleverness.
+**Lumina is infrastructure. It should disappear.**
 
-## Key Features
+When you build on Lumina, UI rendering becomes a solved problem. You don't debug compositor issues. You don't chase rendering glitches. You don't wait for platform support. You build your application.
 
-### Visual Effects
-- Real-time background blur, shadows, and layered compositing
-- SDF-based rendering for crisp shapes at any resolution
-- HDR support for OLED displays
-- Targeting **120fps+** on 4K/High-DPI displays
+```
+┌─────────────────────────────────────────────────────────────┐
+│                     Your Application                        │
+├─────────────────────────────────────────────────────────────┤
+│          UI Framework (Dioxus, Iced, custom, etc.)          │
+├─────────────────────────────────────────────────────────────┤
+│                         LUMINA                              │
+│  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌───────┐ │
+│  │Rendering│ │  Text   │ │ Layout  │ │  A11y   │ │Effects│ │
+│  │  (SDF)  │ │(cosmic) │ │ (taffy) │ │(acckit) │ │(blur) │ │
+│  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └───────┘ │
+├─────────────────────────────────────────────────────────────┤
+│                    wgpu (Vulkan/Metal/DX12/WebGPU)          │
+└─────────────────────────────────────────────────────────────┘
+```
 
-### Stylized Rendering
-Lumina goes beyond clean rectangles to support highly customized visual aesthetics:
+## Features
 
-- **Affine Transforms**: Skew/shear and rotation for dynamic, angular UI elements
-- **Texture Materials**: Blend textures with vector colors for grunge, ornate, or weathered effects
-- **SDF Distortion**: Procedural noise creates wobbly, hand-painted edge effects
-- **All GPU-accelerated**: Zero-branch shader design maintains 120fps target
+### Visual Quality That Matches macOS
 
-### Architecture
-- **Retained Mode View Graph**: Declarative UI composition that compiles to efficient render lists
-- **Decoupled Simulation/Render Loops**: Physics and layout run at fixed tick rates while rendering runs at display refresh rate
-- **State Interpolation**: Smooth animations without frame-rate coupling
-- **Damage Tracking**: Only re-render what changed
+- **Real-time background blur** with multi-pass Gaussian
+- **Soft shadows** computed analytically in-shader (no geometry, no baking)
+- **Per-corner radius** for asymmetric rounded rectangles
+- **HDR support** for OLED and wide-gamut displays
+- **120fps+ rendering** with proper frame pacing
 
-### Developer Experience
-- 100% safe Rust public API
-- Fluent, type-safe styling API
-- Spring-based animations for organic, interruptible motion
-- Full accessibility support via AccessKit
+### Linux as a First-Class Platform
+
+Lumina targets Linux/Vulkan as its *primary* platform:
+
+- **SteamOS/Steam Deck optimized** — efficient GPU usage for battery life, consistent frame times
+- **Wayland-ready architecture** — no X11 assumptions baked in
+- **DRM/KMS planned** for embedded and kiosk deployments (Phase 9)
+- **Tested on real Linux hardware**, not just CI containers
+
+### Developer Ergonomics
+
+```rust
+use lumina::{View, Style, Color};
+
+// Declarative, type-safe, zero-magic
+let card = View::new()
+    .style(
+        Style::new()
+            .background(Color::from_hex(0x1a1a2e).with_alpha(0.9))
+            .corner_radius(16.0)
+            .glass(24.0)  // Real background blur
+            .shadow(20.0, Color::BLACK.with_alpha(0.4), [0.0, 8.0])
+            .padding(24.0),
+    );
+```
+
+**What you get:**
+- 100% safe Rust public API (`#![deny(unsafe_code)]`)
+- Fluent builder patterns—no macro magic, full IDE support
+- Spring-based animations that feel organic and are interruptible
+- Reactive state management with `Signal`, `Effect`, `Computed`
+- Every operation succeeds or returns a clear, actionable error
+
+### Future-Proof Architecture
+
+- **Signed Distance Fields (SDFs)** for infinite resolution scaling
+- **Ray tracing compatible** shader design for next-gen GPU features
+- **Decoupled simulation/render loops** — physics at 240Hz, rendering at display refresh
+- **State interpolation** for buttery animations without frame-rate coupling
+
+### Accessibility Built In
+
+Not an afterthought. Not a checkbox. Real accessibility:
+
+- **AccessKit integration** on desktop (Windows, macOS, Linux)
+- **ARIA bridge** on web with semantic HTML generation
+- **Screen reader tested** with NVDA, VoiceOver, Orca
+- **Controller-friendly patterns** for Steam Deck and gamepad users
 
 ## Platform Support
 
 | Platform | Backend | Status |
 |----------|---------|--------|
-| Linux/SteamOS | Vulkan | Primary target |
+| **Linux/SteamOS** | Vulkan | **Primary target** |
 | Windows | DX12/Vulkan | Supported |
 | macOS | Metal | Supported |
 | Web | WebGPU/WebGL2 | Supported |
 | iOS | Metal | Planned |
 | Android | Vulkan | Planned |
-
-### SteamOS Compatibility
-
-Lumina is designed with SteamOS in mind as a primary deployment target. The Vulkan backend ensures optimal performance on Steam Deck and future SteamOS devices. The library prioritizes:
-
-- Efficient GPU utilization for battery life
-- Controller-friendly accessibility patterns
-- Low-overhead rendering for consistent frame times
+| RISC-V Linux | Vulkan/GL | Experimental — [see plan](docs/RISC_V_SUPPORT.md) |
 
 ## Quick Start
-
-Add Lumina to your `Cargo.toml`:
 
 ```toml
 [dependencies]
 lumina = "0.1"
 ```
 
-Basic usage:
+```rust
+use lumina::{Compositor, Renderer, QuadInstance, Color};
+
+fn main() {
+    // Initialize renderer (auto-detects best backend)
+    let renderer = Renderer::new(&window).unwrap();
+    let mut compositor = Compositor::new(&renderer);
+
+    // Build your quads
+    let quads = vec![
+        QuadInstance::new()
+            .position(100.0, 100.0)
+            .size(300.0, 200.0)
+            .color(Color::from_hex(0x6366f1))
+            .corner_radius_all(12.0)
+            .shadow(16.0, Color::BLACK.with_alpha(0.3), [0.0, 4.0]),
+    ];
+
+    // Render (handles HiDPI, damage tracking, everything)
+    compositor.render(&quads, &text_instances);
+}
+```
+
+### Glass Effect Example
 
 ```rust
-use lumina::{View, Style, Color};
-
-let ui = View::new()
+// macOS-style frosted glass panel
+let glass_panel = View::new()
     .style(
         Style::new()
-            .background(Color::from_hex(0x1a1a2e).with_alpha(0.8))
-            .corner_radius(16.0)
-            .glass(20.0)  // Enable background blur
-            .padding(24.0)
-            .shadow(20.0, Color::BLACK.with_alpha(0.3), [0.0, 8.0]),
-    )
-    .child(
-        View::new()
-            .style(Style::new()
-                .background(Color::WHITE.with_alpha(0.1))
-                .corner_radius(8.0))
+            .background(Color::WHITE.with_alpha(0.1))
+            .glass(32.0)  // 32px blur radius
+            .corner_radius(20.0)
+            .border(1.0, Color::WHITE.with_alpha(0.2))
+            .shadow(24.0, Color::BLACK.with_alpha(0.2), [0.0, 10.0]),
     );
 ```
 
-### Stylized UI Examples
+### Stylized Rendering
+
+Go beyond clean rectangles when your design calls for it:
 
 ```rust
-use lumina::{View, Style, Color, TextureId};
-
-// Dynamic slanted menu item
+// Skewed menu item (racing game UI, action titles)
 let menu_item = View::new()
     .with_style(|s| s
         .background(Color::from_rgb(0.9, 0.1, 0.2))
-        .skew(0.3)                    // Horizontal shear
+        .skew(0.3)
         .corner_radius(4.0)
         .shadow(8.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]));
 
-// Weathered parchment panel with grunge overlay
-let aged_panel = View::new()
+// Hand-painted edges (RPG, artistic applications)
+let parchment = View::new()
     .with_style(|s| s
         .background(Color::from_rgb(0.95, 0.9, 0.8))
-        .grunge_texture(TextureId(1), 0.4)  // Blend with texture
-        .wobbly_edges(1.5)                   // Hand-painted edge effect
-        .corner_radius(2.0));
-
-// Rotated notification badge
-let badge = View::new()
-    .with_style(|s| s
-        .background(Color::from_rgb(1.0, 0.4, 0.0))
-        .rotate_degrees(-5.0)
-        .corner_radius(12.0));
-
-// Combining transforms for complex effects
-let stylized_card = View::new()
-    .with_style(|s| s
-        .background(Color::from_hex(0x2d2d44))
-        .transform(0.15, 0.05)        // Skew + slight rotation
-        .texture(TextureId(2), 0.2)   // Subtle texture overlay
-        .texture_tile(3.0)            // Tile the texture
-        .distortion(0.8)              // Organic edges
-        .border(2.0, Color::WHITE.with_alpha(0.3))
-        .shadow(16.0, Color::BLACK.with_alpha(0.4), [8.0, 12.0]));
+        .wobbly_edges(1.5)
+        .grunge_texture(TextureId(1), 0.4));
 ```
 
-## Architecture Overview
+## Architecture
 
-```
-                              User App Code
-                                    │
-                                    ▼
-                         ┌─────────────────────┐
-                         │     View Graph      │  Retained mode UI tree
-                         │      (Arena)        │
-                         └──────────┬──────────┘
-                                    │
-               ┌────────────────────┼────────────────────┐
-               ▼                    ▼                    ▼
-        ┌────────────┐       ┌────────────┐       ┌────────────┐
-        │   Taffy    │       │   Spring   │       │   Style    │
-        │   Layout   │       │  Physics   │       │  Resolver  │
-        └─────┬──────┘       └─────┬──────┘       └─────┬──────┘
-              └────────────────────┼────────────────────┘
-                                   ▼
-                    ┌──────────────────────────┐
-                    │   Interpolated State     │  Render Loop (120Hz+)
-                    └────────────┬─────────────┘
-                                 ▼
-                    ┌──────────────────────────┐
-                    │    Instance Buffer       │  QuadInstance[]
-                    │  pos, size, color, radii │
-                    │  transform_style, texture│
-                    └────────────┬─────────────┘
-                                 ▼
-                    ┌──────────────────────────┐
-                    │     GPU Submission       │
-                    └────────────┬─────────────┘
-                                 ▼
-┌────────────────────────────────────────────────────────────────────┐
-│                        WGPU RENDER PASS                            │
-└────────────────────────────────────────────────────────────────────┘
-```
+Lumina is a **compositor**, not a widget toolkit. It handles the rendering layer so frameworks like Dioxus, Iced, or your custom solution can focus on component logic.
 
-## Graphics Processing Pipeline
+### Module Structure
 
-The SDF shader processes each quad instance through these stages:
+| Module | Purpose | Tests Without GPU? |
+|--------|---------|-------------------|
+| `api/` | Public types (View, Style, Color, Signal) | Yes |
+| `math/` | Pure algorithms (blur, spring physics) | Yes |
+| `engine/` | Simulation loop, interpolation, damage tracking | Yes |
+| `layout/` | Taffy Flexbox/Grid integration | Yes |
+| `text/` | cosmic-text typography | Partial |
+| `backend/` | wgpu pipelines and shaders | No |
+| `compositor/` | Multi-pass render orchestration | No |
+| `a11y/` | AccessKit + ARIA bridge | Platform-specific |
+| `web/` | WASM/Browser integration | wasm32 only |
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           VERTEX SHADER (vs_main)                           │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌─────────────┐    ┌─────────────────┐    ┌──────────────────┐            │
-│  │ Unit Quad   │───▶│ Shadow Expand   │───▶│ Affine Transform │            │
-│  │ (2 tris)    │    │ (padding)       │    │ (skew + rotate)  │            │
-│  └─────────────┘    └─────────────────┘    └────────┬─────────┘            │
-│                                                      │                      │
-│                                          ┌──────────▼──────────┐           │
-│                                          │   NDC Projection    │           │
-│                                          │   + Y-flip          │           │
-│                                          └──────────┬──────────┘           │
-│                                                      │                      │
-└──────────────────────────────────────────────────────┼──────────────────────┘
-                                                       │
-                                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                          FRAGMENT SHADER (fs_main)                          │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                         DISTORTION STAGE                              │  │
-│  │  ┌─────────────┐    ┌─────────────────┐    ┌───────────────────┐     │  │
-│  │  │ UV Coords   │───▶│ FBM Noise       │───▶│ Offset Local Pos  │     │  │
-│  │  │             │    │ (3 octaves)     │    │ (wobbly edges)    │     │  │
-│  │  └─────────────┘    └─────────────────┘    └─────────┬─────────┘     │  │
-│  └──────────────────────────────────────────────────────┼───────────────┘  │
-│                                                         ▼                   │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                           SHADOW PASS                                 │  │
-│  │  ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐   │  │
-│  │  │ Offset Position │───▶│ sd_rounded_box  │───▶│ smoothstep      │   │  │
-│  │  │ (shadow_offset) │    │ (SDF)           │    │ (soft falloff)  │   │  │
-│  │  └─────────────────┘    └─────────────────┘    └────────┬────────┘   │  │
-│  └─────────────────────────────────────────────────────────┼────────────┘  │
-│                                                            ▼                │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                         MAIN SHAPE SDF                                │  │
-│  │  ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐   │  │
-│  │  │ Distorted Pos   │───▶│ sd_rounded_box  │───▶│ AA Edge         │   │  │
-│  │  │                 │    │ (per-corner r)  │    │ (fwidth)        │   │  │
-│  │  └─────────────────┘    └─────────────────┘    └────────┬────────┘   │  │
-│  └─────────────────────────────────────────────────────────┼────────────┘  │
-│                                                            ▼                │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                        UBER MATERIAL                                  │  │
-│  │  ┌───────────────┐    ┌───────────────┐    ┌───────────────────┐     │  │
-│  │  │ Vector Color  │    │ Texture       │    │                   │     │  │
-│  │  │ (instance)    │───▶│ Sample        │───▶│ mix() by          │     │  │
-│  │  │               │    │ (atlas UV)    │    │ texture_mix       │     │  │
-│  │  └───────────────┘    └───────────────┘    └─────────┬─────────┘     │  │
-│  │                                                      │               │  │
-│  │                           ┌───────────────────────────┘               │  │
-│  │                           ▼                                           │  │
-│  │                 ┌───────────────────┐                                │  │
-│  │                 │ Grunge Alpha Mask │  (texture.a modulates output)  │  │
-│  │                 └─────────┬─────────┘                                │  │
-│  └───────────────────────────┼──────────────────────────────────────────┘  │
-│                              ▼                                              │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                         BORDER PASS                                   │  │
-│  │  ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐   │  │
-│  │  │ Inner SDF       │───▶│ Border Mask     │───▶│ mix() colors    │   │  │
-│  │  │ (size - width)  │    │ (smoothstep)    │    │                 │   │  │
-│  │  └─────────────────┘    └─────────────────┘    └────────┬────────┘   │  │
-│  └─────────────────────────────────────────────────────────┼────────────┘  │
-│                                                            ▼                │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                       FINAL COMPOSITE                                 │  │
-│  │                                                                       │  │
-│  │              shadow ──mix()──▶ shape ──▶ OUTPUT COLOR                │  │
-│  │                                                                       │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
+### Performance Characteristics
 
-Performance: All stages use branchless mix()/step() operations for GPU efficiency.
-```
-
-## Project Structure
-
-```
-lumina/
-├── src/
-│   ├── api/          # Public user-facing traits (View, Color, Style)
-│   ├── backend/      # WGPU management and pipelines
-│   ├── compositor/   # Render graph logic
-│   ├── engine/       # High-refresh loop (interpolation/damage)
-│   ├── layout/       # Taffy wrappers
-│   ├── math/         # Pure logic (blur, physics, color)
-│   └── text/         # Cosmic-text wrapper
-├── examples/         # Usage examples
-└── tests/            # Integration tests
-```
-
-## Design Principles
-
-1. **No Unsafe in Public API**: The public API is 100% safe Rust
-2. **Minimal Dependencies**: Only battle-tested, well-maintained crates
-3. **Separation of Concerns**: Pure math logic is testable without GPU
-4. **Performance by Default**: Optimized for the common case
+- **10,000+ quads at 60fps** on integrated graphics
+- **Single draw call** for all shapes via instance batching
+- **Damage tracking** — only re-render what changed
+- **Downsample-before-blur** for efficient glass effects
+- **Zero allocations** in the hot render path
 
 ## Roadmap
-
-See [docs/MASTER_IMPLEMENTATION_PLAN.md](docs/MASTER_IMPLEMENTATION_PLAN.md) for the detailed implementation roadmap.
-
-### Current Status
 
 | Phase | Description | Status |
 |-------|-------------|--------|
@@ -309,88 +222,122 @@ See [docs/MASTER_IMPLEMENTATION_PLAN.md](docs/MASTER_IMPLEMENTATION_PLAN.md) for
 | Phase 4 | Developer API | ✅ Complete |
 | Phase 5 | Production Readiness | ✅ Complete |
 | Phase 6 | High-Refresh Engine | ✅ Complete |
-| **Phase 7** | API Ergonomics & Widget System | **Next** |
-| Phase 8 | WASM/Web Platform | Planned |
-| Phase 9 | Platform Integration | Planned |
-| Phase 10 | Developer Tooling | Planned |
-| Phase 11 | Game Engine Integration | Planned |
-| Phase 12 | Embedded Systems | Planned |
+| Phase 7 | API Ergonomics | 🔄 In Progress |
+| Phase 8 | WASM/Web Platform | ✅ Complete |
+| **Phase 8.5** | IME & International Input | **Next** |
+| Phase 9 | DRM/KMS (Embedded/Kiosk) | Planned |
+| Phase 10 | Desktop Integration | Planned |
+| Phase 11 | Developer Tooling | Planned |
+| Phase 12 | Game Engine Integration | Planned |
+| Phase 13 | Embedded Optimization | Planned |
 
-### Completed
-- [x] Project structure and module scaffolding
-- [x] API types (View, Style, Color, TextureId) with fluent builder pattern
-- [x] Buffer definitions (QuadVertex, QuadInstance with extended attributes)
-- [x] SDF shader with rounded rectangles, borders, and shadows
-- [x] **Stylized Rendering Pipeline:**
-  - [x] Affine transforms (skew/shear + rotation) in vertex shader
-  - [x] Uber-material system with texture/color blending
-  - [x] SDF distortion via FBM noise for wobbly/hand-painted edges
-  - [x] Grunge texture masking for weathered effects
-  - [x] Branchless GPU implementation (mix/step patterns)
-- [x] Spring physics for organic animations
-- [x] Gaussian blur weight calculation (math module)
-- [x] Engine scaffolding with decoupled simulation/render loops
-- [x] Layout integration with Taffy
-- [x] Text renderer scaffolding with cosmic-text
+### What's Complete
 
-### Next Steps
-- [ ] WGPU surface integration with winit
-- [ ] Instance buffer management
-- [ ] Render loop implementation
-- [ ] Performance verification (10k quads @ 60fps)
+- **SDF renderer** with stylized effects (skew, rotation, distortion, textures)
+- **Multi-pass compositor** with real-time blur and glass effects
+- **Text rendering** with cosmic-text (shaping, ligatures, emoji)
+- **Flexbox/Grid layout** via Taffy
+- **Reactive state** — Signal/Effect/Computed with automatic dependency tracking
+- **Spring physics** for natural, interruptible animations
+- **Headless testing** with golden image comparison
+- **Accessibility** via AccessKit (desktop) and ARIA (web)
+- **WASM/Web** with TypeScript definitions and framework guides (React/Vue/Svelte)
 
-## Contributing
+### What's Next
 
-Lumina is designed for community contribution and eventual foundation stewardship.
+- **IME support** for CJK and international text input
+- **DRM/KMS** for standalone compositor deployments
+- **Hot reload** for rapid UI iteration
+- **Visual inspector** for debugging layouts and render passes
 
-### Module Ownership
+## How Lumina Fits In
 
-Each module has clear boundaries enabling independent work:
+Lumina is a **compositor**, not a framework. It's designed to complement—not compete with—the excellent work happening across the Rust UI ecosystem:
 
-| Module | Purpose | Can work in isolation? |
-|--------|---------|------------------------|
-| `math/` | Pure algorithms (blur, physics) | Yes - no GPU needed |
-| `api/` | Public types (View, Style, Color) | Yes - no dependencies |
-| `backend/` | GPU pipelines and shaders | Requires wgpu |
-| `layout/` | Flexbox/Grid integration | Requires taffy |
-| `text/` | Typography | Requires cosmic-text |
+| Project | What They Excel At | How Lumina Could Help |
+|---------|-------------------|----------------------|
+| **Iced** | Elm-inspired architecture, clean API | Could use Lumina for rendering effects |
+| **egui** | Immediate mode simplicity, rapid prototyping | Could layer Lumina for advanced visuals |
+| **Slint** | Declarative DSL, embedded focus | Could share compositor infrastructure |
+| **Dioxus** | React-like ergonomics, cross-platform | Could benefit from shared rendering |
+| **Tauri** | Web tech integration, small binaries | Native rendering alternative to webview |
 
-### Getting Started
+We're not trying to replace anyone's work. We're trying to solve the rendering problem well enough that framework authors can focus on what makes their projects unique.
+
+## Getting Started
 
 ```bash
-# Clone and build
+# Clone
 git clone https://github.com/example/lumina
 cd lumina
+
+# Build (requires Rust 1.88+)
 cargo build
 
-# Run tests (no GPU required for math tests)
+# Run tests (math tests need no GPU)
 cargo test
 
 # Run examples
-cargo run --example hello_glass
+cargo run --example hello_glass      # Basic rendering
+cargo run --example glass_demo       # Blur effects
+cargo run --example text_demo        # Typography
+cargo run --example high_refresh_demo # 120fps+ physics
+cargo run --example benchmark        # 10k quads stress test
 ```
+
+### Web Demo
+
+```bash
+cd examples/web_demo
+trunk serve
+# Open http://localhost:8080
+```
+
+## Contributing
+
+Lumina is designed for community ownership. Clear module boundaries enable independent work, and the project is structured for eventual foundation stewardship.
 
 ### Code Standards
 
-- `#![deny(unsafe_code)]` - No unsafe in public API
-- `#![warn(missing_docs)]` - Document all public items
-- Pure logic goes in `math/` module for testability
+- `#![deny(unsafe_code)]` in public API
+- `#![warn(missing_docs)]` for all public items
+- Pure logic in `math/` for GPU-free testing
 - All changes must maintain test coverage
+
+### Good First Issues
+
+- Improve error messages in compositor
+- Add more unit tests to math module
+- Documentation improvements
+- Example applications
+
+## Dependencies
+
+| Crate | Why |
+|-------|-----|
+| `wgpu` | Portable GPU abstraction (Vulkan/Metal/DX12/WebGPU) |
+| `winit` | Cross-platform windowing |
+| `taffy` | Pure Rust Flexbox/Grid (used by Bevy) |
+| `cosmic-text` | Text shaping from System76 |
+| `accesskit` | Native accessibility |
+| `glam` | SIMD math (Bevy ecosystem) |
+| `bytemuck` | Zero-cost buffer casting |
+| `image` | PNG decoding |
+
+No C dependencies in the core. No cmake. No pkg-config nightmares.
 
 ## License
 
-Licensed under either of:
+Dual-licensed under MIT and Apache 2.0. Use whichever suits your project.
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+## The Vision
 
-at your option.
+The Rust ecosystem has proven that systems programming doesn't have to mean sacrificing safety or ergonomics. We believe the same can be true for UI.
 
-## Acknowledgments
+Linux users, in particular, have long deserved better. The platform that championed open source and developer freedom shouldn't have to settle for second-class UI tooling. With projects like COSMIC proving what's possible, and the broader Rust UI community pushing forward every day, the pieces are coming together.
 
-Lumina builds on the excellent work of:
-- [wgpu](https://github.com/gfx-rs/wgpu) - Safe, portable graphics
-- [winit](https://github.com/rust-windowing/winit) - Cross-platform windowing
-- [taffy](https://github.com/DioxusLabs/taffy) - Flexbox/Grid layout
-- [cosmic-text](https://github.com/pop-os/cosmic-text) - Text rendering
-- [accesskit](https://github.com/AccessKit/accesskit) - Accessibility
+Lumina is our contribution to that effort—a rendering foundation built to last, designed to be shared, and focused on getting the hard parts right so others can build amazing things on top.
+
+---
+
+*Built with Rust. Standing on the shoulders of giants.*
