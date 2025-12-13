@@ -1,10 +1,10 @@
 // Styled text rendering shader with outline and shadow support.
 //
 // Renders textured quads from a grayscale glyph atlas with:
-// - Configurable text outlines (8-tap kernel: cardinal + diagonal)
+// - Configurable text outlines (16-tap kernel for smooth coverage)
 // - Drop shadows with offset and blur
 // - Affine transforms (skew, rotation, scale)
-// - UV bounds clamping to prevent atlas bleeding
+// - UV bounds clamping to prevent atlas bleeding (critical for expanded quads)
 
 // Uniforms for viewport transformation
 struct Uniforms {
@@ -162,52 +162,61 @@ fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>
     return textureSample(glyph_atlas, glyph_sampler, sample_uv).r;
 }
 
-// 8-tap outline kernel - samples at cardinal + diagonal directions
+// 16-tap outline kernel - samples at cardinal, diagonal, and intermediate angles
+// This provides better coverage than 8-tap, reducing gaps in the outline
 fn outline_alpha(uv: vec2<f32>, width: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
-    // Sample at 4 cardinal directions
+    // Sample at 4 cardinal directions (0°, 90°, 180°, 270°)
     let a0 = sample_alpha_bounded(uv, vec2<f32>(-width, 0.0), uv_scale, uv_bounds);
     let a1 = sample_alpha_bounded(uv, vec2<f32>(width, 0.0), uv_scale, uv_bounds);
     let a2 = sample_alpha_bounded(uv, vec2<f32>(0.0, -width), uv_scale, uv_bounds);
     let a3 = sample_alpha_bounded(uv, vec2<f32>(0.0, width), uv_scale, uv_bounds);
 
-    // Sample at 4 diagonal directions (scaled by 0.707 = 1/sqrt(2) for proper distance)
-    let diag = width * 0.707;
+    // Sample at 4 diagonal directions (45°, 135°, 225°, 315°)
+    let diag = width * 0.7071; // 1/sqrt(2)
     let a4 = sample_alpha_bounded(uv, vec2<f32>(-diag, -diag), uv_scale, uv_bounds);
     let a5 = sample_alpha_bounded(uv, vec2<f32>(diag, -diag), uv_scale, uv_bounds);
     let a6 = sample_alpha_bounded(uv, vec2<f32>(-diag, diag), uv_scale, uv_bounds);
     let a7 = sample_alpha_bounded(uv, vec2<f32>(diag, diag), uv_scale, uv_bounds);
 
+    // Sample at 8 intermediate angles (22.5°, 67.5°, etc.) for smoother coverage
+    let sin_22 = 0.3827; // sin(22.5°)
+    let cos_22 = 0.9239; // cos(22.5°)
+    let dx1 = width * cos_22;
+    let dy1 = width * sin_22;
+    let dx2 = width * sin_22;
+    let dy2 = width * cos_22;
+
+    let a8  = sample_alpha_bounded(uv, vec2<f32>(-dx1, -dy1), uv_scale, uv_bounds);
+    let a9  = sample_alpha_bounded(uv, vec2<f32>(dx1, -dy1), uv_scale, uv_bounds);
+    let a10 = sample_alpha_bounded(uv, vec2<f32>(-dx1, dy1), uv_scale, uv_bounds);
+    let a11 = sample_alpha_bounded(uv, vec2<f32>(dx1, dy1), uv_scale, uv_bounds);
+    let a12 = sample_alpha_bounded(uv, vec2<f32>(-dx2, -dy2), uv_scale, uv_bounds);
+    let a13 = sample_alpha_bounded(uv, vec2<f32>(dx2, -dy2), uv_scale, uv_bounds);
+    let a14 = sample_alpha_bounded(uv, vec2<f32>(-dx2, dy2), uv_scale, uv_bounds);
+    let a15 = sample_alpha_bounded(uv, vec2<f32>(dx2, dy2), uv_scale, uv_bounds);
+
     // Union of all samples (max for outline coverage)
     let cardinal = max(max(a0, a1), max(a2, a3));
     let diagonal = max(max(a4, a5), max(a6, a7));
-    return max(cardinal, diagonal);
+    let inter1 = max(max(a8, a9), max(a10, a11));
+    let inter2 = max(max(a12, a13), max(a14, a15));
+
+    return max(max(cardinal, diagonal), max(inter1, inter2));
 }
 
 // Shadow with optional blur (multi-sample for soft shadows)
 fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
-    let shadow_uv = uv - offset * uv_scale;
-
-    // Check if shadow center is within bounds
-    if shadow_uv.x < uv_bounds.x || shadow_uv.x > uv_bounds.z ||
-       shadow_uv.y < uv_bounds.y || shadow_uv.y > uv_bounds.w {
-        // Shadow is outside glyph bounds
-        if blur < 0.5 {
-            return 0.0;
-        }
-        // For blurred shadows, still sample the blur taps that might be in bounds
-    }
-
     if blur < 0.5 {
-        // Hard shadow - single sample
-        return textureSample(glyph_atlas, glyph_sampler, shadow_uv).r;
+        // Hard shadow - single sample with bounds check
+        return sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
     }
 
     // Soft shadow - 5-tap blur (center + 4 cardinal)
     let center = sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
-    let s0 = sample_alpha_bounded(shadow_uv, vec2<f32>(-blur, 0.0), uv_scale, uv_bounds);
-    let s1 = sample_alpha_bounded(shadow_uv, vec2<f32>(blur, 0.0), uv_scale, uv_bounds);
-    let s2 = sample_alpha_bounded(shadow_uv, vec2<f32>(0.0, -blur), uv_scale, uv_bounds);
-    let s3 = sample_alpha_bounded(shadow_uv, vec2<f32>(0.0, blur), uv_scale, uv_bounds);
+    let s0 = sample_alpha_bounded(uv, -offset + vec2<f32>(-blur, 0.0), uv_scale, uv_bounds);
+    let s1 = sample_alpha_bounded(uv, -offset + vec2<f32>(blur, 0.0), uv_scale, uv_bounds);
+    let s2 = sample_alpha_bounded(uv, -offset + vec2<f32>(0.0, -blur), uv_scale, uv_bounds);
+    let s3 = sample_alpha_bounded(uv, -offset + vec2<f32>(0.0, blur), uv_scale, uv_bounds);
 
     // Weighted average (center has more weight)
     return (center * 2.0 + s0 + s1 + s2 + s3) / 6.0;
@@ -224,10 +233,21 @@ fn alpha_over(a_rgb: vec3<f32>, a_a: f32, b_rgb: vec3<f32>, b_a: f32) -> vec4<f3
     return vec4<f32>(out_rgb, out_a);
 }
 
+// Sample glyph alpha with bounds check - returns 0 if outside glyph region
+fn sample_alpha_at(uv: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
+    // Return 0 if outside original glyph bounds (prevents sampling adjacent glyphs in atlas)
+    if uv.x < uv_bounds.x || uv.x > uv_bounds.z ||
+       uv.y < uv_bounds.y || uv.y > uv_bounds.w {
+        return 0.0;
+    }
+    return textureSample(glyph_atlas, glyph_sampler, uv).r;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Sample the base glyph alpha
-    let fill_alpha = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
+    // Sample the base glyph alpha WITH bounds check
+    // This prevents sampling adjacent glyphs when we're in the expanded padding region
+    let fill_alpha = sample_alpha_at(in.uv, in.uv_bounds);
     let fill_final_alpha = in.color.a * fill_alpha;
 
     // Build layers from back to front: shadow -> outline -> fill

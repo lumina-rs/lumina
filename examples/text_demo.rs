@@ -116,10 +116,6 @@ impl GpuState {
             self.surface.configure(&self.device, &self.surface_config);
         }
     }
-
-    fn size(&self) -> (u32, u32) {
-        (self.surface_config.width, self.surface_config.height)
-    }
 }
 
 /// Application state.
