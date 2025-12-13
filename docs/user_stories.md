@@ -53,10 +53,11 @@ graph TD
 **The Lumina Workflow:**
 Marcus uses **Lumina (Desktop)** as his primary framework.
 
-1. **Visual Design:** He uses Lumina’s "Uber-Material" shader. He creates a "Brushed Metal" texture and mixes it with the SDF shapes. He skews the UI containers by 10 degrees to give it a "Persona 5" aggressive look.
-2. **Performance:** His audio engine runs on a high-priority background thread. He uses Lumina’s **Spring Physics** to make the knobs and sliders feel heavy and physical.
+1. **Visual Design:** He uses Lumina's "Uber-Material" shader. He creates a "Brushed Metal" texture and mixes it with the SDF shapes. He skews the UI containers by 10 degrees to give it a "Persona 5" aggressive look.
+2. **Performance:** His audio engine runs on a high-priority background thread. He uses Lumina's **Spring Physics** to make the knobs and sliders feel heavy and physical.
 3. **High Refresh:** He enables the "Mailbox" presentation mode. On his 144Hz monitor, the knobs turn buttery smooth with zero latency.
-4. **Distribution:** He compiles a single binary. It’s 15MB (compared to Electron’s 150MB).
+4. **Desktop Integration:** He adds keyboard shortcuts (Cmd+S to save, Cmd+Z to undo) that work correctly on both Mac and Windows. Native file dialogs for importing/exporting patches. A system tray icon for quick access when the app is minimized. Drag & drop to import audio samples directly onto the canvas.
+5. **Distribution:** He compiles a single binary. It's 15MB (compared to Electron's 150MB).
 
 **The Stack:**
 

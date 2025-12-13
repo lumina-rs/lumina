@@ -1,4 +1,4 @@
-# Phase 10: Developer Tooling
+# Phase 11: Developer Tooling
 
 **Goal:** Implement hot-reload styles, visual inspector, and physics recorder for rapid iteration (Universal Ergonomics).
 
@@ -6,7 +6,7 @@
 
 ---
 
-## 10.1: Style Serialization Format
+## 11.1: Style Serialization Format
 
 Define a TOML-based style format that can be hot-reloaded at runtime.
 
@@ -149,7 +149,7 @@ distortion = 0.5
 
 ---
 
-## 10.2: File Watcher Integration
+## 11.2: File Watcher Integration
 
 **New File: `src/dev/hot_reload.rs`**
 
@@ -266,7 +266,7 @@ fn main() {
 
 ---
 
-## 10.3: Runtime Style Application
+## 11.3: Runtime Style Application
 
 **New File: `src/dev/style_cache.rs`**
 
@@ -321,7 +321,7 @@ impl StyleCache {
 
 ---
 
-## 10.4: Visual Inspector Overlay
+## 11.4: Visual Inspector Overlay
 
 **New File: `src/dev/inspector.rs`**
 
@@ -476,7 +476,7 @@ impl Inspector {
 
 ---
 
-## 10.5-10.6: Inspector Key Handling
+## 11.5-11.6: Inspector Key Handling
 
 **Integration with render loop:**
 
@@ -515,7 +515,7 @@ fn render(&mut self) {
 
 ---
 
-## 10.7-10.9: Physics Timeline Recorder
+## 11.7-11.9: Physics Timeline Recorder
 
 **New File: `src/dev/physics_recorder.rs`**
 
@@ -733,7 +733,7 @@ pub use physics_recorder::*;
 
 Dev tooling requires testing both the tools themselves and their interaction with the UI system.
 
-### 10.1 Tests: Style Serialization
+### 11.1 Tests: Style Serialization
 
 ```rust
 // src/dev/style_format.rs (inline tests)
@@ -831,7 +831,7 @@ mod tests {
 }
 ```
 
-### 10.2 Tests: Hot Reload
+### 11.2 Tests: Hot Reload
 
 ```rust
 // src/dev/hot_reload.rs (inline tests)
@@ -956,7 +956,7 @@ mod tests {
 }
 ```
 
-### 10.3 Tests: Style Cache
+### 11.3 Tests: Style Cache
 
 ```rust
 // src/dev/style_cache.rs (inline tests)
@@ -1008,7 +1008,7 @@ mod tests {
 }
 ```
 
-### 10.4 Tests: Visual Inspector
+### 11.4 Tests: Visual Inspector
 
 ```rust
 // src/dev/inspector.rs (inline tests)
@@ -1110,7 +1110,7 @@ mod tests {
 }
 ```
 
-### 10.5 Tests: Physics Recorder
+### 11.5 Tests: Physics Recorder
 
 ```rust
 // src/dev/physics_recorder.rs (inline tests)
@@ -1351,7 +1351,7 @@ mod dev_tools_tests {
 
 ## Phase 7 Review (Required After Completion)
 
-After completing Phase 10, apply the [Phase 7 Review Process](./PHASE_7_API_ERGONOMICS.md#phase-7-review-process) to all new types.
+After completing Phase 11, apply the [Phase 7 Review Process](./PHASE_7_API_ERGONOMICS.md#phase-7-review-process) to all new types.
 
 ### Types to Review
 

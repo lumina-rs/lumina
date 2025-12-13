@@ -1,4 +1,4 @@
-# Phase 12: Embedded Optimization
+# Phase 13: Embedded Optimization
 
 **Goal:** Minimal footprint builds for constrained hardware (User Story 5: Embedded Kiosk).
 
@@ -6,7 +6,7 @@
 
 ---
 
-## 12.1: Feature Flags for Optional Components
+## 13.1: Feature Flags for Optional Components
 
 Restructure feature flags to allow fine-grained control over included components.
 
@@ -58,7 +58,7 @@ pub mod dev;
 
 ---
 
-## 12.2: no_std Compatibility Investigation
+## 13.2: no_std Compatibility Investigation
 
 **Analysis:** Full `no_std` is challenging due to:
 - `wgpu` requires `std`
@@ -108,7 +108,7 @@ impl<const N: usize> StaticQuadBuffer<N> {
 
 ---
 
-## 12.3: Disable Accessibility for Embedded Builds
+## 13.3: Disable Accessibility for Embedded Builds
 
 **Compile-time removal of a11y:**
 
@@ -146,7 +146,7 @@ ls -la target/release/libumina.a
 
 ---
 
-## 12.4: Asset Optimization
+## 13.4: Asset Optimization
 
 **Compressed Texture Support:**
 
@@ -187,7 +187,7 @@ done
 
 ---
 
-## 12.5: Memory Pool Allocators
+## 13.5: Memory Pool Allocators
 
 **New File: `src/memory/pool.rs`**
 
@@ -281,7 +281,7 @@ pub struct PoolHandle(usize);
 
 ---
 
-## 12.6: ARM64 Cross-Compilation Guide
+## 13.6: ARM64 Cross-Compilation Guide
 
 **New File: `docs/CROSS_COMPILATION.md`**
 
@@ -402,7 +402,7 @@ echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governo
 
 ---
 
-## 12.7: Buildroot/Yocto Integration Docs
+## 13.7: Buildroot/Yocto Integration Docs
 
 **New File: `docs/BUILDROOT_INTEGRATION.md`**
 
@@ -529,7 +529,7 @@ LAYERDEPENDS_meta-lumina = "core meta-rust"
 
 Embedded systems demand the highest level of reliability—kiosk displays, industrial panels, and embedded appliances cannot afford crashes or unexpected behavior. Lumina's embedded functionality must be bulletproof.
 
-### 12.1 Tests: Feature Flag Compilation
+### 13.1 Tests: Feature Flag Compilation
 
 ```rust
 // tests/feature_flags.rs
@@ -581,7 +581,7 @@ jobs:
         run: cargo test --features ${{ matrix.features }}
 ```
 
-### 12.2 Tests: Static Quad Buffer
+### 13.2 Tests: Static Quad Buffer
 
 ```rust
 // src/memory/pool.rs (inline tests)
@@ -655,7 +655,7 @@ mod static_buffer_tests {
 }
 ```
 
-### 12.3 Tests: Frame Allocator
+### 13.3 Tests: Frame Allocator
 
 ```rust
 // src/memory/pool.rs (inline tests)
@@ -744,7 +744,7 @@ mod frame_allocator_tests {
 }
 ```
 
-### 12.4 Tests: Object Pool
+### 13.4 Tests: Object Pool
 
 ```rust
 // src/memory/pool.rs (inline tests)
@@ -849,7 +849,7 @@ mod object_pool_tests {
 }
 ```
 
-### 12.5 Tests: Conditional Compilation
+### 13.5 Tests: Conditional Compilation
 
 ```rust
 // src/api/view.rs (inline tests for a11y feature)
@@ -889,7 +889,7 @@ mod conditional_compilation_tests {
 }
 ```
 
-### 12.6 Tests: Asset Loading
+### 13.6 Tests: Asset Loading
 
 ```rust
 // src/backend/textures.rs (inline tests)
@@ -940,7 +940,7 @@ mod embedded_texture_tests {
 }
 ```
 
-### 12.7 Tests: Binary Size Verification
+### 13.7 Tests: Binary Size Verification
 
 ```rust
 // tests/binary_size.rs
@@ -987,7 +987,7 @@ jobs:
           cargo bloat --release --features embedded-minimal --no-default-features -n 20
 ```
 
-### 12.8 Tests: Cross-Compilation
+### 13.8 Tests: Cross-Compilation
 
 ```yaml
 # .github/workflows/cross.yml
@@ -1017,7 +1017,7 @@ jobs:
 ### Integration Tests
 
 ```rust
-// tests/phase12_embedded_integration.rs
+// tests/phase13_embedded_integration.rs
 
 #[cfg(all(feature = "embedded", not(feature = "a11y")))]
 mod embedded_integration {
@@ -1209,7 +1209,7 @@ fi
 
 ## Phase 7 Review (Required After Completion)
 
-After completing Phase 12, apply the [Phase 7 Review Process](./PHASE_7_API_ERGONOMICS.md#phase-7-review-process) to all new types.
+After completing Phase 13, apply the [Phase 7 Review Process](./PHASE_7_API_ERGONOMICS.md#phase-7-review-process) to all new types.
 
 ### Types to Review
 
@@ -1259,7 +1259,7 @@ cargo build --no-default-features --features desktop  # explicit desktop
 
 ### Final Phase 7 Review
 
-Since Phase 12 is the last implementation phase, also perform a **final comprehensive review**:
+Since Phase 13 is the last implementation phase, also perform a **final comprehensive review**:
 
 - [ ] All public types across all phases are re-exported
 - [ ] Consistent error handling patterns across all modules

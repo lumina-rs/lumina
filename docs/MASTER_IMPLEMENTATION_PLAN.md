@@ -40,7 +40,7 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 | User Story | Current | Target | Gap |
 |-----------|---------|--------|-----|
 | 1. Web WASM Developer | 30% | 100% | WASM integration, Canvas glue, browser a11y |
-| 2. Indie Desktop Tool | 85% | 100% | Minor polish |
+| 2. Indie Desktop Tool | 70% | 100% | Desktop integration (shortcuts, dialogs, tray, menus) |
 | 3. OS Compositor | 10% | 100% | DRM/KMS, direct framebuffer, window composition |
 | 4. Game UI Integrator | 60% | 100% | Integration guide, render target API |
 | 5. Embedded Kiosk | 40% | 100% | DRM/KMS, evdev input, embedded profiles |
@@ -48,6 +48,7 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 | Ergonomics Feature | Current | Target |
 |--------------------|---------|--------|
 | Fluent API | 95% | 100% |
+| Desktop Integration | 0% | 100% |
 | Hot-Reload Styles | 0% | 100% |
 | Visual Inspector | 0% | 100% |
 | Physics Recorder | 0% | 100% |
@@ -60,7 +61,7 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 **Sub-plan:** [PHASE_7_API_ERGONOMICS.md](./PHASE_7_API_ERGONOMICS.md)
 
 > **IMPORTANT:** Phase 7 is not a one-time phase. It establishes API standards that must be
-> applied to all new code introduced in subsequent phases. After completing each phase (8-12),
+> applied to all new code introduced in subsequent phases. After completing each phase (8-13),
 > run Phase 7 again as a review pass to ensure new APIs meet the same ergonomic standards.
 
 **Initial Pass (7.x):**
@@ -120,53 +121,73 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 
 ---
 
-### Phase 10: Developer Tooling
-**Goal:** Hot-reload, visual inspector, physics recorder
-**Sub-plan:** [PHASE_10_DEV_TOOLING.md](./PHASE_10_DEV_TOOLING.md)
+### Phase 10: Desktop Integration
+**Goal:** OS-level desktop features for standalone applications
+**Sub-plan:** [PHASE_10_DESKTOP_INTEGRATION.md](./PHASE_10_DESKTOP_INTEGRATION.md)
 
-- 10.1: Style serialization format (TOML-based)
-- 10.2: File watcher integration with `notify` crate
-- 10.3: Runtime style application without recompile
-- 10.4: Visual inspector overlay (F12 toggle)
-- 10.5: Element bounds visualization (padding/margin/content)
-- 10.6: Click-to-inspect with NodeId logging
-- 10.7: Physics timeline recorder (last 10 seconds)
-- 10.8: Timeline scrubber UI for replay
-- 10.9: Real-time physics parameter adjustment
+> **Motivation:** Identified from [Slint's "Making Desktop Ready" article](https://slint.dev/blog/making-slint-desktop-ready)
+> as "table stakes" features for desktop applications. Without these, User Story 2 cannot reach full viability.
+
+- 10.1: Keyboard shortcut system (platform-aware Ctrl→Cmd mapping)
+- 10.2: Native file dialogs via `rfd` crate
+- 10.3: System tray support via `tray-icon` crate
+- 10.4: Native menu bar via `muda` crate
+- 10.5: Clipboard support via `arboard` crate
+- 10.6: Drag & drop file handling
+- 10.7: Tooltip system
+
+**New Dependencies:** `rfd` (0.15), `tray-icon` (0.19), `muda` (0.15), `arboard` (3.4)
+**Affects Stories:** 2 (Indie Desktop Tool)
+
+---
+
+### Phase 11: Developer Tooling
+**Goal:** Hot-reload, visual inspector, physics recorder
+**Sub-plan:** [PHASE_11_DEV_TOOLING.md](./PHASE_11_DEV_TOOLING.md)
+
+- 11.1: Style serialization format (TOML-based)
+- 11.2: File watcher integration with `notify` crate
+- 11.3: Runtime style application without recompile
+- 11.4: Visual inspector overlay (F12 toggle)
+- 11.5: Element bounds visualization (padding/margin/content)
+- 11.6: Click-to-inspect with NodeId logging
+- 11.7: Physics timeline recorder (last 10 seconds)
+- 11.8: Timeline scrubber UI for replay
+- 11.9: Real-time physics parameter adjustment
 
 **New Dependencies:** `notify` (file watcher), `toml` (style parsing)
 **Affects Stories:** All (developer experience)
 
 ---
 
-### Phase 11: Game Engine Integration
+### Phase 12: Game Engine Integration
 **Goal:** First-class Bevy/game engine support
-**Sub-plan:** [PHASE_11_GAME_INTEGRATION.md](./PHASE_11_GAME_INTEGRATION.md)
+**Sub-plan:** [PHASE_12_GAME_INTEGRATION.md](./PHASE_12_GAME_INTEGRATION.md)
 
-- 11.1: Document shared wgpu context pattern
-- 11.2: Create explicit render-to-texture API
-- 11.3: Implement overlay compositor mode
-- 11.4: Input event passthrough API
-- 11.5: Create `lumina-bevy` integration crate
-- 11.6: World-space UI projection helpers
-- 11.7: Create `examples/bevy_overlay/`
+- 12.1: Document shared wgpu context pattern
+- 12.2: Create explicit render-to-texture API
+- 12.3: Implement overlay compositor mode
+- 12.4: Input event passthrough API
+- 12.5: Create `lumina-bevy` integration crate
+- 12.6: World-space UI projection helpers
+- 12.7: Create `examples/bevy_overlay/`
 
 **New Crates:** `lumina-bevy` (optional integration crate)
 **Affects Stories:** 4 (Game UI Integrator)
 
 ---
 
-### Phase 12: Embedded Optimization
+### Phase 13: Embedded Optimization
 **Goal:** Minimal footprint builds for constrained hardware
-**Sub-plan:** [PHASE_12_EMBEDDED.md](./PHASE_12_EMBEDDED.md)
+**Sub-plan:** [PHASE_13_EMBEDDED.md](./PHASE_13_EMBEDDED.md)
 
-- 12.1: Feature flags for optional components
-- 12.2: `no_std` compatibility investigation
-- 12.3: Disable a11y for embedded builds
-- 12.4: Asset optimization (compressed textures)
-- 12.5: Memory pool allocators
-- 12.6: ARM64 cross-compilation guide
-- 12.7: Buildroot/Yocto integration docs
+- 13.1: Feature flags for optional components
+- 13.2: `no_std` compatibility investigation
+- 13.3: Disable a11y for embedded builds
+- 13.4: Asset optimization (compressed textures)
+- 13.5: Memory pool allocators
+- 13.6: ARM64 cross-compilation guide
+- 13.7: Buildroot/Yocto integration docs
 
 **Affects Stories:** 5 (Embedded Kiosk)
 
@@ -180,6 +201,10 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 |-------|---------|---------|---------------|
 | `drm` | 0.14 | DRM/KMS access | `platform-drm` |
 | `input` | 0.9 | evdev input | `platform-drm` |
+| `rfd` | 0.15 | Native file dialogs | `desktop` |
+| `tray-icon` | 0.19 | System tray | `desktop` |
+| `muda` | 0.15 | Native menus | `desktop` |
+| `arboard` | 3.4 | Clipboard | `desktop` |
 | `notify` | 7.0 | File watching | `dev-tools` |
 | `toml` | 0.8 | Style parsing | `dev-tools` |
 | `wasm-bindgen` | 0.2 | WASM interop | `wasm` |
@@ -206,7 +231,8 @@ When in doubt, choose the more conservative, more testable, more explicit approa
 default = ["desktop"]
 
 # Platform targets
-desktop = ["winit"]           # Current default
+desktop = ["winit", "rfd", "tray-icon", "muda", "arboard"]  # Full desktop integration
+desktop-minimal = ["winit"]     # Desktop without OS integration
 wasm = ["wasm-bindgen", "web-sys", "js-sys"]
 platform-drm = ["drm", "input"]  # DRM/KMS + evdev
 
@@ -235,29 +261,29 @@ full = ["desktop", "dev-tools", "a11y"]  # Full desktop experience
                     │  Initial pass, then review after each subsequent phase  │
                     └─────────────────────────────────────────────────────────┘
                                               │
-              ┌───────────────┬───────────────┼───────────────┐
-              ▼               ▼               ▼               ▼
-         Phase 8         Phase 9        Phase 10        Phase 11
-          (WASM)        (DRM/KMS)      (Dev Tools)   (Game Integration)
-              │               │               │               │
-              ▼               ▼               ▼               ▼
-         Phase 7         Phase 7        Phase 7         Phase 7
-         Review          Review         Review          Review
-                              │
-                              ▼
-                         Phase 12
-                        (Embedded)
-                              │
-                              ▼
-                         Phase 7
-                         Review
+        ┌───────────────┬───────────────┬─────┴─────┬───────────────┬───────────────┐
+        ▼               ▼               ▼           ▼               ▼
+   Phase 8         Phase 9        Phase 10     Phase 11        Phase 12
+    (WASM)        (DRM/KMS)      (Desktop)   (Dev Tools)   (Game Integration)
+        │               │               │           │               │
+        ▼               ▼               ▼           ▼               ▼
+   Phase 7         Phase 7        Phase 7      Phase 7         Phase 7
+   Review          Review         Review       Review          Review
+                        │
+                        ▼
+                   Phase 13
+                  (Embedded)
+                        │
+                        ▼
+                   Phase 7
+                   Review
 ```
 
 **Execution Flow:**
 1. **Phase 7 Initial:** Establish API patterns on existing codebase
-2. **Phases 8-11:** Can proceed in parallel after Phase 7 initial pass
+2. **Phases 8-12:** Can proceed in parallel after Phase 7 initial pass
 3. **Phase 7 Review:** After each phase completes, apply Phase 7 checklist to new APIs
-4. **Phase 12:** Depends on Phase 9 (DRM/KMS infrastructure)
+4. **Phase 13:** Depends on Phase 9 (DRM/KMS infrastructure)
 5. **Final Phase 7 Review:** Ensure all APIs are consistent before 1.0
 
 ---
@@ -273,6 +299,12 @@ full = ["desktop", "dev-tools", "a11y"]  # Full desktop experience
 ### User Story 2: Indie Desktop Tool
 - [ ] All existing functionality maintained
 - [ ] API ergonomics improved per Phase 7
+- [ ] Keyboard shortcuts with platform-aware mapping (Ctrl→Cmd)
+- [ ] Native file open/save dialogs working
+- [ ] System tray icon with context menu
+- [ ] Native menu bar integration
+- [ ] Clipboard read/write support
+- [ ] Drag & drop file handling
 - [ ] Dev tools available for rapid iteration
 
 ### User Story 3: OS Compositor
@@ -308,10 +340,11 @@ full = ["desktop", "dev-tools", "a11y"]  # Full desktop experience
 | M1: Phase 7 Initial | API cleanup on existing code | None | N/A |
 | M2: Phase 8 + Review | WASM target | M1 | WebContext, LuminaApp, bridge APIs |
 | M3: Phase 9 + Review | DRM/KMS platform | M1 | DrmDevice, DisplayConfig, InputProcessor |
-| M4: Phase 10 + Review | Dev tooling | M1 | HotReloader, Inspector, PhysicsRecorder |
-| M5: Phase 11 + Review | Game integration | M1 | OverlayCompositor, lumina-bevy APIs |
-| M6: Phase 12 + Review | Embedded opt | M3 | Feature flags, StaticQuadBuffer |
-| M7: Final Review | API consistency audit | M2-M6 | All public APIs |
+| M4: Phase 10 + Review | Desktop integration | M1 | Shortcut, FileDialog, SystemTray, Clipboard |
+| M5: Phase 11 + Review | Dev tooling | M1 | HotReloader, Inspector, PhysicsRecorder |
+| M6: Phase 12 + Review | Game integration | M1 | OverlayCompositor, lumina-bevy APIs |
+| M7: Phase 13 + Review | Embedded opt | M3 | Feature flags, StaticQuadBuffer |
+| M8: Final Review | API consistency audit | M2-M7 | All public APIs |
 
 **Phase 7 Review Scope per Milestone:**
 
@@ -319,9 +352,10 @@ full = ["desktop", "dev-tools", "a11y"]  # Full desktop experience
 |-----------|---------------------|
 | M2 (WASM) | `WebContext`, `WebError`, `LuminaApp`, `NumberSignal`, `WebAccessibilityBridge` |
 | M3 (DRM) | `DrmDevice`, `DrmError`, `DisplayConfig`, `DumbBuffer`, `InputProcessor`, `InputEvent`, `InputError` |
-| M4 (Dev Tools) | `ThemeFile`, `StyleDef`, `HotReloader`, `HotReloadError`, `StyleCache`, `Inspector`, `PhysicsRecorder`, `PhysicsFrame` |
-| M5 (Game) | `OverlayConfig`, `OverlayCompositor`, `OverlayInputEvent`, `OverlayInputState`, `InputResult`, `QuadBuilder` |
-| M6 (Embedded) | `StaticQuadBuffer`, `FrameAllocator`, `ObjectPool`, `PoolHandle` |
+| M4 (Desktop) | `Shortcut`, `ShortcutRegistry`, `FileDialogConfig`, `FileDialog`, `SystemTray`, `TrayError`, `AppMenuBar`, `Clipboard`, `ClipboardError`, `DragDropHandler`, `TooltipManager` |
+| M5 (Dev Tools) | `ThemeFile`, `StyleDef`, `HotReloader`, `HotReloadError`, `StyleCache`, `Inspector`, `PhysicsRecorder`, `PhysicsFrame` |
+| M6 (Game) | `OverlayConfig`, `OverlayCompositor`, `OverlayInputEvent`, `OverlayInputState`, `InputResult`, `QuadBuilder` |
+| M7 (Embedded) | `StaticQuadBuffer`, `FrameAllocator`, `ObjectPool`, `PoolHandle` |
 
 ---
 
@@ -423,9 +457,10 @@ fn golden_glass_panel() {
 | 7 | 20+ | Error type coverage, migration tests |
 | 8 | 30+ | WASM compilation tests, browser integration tests |
 | 9 | 40+ | Hardware abstraction mocks, permission tests |
-| 10 | 35+ | File system mocks, UI state tests |
-| 11 | 25+ | Shared context tests, Bevy integration tests |
-| 12 | 20+ | Memory pool exhaustion tests, cross-compile tests |
+| 10 | 30+ | Platform-specific shortcut tests, dialog mocks |
+| 11 | 35+ | File system mocks, UI state tests |
+| 12 | 25+ | Shared context tests, Bevy integration tests |
+| 13 | 20+ | Memory pool exhaustion tests, cross-compile tests |
 
 ### CI Pipeline Integration
 

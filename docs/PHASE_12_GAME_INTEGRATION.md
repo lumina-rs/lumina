@@ -1,4 +1,4 @@
-# Phase 11: Game Engine Integration
+# Phase 12: Game Engine Integration
 
 **Goal:** First-class Bevy/game engine support for User Story 4 (Game UI Integrator).
 
@@ -6,7 +6,7 @@
 
 ---
 
-## 11.1: Document Shared WGPU Context Pattern
+## 12.1: Document Shared WGPU Context Pattern
 
 The key insight: Lumina and Bevy both use `wgpu`. When sharing a context, there's zero overhead.
 
@@ -66,7 +66,7 @@ compositor.render_to_texture(
 
 ---
 
-## 11.2: Create Explicit Render-to-Texture API
+## 12.2: Create Explicit Render-to-Texture API
 
 **Additions to `src/compositor/mod.rs`:**
 
@@ -163,7 +163,7 @@ impl Compositor {
 
 ---
 
-## 11.3: Implement Overlay Compositor Mode
+## 12.3: Implement Overlay Compositor Mode
 
 **New struct for overlay-specific configuration:**
 
@@ -264,7 +264,7 @@ impl OverlayCompositor {
 
 ---
 
-## 11.4: Input Event Passthrough API
+## 12.4: Input Event Passthrough API
 
 **New File: `src/input/overlay.rs`**
 
@@ -365,7 +365,7 @@ pub enum InputResult {
 
 ---
 
-## 11.5: Create lumina-bevy Integration Crate
+## 12.5: Create lumina-bevy Integration Crate
 
 **New Crate: `crates/lumina-bevy/`**
 
@@ -530,7 +530,7 @@ fn render_lumina_ui(
 
 ---
 
-## 11.6: World-Space UI Projection Helpers
+## 12.6: World-Space UI Projection Helpers
 
 **New File: `src/math/projection.rs`**
 
@@ -590,7 +590,7 @@ pub fn distance_scale(
 
 ---
 
-## 11.7: Bevy Overlay Example
+## 12.7: Bevy Overlay Example
 
 **New File: `examples/bevy_overlay/main.rs`**
 
@@ -661,7 +661,7 @@ fn update_ui(
 
 Game integration testing ensures Lumina works reliably as a library within game engines—developers should never have to debug UI rendering issues when building their games.
 
-### 11.1 Tests: Shared WGPU Context
+### 12.1 Tests: Shared WGPU Context
 
 ```rust
 // src/compositor/mod.rs (inline tests for from_device)
@@ -714,7 +714,7 @@ mod shared_context_tests {
 }
 ```
 
-### 11.2 Tests: Render-to-Texture API
+### 12.2 Tests: Render-to-Texture API
 
 ```rust
 // src/compositor/mod.rs (inline tests for render_to_view)
@@ -792,7 +792,7 @@ mod render_to_view_tests {
 }
 ```
 
-### 11.3 Tests: Overlay Compositor
+### 12.3 Tests: Overlay Compositor
 
 ```rust
 // src/compositor/mod.rs (OverlayCompositor tests)
@@ -849,7 +849,7 @@ mod overlay_compositor_tests {
 }
 ```
 
-### 11.4 Tests: Input Passthrough
+### 12.4 Tests: Input Passthrough
 
 ```rust
 // src/input/overlay.rs (inline tests)
@@ -947,7 +947,7 @@ mod tests {
 }
 ```
 
-### 11.5 Tests: World-Space Projection
+### 12.5 Tests: World-Space Projection
 
 ```rust
 // src/math/projection.rs (inline tests)
@@ -1017,7 +1017,7 @@ mod tests {
 }
 ```
 
-### 11.6 Tests: Bevy Integration (lumina-bevy crate)
+### 12.6 Tests: Bevy Integration (lumina-bevy crate)
 
 ```rust
 // crates/lumina-bevy/src/lib.rs (inline tests)
@@ -1132,7 +1132,7 @@ mod bevy_integration {
 
 ## Phase 7 Review (Required After Completion)
 
-After completing Phase 11, apply the [Phase 7 Review Process](./PHASE_7_API_ERGONOMICS.md#phase-7-review-process) to all new types.
+After completing Phase 12, apply the [Phase 7 Review Process](./PHASE_7_API_ERGONOMICS.md#phase-7-review-process) to all new types.
 
 ### Types to Review
 

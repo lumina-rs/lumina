@@ -278,7 +278,7 @@ The shader supports stylized rendering beyond clean rectangles:
 | `examples/state_ui_demo.rs` | Reactive state with live GPU rendering | - |
 | `examples/high_refresh_demo.rs` | 240Hz physics with interpolated 120fps+ rendering | - |
 | `examples/app_demo.rs` | Complete task manager app demonstrating HiDPI API | - |
-| `docs/MASTER_IMPLEMENTATION_PLAN.md` | Detailed roadmap (Phases 7-12) | - |
+| `docs/MASTER_IMPLEMENTATION_PLAN.md` | Detailed roadmap (Phases 7-13) | - |
 
 ### Style Properties Reference
 
