@@ -11,6 +11,21 @@ This file provides context for AI assistants working on the Lumina project. Keep
 - Enable "write once, run everywhere" for Desktop, Web, and Game Engine overlays
 - Future-proof architecture using SDFs for ray tracing compatibility
 
+### Project Philosophy: Dependable UI Infrastructure
+
+**Lumina's goal is to be fully secure, safe software that people can depend on.**
+
+UI should not be a development concern—it should "just work." Developers using Lumina should focus their attention on higher-level app development, confident that the UI layer is reliable, predictable, and correct.
+
+**Core Principles:**
+1. **Memory Safety by Default**: Pure Rust with `#![deny(unsafe_code)]` in public API
+2. **Predictable Behavior**: Every operation succeeds or returns a clear, actionable error
+3. **Exhaustive Testing**: 100% test coverage target—if it's not tested, it doesn't ship
+4. **API Stability**: Clear versioning and migration guides for breaking changes
+5. **Platform Consistency**: Same behavior across Desktop, Web, Game Engine, and Embedded
+
+When implementing features, choose the more conservative, testable, and explicit approach. Lumina is infrastructure—reliability matters more than cleverness.
+
 ### Target Platforms (Priority Order)
 1. Linux/SteamOS (Vulkan) - Primary target
 2. Windows (DX12/Vulkan)

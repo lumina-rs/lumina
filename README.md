@@ -15,6 +15,22 @@ The goal of Lumina is to solve fundamental UI rendering problems once and well, 
 - **Future-proof architecture**: Built on Signed Distance Fields (SDFs) for infinite resolution scaling and compatibility with future Ray Tracing pipelines
 - **Cross-platform by default**: Desktop (Vulkan/Metal/DX12), Web (WebGL2/WebGPU), and embedded game engine overlays
 
+## Philosophy: UI That Just Works
+
+**Lumina's goal is to be fully secure, safe software that people can depend on.**
+
+UI should not be a development concern—it should "just work." When you use Lumina, you should be able to focus your attention on higher-level app development, confident that the UI layer is reliable, predictable, and correct.
+
+| Principle | What It Means |
+|-----------|---------------|
+| **Memory Safety** | Pure Rust with `#![deny(unsafe_code)]` in public API. No undefined behavior, no data races. |
+| **Predictable Behavior** | Every operation succeeds or returns a clear error. No silent failures, no panics. |
+| **Exhaustive Testing** | 100% test coverage target. If it's not tested, it doesn't ship. |
+| **API Stability** | Clear versioning, deprecation warnings, migration guides. Upgrade with confidence. |
+| **Platform Consistency** | Same behavior across Desktop, Web, Game Engine, and Embedded targets. |
+
+Lumina is infrastructure. Reliability matters more than cleverness.
+
 ## Key Features
 
 ### Visual Effects

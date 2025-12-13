@@ -1,0 +1,478 @@
+# Lumina Master Implementation Plan
+
+This document outlines the path from current state (~65% user story coverage) to 100% fulfillment of all five user stories and universal ergonomics defined in `docs/user_stories.md`.
+
+---
+
+## Project Philosophy: Dependable UI Infrastructure
+
+**Lumina's goal is to be fully secure, safe software that people can depend on.**
+
+UI should not be a development concern—it should "just work." Developers using Lumina should be able to focus their attention on higher-level app development, confident that the UI layer is reliable, predictable, and correct.
+
+### Core Principles
+
+1. **Memory Safety by Default**: Pure Rust with `#![deny(unsafe_code)]` in the public API. No undefined behavior, no data races, no use-after-free.
+
+2. **Predictable Behavior**: Every operation either succeeds or returns a clear, actionable error. No silent failures, no panics in library code, no hidden state corruption.
+
+3. **Exhaustive Testing**: 100% test coverage target. Every code path tested, every error condition verified, every edge case handled. If it's not tested, it doesn't ship.
+
+4. **API Stability**: Clear versioning, deprecation warnings before removal, migration guides for breaking changes. Users can upgrade with confidence.
+
+5. **Platform Consistency**: Same behavior across Desktop, Web, Game Engine, and Embedded targets. Write once, trust everywhere.
+
+### What This Means for Implementation
+
+Every feature in Lumina must be:
+
+- **Fully tested** with unit, integration, and where applicable, golden image tests
+- **Error-handled** with `Result` types and descriptive error messages
+- **Documented** with examples that compile and run
+- **Reviewed** against Phase 7 API ergonomics checklist
+
+When in doubt, choose the more conservative, more testable, more explicit approach. Lumina is infrastructure—reliability matters more than cleverness.
+
+---
+
+## Current State (Post-Phase 6)
+
+| User Story | Current | Target | Gap |
+|-----------|---------|--------|-----|
+| 1. Web WASM Developer | 30% | 100% | WASM integration, Canvas glue, browser a11y |
+| 2. Indie Desktop Tool | 85% | 100% | Minor polish |
+| 3. OS Compositor | 10% | 100% | DRM/KMS, direct framebuffer, window composition |
+| 4. Game UI Integrator | 60% | 100% | Integration guide, render target API |
+| 5. Embedded Kiosk | 40% | 100% | DRM/KMS, evdev input, embedded profiles |
+
+| Ergonomics Feature | Current | Target |
+|--------------------|---------|--------|
+| Fluent API | 95% | 100% |
+| Hot-Reload Styles | 0% | 100% |
+| Visual Inspector | 0% | 100% |
+| Physics Recorder | 0% | 100% |
+| Figma Bridge | 0% | Separate crate (deferred) |
+
+## Implementation Phases
+
+### Phase 7: API Ergonomics & Error Handling (ITERATIVE)
+**Goal:** Fix breaking API issues while we're pre-1.0
+**Sub-plan:** [PHASE_7_API_ERGONOMICS.md](./PHASE_7_API_ERGONOMICS.md)
+
+> **IMPORTANT:** Phase 7 is not a one-time phase. It establishes API standards that must be
+> applied to all new code introduced in subsequent phases. After completing each phase (8-12),
+> run Phase 7 again as a review pass to ensure new APIs meet the same ergonomic standards.
+
+**Initial Pass (7.x):**
+- 7.1: Replace silent failures with `Result` types
+- 7.2: Replace panics with `Result` in Layout
+- 7.3: Re-export key types from crate root
+- 7.4: Add builder pattern to `QuadInstance` and `TextInstance`
+- 7.5: Unify HiDPI scale factor API
+- 7.6: Standardize naming conventions
+- 7.7: Implement `batch()` properly or remove
+
+**Review Checklist (apply after each phase):**
+- [ ] All new public types re-exported from crate root
+- [ ] All fallible operations return `Result`, not panic
+- [ ] All new structs have builder patterns where appropriate
+- [ ] Naming follows established conventions
+- [ ] No silent failures in new code paths
+- [ ] Documentation complete for new public APIs
+
+**Breaking Changes:** Yes (pre-1.0 acceptable)
+**Affects Stories:** All (foundation quality)
+
+---
+
+### Phase 8: WASM/Web Target
+**Goal:** Full browser support with TypeScript interop
+**Sub-plan:** [PHASE_8_WASM_WEB.md](./PHASE_8_WASM_WEB.md)
+
+- 8.1: Add wasm-bindgen and web-sys dependencies
+- 8.2: Create WASM-specific backend (Canvas/WebGL2/WebGPU)
+- 8.3: Implement JS↔Rust bridge for state updates
+- 8.4: Browser accessibility tree integration
+- 8.5: Create `examples/web_demo/` with trunk build
+- 8.6: TypeScript type definitions and npm package structure
+- 8.7: Documentation for React/Vue/Svelte integration
+
+**New Dependencies:** `wasm-bindgen`, `web-sys`, `js-sys`, `console_error_panic_hook`
+**Affects Stories:** 1 (Web WASM Developer)
+
+---
+
+### Phase 9: Platform Integration (DRM/KMS)
+**Goal:** Direct framebuffer rendering for OS compositor and embedded
+**Sub-plan:** [PHASE_9_PLATFORM_INTEGRATION.md](./PHASE_9_PLATFORM_INTEGRATION.md)
+
+- 9.1: Add `drm` crate dependency (feature-gated)
+- 9.2: Create `src/platform/` module structure
+- 9.3: Implement DRM device enumeration and modesetting
+- 9.4: Create direct framebuffer rendering path
+- 9.5: Implement evdev input handling
+- 9.6: Zero-copy buffer sharing for window composition
+- 9.7: Create `examples/kiosk_demo.rs`
+- 9.8: Create `examples/compositor_demo.rs`
+
+**New Dependencies:** `drm` (0.14), `input` (evdev), `nix` (for ioctl helpers)
+**Affects Stories:** 3 (OS Compositor), 5 (Embedded Kiosk)
+
+---
+
+### Phase 10: Developer Tooling
+**Goal:** Hot-reload, visual inspector, physics recorder
+**Sub-plan:** [PHASE_10_DEV_TOOLING.md](./PHASE_10_DEV_TOOLING.md)
+
+- 10.1: Style serialization format (TOML-based)
+- 10.2: File watcher integration with `notify` crate
+- 10.3: Runtime style application without recompile
+- 10.4: Visual inspector overlay (F12 toggle)
+- 10.5: Element bounds visualization (padding/margin/content)
+- 10.6: Click-to-inspect with NodeId logging
+- 10.7: Physics timeline recorder (last 10 seconds)
+- 10.8: Timeline scrubber UI for replay
+- 10.9: Real-time physics parameter adjustment
+
+**New Dependencies:** `notify` (file watcher), `toml` (style parsing)
+**Affects Stories:** All (developer experience)
+
+---
+
+### Phase 11: Game Engine Integration
+**Goal:** First-class Bevy/game engine support
+**Sub-plan:** [PHASE_11_GAME_INTEGRATION.md](./PHASE_11_GAME_INTEGRATION.md)
+
+- 11.1: Document shared wgpu context pattern
+- 11.2: Create explicit render-to-texture API
+- 11.3: Implement overlay compositor mode
+- 11.4: Input event passthrough API
+- 11.5: Create `lumina-bevy` integration crate
+- 11.6: World-space UI projection helpers
+- 11.7: Create `examples/bevy_overlay/`
+
+**New Crates:** `lumina-bevy` (optional integration crate)
+**Affects Stories:** 4 (Game UI Integrator)
+
+---
+
+### Phase 12: Embedded Optimization
+**Goal:** Minimal footprint builds for constrained hardware
+**Sub-plan:** [PHASE_12_EMBEDDED.md](./PHASE_12_EMBEDDED.md)
+
+- 12.1: Feature flags for optional components
+- 12.2: `no_std` compatibility investigation
+- 12.3: Disable a11y for embedded builds
+- 12.4: Asset optimization (compressed textures)
+- 12.5: Memory pool allocators
+- 12.6: ARM64 cross-compilation guide
+- 12.7: Buildroot/Yocto integration docs
+
+**Affects Stories:** 5 (Embedded Kiosk)
+
+---
+
+## Dependency Summary
+
+### New Runtime Dependencies
+
+| Crate | Version | Purpose | Feature-Gated |
+|-------|---------|---------|---------------|
+| `drm` | 0.14 | DRM/KMS access | `platform-drm` |
+| `input` | 0.9 | evdev input | `platform-drm` |
+| `notify` | 7.0 | File watching | `dev-tools` |
+| `toml` | 0.8 | Style parsing | `dev-tools` |
+| `wasm-bindgen` | 0.2 | WASM interop | `wasm` |
+| `web-sys` | 0.3 | Web APIs | `wasm` |
+| `js-sys` | 0.3 | JS primitives | `wasm` |
+
+### Dependency Cost Analysis
+
+**drm crate (0.14.1):**
+- `bitflags` 2.0 - Common, likely already in tree
+- `bytemuck` 1.12 - Already used by Lumina
+- `drm-ffi` 0.9 - Minimal FFI layer
+- `drm-fourcc` 2.2 - Pixel format definitions
+- `rustix` 0.38 - Pure Rust syscalls (no libc dependency)
+
+**Total added weight:** ~150KB compiled (estimate), no C library linking required
+
+---
+
+## Feature Flag Structure
+
+```toml
+[features]
+default = ["desktop"]
+
+# Platform targets
+desktop = ["winit"]           # Current default
+wasm = ["wasm-bindgen", "web-sys", "js-sys"]
+platform-drm = ["drm", "input"]  # DRM/KMS + evdev
+
+# Optional components
+dev-tools = ["notify", "toml"]   # Hot-reload, inspector
+a11y = ["accesskit"]             # Accessibility (default on)
+
+# Graphics backends (existing)
+vulkan = ["wgpu/vulkan"]
+metal = ["wgpu/metal"]
+dx12 = ["wgpu/dx12"]
+webgpu = ["wgpu/webgpu"]
+
+# Build profiles
+embedded = ["platform-drm"]      # Minimal embedded build
+full = ["desktop", "dev-tools", "a11y"]  # Full desktop experience
+```
+
+---
+
+## Phase Dependencies
+
+```
+                    ┌─────────────────────────────────────────────────────────┐
+                    │           Phase 7 (API Ergonomics) - ITERATIVE          │
+                    │  Initial pass, then review after each subsequent phase  │
+                    └─────────────────────────────────────────────────────────┘
+                                              │
+              ┌───────────────┬───────────────┼───────────────┐
+              ▼               ▼               ▼               ▼
+         Phase 8         Phase 9        Phase 10        Phase 11
+          (WASM)        (DRM/KMS)      (Dev Tools)   (Game Integration)
+              │               │               │               │
+              ▼               ▼               ▼               ▼
+         Phase 7         Phase 7        Phase 7         Phase 7
+         Review          Review         Review          Review
+                              │
+                              ▼
+                         Phase 12
+                        (Embedded)
+                              │
+                              ▼
+                         Phase 7
+                         Review
+```
+
+**Execution Flow:**
+1. **Phase 7 Initial:** Establish API patterns on existing codebase
+2. **Phases 8-11:** Can proceed in parallel after Phase 7 initial pass
+3. **Phase 7 Review:** After each phase completes, apply Phase 7 checklist to new APIs
+4. **Phase 12:** Depends on Phase 9 (DRM/KMS infrastructure)
+5. **Final Phase 7 Review:** Ensure all APIs are consistent before 1.0
+
+---
+
+## Success Criteria
+
+### User Story 1: Web WASM Developer
+- [ ] `cargo build --target wasm32-unknown-unknown` succeeds
+- [ ] Example runs in browser with WebGL2
+- [ ] TypeScript types published to npm
+- [ ] Browser accessibility tree syncs correctly
+
+### User Story 2: Indie Desktop Tool
+- [ ] All existing functionality maintained
+- [ ] API ergonomics improved per Phase 7
+- [ ] Dev tools available for rapid iteration
+
+### User Story 3: OS Compositor
+- [ ] Can run without window manager (DRM/KMS direct)
+- [ ] Can composite external window buffers
+- [ ] SDF decorations on window borders
+- [ ] Example compositor demo works
+
+### User Story 4: Game UI Integrator
+- [ ] `lumina-bevy` crate published
+- [ ] Render-to-texture API documented
+- [ ] Shared wgpu context works with Bevy
+- [ ] Overlay example with transparent background
+
+### User Story 5: Embedded Kiosk
+- [ ] `--features embedded` builds minimal binary
+- [ ] evdev touch input works
+- [ ] ARM64 cross-compilation documented
+- [ ] 60fps on Raspberry Pi 4
+
+### Universal Ergonomics
+- [ ] Fluent API complete (QuadInstance builder)
+- [ ] Hot-reload styles working
+- [ ] Visual inspector with F12 toggle
+- [ ] Physics recorder with timeline scrubber
+
+---
+
+## Milestone Schedule
+
+| Milestone | Scope | Dependencies | Phase 7 Review |
+|-----------|-------|--------------|----------------|
+| M1: Phase 7 Initial | API cleanup on existing code | None | N/A |
+| M2: Phase 8 + Review | WASM target | M1 | WebContext, LuminaApp, bridge APIs |
+| M3: Phase 9 + Review | DRM/KMS platform | M1 | DrmDevice, DisplayConfig, InputProcessor |
+| M4: Phase 10 + Review | Dev tooling | M1 | HotReloader, Inspector, PhysicsRecorder |
+| M5: Phase 11 + Review | Game integration | M1 | OverlayCompositor, lumina-bevy APIs |
+| M6: Phase 12 + Review | Embedded opt | M3 | Feature flags, StaticQuadBuffer |
+| M7: Final Review | API consistency audit | M2-M6 | All public APIs |
+
+**Phase 7 Review Scope per Milestone:**
+
+| Milestone | New Types to Review |
+|-----------|---------------------|
+| M2 (WASM) | `WebContext`, `WebError`, `LuminaApp`, `NumberSignal`, `WebAccessibilityBridge` |
+| M3 (DRM) | `DrmDevice`, `DrmError`, `DisplayConfig`, `DumbBuffer`, `InputProcessor`, `InputEvent`, `InputError` |
+| M4 (Dev Tools) | `ThemeFile`, `StyleDef`, `HotReloader`, `HotReloadError`, `StyleCache`, `Inspector`, `PhysicsRecorder`, `PhysicsFrame` |
+| M5 (Game) | `OverlayConfig`, `OverlayCompositor`, `OverlayInputEvent`, `OverlayInputState`, `InputResult`, `QuadBuilder` |
+| M6 (Embedded) | `StaticQuadBuffer`, `FrameAllocator`, `ObjectPool`, `PoolHandle` |
+
+---
+
+## Testing Philosophy & Requirements
+
+Lumina targets **100% test coverage** for safe UI development. Every new feature must include comprehensive tests before being considered complete.
+
+### Test Categories
+
+| Category | Location | Purpose | CI Requirement |
+|----------|----------|---------|----------------|
+| **Unit Tests** | `src/**/mod.rs` (inline) | Test pure logic, data structures | `cargo test` |
+| **Integration Tests** | `tests/*.rs` | Test module interactions | `cargo test` |
+| **GPU/Headless Tests** | `tests/*.rs` (`#[ignore]`) | Test rendering output | `cargo test --ignored` |
+| **Golden Image Tests** | `tests/golden_*.rs` | Visual regression testing | `cargo test --ignored` |
+| **Doc Tests** | `src/**/*.rs` (in docs) | Ensure examples compile | `cargo test --doc` |
+| **Fuzzing** | `fuzz/` | Edge case discovery | Separate CI job |
+
+### Coverage Requirements
+
+Each phase must achieve:
+- **100% line coverage** for new code (measured by `cargo-llvm-cov`)
+- **100% public API coverage** (every public function has at least one test)
+- **Error path coverage** (every `Result::Err` variant is tested)
+- **Edge case coverage** (boundary conditions, empty inputs, max values)
+
+### Test Infrastructure
+
+```bash
+# Run all non-GPU tests
+cargo test
+
+# Run GPU tests (requires backend)
+cargo test --ignored
+
+# Generate coverage report
+cargo llvm-cov --html
+
+# Run specific phase tests
+cargo test phase7::
+cargo test phase8::
+```
+
+### Test Naming Convention
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Unit tests: test_<function>_<scenario>
+    #[test]
+    fn test_new_returns_default_values() { ... }
+
+    #[test]
+    fn test_new_with_zero_size_returns_error() { ... }
+
+    // Integration tests: <module>_<operation>_<expected>
+    #[test]
+    fn compositor_render_simple_produces_output() { ... }
+
+    // Error tests: <function>_<error_condition>_returns_<error_type>
+    #[test]
+    fn open_nonexistent_device_returns_not_found_error() { ... }
+}
+```
+
+### Golden Image Testing
+
+For visual components, use the existing golden test infrastructure:
+
+```rust
+use lumina::testing::{GoldenTest, HeadlessTestHarness};
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_glass_panel() {
+    let harness = HeadlessTestHarness::new(400, 300);
+    let quads = create_glass_panel();
+
+    harness.render(&quads);
+
+    GoldenTest::new("glass_panel")
+        .compare(harness.read_pixels())
+        .expect("Golden image mismatch");
+}
+```
+
+### Mocking Guidelines
+
+- Use trait objects for external dependencies (file system, network, GPU)
+- Provide mock implementations in `src/testing/mocks.rs`
+- Never mock internal Lumina types—test them directly
+
+### Phase-Specific Test Requirements
+
+| Phase | Minimum Tests | Special Requirements |
+|-------|---------------|---------------------|
+| 7 | 20+ | Error type coverage, migration tests |
+| 8 | 30+ | WASM compilation tests, browser integration tests |
+| 9 | 40+ | Hardware abstraction mocks, permission tests |
+| 10 | 35+ | File system mocks, UI state tests |
+| 11 | 25+ | Shared context tests, Bevy integration tests |
+| 12 | 20+ | Memory pool exhaustion tests, cross-compile tests |
+
+### CI Pipeline Integration
+
+```yaml
+# .github/workflows/test.yml
+test:
+  steps:
+    - name: Unit & Integration Tests
+      run: cargo test --all-features
+
+    - name: Doc Tests
+      run: cargo test --doc
+
+    - name: GPU Tests (Software Backend)
+      run: cargo test --ignored --features software-rendering
+
+    - name: Coverage Check
+      run: |
+        cargo llvm-cov --all-features --fail-under 95
+        cargo llvm-cov report --html
+
+    - name: Upload Coverage
+      uses: codecov/codecov-action@v3
+```
+
+---
+
+## Risk Assessment
+
+### High Risk
+- **DRM/KMS complexity:** Modesetting is hardware-specific; may need device-specific workarounds
+- **WASM accessibility:** Browser a11y APIs are evolving; may need polyfills
+
+### Medium Risk
+- **Bevy compatibility:** Bevy's wgpu version must align with Lumina's
+- **evdev permissions:** Direct input requires elevated privileges or udev rules
+
+### Low Risk
+- **API breaking changes:** Pre-1.0, users expect some churn
+- **Dev tools performance:** Debug overlays may impact frame rate
+
+---
+
+## References
+
+- [User Stories](./user_stories.md)
+- [Implementation Plan (Phases 1-6)](./IMPLEMENTATION_PLAN.md)
+- [Developer Ergonomics Audit](./DEVELOPER_ERGONOMICS_AUDIT.md)
+- [drm-rs documentation](https://docs.rs/drm)
+- [Smithay/drm-rs GitHub](https://github.com/Smithay/drm-rs)
