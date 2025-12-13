@@ -10,23 +10,10 @@ dist = "dist"
 [watch]
 # Directories and files to watch for changes
 watch = ["src", "index.html", "style.css"]
-# Ignore certain paths
-ignore = ["dist", "target"]
 
 [serve]
 # Development server settings
-address = "127.0.0.1"
+addresses = ["127.0.0.1"]
 port = 8080
 # Open browser automatically
 open = true
-
-# WASM optimization settings (used with --release)
-[tools]
-# Use wasm-opt for release builds
-wasm_opt = "4"
-
-[[hooks]]
-# Clean dist directory before build
-stage = "pre_build"
-command = "sh"
-command_arguments = ["-c", "rm -rf dist"]

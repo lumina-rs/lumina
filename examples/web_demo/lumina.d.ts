@@ -223,6 +223,111 @@ declare module "lumina-wasm" {
      * Get the current animation time in seconds.
      */
     time(): number;
+
+    // ========================================================================
+    // Batch Rendering API
+    // ========================================================================
+
+    /**
+     * Begin a new frame for batch rendering.
+     *
+     * Clears the pending quad buffer. Call this at the start of each frame,
+     * then use `draw_rect()` and `draw_styled_rect()` to queue shapes,
+     * and finally call `end_frame()` to render everything at once.
+     *
+     * @example
+     * ```typescript
+     * function render() {
+     *     app.begin_frame();
+     *     app.draw_rect(10, 10, 100, 50, 1.0, 0.0, 0.0, 1.0);
+     *     app.draw_rect(120, 10, 100, 50, 0.0, 1.0, 0.0, 1.0);
+     *     app.end_frame(0.1, 0.1, 0.2);
+     * }
+     * ```
+     */
+    begin_frame(): void;
+
+    /**
+     * Queue a colored rectangle for batch rendering.
+     *
+     * The rectangle won't be drawn until `end_frame()` is called.
+     * All coordinates are in logical (CSS) pixels.
+     *
+     * @param x - X position in logical pixels
+     * @param y - Y position in logical pixels
+     * @param width - Width in logical pixels
+     * @param height - Height in logical pixels
+     * @param r - Red fill (0.0-1.0)
+     * @param g - Green fill (0.0-1.0)
+     * @param b - Blue fill (0.0-1.0)
+     * @param a - Alpha fill (0.0-1.0)
+     */
+    draw_rect(
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      r: number,
+      g: number,
+      b: number,
+      a: number
+    ): void;
+
+    /**
+     * Queue a styled rectangle for batch rendering.
+     *
+     * The rectangle won't be drawn until `end_frame()` is called.
+     * All coordinates are in logical (CSS) pixels.
+     *
+     * @param x - X position in logical pixels
+     * @param y - Y position in logical pixels
+     * @param width - Width in logical pixels
+     * @param height - Height in logical pixels
+     * @param r - Red fill (0.0-1.0)
+     * @param g - Green fill (0.0-1.0)
+     * @param b - Blue fill (0.0-1.0)
+     * @param a - Alpha fill (0.0-1.0)
+     * @param radius - Corner radius in logical pixels
+     * @param borderWidth - Border width in logical pixels
+     * @param borderR - Border red (0.0-1.0)
+     * @param borderG - Border green (0.0-1.0)
+     * @param borderB - Border blue (0.0-1.0)
+     * @param borderA - Border alpha (0.0-1.0)
+     * @param shadowBlur - Shadow blur radius
+     * @param shadowOffsetX - Shadow X offset
+     * @param shadowOffsetY - Shadow Y offset
+     */
+    draw_styled_rect(
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      r: number,
+      g: number,
+      b: number,
+      a: number,
+      radius: number,
+      borderWidth: number,
+      borderR: number,
+      borderG: number,
+      borderB: number,
+      borderA: number,
+      shadowBlur: number,
+      shadowOffsetX: number,
+      shadowOffsetY: number
+    ): void;
+
+    /**
+     * End frame and render all queued shapes.
+     *
+     * Renders all shapes queued with `draw_rect()` and `draw_styled_rect()`
+     * since the last `begin_frame()` call.
+     *
+     * @param bgR - Background red (0.0-1.0)
+     * @param bgG - Background green (0.0-1.0)
+     * @param bgB - Background blue (0.0-1.0)
+     */
+    end_frame(bgR: number, bgG: number, bgB: number): void;
   }
 
   /**

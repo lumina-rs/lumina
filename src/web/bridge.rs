@@ -111,6 +111,8 @@ pub struct LuminaApp {
     frame_count: u32,
     fps: f64,
     time: f32,
+    /// Pending quads for batch rendering
+    pending_quads: Vec<QuadInstance>,
 }
 
 /// Internal handle for different signal types.
@@ -185,6 +187,7 @@ impl LuminaApp {
             frame_count: 0,
             fps: 60.0,
             time: 0.0,
+            pending_quads: Vec::with_capacity(1000),
         })
     }
 
@@ -479,6 +482,128 @@ impl LuminaApp {
     #[wasm_bindgen]
     pub fn time(&self) -> f32 {
         self.time
+    }
+
+    // ========================================================================
+    // Batch Rendering API
+    // ========================================================================
+
+    /// Begin a new frame for batch rendering.
+    ///
+    /// Clears the pending quad buffer. Call this at the start of each frame,
+    /// then use `draw_rect()` and `draw_styled_rect()` to queue shapes,
+    /// and finally call `end_frame()` to render everything at once.
+    ///
+    /// # JavaScript Example
+    ///
+    /// ```javascript
+    /// function render() {
+    ///     app.begin_frame();
+    ///     app.draw_rect(10, 10, 100, 50, 1.0, 0.0, 0.0, 1.0);
+    ///     app.draw_rect(120, 10, 100, 50, 0.0, 1.0, 0.0, 1.0);
+    ///     app.end_frame(0.1, 0.1, 0.2);
+    /// }
+    /// ```
+    #[wasm_bindgen]
+    pub fn begin_frame(&mut self) {
+        self.pending_quads.clear();
+    }
+
+    /// Queue a colored rectangle for batch rendering.
+    ///
+    /// The rectangle won't be drawn until `end_frame()` is called.
+    /// All coordinates are in logical (CSS) pixels.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - X position in logical pixels
+    /// * `y` - Y position in logical pixels
+    /// * `width` - Width in logical pixels
+    /// * `height` - Height in logical pixels
+    /// * `r`, `g`, `b`, `a` - Color components (0.0-1.0)
+    #[wasm_bindgen]
+    pub fn draw_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) {
+        let quad = QuadInstance::new()
+            .at(x, y)
+            .size(width, height)
+            .color(r, g, b, a);
+
+        self.pending_quads.push(quad);
+    }
+
+    /// Queue a styled rectangle for batch rendering.
+    ///
+    /// The rectangle won't be drawn until `end_frame()` is called.
+    /// All coordinates are in logical (CSS) pixels.
+    ///
+    /// # Arguments
+    ///
+    /// * `x`, `y` - Position in logical pixels
+    /// * `width`, `height` - Size in logical pixels
+    /// * `r`, `g`, `b`, `a` - Fill color (0.0-1.0)
+    /// * `radius` - Corner radius in logical pixels
+    /// * `border_width` - Border width in logical pixels (0 for none)
+    /// * `border_r`, `border_g`, `border_b`, `border_a` - Border color
+    /// * `shadow_blur` - Shadow blur radius (0 for none)
+    /// * `shadow_offset_x`, `shadow_offset_y` - Shadow offset
+    #[wasm_bindgen]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        radius: f32,
+        border_width: f32,
+        border_r: f32,
+        border_g: f32,
+        border_b: f32,
+        border_a: f32,
+        shadow_blur: f32,
+        shadow_offset_x: f32,
+        shadow_offset_y: f32,
+    ) {
+        let quad = QuadInstance::new()
+            .at(x, y)
+            .size(width, height)
+            .color(r, g, b, a)
+            .corner_radius(radius)
+            .border(border_width, border_r, border_g, border_b, border_a)
+            .shadow(
+                shadow_blur,
+                [0.0, 0.0, 0.0, 0.5],
+                [shadow_offset_x, shadow_offset_y],
+            );
+
+        self.pending_quads.push(quad);
+    }
+
+    /// End frame and render all queued shapes.
+    ///
+    /// Renders all shapes queued with `draw_rect()` and `draw_styled_rect()`
+    /// since the last `begin_frame()` call.
+    ///
+    /// # Arguments
+    ///
+    /// * `bg_r`, `bg_g`, `bg_b` - Background clear color (0.0-1.0)
+    #[wasm_bindgen]
+    pub fn end_frame(&mut self, bg_r: f64, bg_g: f64, bg_b: f64) -> Result<(), JsValue> {
+        self.render_internal(&self.pending_quads.clone(), bg_r, bg_g, bg_b)
     }
 
     /// Internal render implementation.
