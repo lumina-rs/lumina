@@ -31,33 +31,28 @@ use web_sys::{Document, Element};
 use crate::a11y::node::{AccessibilityAttrs, Live, Role};
 
 /// Error type for web accessibility operations.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum WebA11yError {
     /// No window object available (not in browser context)
+    #[error("No window object available - not running in a browser context")]
     NoWindow,
+
     /// No document object available
+    #[error("No document object available")]
     NoDocument,
+
     /// Failed to create an element
+    #[error("Failed to create DOM element")]
     ElementCreationFailed,
+
     /// Failed to set an attribute
+    #[error("Failed to set attribute: {0}")]
     AttributeSetFailed(String),
+
     /// Failed to append a child element
+    #[error("Failed to append child element to container")]
     AppendChildFailed,
 }
-
-impl std::fmt::Display for WebA11yError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoWindow => write!(f, "No window object available"),
-            Self::NoDocument => write!(f, "No document object available"),
-            Self::ElementCreationFailed => write!(f, "Failed to create element"),
-            Self::AttributeSetFailed(attr) => write!(f, "Failed to set attribute: {}", attr),
-            Self::AppendChildFailed => write!(f, "Failed to append child element"),
-        }
-    }
-}
-
-impl std::error::Error for WebA11yError {}
 
 /// Result type for web accessibility operations.
 pub type WebA11yResult<T> = Result<T, WebA11yError>;

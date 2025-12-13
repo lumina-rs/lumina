@@ -12,10 +12,10 @@
 //!
 //! async function main() {
 //!     await init();
-//!     const app = await LuminaApp.new("my-canvas");
+//!     const app = await LuminaApp.create("my-canvas");
 //!
 //!     const counter = new NumberSignal(0);
-//!     app.registerSignal("counter", counter);
+//!     app.register_number_signal("counter", counter);
 //!
 //!     counter.set(42);
 //!     console.log(counter.get()); // 42

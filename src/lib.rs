@@ -56,6 +56,11 @@ pub use backend::{WebContext, WebError};
 pub use a11y::{
     live_to_aria_string, role_to_aria_string, WebA11yError, WebA11yResult, WebAccessibilityBridge,
 };
+#[cfg(target_arch = "wasm32")]
+pub use web::{
+    cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
+    StringSignal,
+};
 pub use compositor::{Compositor, CompositorError, GlassConfig};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, LayoutError, ViewTree};
