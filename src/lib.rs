@@ -33,8 +33,16 @@ pub mod text;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-// Platform integration module (DRM/KMS, evdev input)
-#[cfg(all(target_os = "linux", feature = "platform-drm"))]
+// Platform integration module
+// Available when:
+// - Linux with platform-drm feature (DRM/KMS + evdev + optional desktop)
+// - Linux with desktop feature but no platform-drm (desktop only)
+// - Non-Linux, non-WASM with desktop feature (desktop only)
+#[cfg(any(
+    all(target_os = "linux", feature = "platform-drm"),
+    all(target_os = "linux", not(feature = "platform-drm"), feature = "desktop"),
+    all(not(target_os = "linux"), not(target_arch = "wasm32"), feature = "desktop")
+))]
 pub mod platform;
 
 // Test utilities (only available in tests)
@@ -43,8 +51,9 @@ pub mod testing;
 
 pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 pub use api::{
-    batch, effect, memo, AlignItems, BlendMode, Color, Computed, Dimension, DisplayConfig, Effect,
-    FlexDirection, JustifyContent, Signal, SignalId, Style, TextureId, View, ViewId,
+    batch, effect, memo, AlignItems, BlendMode, Color, Computed, Dimension, DisplayConfig,
+    DragDropHandler, DragState, Effect, FlexDirection, JustifyContent, Key, Modifier, Shortcut,
+    ShortcutRegistry, Signal, SignalId, Style, TextureId, View, ViewId,
 };
 pub use backend::buffers::{QuadInstance, StyledTextInstance, TextInstance};
 pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
@@ -80,6 +89,14 @@ pub use platform::{
 
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]
 pub use platform::GbmBuffer;
+
+// Desktop integration re-exports (non-WASM with desktop feature)
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+pub use platform::{
+    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog, FileDialogConfig,
+    FileFilter, MenuEntry, MenuError, MenuItemDef, SubmenuDef, SystemTray, TrayConfig, TrayError,
+    TrayMenuEntry, TrayMenuItem,
+};
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

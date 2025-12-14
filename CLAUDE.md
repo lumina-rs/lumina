@@ -106,12 +106,13 @@ If it's not accessible, it's not done.
 | Module | Purpose | Key Types |
 |--------|---------|-----------|
 | `a11y/` | Accessibility via AccessKit and ARIA | `AccessibilityAttrs`, `Role`, `AccessibilityTreeBuilder`, `WebAccessibilityBridge` |
-| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed`, `DisplayConfig` |
+| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed`, `DisplayConfig`, `Shortcut`, `ShortcutRegistry`, `DragDropHandler` |
 | `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance`, `HeadlessContext`, `WebContext` |
 | `compositor/` | Render graph orchestration | `Compositor` |
 | `engine/` | High-refresh loop logic | `Engine` |
 | `layout/` | Taffy layout integration | `Layout` |
 | `math/` | Pure, testable logic | `Spring`, `Spring1D`, `spring_step`, `calculate_gaussian_weights` |
+| `platform/desktop/` | Desktop integration (desktop feature) | `FileDialog`, `SystemTray`, `AppMenuBar`, `Clipboard`, `ClipboardImage` |
 | `testing/` | Test utilities (cfg(test)) | `GoldenTest`, `HeadlessTestHarness` |
 | `text/` | Cosmic-text integration | `TextRenderer`, `TextTransform` |
 | `web/` | WASM/Browser integration (wasm32 only) | `LuminaApp`, `NumberSignal`, `StringSignal`, `BoolSignal`, `WebAccessibilityBridge` |
@@ -409,6 +410,62 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
   - [x] `tests/platform_linux.rs` - 57 tests total (exceeds 40+ target)
   - [x] Real hardware tests marked `#[ignore]`
 
+### Phase 10: Desktop Integration (COMPLETE)
+- [x] **10.1: Keyboard Shortcut System:**
+  - [x] `Shortcut` with platform-aware Ctrl→Cmd mapping - `src/api/shortcuts.rs`
+  - [x] `ShortcutRegistry<T>` for action mapping - `src/api/shortcuts.rs`
+  - [x] `Modifier` enum (Primary, Shift, Alt, Ctrl, Cmd)
+  - [x] `Key` enum covering full keyboard
+  - [x] Common shortcuts: save(), open(), copy(), paste(), undo(), redo()
+  - [x] Platform-aware display strings (⌘ on macOS, Ctrl+ on others)
+  - [x] 30 unit tests
+- [x] **10.2: Drag & Drop Support:**
+  - [x] `DragDropHandler` state machine - `src/api/drag_drop.rs`
+  - [x] `DragState` enum (None, Hovering, Dropped)
+  - [x] Extension filtering with `accept_extensions()`
+  - [x] Custom filter predicates
+  - [x] 23 unit tests
+- [x] **10.3: Desktop Platform Module:**
+  - [x] `src/platform/desktop/mod.rs` with cross-platform exports
+  - [x] Feature-gated behind `desktop` feature
+  - [x] Non-WASM conditional compilation
+- [x] **10.4: Native File Dialogs:**
+  - [x] `FileDialog` with open/save/directory methods - `src/platform/desktop/dialogs.rs`
+  - [x] `FileDialogConfig` builder pattern
+  - [x] `FileFilter` with presets (IMAGE, AUDIO, VIDEO, TEXT, ALL)
+  - [x] Message dialogs: message(), error(), warning(), confirm(), yes_no()
+  - [x] 16 unit tests
+- [x] **10.5: System Tray Support:**
+  - [x] `SystemTray` with icon and context menu - `src/platform/desktop/tray.rs`
+  - [x] `TrayConfig` builder pattern
+  - [x] `TrayMenuItem` and `TrayMenuEntry` types
+  - [x] Event polling with poll()/wait()
+  - [x] 13 unit tests
+- [x] **10.6: Native Menu Bar:**
+  - [x] `AppMenuBar` with submenus - `src/platform/desktop/menu.rs`
+  - [x] `MenuItemDef` with shortcut support
+  - [x] `SubmenuDef` builder pattern
+  - [x] Standard menu presets: file_menu(), edit_menu(), view_menu(), help_menu()
+  - [x] Platform-specific window attachment
+  - [x] Shortcut to muda Accelerator conversion
+  - [x] 18 unit tests
+- [x] **10.7: Clipboard Support:**
+  - [x] `Clipboard` for text and image operations - `src/platform/desktop/clipboard.rs`
+  - [x] `ClipboardImage` with RGBA pixel data
+  - [x] get_text(), set_text(), get_image(), set_image(), clear()
+  - [x] 16 unit tests (3 ignored, require display server)
+- [x] **10.8: Dependencies & Feature Flags:**
+  - [x] Added `rfd` (0.15) for file dialogs
+  - [x] Added `tray-icon` (0.19) for system tray
+  - [x] Added `muda` (0.16) for native menus
+  - [x] Added `arboard` (3.4) for clipboard
+  - [x] `desktop` feature flag in Cargo.toml
+  - [x] `full` feature combining desktop + platform-full
+- [x] **10.9: Re-exports:**
+  - [x] Shortcuts and drag/drop from crate root (always available)
+  - [x] Desktop types from crate root (when `desktop` feature enabled)
+  - [x] Platform module conditional compilation updated
+
 ## Key Files
 
 | File | Purpose | Tests |
@@ -420,6 +477,8 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `src/api/color.rs` | Color with HDR and sRGB support | - |
 | `src/api/state.rs` | Reactive state: Signal, Effect, Computed, batch() | 16 tests |
 | `src/api/display.rs` | HiDPI display configuration and coordinate conversion | 5 tests |
+| `src/api/shortcuts.rs` | Platform-aware keyboard shortcuts (Ctrl→Cmd) | 30 tests |
+| `src/api/drag_drop.rs` | Drag and drop file handling | 23 tests |
 | `src/backend/renderer.rs` | WGPU device/queue initialization | - |
 | `src/backend/buffers.rs` | QuadVertex and QuadInstance (extended attrs) | - |
 | `src/backend/render_targets.rs` | Offscreen texture management for multi-pass | 2 tests |
@@ -452,6 +511,11 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `src/platform/input/evdev.rs` | evdev input device handling | 10 tests |
 | `src/platform/input/touch.rs` | Touchscreen gesture recognition | 13 tests |
 | `src/platform/input/mock.rs` | Mock input types for CI testing | - |
+| `src/platform/desktop/mod.rs` | Desktop integration exports (non-WASM, desktop feature) | - |
+| `src/platform/desktop/dialogs.rs` | Native file dialogs via rfd | 16 tests |
+| `src/platform/desktop/tray.rs` | System tray icon and menu | 13 tests |
+| `src/platform/desktop/menu.rs` | Native application menu bar | 18 tests |
+| `src/platform/desktop/clipboard.rs` | Clipboard text and image operations | 17 tests |
 | `src/testing/mod.rs` | Test utilities module exports | - |
 | `src/testing/golden.rs` | Golden image comparison | 2 tests |
 | `src/testing/harness.rs` | Headless test harness | - |
@@ -527,14 +591,18 @@ Every dependency must justify its existence. We choose ecosystem standards where
 
 | Crate | Version | Why |
 |-------|---------|-----|
-| `wgpu` | 27 | Industry standard portable GPU API—the only serious choice |
-| `winit` | 0.30 | Standard cross-platform windowing, used by the entire ecosystem |
-| `glam` | 0.30 | SIMD-optimized math, Bevy ecosystem standard |
-| `taffy` | 0.9 | Pure Rust Flexbox/Grid, used by Bevy and Dioxus |
-| `cosmic-text` | 0.15 | Best-in-class text shaping, from System76 (powers COSMIC desktop) |
-| `accesskit` | 0.21 | The standard for Rust accessibility |
-| `bytemuck` | 1.24 | Zero-cost GPU buffer casting, universally used |
-| `image` | 0.25 | PNG decoding for texture loading (PNG feature only) |
+| `wgpu` | 27.0.1 | Industry standard portable GPU API—the only serious choice |
+| `winit` | 0.30.12 | Standard cross-platform windowing, used by the entire ecosystem |
+| `glam` | 0.30.9 | SIMD-optimized math, Bevy ecosystem standard |
+| `taffy` | 0.9.2 | Pure Rust Flexbox/Grid, used by Bevy and Dioxus |
+| `cosmic-text` | 0.15.0 | Best-in-class text shaping, from System76 (powers COSMIC desktop) |
+| `accesskit` | 0.21.1 | The standard for Rust accessibility |
+| `bytemuck` | 1.24.0 | Zero-cost GPU buffer casting, universally used |
+| `image` | 0.25.9 | PNG decoding for texture loading (PNG feature only) |
+| `rfd` | 0.16.0 | Native file dialogs (desktop feature, optional) |
+| `tray-icon` | 0.21.2 | System tray icons (desktop feature, optional, from Tauri) |
+| `muda` | 0.17.1 | Native menu bars (desktop feature, optional, from Tauri) |
+| `arboard` | 3.6.1 | Cross-platform clipboard (desktop feature, optional) |
 
 **No C dependencies in the core. No cmake. No pkg-config nightmares.**
 

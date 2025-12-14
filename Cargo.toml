@@ -16,48 +16,48 @@ path = "src/lib.rs"
 
 [dependencies]
 # GPU Core - Portable, safe graphics abstraction (Vulkan/Metal/DX12/WebGPU)
-wgpu = "27"
+wgpu = "27.0.1"
 
 # Windowing - Universal cross-platform window handling
-winit = "0.30"
+winit = "0.30.12"
 
 # Math - SIMD-optimized linear algebra for games/graphics
-glam = "0.30"
+glam = "0.30.9"
 
 # Layout - High-performance Flexbox/Grid engine
-taffy = "0.9"
+taffy = "0.9.2"
 
 # Typography - Native-quality text shaping with font fallback
-cosmic-text = "0.15"
+cosmic-text = "0.15.0"
 
 # Accessibility - OS-level screen reader integration
-accesskit = "0.21"
-accesskit_winit = "0.29"
+accesskit = "0.21.1"
+accesskit_winit = "0.29.2"
 
 # Utilities - Zero-cost safe data casting for GPU buffers
-bytemuck = { version = "1.24", features = ["derive"] }
+bytemuck = { version = "1.24.0", features = ["derive"] }
 
 # Logging
-log = "0.4"
-env_logger = "0.11"
+log = "0.4.29"
+env_logger = "0.11.8"
 
 # Error handling
-thiserror = "2"
+thiserror = "2.0.17"
 
 # Image loading for textures (PNG only by default)
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25.9", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 # Testing utilities
-pollster = "0.4"
+pollster = "0.4.0"
 
 # WASM-specific dependencies (only compiled for wasm32 targets)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-console_error_panic_hook = "0.1"
-web-sys = { version = "0.3", features = [
+wasm-bindgen = "0.2.106"
+wasm-bindgen-futures = "0.4.56"
+js-sys = "0.3.83"
+console_error_panic_hook = "0.1.7"
+web-sys = { version = "0.3.83", features = [
     "Window",
     "Document",
     "Element",
@@ -74,20 +74,31 @@ web-sys = { version = "0.3", features = [
 
 # WASM testing dependencies
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "0.3"
+wasm-bindgen-test = "0.3.56"
 
 # Linux platform dependencies (DRM/KMS, evdev input)
 [target.'cfg(target_os = "linux")'.dependencies]
 # Direct Rendering Manager - Safe Rust bindings (from Smithay)
-drm = { version = "0.14", optional = true }
+drm = { version = "0.14.1", optional = true }
 # DRM pixel format definitions
-drm-fourcc = { version = "2.2", optional = true }
+drm-fourcc = { version = "2.2.0", optional = true }
 # Pure Rust evdev (input devices) - no C library required
-evdev = { version = "0.13", optional = true }
+evdev = { version = "0.13.2", optional = true }
 # GBM (Generic Buffer Management) for GPU buffers - requires libgbm system library
-gbm = { version = "0.18", optional = true, default-features = false, features = ["drm-support"] }
+gbm = { version = "0.18.0", optional = true, default-features = false, features = ["drm-support"] }
 # Unix utilities (ioctl, mmap, etc.)
-nix = { version = "0.29", optional = true, features = ["ioctl", "mman", "fs"] }
+nix = { version = "0.30.1", optional = true, features = ["ioctl", "mman", "fs"] }
+
+# Desktop integration dependencies (cross-platform, feature-gated)
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Native file dialogs (open/save/message)
+rfd = { version = "0.16.0", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
+# System tray icon with context menu
+tray-icon = { version = "0.21.2", optional = true }
+# Native application menu bar
+muda = { version = "0.17.1", optional = true }
+# Cross-platform clipboard (text and images)
+arboard = { version = "3.6.1", optional = true }
 
 [features]
 default = []
@@ -119,6 +130,12 @@ platform-gbm = ["platform-drm", "gbm"]
 embedded = ["platform-drm"]
 # Full platform integration with GPU buffer support
 platform-full = ["platform-gbm"]
+
+# Desktop integration features (file dialogs, system tray, menus, clipboard)
+# Not available on wasm32
+desktop = ["rfd", "tray-icon", "muda", "arboard"]
+# Full desktop experience with all features
+full = ["desktop", "platform-full"]
 
 # Performance-optimized release profile
 [profile.release]

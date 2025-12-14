@@ -225,8 +225,8 @@ Lumina is a **compositor**, not a widget toolkit. It handles the rendering layer
 | Phase 7 | API Ergonomics | 🔄 In Progress |
 | Phase 8 | WASM/Web Platform | ✅ Complete |
 | **Phase 8.5** | IME & International Input | **Next** |
-| Phase 9 | DRM/KMS (Embedded/Kiosk) | Planned |
-| Phase 10 | Desktop Integration | Planned |
+| Phase 9 | DRM/KMS (Embedded/Kiosk) | ✅ Complete |
+| Phase 10 | Desktop Integration | ✅ Complete |
 | Phase 11 | Developer Tooling | Planned |
 | Phase 12 | Game Engine Integration | Planned |
 | Phase 13 | Embedded Optimization | Planned |
@@ -242,13 +242,15 @@ Lumina is a **compositor**, not a widget toolkit. It handles the rendering layer
 - **Headless testing** with golden image comparison
 - **Accessibility** via AccessKit (desktop) and ARIA (web)
 - **WASM/Web** with TypeScript definitions and framework guides (React/Vue/Svelte)
+- **DRM/KMS** direct rendering for embedded and kiosk (Linux)
+- **Desktop integration** — file dialogs, system tray, menus, clipboard, keyboard shortcuts
 
 ### What's Next
 
 - **IME support** for CJK and international text input
-- **DRM/KMS** for standalone compositor deployments
 - **Hot reload** for rapid UI iteration
 - **Visual inspector** for debugging layouts and render passes
+- **Game engine integration** — Bevy overlay, shared wgpu context
 
 ## How Lumina Fits In
 
@@ -323,6 +325,10 @@ Lumina is designed for community ownership. Clear module boundaries enable indep
 | `glam` | SIMD math (Bevy ecosystem) |
 | `bytemuck` | Zero-cost buffer casting |
 | `image` | PNG decoding |
+| `rfd` | Native file dialogs (optional, `desktop` feature) |
+| `tray-icon` | System tray (optional, `desktop` feature) |
+| `muda` | Native menus (optional, `desktop` feature) |
+| `arboard` | Clipboard (optional, `desktop` feature) |
 
 No C dependencies in the core. No cmake. No pkg-config nightmares.
 

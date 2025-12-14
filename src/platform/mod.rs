@@ -1,16 +1,17 @@
-//! Platform integration for direct rendering without a window manager.
+//! Platform integration for direct rendering and desktop features.
 //!
-//! This module provides support for DRM/KMS direct rendering on Linux,
-//! enabling Lumina to run in kiosk mode, as an embedded UI, or as
-//! part of an OS compositor.
+//! This module provides:
+//!
+//! - **DRM/KMS**: Direct rendering on Linux without a window manager
+//! - **Desktop**: Native OS integration (file dialogs, system tray, menus, clipboard)
 //!
 //! # Feature Flags
 //!
-//! - `platform-drm`: Enables DRM/KMS and evdev input (no C library dependencies)
-//! - `platform-gbm`: Adds GBM buffer support for zero-copy GPU rendering
-//!   (requires libgbm system library)
+//! - `platform-drm`: Enables DRM/KMS and evdev input (Linux only, no C library dependencies)
+//! - `platform-gbm`: Adds GBM buffer support for zero-copy GPU rendering (requires libgbm)
+//! - `desktop`: Enables desktop integration features (not available on WASM)
 //!
-//! # Usage
+//! # DRM/KMS Usage
 //!
 //! ```rust,ignore
 //! use lumina::platform::{DrmDevice, DisplayConfig, InputProcessor};
@@ -30,7 +31,26 @@
 //! let input = InputProcessor::new()?;
 //! ```
 //!
-//! # Permissions
+//! # Desktop Integration Usage
+//!
+//! ```rust,ignore
+//! use lumina::{FileDialog, FileDialogConfig, FileFilter, Clipboard};
+//!
+//! // Open a file dialog
+//! let config = FileDialogConfig::new()
+//!     .title("Open Image")
+//!     .filter(FileFilter::IMAGE);
+//!
+//! if let Some(path) = FileDialog::open_file(config) {
+//!     println!("Selected: {:?}", path);
+//! }
+//!
+//! // Access clipboard
+//! let mut clipboard = Clipboard::new()?;
+//! clipboard.set_text("Hello!")?;
+//! ```
+//!
+//! # Permissions (Linux DRM/KMS)
 //!
 //! DRM access typically requires membership in the `video` group or
 //! running as root:
@@ -45,21 +65,35 @@
 //! sudo usermod -a -G input $USER
 //! ```
 
+// DRM/KMS module (Linux only with platform-drm feature)
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub mod drm;
 
+// evdev input module (Linux only with platform-drm feature)
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub mod input;
 
-// Re-export main types for convenience
+// Desktop integration module (non-WASM with desktop feature)
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+pub mod desktop;
+
+// Re-export DRM types for convenience
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub use drm::{
-    ConnectorHandle, ConnectorInfo, CrtcHandle, DrmDevice, DrmError, DumbBuffer, ModeInfo,
-    DisplayConfig,
+    ConnectorHandle, ConnectorInfo, CrtcHandle, DisplayConfig, DrmDevice, DrmError, DumbBuffer,
+    ModeInfo,
 };
 
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
-pub use input::{InputEvent, InputProcessor, InputError, TouchGesture, TouchState};
+pub use input::{InputError, InputEvent, InputProcessor, TouchGesture, TouchState};
 
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]
 pub use drm::GbmBuffer;
+
+// Re-export desktop types for convenience
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+pub use desktop::{
+    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog, FileDialogConfig,
+    FileFilter, MenuEntry, MenuError, MenuItemDef, SubmenuDef, SystemTray, TrayConfig, TrayError,
+    TrayMenuEntry, TrayMenuItem,
+};
