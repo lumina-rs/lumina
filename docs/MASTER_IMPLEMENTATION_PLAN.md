@@ -237,6 +237,27 @@ pub enum ImeEvent {
 
 ---
 
+### Phase 14: Compositor Effects (Compiz-Style)
+**Goal:** Bring back classic compositor effects with modern GPU performance
+**Sub-plan:** [PHASE_14_COMPOSITOR_EFFECTS.md](./PHASE_14_COMPOSITOR_EFFECTS.md)
+
+> **Architecture:** Hybrid approach with core `WindowEffect` trait in lumina,
+> implementations in separate `lumina-effects` crate.
+
+- 14.1: Core effect infrastructure (trait, registry, config)
+- 14.2: Mesh deformation system (shared by wobbly + magic lamp)
+- 14.3: Wobbly windows effect
+- 14.4: Magic lamp minimize effect
+- 14.5: Dissolution effects (burn, explode, dissolve)
+- 14.6: Particle system (optional enhancement)
+- 14.7: Effect shader integration
+- 14.8: 3D desktop cube (faked perspective)
+
+**New Crates:** `lumina-effects` (optional effects crate)
+**Affects Stories:** 2 (Desktop), 4 (Game UI - effects for menus)
+
+---
+
 ## Dependency Summary
 
 ### New Runtime Dependencies
