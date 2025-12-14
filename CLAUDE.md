@@ -584,8 +584,10 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `examples/web_demo/` | WASM web demo with trunk build | - |
 | `examples/web_demo/lumina.d.ts` | TypeScript type definitions | - |
 | `docs/MASTER_IMPLEMENTATION_PLAN.md` | Detailed roadmap (Phases 7-13) | - |
+| `docs/PERFORMANCE_OPTIMIZATION_PLAN.md` | 6-phase performance optimization plan (P1-P6) | - |
 | `docs/WEB_INTEGRATION.md` | React/Vue/Svelte integration guide | - |
 | `docs/RISC_V_SUPPORT.md` | RISC-V platform support plan | - |
+| `docs/user_stories.md` | User personas (Sarah, Marcus, Elias, Alex, Ravi) | - |
 
 ### Style Properties Reference
 

@@ -4,6 +4,9 @@
 //! - [`TextPipeline`] - Basic text rendering from glyph atlas
 //! - [`StyledTextPipeline`] - Extended with outline and shadow effects
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use bytemuck::{Pod, Zeroable};
 
 use crate::backend::buffers::{QuadVertex, StyledTextInstance, TextInstance};
@@ -28,6 +31,13 @@ impl Default for TextUniforms {
 }
 
 /// Pipeline for rendering text from a glyph atlas.
+///
+/// # Performance: Bind Group Caching
+///
+/// This pipeline caches atlas bind groups keyed by texture view pointer address.
+/// This eliminates per-frame bind group allocations during text rendering.
+/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when the
+/// atlas texture is recreated (e.g., after growing the atlas).
 pub struct TextPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
@@ -35,6 +45,9 @@ pub struct TextPipeline {
     uniform_bind_group: wgpu::BindGroup,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Cached atlas bind groups keyed by texture view pointer address.
+    /// Uses RefCell for interior mutability to allow caching with &self.
+    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
 }
 
 impl TextPipeline {
@@ -170,10 +183,14 @@ impl TextPipeline {
             uniform_bind_group,
             atlas_bind_group_layout,
             sampler,
+            cached_bind_groups: RefCell::new(HashMap::new()),
         }
     }
 
     /// Creates a bind group for a glyph atlas texture.
+    ///
+    /// Note: Prefer [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached)
+    /// for cached access.
     pub fn create_atlas_bind_group(
         &self,
         device: &wgpu::Device,
@@ -193,6 +210,62 @@ impl TextPipeline {
                 },
             ],
         })
+    }
+
+    /// Ensures a bind group for the atlas view is cached, creating one if needed.
+    ///
+    /// This avoids per-frame bind group allocations by caching based on the
+    /// texture view pointer address. The atlas texture rarely changes, so
+    /// cache hit rate is very high. Uses interior mutability for ergonomic API.
+    pub fn ensure_atlas_bind_group_cached(
+        &self,
+        device: &wgpu::Device,
+        atlas_view: &wgpu::TextureView,
+    ) -> usize {
+        let key = atlas_view as *const _ as usize;
+        let mut cache = self.cached_bind_groups.borrow_mut();
+        cache.entry(key).or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Text Atlas Bind Group (Cached)"),
+                layout: &self.atlas_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            })
+        });
+        key
+    }
+
+    /// Returns a borrowed reference to a cached bind group.
+    ///
+    /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
+    /// to ensure the bind group exists in the cache.
+    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> std::cell::Ref<'_, wgpu::BindGroup> {
+        std::cell::Ref::map(self.cached_bind_groups.borrow(), |cache| {
+            cache.get(&cache_key).unwrap()
+        })
+    }
+
+    /// Clears the bind group cache.
+    ///
+    /// Call this when the atlas texture is recreated (e.g., after growing
+    /// the atlas) to avoid holding references to stale texture views.
+    pub fn clear_bind_group_cache(&self) {
+        self.cached_bind_groups.borrow_mut().clear();
+    }
+
+    /// Returns the number of cached bind groups.
+    ///
+    /// Useful for debugging and performance monitoring.
+    pub fn cached_bind_group_count(&self) -> usize {
+        self.cached_bind_groups.borrow().len()
     }
 
     /// Returns a reference to the render pipeline.
@@ -223,6 +296,13 @@ impl TextPipeline {
 ///
 /// This pipeline uses [`StyledTextInstance`] for extended styling options
 /// including text outlines, drop shadows, and affine transforms.
+///
+/// # Performance: Bind Group Caching
+///
+/// This pipeline caches atlas bind groups keyed by texture view pointer address.
+/// This eliminates per-frame bind group allocations during text rendering.
+/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when the
+/// atlas texture is recreated (e.g., after growing the atlas).
 pub struct StyledTextPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
@@ -230,6 +310,9 @@ pub struct StyledTextPipeline {
     uniform_bind_group: wgpu::BindGroup,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Cached atlas bind groups keyed by texture view pointer address.
+    /// Uses RefCell for interior mutability to allow caching with &self.
+    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
 }
 
 impl StyledTextPipeline {
@@ -365,10 +448,14 @@ impl StyledTextPipeline {
             uniform_bind_group,
             atlas_bind_group_layout,
             sampler,
+            cached_bind_groups: RefCell::new(HashMap::new()),
         }
     }
 
     /// Creates a bind group for a glyph atlas texture.
+    ///
+    /// Note: Prefer [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached)
+    /// for cached access.
     pub fn create_atlas_bind_group(
         &self,
         device: &wgpu::Device,
@@ -388,6 +475,62 @@ impl StyledTextPipeline {
                 },
             ],
         })
+    }
+
+    /// Ensures a bind group for the atlas view is cached, creating one if needed.
+    ///
+    /// This avoids per-frame bind group allocations by caching based on the
+    /// texture view pointer address. The atlas texture rarely changes, so
+    /// cache hit rate is very high. Uses interior mutability for ergonomic API.
+    pub fn ensure_atlas_bind_group_cached(
+        &self,
+        device: &wgpu::Device,
+        atlas_view: &wgpu::TextureView,
+    ) -> usize {
+        let key = atlas_view as *const _ as usize;
+        let mut cache = self.cached_bind_groups.borrow_mut();
+        cache.entry(key).or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Styled Text Atlas Bind Group (Cached)"),
+                layout: &self.atlas_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            })
+        });
+        key
+    }
+
+    /// Returns a borrowed reference to a cached bind group.
+    ///
+    /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
+    /// to ensure the bind group exists in the cache.
+    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> std::cell::Ref<'_, wgpu::BindGroup> {
+        std::cell::Ref::map(self.cached_bind_groups.borrow(), |cache| {
+            cache.get(&cache_key).unwrap()
+        })
+    }
+
+    /// Clears the bind group cache.
+    ///
+    /// Call this when the atlas texture is recreated (e.g., after growing
+    /// the atlas) to avoid holding references to stale texture views.
+    pub fn clear_bind_group_cache(&self) {
+        self.cached_bind_groups.borrow_mut().clear();
+    }
+
+    /// Returns the number of cached bind groups.
+    ///
+    /// Useful for debugging and performance monitoring.
+    pub fn cached_bind_group_count(&self) -> usize {
+        self.cached_bind_groups.borrow().len()
     }
 
     /// Returns a reference to the render pipeline.
@@ -411,5 +554,22 @@ impl StyledTextPipeline {
     /// Updates the uniform buffer with new values.
     pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &TextUniforms) {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_uniforms_default() {
+        let uniforms = TextUniforms::default();
+        assert_eq!(uniforms.viewport_size, [800.0, 600.0]);
+    }
+
+    #[test]
+    fn text_uniforms_size() {
+        // Verify uniform struct is 16 bytes (4 x f32)
+        assert_eq!(std::mem::size_of::<TextUniforms>(), 16);
     }
 }

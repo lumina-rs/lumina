@@ -2,6 +2,9 @@
 //!
 //! Used for copying textures between render targets and final compositing.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use bytemuck::{Pod, Zeroable};
 
 /// Uniform data for blit operations.
@@ -24,12 +27,22 @@ impl Default for BlitUniforms {
 }
 
 /// Pipeline for blitting textures.
+///
+/// # Performance: Bind Group Caching
+///
+/// This pipeline caches bind groups keyed by texture view pointer address.
+/// This eliminates per-frame bind group allocations during blit passes.
+/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
+/// render targets are resized/recreated.
 pub struct BlitPipeline {
     copy_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Cached bind groups keyed by texture view pointer address.
+    /// Uses RefCell for interior mutability to allow caching with &self.
+    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
 }
 
 impl BlitPipeline {
@@ -156,10 +169,14 @@ impl BlitPipeline {
             uniform_bind_group,
             texture_bind_group_layout,
             sampler,
+            cached_bind_groups: RefCell::new(HashMap::new()),
         }
     }
 
     /// Creates a bind group for a source texture.
+    ///
+    /// Note: Prefer [`ensure_bind_group_cached`](Self::ensure_bind_group_cached)
+    /// for cached access.
     pub fn create_texture_bind_group(
         &self,
         device: &wgpu::Device,
@@ -181,6 +198,51 @@ impl BlitPipeline {
         })
     }
 
+    /// Ensures a bind group for the texture view is cached, creating one if needed.
+    ///
+    /// This avoids per-frame bind group allocations by caching based on the
+    /// texture view pointer address. Uses interior mutability for ergonomic API.
+    fn ensure_bind_group_cached(
+        &self,
+        device: &wgpu::Device,
+        texture_view: &wgpu::TextureView,
+    ) -> usize {
+        let key = texture_view as *const _ as usize;
+        let mut cache = self.cached_bind_groups.borrow_mut();
+        cache.entry(key).or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Blit Source Texture Bind Group (Cached)"),
+                layout: &self.texture_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(texture_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            })
+        });
+        key
+    }
+
+    /// Clears the bind group cache.
+    ///
+    /// Call this when render targets are resized or recreated to avoid
+    /// holding references to stale texture views.
+    pub fn clear_bind_group_cache(&self) {
+        self.cached_bind_groups.borrow_mut().clear();
+    }
+
+    /// Returns the number of cached bind groups.
+    ///
+    /// Useful for debugging and performance monitoring.
+    pub fn cached_bind_group_count(&self) -> usize {
+        self.cached_bind_groups.borrow().len()
+    }
+
     /// Updates the uniform buffer.
     pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &BlitUniforms) {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
@@ -199,6 +261,9 @@ impl BlitPipeline {
     }
 
     /// Encodes a copy pass from source to target.
+    ///
+    /// This method uses bind group caching for improved performance.
+    /// The bind group is cached based on the source texture view pointer.
     pub fn encode_copy(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -215,7 +280,8 @@ impl BlitPipeline {
         };
         self.update_uniforms(queue, &uniforms);
 
-        let source_bind_group = self.create_texture_bind_group(device, source_view);
+        // Ensure bind group is cached (returns key for lookup)
+        let cache_key = self.ensure_bind_group_cached(device, source_view);
 
         let load_op = if clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -241,7 +307,27 @@ impl BlitPipeline {
 
         render_pass.set_pipeline(&self.copy_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &source_bind_group, &[]);
+        // Borrow cache for reading during render pass
+        let cache = self.cached_bind_groups.borrow();
+        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
         render_pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blit_uniforms_default() {
+        let uniforms = BlitUniforms::default();
+        assert_eq!(uniforms.tint, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(uniforms.source_rect, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn blit_uniforms_size() {
+        // Verify uniform struct is 32 bytes (8 x f32)
+        assert_eq!(std::mem::size_of::<BlitUniforms>(), 32);
     }
 }

@@ -105,6 +105,12 @@ impl Default for BackdropConfig {
 /// The compositor automatically scales them to physical pixels based on the configured
 /// scale factor. This means you can write UI code once and it works correctly on
 /// both standard and HiDPI displays.
+///
+/// # Performance: Buffer Pooling
+///
+/// The compositor maintains reusable buffers for HiDPI instance scaling to avoid
+/// per-frame Vec allocations. This significantly reduces allocation overhead at
+/// high refresh rates (120Hz+).
 pub struct Compositor {
     /// Render target manager for offscreen textures
     render_targets: Option<RenderTargetManager>,
@@ -124,6 +130,10 @@ pub struct Compositor {
     physical_size: (u32, u32),
     /// Display scale factor (1.0 = standard, 2.0 = Retina)
     scale_factor: f32,
+    /// Reusable buffer for scaled quad instances (avoids per-frame allocations)
+    scaled_quad_buffer: Vec<QuadInstance>,
+    /// Reusable buffer for scaled text instances (avoids per-frame allocations)
+    scaled_text_buffer: Vec<TextInstance>,
 }
 
 impl Compositor {
@@ -139,6 +149,8 @@ impl Compositor {
             surface_format: None,
             physical_size: (0, 0),
             scale_factor: 1.0,
+            scaled_quad_buffer: Vec::new(),
+            scaled_text_buffer: Vec::new(),
         }
     }
 
@@ -258,11 +270,14 @@ impl Compositor {
     /// Handles window resize by recreating render targets.
     ///
     /// The `width` and `height` should be **physical** pixel dimensions.
+    /// This also clears all bind group caches since render targets change.
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.physical_size = (width, height);
         if let Some(ref mut targets) = self.render_targets {
             targets.resize(device, width, height);
         }
+        // Clear bind group caches since texture views have changed
+        self.clear_bind_group_caches();
     }
 
     /// Enables or disables backdrop blur effects.
@@ -320,7 +335,7 @@ impl Compositor {
     /// has not been called.
     #[allow(clippy::too_many_arguments)]
     pub fn render_with_backdrop(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -352,26 +367,29 @@ impl Compositor {
         };
         sdf_pipeline.update_uniforms(queue, &uniforms);
 
-        // Scale and upload background instance data
+        // Scale and upload background instance data using reusable buffer
         let bg_count = background_instances.len();
         if bg_count > 0 {
             if needs_scaling {
-                let scaled: Vec<QuadInstance> = background_instances
-                    .iter()
-                    .map(|i| i.scaled(scale))
-                    .collect();
-                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(background_instances.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
             } else {
                 queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(background_instances));
             }
         }
+
+        // Store view refs for use after borrow ends
+        let scene_view = &targets.scene.view;
+        let blur_a_view = &targets.blur_a.view;
+        let blur_b_view = &targets.blur_b.view;
 
         // Pass 1: Render background to scene target
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Scene Pass (Background)"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.scene.view,
+                    view: scene_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(clear_color),
@@ -399,8 +417,8 @@ impl Compositor {
             encoder,
             queue,
             device,
-            &targets.scene.view,
-            &targets.blur_a.view,
+            scene_view,
+            blur_a_view,
             [1.0, 1.0, 1.0, 1.0],
             true,
         );
@@ -410,8 +428,8 @@ impl Compositor {
             encoder,
             queue,
             device,
-            &targets.blur_a.view,
-            &targets.blur_b.view,
+            blur_a_view,
+            blur_b_view,
             blur_width,
             blur_height,
             self.backdrop_config.blur_sigma,
@@ -422,8 +440,8 @@ impl Compositor {
             encoder,
             queue,
             device,
-            &targets.blur_b.view,
-            &targets.blur_a.view,
+            blur_b_view,
+            blur_a_view,
             blur_width,
             blur_height,
             self.backdrop_config.blur_sigma,
@@ -434,7 +452,7 @@ impl Compositor {
             encoder,
             queue,
             device,
-            &targets.blur_a.view,
+            blur_a_view,
             output_view,
             self.backdrop_config.tint,
             true,
@@ -443,13 +461,11 @@ impl Compositor {
         // Pass 6: Render foreground on top
         let fg_count = foreground_instances.len();
         if fg_count > 0 {
-            // Scale and upload foreground instance data
+            // Scale and upload foreground instance data using reusable buffer
             if needs_scaling {
-                let scaled: Vec<QuadInstance> = foreground_instances
-                    .iter()
-                    .map(|i| i.scaled(scale))
-                    .collect();
-                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(foreground_instances.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
             } else {
                 queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(foreground_instances));
             }
@@ -510,7 +526,7 @@ impl Compositor {
     /// initialized or has zero dimensions.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         output_view: &wgpu::TextureView,
@@ -537,15 +553,13 @@ impl Compositor {
         };
         sdf_pipeline.update_uniforms(queue, &uniforms);
 
-        // Scale and upload instance data
+        // Scale and upload instance data using reusable buffer
         let count = instances.len();
         if count > 0 {
             if needs_scaling {
-                let scaled: Vec<QuadInstance> = instances
-                    .iter()
-                    .map(|i| i.scaled(scale))
-                    .collect();
-                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(instances.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
             } else {
                 queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
             }
@@ -608,7 +622,7 @@ impl Compositor {
     /// initialized or has zero dimensions.
     #[allow(clippy::too_many_arguments)]
     pub fn render_overlay(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         output_view: &wgpu::TextureView,
@@ -638,14 +652,12 @@ impl Compositor {
         };
         sdf_pipeline.update_uniforms(queue, &uniforms);
 
-        // Scale and upload instance data
+        // Scale and upload instance data using reusable buffer
         let count = instances.len();
         if needs_scaling {
-            let scaled: Vec<QuadInstance> = instances
-                .iter()
-                .map(|i| i.scaled(scale))
-                .collect();
-            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+            self.scaled_quad_buffer.clear();
+            self.scaled_quad_buffer.extend(instances.iter().map(|i| i.scaled(scale)));
+            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
         } else {
             queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
         }
@@ -701,7 +713,7 @@ impl Compositor {
     /// [`initialize`](Self::initialize) has not been called.
     #[allow(clippy::too_many_arguments)]
     pub fn render_text(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -728,20 +740,18 @@ impl Compositor {
         };
         text_pipeline.update_uniforms(queue, &uniforms);
 
-        // Scale and upload instance data
+        // Scale and upload instance data using reusable buffer
         let count = instances.len();
         if needs_scaling {
-            let scaled: Vec<TextInstance> = instances
-                .iter()
-                .map(|i| i.scaled(scale))
-                .collect();
-            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+            self.scaled_text_buffer.clear();
+            self.scaled_text_buffer.extend(instances.iter().map(|i| i.scaled(scale)));
+            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_text_buffer));
         } else {
             queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
         }
 
-        // Create atlas bind group
-        let atlas_bind_group = text_pipeline.create_atlas_bind_group(device, atlas_view);
+        // Ensure atlas bind group is cached (returns key for lookup)
+        let cache_key = text_pipeline.ensure_atlas_bind_group_cached(device, atlas_view);
 
         // Render pass
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -762,12 +772,30 @@ impl Compositor {
 
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        // Borrow cache for reading during render pass
+        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(cache_key);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
         render_pass.draw(0..6, 0..count as u32);
 
         Ok(())
+    }
+
+    /// Clears all pipeline bind group caches.
+    ///
+    /// Call this when render targets are resized or recreated to avoid
+    /// holding references to stale texture views.
+    pub fn clear_bind_group_caches(&mut self) {
+        if let Some(blur) = &mut self.blur_pipeline {
+            blur.clear_bind_group_cache();
+        }
+        if let Some(blit) = &mut self.blit_pipeline {
+            blit.clear_bind_group_cache();
+        }
+        if let Some(text) = &mut self.text_pipeline {
+            text.clear_bind_group_cache();
+        }
     }
 }
 
@@ -820,7 +848,7 @@ impl Compositor {
     /// ```
     #[allow(clippy::too_many_arguments)]
     pub fn render_inspector_overlay(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         output_view: &wgpu::TextureView,
