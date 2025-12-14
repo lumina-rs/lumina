@@ -470,7 +470,7 @@ impl App {
                     label: Some("Render Encoder"),
                 });
 
-        self.compositor.render_simple(
+        self.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
@@ -484,8 +484,8 @@ impl App {
                 a: 1.0,
             },
             time,
-            None, // texture bind group
-        ).expect("render_simple failed");
+            None,
+        ).expect("render failed");
 
         self.compositor.render_text(
             &mut encoder,

@@ -508,7 +508,7 @@ fn render(&mut self) {
     // Overlay inspector if enabled
     let inspector_quads = self.inspector.render(&self.layout);
     if !inspector_quads.is_empty() {
-        self.compositor.render_simple(&mut encoder, &view, &inspector_quads)?;
+        self.compositor.render_overlay(&mut encoder, &view, &inspector_quads)?;
     }
 }
 ```

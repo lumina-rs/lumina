@@ -623,7 +623,7 @@ impl App {
             });
 
         // Render quads from ViewTree
-        self.compositor.render_simple(
+        self.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
@@ -637,8 +637,8 @@ impl App {
                 a: 1.0,
             },
             time,
-            None, // texture bind group
-        ).expect("render_simple failed");
+            None,
+        ).expect("render failed");
 
         // Render text on top
         self.compositor.render_text(

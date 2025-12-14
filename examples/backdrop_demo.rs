@@ -616,13 +616,13 @@ impl ApplicationHandler for BackdropApp {
                         )
                         .expect("render_with_backdrop failed");
                 } else {
-                    // Simple single-pass rendering
+                    // Single-pass rendering (no backdrop blur)
                     let all_instances: Vec<_> = background
                         .into_iter()
                         .chain(foreground.into_iter())
                         .collect();
                     self.compositor
-                        .render_simple(
+                        .render(
                             &mut encoder,
                             &gpu.queue,
                             &view,
@@ -631,9 +631,9 @@ impl ApplicationHandler for BackdropApp {
                             &all_instances,
                             clear_color,
                             time,
-                            None, // texture bind group
+                            None,
                         )
-                        .expect("render_simple failed");
+                        .expect("render failed");
                 }
 
                 // Render inspector overlay if enabled
@@ -644,14 +644,13 @@ impl ApplicationHandler for BackdropApp {
                         if !inspector_quads.is_empty() {
                             gpu.ensure_capacity(inspector_quads.len());
                             self.compositor
-                                .render_simple(
+                                .render_overlay(
                                     &mut encoder,
                                     &gpu.queue,
                                     &view,
                                     &gpu.sdf_pipeline,
                                     &gpu.instance_buffer,
                                     &inspector_quads,
-                                    wgpu::Color::TRANSPARENT, // Don't clear - overlay
                                     time,
                                     None,
                                 )

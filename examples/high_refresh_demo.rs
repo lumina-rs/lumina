@@ -541,7 +541,7 @@ impl HighRefreshApp {
             });
 
         // Render quads (balls + HUD background)
-        self.compositor.render_simple(
+        self.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
@@ -555,8 +555,8 @@ impl HighRefreshApp {
                 a: 1.0,
             },
             0.0,
-            None, // texture bind group
-        ).expect("render_simple failed");
+            None,
+        ).expect("render failed");
 
         // Render text on top
         self.compositor.render_text(

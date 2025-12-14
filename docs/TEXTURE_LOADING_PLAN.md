@@ -261,8 +261,8 @@ impl Compositor {
         clear_color: wgpu::Color,
         time: f32,
     ) {
-        // Same as render_simple but binds texture_bind_group instead of dummy
-        // ... (implementation mirrors render_simple with one line change)
+        // Same as render but binds texture_bind_group instead of dummy
+        // ... (implementation mirrors render with one line change)
 
         // KEY CHANGE: Use provided texture instead of dummy
         render_pass.set_bind_group(1, texture_bind_group, &[]);
@@ -270,10 +270,10 @@ impl Compositor {
 }
 ```
 
-Alternatively, add a parameter to `render_simple`:
+Alternatively, add a parameter to `render`:
 
 ```rust
-pub fn render_simple(
+pub fn render(
     &self,
     encoder: &mut wgpu::CommandEncoder,
     queue: &wgpu::Queue,
@@ -351,7 +351,7 @@ impl QuadInstance {
 | `Cargo.toml` | Add `image` to dependencies |
 | `src/backend/textures.rs` | **New file** - TextureManager |
 | `src/backend/mod.rs` | Export textures module |
-| `src/compositor/mod.rs` | Add `render_textured()` or modify `render_simple()` |
+| `src/compositor/mod.rs` | Add `render_textured()` or modify `render()` |
 | `src/backend/buffers.rs` | Add texture helper methods |
 | `src/lib.rs` | Export TextureManager |
 

@@ -482,7 +482,7 @@ impl App {
         });
 
         // Render background
-        self.compositor.render_simple(
+        self.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
@@ -492,7 +492,7 @@ impl App {
             wgpu::Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 },
             time,
             None,
-        ).expect("render_simple failed");
+        ).expect("render failed");
 
         // Render text
         let atlas = self.glyph_atlas.as_ref().unwrap();

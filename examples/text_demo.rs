@@ -287,7 +287,7 @@ impl App {
         });
 
         // Render background panels
-        self.compositor.render_simple(
+        self.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
@@ -301,8 +301,8 @@ impl App {
                 a: 1.0,
             },
             time,
-            None, // texture bind group
-        ).expect("render_simple failed");
+            None,
+        ).expect("render failed");
 
         // Render text on top
         let atlas = self.glyph_atlas.as_ref().unwrap();

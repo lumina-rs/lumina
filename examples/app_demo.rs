@@ -22,7 +22,7 @@
 //! let (mx, my) = compositor.to_logical(physical_x, physical_y);
 //!
 //! // 4. Render: Pass logical coordinates - compositor handles scaling
-//! compositor.render_simple(..., &quads, ...);  // quads in logical pixels
+//! compositor.render(..., &quads, ...);  // quads in logical pixels
 //! compositor.render_text(..., &text_instances, ...);  // auto-scaled
 //! ```
 //!
@@ -482,9 +482,9 @@ impl App {
         });
 
         // =====================================================================
-        // KEY API: render_simple takes logical coordinates - scaling is automatic
+        // KEY API: render takes logical coordinates - scaling is automatic
         // =====================================================================
-        self.compositor.render_simple(
+        self.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
@@ -493,8 +493,8 @@ impl App {
             &quads,
             wgpu::Color { r: theme.bg[0] as f64, g: theme.bg[1] as f64, b: theme.bg[2] as f64, a: 1.0 },
             time,
-            None, // texture bind group
-        ).expect("render_simple failed");
+            None,
+        ).expect("render failed");
 
         // =====================================================================
         // KEY API: render_text also takes logical coordinates

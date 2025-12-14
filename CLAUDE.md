@@ -112,6 +112,23 @@ Accessibility isn't a checkbox. It's not Phase 47. It's built into the architect
 
 If it's not accessible, it's not done.
 
+## Pre-Release Status
+
+**Lumina is pre-1.0 software. Breaking API changes are expected and encouraged.**
+
+Do not prioritize backward compatibility over getting the API right. The goal is to arrive at a clean, well-designed API by 1.0—not to preserve mistakes made along the way.
+
+### What This Means in Practice
+
+- **Breaking changes are free.** If an API is wrong, fix it. Don't add compatibility shims, deprecation layers, or "v2" variants. Just change it.
+- **The only migration cost is updating examples.** The `examples/` directory is the only "downstream" code. When you change an API, update the examples to match.
+- **Prefer correct over compatible.** If you discover a better design, implement it. Don't keep a worse API because it's what exists.
+- **No backward-compatibility hacks.** No `_deprecated` suffixes, no re-exports of old names, no `#[deprecated]` attributes pointing to new APIs. Clean breaks only.
+
+### When We'll Care About Compatibility
+
+After 1.0, we'll follow semver strictly. But until then, the entire API surface is malleable. Use this freedom to make Lumina's API as good as it can be.
+
 ## Target Platforms (Priority Order)
 
 1. **Linux/SteamOS (Vulkan)** - Primary target
@@ -176,7 +193,7 @@ let (mx, my) = compositor.to_logical(physical_x, physical_y);
 ```rust
 // QuadInstance and TextInstance use logical coordinates
 // Compositor scales to physical pixels internally
-compositor.render_simple(&mut encoder, ..., &quads, ...);
+compositor.render(&mut encoder, ..., &quads, ...);
 compositor.render_text(&mut encoder, ..., &text_instances);
 ```
 

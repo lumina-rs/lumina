@@ -480,7 +480,7 @@ mod tests {
 
     // Integration tests: <module>_<operation>_<expected>
     #[test]
-    fn compositor_render_simple_produces_output() { ... }
+    fn compositor_render_produces_output() { ... }
 
     // Error tests: <function>_<error_condition>_returns_<error_type>
     #[test]

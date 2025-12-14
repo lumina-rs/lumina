@@ -17,7 +17,7 @@ Lumina has a solid foundation with well-documented HiDPI support and thoughtful 
 
 **Location:** `src/compositor/mod.rs:294-302`, `550-556`
 
-The `render_with_backdrop()`, `render_simple()`, and `render_text()` methods silently return early if the compositor isn't initialized:
+The `render_with_backdrop()`, `render()`, and `render_text()` methods silently return early if the compositor isn't initialized:
 
 ```rust
 let Some(ref targets) = self.render_targets else {
@@ -306,7 +306,7 @@ pub use compositor::BackdropConfig;
 
 ```rust
 // src/compositor/mod.rs
-pub fn render_simple(...) -> Result<(), CompositorError> {
+pub fn render(...) -> Result<(), CompositorError> {
     if !self.is_initialized() {
         return Err(CompositorError::NotInitialized);
     }

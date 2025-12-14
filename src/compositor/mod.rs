@@ -31,7 +31,7 @@
 //! let quad = QuadInstance::new()
 //!     .at(24.0, 24.0)           // logical pixels
 //!     .size(w - 48.0, 100.0);   // logical pixels
-//! compositor.render_simple(...)?;  // returns Result, scaling handled automatically
+//! compositor.render(...)?;  // returns Result, scaling handled automatically
 //! ```
 //!
 //! If you forget to set the scale factor on the text renderer, text will
@@ -481,11 +481,17 @@ impl Compositor {
         Ok(())
     }
 
-    /// Simple render without backdrop blur effects (direct to output).
+    /// Renders shapes to the output, clearing the framebuffer first.
     ///
-    /// This is the fast path when backdrop blur is disabled. All instance coordinates
-    /// should be in **logical pixels**. The compositor automatically scales
-    /// them to physical pixels based on the configured scale factor.
+    /// This is the primary render method for most use cases. It clears the
+    /// framebuffer to `clear_color` and renders all instances on top.
+    ///
+    /// All instance coordinates should be in **logical pixels**. The compositor
+    /// automatically scales them to physical pixels based on the configured
+    /// scale factor.
+    ///
+    /// For rendering overlays on top of existing content (without clearing),
+    /// use [`render_overlay`](Self::render_overlay) instead.
     ///
     /// # Arguments
     /// * `encoder` - Command encoder for recording GPU commands
@@ -503,7 +509,7 @@ impl Compositor {
     /// Returns [`CompositorError::ZeroSize`] if the compositor has not been
     /// initialized or has zero dimensions.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_simple(
+    pub fn render(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
@@ -545,9 +551,9 @@ impl Compositor {
             }
         }
 
-        // Single pass render
+        // Primary render pass - clears framebuffer
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Simple Render Pass"),
+            label: Some("Primary Render Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: output_view,
                 resolve_target: None,
@@ -572,6 +578,103 @@ impl Compositor {
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);
         }
+
+        Ok(())
+    }
+
+    /// Renders shapes on top of existing content without clearing.
+    ///
+    /// Use this for overlay elements like debug visualizations, inspector overlays,
+    /// or any content that should blend on top of an already-rendered scene.
+    /// Unlike [`render`](Self::render), this preserves existing framebuffer content.
+    ///
+    /// All instance coordinates should be in **logical pixels**. The compositor
+    /// automatically scales them to physical pixels based on the configured
+    /// scale factor.
+    ///
+    /// # Arguments
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `queue` - WGPU queue
+    /// * `output_view` - The render target (usually the surface texture)
+    /// * `sdf_pipeline` - The SDF pipeline for rendering shapes
+    /// * `instance_buffer` - Buffer containing quad instances
+    /// * `instances` - Quad instances in logical pixels
+    /// * `time` - Current time for animated effects
+    /// * `texture_bind_group` - Optional custom texture bind group
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::ZeroSize`] if the compositor has not been
+    /// initialized or has zero dimensions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_overlay(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        output_view: &wgpu::TextureView,
+        sdf_pipeline: &SdfPipeline,
+        instance_buffer: &wgpu::Buffer,
+        instances: &[QuadInstance],
+        time: f32,
+        texture_bind_group: Option<&wgpu::BindGroup>,
+    ) -> Result<(), CompositorError> {
+        if self.physical_size == (0, 0) {
+            return Err(CompositorError::ZeroSize);
+        }
+
+        if instances.is_empty() {
+            return Ok(());
+        }
+
+        let (width, height) = self.physical_size;
+        let scale = self.scale_factor;
+        let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Update SDF uniforms (always use physical size)
+        let uniforms = Uniforms {
+            viewport_size: [width as f32, height as f32],
+            time,
+            _padding: 0.0,
+        };
+        sdf_pipeline.update_uniforms(queue, &uniforms);
+
+        // Scale and upload instance data
+        let count = instances.len();
+        if needs_scaling {
+            let scaled: Vec<QuadInstance> = instances
+                .iter()
+                .map(|i| i.scaled(scale))
+                .collect();
+            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled));
+        } else {
+            queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
+        }
+
+        // Overlay pass - Load existing content, don't clear
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Overlay Render Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load, // Preserve existing content
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        let tex_bind_group = texture_bind_group
+            .unwrap_or_else(|| sdf_pipeline.dummy_texture_bind_group());
+        render_pass.set_pipeline(sdf_pipeline.pipeline());
+        render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, tex_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+        render_pass.draw(0..6, 0..count as u32);
 
         Ok(())
     }

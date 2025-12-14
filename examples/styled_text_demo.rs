@@ -345,7 +345,7 @@ impl App {
         });
 
         // Render background panels
-        self.compositor.render_simple(
+        self.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
@@ -360,7 +360,7 @@ impl App {
             },
             time,
             None,
-        ).expect("render_simple failed");
+        ).expect("render failed");
 
         // Render styled text
         self.render_styled_text(

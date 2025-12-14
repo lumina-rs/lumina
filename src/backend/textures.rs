@@ -23,7 +23,7 @@
 //!     .with_texture(splash, 0.8);
 //!
 //! // Render with the texture bound
-//! compositor.render_simple(
+//! compositor.render(
 //!     &mut encoder,
 //!     &queue,
 //!     &view,
@@ -298,7 +298,7 @@ impl TextureManager {
     /// Gets the bind group for a texture.
     ///
     /// Returns `None` if the texture ID is invalid or is `TextureId::NONE`.
-    /// Use the returned bind group with [`Compositor::render_simple`] or
+    /// Use the returned bind group with [`Compositor::render`] or
     /// [`Compositor::render_with_backdrop`].
     pub fn bind_group(&self, id: TextureId) -> Option<&wgpu::BindGroup> {
         self.bind_groups.get(&id.0)

@@ -696,7 +696,7 @@ impl App {
         });
 
         // Render quads
-        self.compositor.render_simple(
+        self.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
@@ -706,7 +706,7 @@ impl App {
             wgpu::Color { r: 0.04, g: 0.02, b: 0.04, a: 1.0 },
             time,
             None,
-        ).expect("render_simple failed");
+        ).expect("render failed");
 
         // Render text
         self.compositor.render_text(

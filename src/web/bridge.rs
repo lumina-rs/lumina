@@ -641,7 +641,7 @@ impl LuminaApp {
         };
 
         self.compositor
-            .render_simple(
+            .render(
                 &mut encoder,
                 self.context.queue(),
                 &view,

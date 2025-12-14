@@ -728,7 +728,7 @@ impl Compositor {
         };
 
         // 2. Render to scene target
-        self.render_simple(encoder, &self.scene_target, processed.instances);
+        self.render(encoder, &self.scene_target, processed.instances);
 
         // 3. Apply shader effects (dissolve, burn) as post-process
         if let Some(effect) = effects.active_shader_effect(window_id) {
@@ -740,7 +740,7 @@ impl Compositor {
 
         // 4. Render extras (particles) on top
         if let Some(extras) = processed.extras {
-            self.render_simple(encoder, view, extras);
+            self.render_overlay(encoder, view, extras);
         }
     }
 }

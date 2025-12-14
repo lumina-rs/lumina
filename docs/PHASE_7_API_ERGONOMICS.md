@@ -16,7 +16,7 @@
 
 **Current Code:**
 ```rust
-pub fn render_simple(&mut self, ...) {
+pub fn render(&mut self, ...) {
     let Some(surface_texture) = &self.surface_texture else { return };
     // ...
 }
@@ -34,7 +34,7 @@ pub enum CompositorError {
     Render(#[from] RenderError),
 }
 
-pub fn render_simple(&mut self, ...) -> Result<(), CompositorError> {
+pub fn render(&mut self, ...) -> Result<(), CompositorError> {
     let surface_texture = self.surface_texture
         .as_ref()
         .ok_or(CompositorError::NoSurfaceTexture)?;
@@ -51,12 +51,12 @@ pub fn render_simple(&mut self, ...) -> Result<(), CompositorError> {
 **Migration Guide:**
 ```rust
 // Before
-compositor.render_simple(&mut encoder, &view, &quads);
+compositor.render(&mut encoder, &view, &quads);
 
 // After
-compositor.render_simple(&mut encoder, &view, &quads)?;
+compositor.render(&mut encoder, &view, &quads)?;
 // or
-compositor.render_simple(&mut encoder, &view, &quads)
+compositor.render(&mut encoder, &view, &quads)
     .expect("render failed");
 ```
 
@@ -412,20 +412,20 @@ pub fn batch<F: FnOnce(), R>(f: F) -> R {
 // tests/phase7_compositor_errors.rs
 
 #[test]
-fn render_simple_without_begin_frame_returns_error() {
+fn render_without_begin_frame_returns_error() {
     let mut compositor = Compositor::new(...);
     // Don't call begin_frame()
-    let result = compositor.render_simple(&mut encoder, &view, &[]);
+    let result = compositor.render(&mut encoder, &view, &[]);
     assert!(matches!(result, Err(CompositorError::NotInitialized)));
 }
 
 #[test]
-fn render_simple_after_end_frame_returns_error() {
+fn render_after_end_frame_returns_error() {
     let mut compositor = setup_compositor();
     compositor.begin_frame().unwrap();
     compositor.end_frame().unwrap();
     // Surface texture consumed
-    let result = compositor.render_simple(&mut encoder, &view, &[]);
+    let result = compositor.render(&mut encoder, &view, &[]);
     assert!(matches!(result, Err(CompositorError::NoSurfaceTexture)));
 }
 
@@ -703,7 +703,7 @@ fn full_render_pipeline_with_new_error_handling() {
             .corner_radius(8.0),
     ];
 
-    compositor.render_simple(&mut encoder, &view, &quads)?;
+    compositor.render(&mut encoder, &view, &quads)?;
     compositor.end_frame()?;
 
     Ok(())
@@ -713,7 +713,7 @@ fn full_render_pipeline_with_new_error_handling() {
 fn error_propagation_through_question_mark() {
     fn render_ui() -> Result<(), CompositorError> {
         let mut compositor = Compositor::new(...)?;
-        compositor.render_simple(...)?;
+        compositor.render(...)?;
         Ok(())
     }
 
