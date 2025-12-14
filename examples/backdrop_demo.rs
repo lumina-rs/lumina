@@ -4,10 +4,17 @@
 //! compositing effects. It renders a colorful animated background, then
 //! applies a Gaussian blur and overlays translucent panels.
 //!
+//! **Architecture Note:** This demo shows two rendering patterns:
+//! 1. **Procedural rendering** (`create_background_instances`) - Manual QuadInstance
+//!    creation for animated/procedural content that can't be expressed declaratively.
+//! 2. **ViewTree-first rendering** - The foreground panels use `ViewTree::generate_quads()`
+//!    as the single source of truth. This is the recommended pattern for most UIs as it
+//!    enables the visual inspector without maintaining parallel representations.
+//!
 //! Controls:
 //! - Space: Toggle blur on/off
 //! - Up/Down: Adjust blur strength
-//! - F12: Toggle visual inspector
+//! - F12: Toggle visual inspector (shows layout bounds, padding, margin)
 //! - Q/Escape: Quit
 
 use std::collections::VecDeque;
@@ -19,11 +26,13 @@ use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
 use lumina::compositor::{BackdropConfig, Compositor};
 
-#[cfg(feature = "dev-tools")]
+// ViewTree is always used for foreground rendering, inspector is optional
 use lumina::{
-    AlignItems, Color, Dimension, FlexDirection, Inspector, JustifyContent, Key, Position, View,
-    ViewTree,
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, View, ViewTree,
 };
+
+#[cfg(feature = "dev-tools")]
+use lumina::{Inspector, Key};
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -144,11 +153,12 @@ struct BackdropApp {
     frame_times: VecDeque<f64>,
     frame_count: u64,
     blur_sigma: f32,
-    // Inspector support
+    /// ViewTree is the single source of truth for foreground panel layout.
+    /// This is used both for rendering (via generate_quads()) and for inspector hit-testing.
+    view_tree: Option<ViewTree>,
+    /// Inspector for debugging layout (only available with dev-tools feature)
     #[cfg(feature = "dev-tools")]
     inspector: Inspector,
-    #[cfg(feature = "dev-tools")]
-    view_tree: Option<ViewTree>,
     mouse_pos: (f32, f32),
 }
 
@@ -169,10 +179,9 @@ impl BackdropApp {
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             blur_sigma: 16.0,
+            view_tree: None,
             #[cfg(feature = "dev-tools")]
             inspector: Inspector::new(),
-            #[cfg(feature = "dev-tools")]
-            view_tree: None,
             mouse_pos: (0.0, 0.0),
         }
     }
@@ -244,67 +253,6 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
     instances
 }
 
-/// Creates the panel overlays (foreground).
-fn create_foreground_panels(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
-    let mut instances = Vec::with_capacity(5);
-
-    // Central panel
-    let panel_width = 400.0;
-    let panel_height = 300.0;
-    let x = (width - panel_width) / 2.0;
-    let y = (height - panel_height) / 2.0;
-
-    instances.push(QuadInstance {
-        position: [x, y],
-        size: [panel_width, panel_height],
-        color: [1.0, 1.0, 1.0, 0.15],
-        radii: [24.0, 24.0, 24.0, 24.0],
-        border_width: 1.0,
-        border_color: [1.0, 1.0, 1.0, 0.3],
-        shadow_softness: 0.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_offset: [0.0, 0.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        ..QuadInstance::new()
-    });
-
-    // Inner content indicators
-    for i in 0..3 {
-        let inner_y = y + 40.0 + i as f32 * 80.0;
-        instances.push(QuadInstance {
-            position: [x + 30.0, inner_y],
-            size: [panel_width - 60.0, 60.0],
-            color: [1.0, 1.0, 1.0, 0.1],
-            radii: [12.0, 12.0, 12.0, 12.0],
-            border_width: 0.0,
-            border_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_softness: 0.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_offset: [0.0, 0.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0],
-            ..QuadInstance::new()
-        });
-    }
-
-    // Floating indicator
-    let pulse = (time * 3.0).sin() * 0.1 + 0.9;
-    instances.push(QuadInstance {
-        position: [width - 120.0, 20.0],
-        size: [100.0, 40.0],
-        color: [0.2, 0.8, 0.4, pulse],
-        radii: [8.0, 8.0, 8.0, 8.0],
-        border_width: 2.0,
-        border_color: [0.4, 1.0, 0.6, 1.0],
-        shadow_softness: 4.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.3],
-        shadow_offset: [2.0, 2.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        ..QuadInstance::new()
-    });
-
-    instances
-}
-
 fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
@@ -322,15 +270,21 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
-/// Creates a ViewTree representing the foreground panels for inspector hit-testing.
+/// Creates the ViewTree for foreground panels.
 ///
-/// This uses proper flexbox layout instead of margin-based positioning hacks.
-/// The root centers its content, and the central panel uses column layout with
-/// gap for spacing between inner panels.
+/// This is the **single source of truth** for foreground panel layout. The ViewTree:
+/// 1. Defines the UI structure using proper flexbox layout
+/// 2. Generates QuadInstances for rendering via `generate_quads()`
+/// 3. Enables inspector hit-testing when dev-tools feature is enabled
 ///
-/// The status indicator uses absolute positioning to place it in the top-right
-/// corner without affecting the layout of other elements.
-#[cfg(feature = "dev-tools")]
+/// This approach eliminates the need to maintain parallel representations
+/// (manual QuadInstances + ViewTree) and ensures they stay in sync.
+///
+/// ## Layout Structure
+/// - Root: Full viewport, centers its content
+/// - Central Panel: 400x300, column layout with padding and gap
+///   - 3 Inner Panels: 100% width, 60px height each
+/// - Status Indicator: Absolutely positioned top-right corner
 fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
     let panel_width = 400.0;
     let panel_height = 300.0;
@@ -395,6 +349,7 @@ fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
     // Root view centers its children using flexbox.
     // This is the proper way to center content - not margin hacks.
     let root = View::new()
+        .label("Root")
         .with_style(|mut s| {
             s.width = Dimension::Px(width);
             s.height = Dimension::Px(height);
@@ -451,15 +406,13 @@ impl ApplicationHandler for BackdropApp {
         );
         self.compositor.set_scale_factor(scale_factor);
 
-        // Initialize ViewTree for inspector
-        #[cfg(feature = "dev-tools")]
-        {
-            let (w, h) = (
-                size.width as f32 / scale_factor,
-                size.height as f32 / scale_factor,
-            );
-            self.view_tree = Some(create_panel_view_tree(w, h));
-        }
+        // Initialize ViewTree - this is the single source of truth for foreground panels.
+        // Used for both rendering (via generate_quads()) and inspector hit-testing.
+        let (w, h) = (
+            size.width as f32 / scale_factor,
+            size.height as f32 / scale_factor,
+        );
+        self.view_tree = Some(create_panel_view_tree(w, h));
 
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -471,10 +424,16 @@ impl ApplicationHandler for BackdropApp {
         println!("  Space: Toggle blur on/off");
         println!("  Up/Down: Adjust blur strength (sigma)");
         #[cfg(feature = "dev-tools")]
-        println!("  F12: Toggle visual inspector");
+        {
+            println!("  F12: Toggle visual inspector");
+            println!("       Hover: highlight element (blue=bounds, green=padding, orange=margin)");
+            println!("       Click: select element and print details to console");
+        }
         println!("  Q/Escape: Quit");
         println!();
         println!("Blur sigma: {:.1}", self.blur_sigma);
+        #[cfg(feature = "dev-tools")]
+        println!("Inspector: DISABLED (press F12 to enable)");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -488,8 +447,19 @@ impl ApplicationHandler for BackdropApp {
                     #[cfg(feature = "dev-tools")]
                     if let PhysicalKey::Code(keycode) = event.physical_key {
                         if let Some(key) = keycode_to_key(keycode) {
+                            let was_enabled = self.inspector.is_enabled();
                             if self.inspector.handle_key(key) {
                                 // Key was consumed by inspector
+                                if self.inspector.is_enabled() != was_enabled {
+                                    println!(
+                                        "Inspector: {}",
+                                        if self.inspector.is_enabled() {
+                                            "ENABLED - hover to highlight, click to select"
+                                        } else {
+                                            "DISABLED"
+                                        }
+                                    );
+                                }
                                 if let Some(window) = &self.window {
                                     window.request_redraw();
                                 }
@@ -541,11 +511,27 @@ impl ApplicationHandler for BackdropApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if state.is_pressed() && button == winit::event::MouseButton::Left {
-                    // Handle inspector click
+                    // Handle inspector click - select element and print info
                     #[cfg(feature = "dev-tools")]
                     if self.inspector.is_enabled() {
                         if let Some(view_tree) = &self.view_tree {
                             self.inspector.handle_click(view_tree);
+                            // Print element info directly (in addition to log output)
+                            if let Some(data) = self.inspector.inspect_selected(view_tree) {
+                                println!("--- Selected: {} ---", data.display_label);
+                                println!(
+                                    "  Position: ({:.0}, {:.0})  Size: {:.0}×{:.0}",
+                                    data.bounds.x, data.bounds.y,
+                                    data.bounds.width, data.bounds.height
+                                );
+                                if data.padding.iter().any(|&p| p > 0.0) {
+                                    println!(
+                                        "  Padding: [{:.0}, {:.0}, {:.0}, {:.0}]",
+                                        data.padding[0], data.padding[1],
+                                        data.padding[2], data.padding[3]
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -555,12 +541,9 @@ impl ApplicationHandler for BackdropApp {
                     gpu.resize(size.width, size.height);
                     self.compositor.resize(&gpu.device, size.width, size.height);
 
-                    // Rebuild ViewTree on resize
-                    #[cfg(feature = "dev-tools")]
-                    {
-                        let (w, h) = self.compositor.logical_size();
-                        self.view_tree = Some(create_panel_view_tree(w, h));
-                    }
+                    // Rebuild ViewTree on resize - it's the source of truth for panel layout
+                    let (w, h) = self.compositor.logical_size();
+                    self.view_tree = Some(create_panel_view_tree(w, h));
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -574,9 +557,17 @@ impl ApplicationHandler for BackdropApp {
                 // Use logical size for layout - compositor will scale to physical
                 let (width, height) = self.compositor.logical_size();
 
-                // Create instances in logical coordinates
+                // Background: Procedural animated content (manual QuadInstance creation)
+                // This is the appropriate pattern for animated/procedural content.
                 let background = create_background_instances(width, height, time);
-                let foreground = create_foreground_panels(width, height, time);
+
+                // Foreground: Static panels from ViewTree (single source of truth)
+                // This is the recommended pattern for most UI - enables inspector support.
+                let foreground = self
+                    .view_tree
+                    .as_ref()
+                    .map(|tree| tree.generate_quads())
+                    .unwrap_or_default();
 
                 // Ensure buffer capacity
                 let max_count = background.len().max(foreground.len());
@@ -655,25 +646,31 @@ impl ApplicationHandler for BackdropApp {
                         .expect("render failed");
                 }
 
-                // Render inspector overlay if enabled
+                // Render inspector overlay if enabled (includes badge and help panel)
                 #[cfg(feature = "dev-tools")]
-                if self.inspector.is_enabled() {
-                    if let Some(view_tree) = &self.view_tree {
-                        let inspector_quads = self.inspector.render(view_tree);
-                        if !inspector_quads.is_empty() {
-                            gpu.ensure_capacity(inspector_quads.len());
-                            self.compositor
-                                .render_overlay(
-                                    &mut encoder,
-                                    &gpu.queue,
-                                    &view,
-                                    &gpu.sdf_pipeline,
-                                    &gpu.instance_buffer,
-                                    &inspector_quads,
-                                    time,
-                                    None,
-                                )
-                                .expect("inspector overlay render failed");
+                if let Some(view_tree) = &self.view_tree {
+                    // Ensure buffer has capacity for inspector quads
+                    gpu.ensure_capacity(64);
+                    let rendered = self
+                        .compositor
+                        .render_inspector_overlay(
+                            &mut encoder,
+                            &gpu.queue,
+                            &view,
+                            &gpu.sdf_pipeline,
+                            &gpu.instance_buffer,
+                            view_tree,
+                            &self.inspector,
+                            time,
+                        )
+                        .expect("inspector overlay render failed");
+
+                    // Log selected element info when clicked
+                    if rendered > 0 {
+                        if let Some(data) = self.inspector.inspect_hovered(view_tree) {
+                            // The display_label now shows inferred labels!
+                            // Check console output when you click on elements
+                            let _ = data; // Used by handle_click -> log_node_info
                         }
                     }
                 }

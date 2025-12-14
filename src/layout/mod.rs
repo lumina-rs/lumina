@@ -487,6 +487,166 @@ impl ViewTree {
     pub fn view_node_pairs(&self) -> impl Iterator<Item = (&ViewId, &NodeId)> {
         self.view_to_node.iter()
     }
+
+    // === Label Inference for Inspector ===
+
+    /// Gets the display label for a view.
+    ///
+    /// Returns the explicit label if set, otherwise infers a meaningful label from:
+    /// 1. The view's accessibility role (if not GenericContainer)
+    /// 2. The parent's label + child index
+    /// 3. A style summary (size and background color)
+    pub fn get_display_label(&self, view_id: ViewId) -> Option<String> {
+        let view = self.find_view_recursive(&self.root, view_id)?;
+
+        // First, check for explicit label
+        if let Some(label) = &view.a11y.label {
+            return Some(label.clone());
+        }
+
+        // Try to infer from role
+        let role_name = match view.a11y.role {
+            crate::a11y::Role::GenericContainer => None,
+            crate::a11y::Role::Button => Some("Button"),
+            crate::a11y::Role::Label => Some("Label"),
+            crate::a11y::Role::TextField => Some("TextField"),
+            crate::a11y::Role::Checkbox => Some("Checkbox"),
+            crate::a11y::Role::RadioButton => Some("RadioButton"),
+            crate::a11y::Role::List => Some("List"),
+            crate::a11y::Role::ListItem => Some("ListItem"),
+            crate::a11y::Role::Image => Some("Image"),
+            crate::a11y::Role::Link => Some("Link"),
+            crate::a11y::Role::Heading { level } => {
+                return Some(format!("Heading (h{})", level));
+            }
+            crate::a11y::Role::StaticText => Some("StaticText"),
+            crate::a11y::Role::Group => Some("Group"),
+            crate::a11y::Role::Main => Some("Main"),
+            crate::a11y::Role::Navigation => Some("Navigation"),
+            crate::a11y::Role::Search => Some("Search"),
+            crate::a11y::Role::Slider => Some("Slider"),
+            crate::a11y::Role::ProgressBar => Some("ProgressBar"),
+            crate::a11y::Role::Tab => Some("Tab"),
+            crate::a11y::Role::TabPanel => Some("TabPanel"),
+            crate::a11y::Role::Menu => Some("Menu"),
+            crate::a11y::Role::MenuItem => Some("MenuItem"),
+            crate::a11y::Role::Dialog => Some("Dialog"),
+            crate::a11y::Role::Alert => Some("Alert"),
+            crate::a11y::Role::Toolbar => Some("Toolbar"),
+            crate::a11y::Role::Tree => Some("Tree"),
+            crate::a11y::Role::TreeItem => Some("TreeItem"),
+        };
+
+        if let Some(role) = role_name {
+            return Some(role.to_string());
+        }
+
+        // Build a path from parent labels + child index
+        if let Some(path) = self.get_view_path(view_id) {
+            if !path.is_empty() {
+                return Some(path);
+            }
+        }
+
+        // Fall back to style summary
+        Some(self.get_style_summary(view_id))
+    }
+
+    /// Gets the hierarchical path to a view.
+    ///
+    /// Returns a string like "Central Panel > child[1]" showing the path
+    /// from the nearest labeled ancestor to this view.
+    pub fn get_view_path(&self, view_id: ViewId) -> Option<String> {
+        self.get_view_path_recursive(&self.root, view_id, &mut Vec::new())
+    }
+
+    fn get_view_path_recursive(
+        &self,
+        view: &View,
+        target_id: ViewId,
+        path_parts: &mut Vec<String>,
+    ) -> Option<String> {
+        if view.id() == target_id {
+            // Found it - build the path
+            if path_parts.is_empty() {
+                return Some(String::new()); // It's the root
+            }
+            return Some(path_parts.join(" > "));
+        }
+
+        // Add this view's label to the path
+        let label = view
+            .a11y
+            .label
+            .clone()
+            .unwrap_or_else(|| format!("View({})", view.id().0));
+        path_parts.push(label);
+
+        for (index, child) in view.children.iter().enumerate() {
+            // For children, add child index
+            let child_label = child
+                .a11y
+                .label
+                .clone()
+                .unwrap_or_else(|| format!("child[{}]", index));
+
+            let prev_len = path_parts.len();
+            path_parts.push(child_label);
+
+            if let Some(result) = self.get_view_path_recursive(child, target_id, path_parts) {
+                return Some(result);
+            }
+
+            path_parts.truncate(prev_len);
+        }
+
+        path_parts.pop();
+        None
+    }
+
+    /// Gets a summary of a view's style for display.
+    ///
+    /// Returns something like "200×100 #ffffff80" showing size and background.
+    pub fn get_style_summary(&self, view_id: ViewId) -> String {
+        let Some(view) = self.find_view_recursive(&self.root, view_id) else {
+            return format!("View({})", view_id.0);
+        };
+
+        let bounds = self.get_bounds(view_id);
+        let style = &view.style;
+
+        let mut parts = Vec::new();
+
+        // Add size from bounds
+        if let Some(bounds) = bounds {
+            parts.push(format!("{}×{}", bounds.width as i32, bounds.height as i32));
+        }
+
+        // Add background color if visible
+        if style.background.a > 0.01 {
+            let r = (style.background.r * 255.0) as u8;
+            let g = (style.background.g * 255.0) as u8;
+            let b = (style.background.b * 255.0) as u8;
+            let a = (style.background.a * 255.0) as u8;
+            if a == 255 {
+                parts.push(format!("#{:02x}{:02x}{:02x}", r, g, b));
+            } else {
+                parts.push(format!("#{:02x}{:02x}{:02x}{:02x}", r, g, b, a));
+            }
+        }
+
+        if parts.is_empty() {
+            format!("View({})", view_id.0)
+        } else {
+            parts.join(" ")
+        }
+    }
+
+    /// Gets the accessibility attributes for a view.
+    pub fn get_a11y(&self, view_id: ViewId) -> Option<&crate::a11y::AccessibilityAttrs> {
+        self.find_view_recursive(&self.root, view_id)
+            .map(|v| &v.a11y)
+    }
 }
 
 /// Converts a Lumina Style to a Taffy Style.

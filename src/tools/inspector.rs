@@ -43,6 +43,8 @@ use log::info;
 pub struct InspectorData {
     /// The view ID being inspected
     pub view_id: ViewId,
+    /// Display label (explicit or inferred from role/path/style)
+    pub display_label: String,
     /// Absolute bounds of the content area
     pub bounds: Rect,
     /// Padding values `[top, right, bottom, left]`
@@ -53,9 +55,16 @@ pub struct InspectorData {
 
 impl InspectorData {
     /// Creates new inspector data for a view.
-    pub fn new(view_id: ViewId, bounds: Rect, padding: [f32; 4], margin: [f32; 4]) -> Self {
+    pub fn new(
+        view_id: ViewId,
+        display_label: String,
+        bounds: Rect,
+        padding: [f32; 4],
+        margin: [f32; 4],
+    ) -> Self {
         Self {
             view_id,
+            display_label,
             bounds,
             padding,
             margin,
@@ -95,6 +104,10 @@ pub struct InspectorConfig {
     pub show_margin: bool,
     /// Whether to show content bounds
     pub show_bounds: bool,
+    /// Whether to show the help panel when inspector is enabled
+    pub show_help_panel: bool,
+    /// Whether to show the "Inspector" badge indicator
+    pub show_badge: bool,
     /// Color for content bounds outline (RGBA)
     pub bounds_color: [f32; 4],
     /// Color for padding area (RGBA)
@@ -103,6 +116,10 @@ pub struct InspectorConfig {
     pub margin_color: [f32; 4],
     /// Color for selected element border (RGBA)
     pub selection_color: [f32; 4],
+    /// Color for help panel background (RGBA)
+    pub help_panel_color: [f32; 4],
+    /// Color for badge background (RGBA)
+    pub badge_color: [f32; 4],
     /// Border width for outlines
     pub border_width: f32,
 }
@@ -114,6 +131,11 @@ impl Default for InspectorConfig {
             show_padding: true,
             show_margin: true,
             show_bounds: true,
+            // Badge and help panel are disabled by default because they require
+            // text rendering to be useful. Enable them when you have a TextRenderer
+            // set up to display badge_text() and help_text().
+            show_help_panel: false,
+            show_badge: false,
             // Blue for content bounds
             bounds_color: [0.0, 0.5, 1.0, 0.3],
             // Green for padding
@@ -122,6 +144,10 @@ impl Default for InspectorConfig {
             margin_color: [1.0, 0.5, 0.0, 0.2],
             // Magenta for selection
             selection_color: [1.0, 0.0, 1.0, 1.0],
+            // Semi-transparent dark panel with slight blue tint for visibility
+            help_panel_color: [0.15, 0.15, 0.2, 0.95],
+            // Purple for badge
+            badge_color: [0.6, 0.2, 0.8, 0.9],
             border_width: 2.0,
         }
     }
@@ -275,13 +301,29 @@ impl Inspector {
     /// Uses Taffy's computed layout values for padding and margin, which are
     /// more accurate than raw style inputs. This correctly handles auto margins,
     /// percentage values, and other computed properties.
+    ///
+    /// The display label is inferred from:
+    /// 1. Explicit accessibility label
+    /// 2. Accessibility role (if not GenericContainer)
+    /// 3. Parent label + child index path
+    /// 4. Style summary (size and background color)
     pub fn inspect(&self, view_id: ViewId, view_tree: &ViewTree) -> Option<InspectorData> {
         let bounds = view_tree.get_bounds(view_id)?;
         // Use computed values from Taffy for accurate visualization
         let padding = view_tree.get_computed_padding(view_id).unwrap_or([0.0; 4]);
         let margin = view_tree.get_computed_margin(view_id).unwrap_or([0.0; 4]);
+        // Get display label (explicit or inferred)
+        let display_label = view_tree
+            .get_display_label(view_id)
+            .unwrap_or_else(|| format!("View {:?}", view_id));
 
-        Some(InspectorData::new(view_id, bounds, padding, margin))
+        Some(InspectorData::new(
+            view_id,
+            display_label,
+            bounds,
+            padding,
+            margin,
+        ))
     }
 
     /// Gets inspection data for the currently hovered view.
@@ -297,23 +339,46 @@ impl Inspector {
     /// Logs detailed information about a node to the log output.
     fn log_node_info(&self, view_id: ViewId, view_tree: &ViewTree) {
         if let Some(data) = self.inspect(view_id, view_tree) {
-            info!("=== Inspector: View {:?} ===", view_id);
+            // Get display label (explicit or inferred)
+            let display_label = view_tree
+                .get_display_label(view_id)
+                .unwrap_or_else(|| format!("View {:?}", view_id));
+
+            info!("=== Inspector: {} ===", display_label);
+            info!("  ViewId: {:?}", view_id);
             info!(
                 "  Position: ({:.1}, {:.1})",
                 data.bounds.x, data.bounds.y
             );
             info!(
-                "  Size: {:.1} x {:.1}",
+                "  Size: {:.1} × {:.1}",
                 data.bounds.width, data.bounds.height
             );
-            info!(
-                "  Padding: top={:.1}, right={:.1}, bottom={:.1}, left={:.1}",
-                data.padding[0], data.padding[1], data.padding[2], data.padding[3]
-            );
-            info!(
-                "  Margin: top={:.1}, right={:.1}, bottom={:.1}, left={:.1}",
-                data.margin[0], data.margin[1], data.margin[2], data.margin[3]
-            );
+
+            // Only show padding/margin if non-zero
+            let has_padding = data.padding.iter().any(|&p| p > 0.0);
+            let has_margin = data.margin.iter().any(|&m| m > 0.0);
+
+            if has_padding {
+                info!(
+                    "  Padding: top={:.1}, right={:.1}, bottom={:.1}, left={:.1}",
+                    data.padding[0], data.padding[1], data.padding[2], data.padding[3]
+                );
+            }
+            if has_margin {
+                info!(
+                    "  Margin: top={:.1}, right={:.1}, bottom={:.1}, left={:.1}",
+                    data.margin[0], data.margin[1], data.margin[2], data.margin[3]
+                );
+            }
+
+            // Show hierarchy path if available
+            if let Some(path) = view_tree.get_view_path(view_id) {
+                if !path.is_empty() {
+                    info!("  Path: {}", path);
+                }
+            }
+
             info!("=============================");
         }
     }
@@ -409,6 +474,132 @@ impl Inspector {
                 border_color,
             ));
         }
+    }
+
+    // === Help Panel & Badge ===
+
+    /// Returns help text lines for the inspector.
+    ///
+    /// Use this to render help text with your text renderer. Returns a Vec of
+    /// (line, is_header) tuples where is_header indicates if the line should
+    /// be rendered in a larger/bolder style.
+    ///
+    /// # Example
+    /// ```ignore
+    /// for (text, is_header) in inspector.help_text() {
+    ///     let size = if is_header { 16.0 } else { 14.0 };
+    ///     text_renderer.draw(text, x, y, size);
+    ///     y += size + 4.0;
+    /// }
+    /// ```
+    pub fn help_text(&self) -> Vec<(&'static str, bool)> {
+        vec![
+            ("Inspector", true),
+            ("", false),
+            ("F12: Toggle inspector", false),
+            ("Hover: Highlight element", false),
+            ("Click: Select element", false),
+            ("", false),
+            ("Colors:", true),
+            ("Blue: Content bounds", false),
+            ("Green: Padding", false),
+            ("Orange: Margin", false),
+        ]
+    }
+
+    /// Returns the badge text shown when inspector is enabled.
+    pub fn badge_text(&self) -> &'static str {
+        "INSPECTOR"
+    }
+
+    /// Generates a quad for the help panel background.
+    ///
+    /// Place this at (x, y) in the bottom-left corner of the viewport.
+    /// The width and height should accommodate the help text.
+    ///
+    /// # Arguments
+    /// * `x` - X position (typically 10.0 for padding from edge)
+    /// * `y` - Y position (viewport_height - panel_height - 10.0)
+    /// * `width` - Panel width (typically 180.0)
+    /// * `height` - Panel height (typically 180.0)
+    pub fn render_help_panel(&self, x: f32, y: f32, width: f32, height: f32) -> Option<QuadInstance> {
+        if !self.enabled || !self.config.show_help_panel {
+            return None;
+        }
+
+        Some(QuadInstance {
+            position: [x, y],
+            size: [width, height],
+            color: self.config.help_panel_color,
+            radii: [8.0, 8.0, 8.0, 8.0],
+            border_width: 1.0,
+            border_color: [1.0, 1.0, 1.0, 0.3],
+            shadow_softness: 8.0,
+            shadow_color: [0.0, 0.0, 0.0, 0.5],
+            shadow_offset: [2.0, 2.0],
+            transform_style: [0.0; 4],
+            texture_params: [0.0; 4],
+            gradient_start: [0.0; 4],
+            gradient_end: [0.0; 4],
+            gradient_params: [0.0; 4],
+        })
+    }
+
+    /// Generates a quad for the "Inspector" badge.
+    ///
+    /// Place this in the top-left corner to indicate inspector is active.
+    ///
+    /// # Arguments
+    /// * `x` - X position (typically 10.0)
+    /// * `y` - Y position (typically 10.0)
+    pub fn render_badge(&self, x: f32, y: f32) -> Option<QuadInstance> {
+        if !self.enabled || !self.config.show_badge {
+            return None;
+        }
+
+        // Badge dimensions - sized for "INSPECTOR" text
+        let width = 90.0;
+        let height = 24.0;
+
+        Some(QuadInstance {
+            position: [x, y],
+            size: [width, height],
+            color: self.config.badge_color,
+            radii: [4.0, 4.0, 4.0, 4.0],
+            border_width: 0.0,
+            border_color: [0.0; 4],
+            shadow_softness: 4.0,
+            shadow_color: [0.0, 0.0, 0.0, 0.4],
+            shadow_offset: [1.0, 1.0],
+            transform_style: [0.0; 4],
+            texture_params: [0.0; 4],
+            gradient_start: [0.0; 4],
+            gradient_end: [0.0; 4],
+            gradient_params: [0.0; 4],
+        })
+    }
+
+    /// Returns the position and size for the badge.
+    ///
+    /// Returns (x, y, width, height) for positioning badge text.
+    pub fn badge_bounds(&self, badge_x: f32, badge_y: f32) -> (f32, f32, f32, f32) {
+        (badge_x, badge_y, 90.0, 24.0)
+    }
+
+    /// Returns the recommended position for help panel in a viewport.
+    ///
+    /// Places the panel in the bottom-left corner with padding.
+    ///
+    /// # Arguments
+    /// * `viewport_height` - The logical height of the viewport
+    ///
+    /// # Returns
+    /// (x, y, width, height) for the help panel
+    pub fn help_panel_bounds(&self, viewport_height: f32) -> (f32, f32, f32, f32) {
+        let width = 180.0;
+        let height = 180.0;
+        let padding = 10.0;
+        (padding, viewport_height - height - padding, width, height)
     }
 
     fn fill_quad(&self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> QuadInstance {
@@ -686,13 +877,15 @@ mod tests {
     #[test]
     fn inspector_data_new_stores_values() {
         let view_id = ViewId(42);
+        let display_label = "Test View".to_string();
         let bounds = Rect::new(10.0, 20.0, 100.0, 50.0);
         let padding = [1.0, 2.0, 3.0, 4.0];
         let margin = [5.0, 6.0, 7.0, 8.0];
 
-        let data = InspectorData::new(view_id, bounds, padding, margin);
+        let data = InspectorData::new(view_id, display_label.clone(), bounds, padding, margin);
 
         assert_eq!(data.view_id.0, 42);
+        assert_eq!(data.display_label, display_label);
         assert_eq!(data.bounds.x, 10.0);
         assert_eq!(data.padding, padding);
         assert_eq!(data.margin, margin);
@@ -702,6 +895,7 @@ mod tests {
     fn inspector_data_padding_box() {
         let data = InspectorData::new(
             ViewId(0),
+            "Test".to_string(),
             Rect::new(100.0, 100.0, 200.0, 100.0),
             [10.0, 20.0, 30.0, 40.0], // top, right, bottom, left
             [0.0; 4],
@@ -718,6 +912,7 @@ mod tests {
     fn inspector_data_margin_box() {
         let data = InspectorData::new(
             ViewId(0),
+            "Test".to_string(),
             Rect::new(100.0, 100.0, 200.0, 100.0),
             [0.0; 4],
             [5.0, 10.0, 15.0, 20.0], // top, right, bottom, left
@@ -811,6 +1006,9 @@ mod tests {
         assert!(config.show_padding);
         assert!(config.show_margin);
         assert!(config.show_bounds);
+        // Badge and help panel disabled by default (require text rendering)
+        assert!(!config.show_help_panel);
+        assert!(!config.show_badge);
         assert_eq!(config.border_width, 2.0);
     }
 
@@ -819,5 +1017,84 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.config_mut().show_padding = false;
         assert!(!inspector.config().show_padding);
+    }
+
+    // === Help Panel & Badge tests ===
+
+    #[test]
+    fn inspector_help_text_returns_lines() {
+        let inspector = Inspector::new();
+        let help = inspector.help_text();
+        assert!(!help.is_empty());
+        // First line should be header
+        assert!(help[0].1);
+        assert_eq!(help[0].0, "Inspector");
+    }
+
+    #[test]
+    fn inspector_badge_text_returns_string() {
+        let inspector = Inspector::new();
+        assert_eq!(inspector.badge_text(), "INSPECTOR");
+    }
+
+    #[test]
+    fn inspector_render_badge_returns_none_when_disabled() {
+        let inspector = Inspector::new();
+        assert!(inspector.render_badge(10.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn inspector_render_badge_returns_quad_when_enabled() {
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        inspector.config_mut().show_badge = true; // Must enable badge config
+        let quad = inspector.render_badge(10.0, 10.0);
+        assert!(quad.is_some());
+        let quad = quad.unwrap();
+        assert_eq!(quad.position, [10.0, 10.0]);
+    }
+
+    #[test]
+    fn inspector_render_help_panel_returns_none_when_disabled() {
+        let inspector = Inspector::new();
+        assert!(inspector.render_help_panel(10.0, 500.0, 180.0, 180.0).is_none());
+    }
+
+    #[test]
+    fn inspector_render_help_panel_returns_quad_when_enabled() {
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        inspector.config_mut().show_help_panel = true; // Must enable help panel config
+        let quad = inspector.render_help_panel(10.0, 500.0, 180.0, 180.0);
+        assert!(quad.is_some());
+        let quad = quad.unwrap();
+        assert_eq!(quad.position, [10.0, 500.0]);
+        assert_eq!(quad.size, [180.0, 180.0]);
+    }
+
+    #[test]
+    fn inspector_help_panel_bounds_positions_bottom_left() {
+        let inspector = Inspector::new();
+        let (x, y, w, h) = inspector.help_panel_bounds(720.0);
+        assert_eq!(x, 10.0);
+        assert_eq!(y, 720.0 - 180.0 - 10.0);
+        assert_eq!(w, 180.0);
+        assert_eq!(h, 180.0);
+    }
+
+    #[test]
+    fn inspector_render_badge_respects_config() {
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        inspector.config_mut().show_badge = false;
+        assert!(inspector.render_badge(10.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn inspector_render_help_panel_respects_config() {
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        inspector.config_mut().show_help_panel = false;
+        assert!(inspector.render_help_panel(10.0, 500.0, 180.0, 180.0).is_none());
     }
 }

@@ -777,6 +777,98 @@ impl Default for Compositor {
     }
 }
 
+// === Inspector Integration (dev-tools feature) ===
+
+#[cfg(feature = "dev-tools")]
+impl Compositor {
+    /// Renders the inspector overlay in a single call.
+    ///
+    /// This is a convenience method that combines all inspector rendering:
+    /// 1. Element bounds/padding/margin visualization
+    /// 2. Badge indicator (top-left)
+    /// 3. Help panel background (bottom-left)
+    ///
+    /// For text rendering (badge text, help text), you'll need to call your
+    /// text renderer separately using `inspector.badge_text()` and
+    /// `inspector.help_text()`.
+    ///
+    /// # Arguments
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `queue` - WGPU queue
+    /// * `output_view` - The render target
+    /// * `sdf_pipeline` - The SDF pipeline for rendering shapes
+    /// * `instance_buffer` - Buffer containing quad instances
+    /// * `view_tree` - The ViewTree for hit-testing and bounds
+    /// * `inspector` - The inspector instance
+    /// * `time` - Current time for animated effects
+    ///
+    /// # Returns
+    /// The number of quads rendered, or an error.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // After rendering your main scene:
+    /// if inspector.is_enabled() {
+    ///     compositor.render_inspector_overlay(
+    ///         &mut encoder, &queue, &view, &sdf_pipeline,
+    ///         &instance_buffer, &view_tree, &inspector, time,
+    ///     )?;
+    ///
+    ///     // Optionally render inspector text
+    ///     // (badge_text, help_text - requires text renderer)
+    /// }
+    /// ```
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_inspector_overlay(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        output_view: &wgpu::TextureView,
+        sdf_pipeline: &SdfPipeline,
+        instance_buffer: &wgpu::Buffer,
+        view_tree: &crate::layout::ViewTree,
+        inspector: &crate::tools::Inspector,
+        time: f32,
+    ) -> Result<usize, CompositorError> {
+        if !inspector.is_enabled() {
+            return Ok(0);
+        }
+
+        let (_, viewport_height) = self.logical_size();
+        let mut quads = Vec::new();
+
+        // Add element visualization (bounds, padding, margin)
+        quads.extend(inspector.render(view_tree));
+
+        // Add badge
+        if let Some(badge) = inspector.render_badge(10.0, 10.0) {
+            quads.push(badge);
+        }
+
+        // Add help panel
+        let (hx, hy, hw, hh) = inspector.help_panel_bounds(viewport_height);
+        if let Some(panel) = inspector.render_help_panel(hx, hy, hw, hh) {
+            quads.push(panel);
+        }
+
+        let count = quads.len();
+        if count > 0 {
+            self.render_overlay(
+                encoder,
+                queue,
+                output_view,
+                sdf_pipeline,
+                instance_buffer,
+                &quads,
+                time,
+                None,
+            )?;
+        }
+
+        Ok(count)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
