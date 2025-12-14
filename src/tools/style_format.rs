@@ -1,0 +1,1026 @@
+//! TOML-based style definitions for hot-reloading.
+//!
+//! This module defines the serialization format for theme files that can be
+//! hot-reloaded at runtime. Themes are written in TOML and support:
+//!
+//! - Named color palettes with `$palette` references
+//! - Full 1:1 coverage of all [`Style`](crate::api::Style) properties
+//! - Multiple named styles per theme file
+//!
+//! # Example Theme File
+//!
+//! ```toml
+//! [colors]
+//! primary = "#3498db"
+//! secondary = "#2ecc71"
+//! background = "#1a1a2e"
+//! surface = "#16213e"
+//! text = "#ffffff"
+//! error = "#e74c3c"
+//! accent = "#9b59b6"
+//!
+//! [styles.card]
+//! background = "$surface"
+//! corner_radius = 12.0
+//! shadow_softness = 16.0
+//! shadow_color = "#00000040"
+//! shadow_offset = [0.0, 8.0]
+//! padding = 16.0
+//!
+//! [styles.button]
+//! background = "$primary"
+//! corner_radius = 8.0
+//! padding_trbl = [12.0, 24.0, 12.0, 24.0]
+//! ```
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::{
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Style, TextureId,
+};
+
+/// A complete theme definition containing colors and named styles.
+///
+/// Theme files are TOML documents with a `[colors]` section for the palette
+/// and `[styles.<name>]` sections for each named style.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ThemeFile {
+    /// Color palette for the theme.
+    #[serde(default)]
+    pub colors: ColorPalette,
+
+    /// Named styles that can be referenced by ID.
+    #[serde(default)]
+    pub styles: HashMap<String, StyleDef>,
+}
+
+impl ThemeFile {
+    /// Creates a new empty theme file.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Parses a theme file from TOML content.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the TOML is invalid or doesn't match the expected schema.
+    pub fn from_toml(content: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(content)
+    }
+
+    /// Serializes the theme file to TOML.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization fails.
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string_pretty(self)
+    }
+
+    /// Gets a style by name, converting it to a Lumina [`Style`].
+    ///
+    /// Returns `None` if the style name doesn't exist.
+    pub fn get_style(&self, name: &str) -> Option<Style> {
+        self.styles.get(name).map(|def| def.to_style(&self.colors))
+    }
+
+    /// Returns the names of all styles in this theme.
+    pub fn style_names(&self) -> impl Iterator<Item = &str> {
+        self.styles.keys().map(|s| s.as_str())
+    }
+}
+
+/// Color palette for a theme.
+///
+/// Standard color names are provided as fields, with additional custom colors
+/// available through the `custom` field.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ColorPalette {
+    /// Primary brand color.
+    #[serde(default = "default_primary")]
+    pub primary: String,
+
+    /// Secondary brand color.
+    #[serde(default = "default_secondary")]
+    pub secondary: String,
+
+    /// Background color for the application.
+    #[serde(default = "default_background")]
+    pub background: String,
+
+    /// Surface color for cards and elevated elements.
+    #[serde(default = "default_surface")]
+    pub surface: String,
+
+    /// Text color.
+    #[serde(default = "default_text")]
+    pub text: String,
+
+    /// Error/danger color.
+    #[serde(default = "default_error")]
+    pub error: String,
+
+    /// Custom named colors beyond the standard palette.
+    #[serde(flatten)]
+    pub custom: HashMap<String, String>,
+}
+
+fn default_primary() -> String {
+    "#3498db".to_string()
+}
+fn default_secondary() -> String {
+    "#2ecc71".to_string()
+}
+fn default_background() -> String {
+    "#1a1a2e".to_string()
+}
+fn default_surface() -> String {
+    "#16213e".to_string()
+}
+fn default_text() -> String {
+    "#ffffff".to_string()
+}
+fn default_error() -> String {
+    "#e74c3c".to_string()
+}
+
+impl Default for ColorPalette {
+    fn default() -> Self {
+        Self {
+            primary: default_primary(),
+            secondary: default_secondary(),
+            background: default_background(),
+            surface: default_surface(),
+            text: default_text(),
+            error: default_error(),
+            custom: HashMap::new(),
+        }
+    }
+}
+
+impl ColorPalette {
+    /// Creates a new color palette with default values.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resolves a color reference to a hex string.
+    ///
+    /// If the reference starts with `$`, looks up the color in the palette.
+    /// Otherwise, returns the string as-is (assumed to be a hex color).
+    pub fn resolve<'a>(&'a self, reference: &'a str) -> &'a str {
+        if let Some(name) = reference.strip_prefix('$') {
+            match name {
+                "primary" => &self.primary,
+                "secondary" => &self.secondary,
+                "background" => &self.background,
+                "surface" => &self.surface,
+                "text" => &self.text,
+                "error" => &self.error,
+                _ => self.custom.get(name).map(|s| s.as_str()).unwrap_or("#ff00ff"),
+            }
+        } else {
+            reference
+        }
+    }
+}
+
+/// A style definition in TOML format.
+///
+/// This provides full 1:1 coverage of all [`Style`](crate::api::Style) properties.
+/// All fields are optional - unspecified fields use the default from [`Style::new()`].
+///
+/// # Color References
+///
+/// Color fields can use either:
+/// - Hex colors: `"#ff0000"`, `"#f00"`, `"#ff000080"` (with alpha)
+/// - Palette references: `"$primary"`, `"$surface"`, `"$error"`
+///
+/// # Dimension Values
+///
+/// Dimension fields accept strings in these formats:
+/// - Fixed pixels: `"100px"` or `"100"`
+/// - Percentage: `"50%"`
+/// - Auto sizing: `"auto"`
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct StyleDef {
+    // === Layout Properties ===
+    /// Width of the view. Examples: `"100px"`, `"50%"`, `"auto"`
+    pub width: Option<String>,
+
+    /// Height of the view.
+    pub height: Option<String>,
+
+    /// Minimum width.
+    pub min_width: Option<String>,
+
+    /// Minimum height.
+    pub min_height: Option<String>,
+
+    /// Maximum width.
+    pub max_width: Option<String>,
+
+    /// Maximum height.
+    pub max_height: Option<String>,
+
+    /// Flex direction: `"row"`, `"column"`, `"row-reverse"`, `"column-reverse"`
+    pub flex_direction: Option<String>,
+
+    /// Main axis alignment: `"start"`, `"end"`, `"center"`, `"space-between"`, `"space-around"`, `"space-evenly"`
+    pub justify_content: Option<String>,
+
+    /// Cross axis alignment: `"stretch"`, `"start"`, `"end"`, `"center"`
+    pub align_items: Option<String>,
+
+    /// Flex grow factor.
+    pub flex_grow: Option<f32>,
+
+    /// Flex shrink factor.
+    pub flex_shrink: Option<f32>,
+
+    /// Gap between children in pixels.
+    pub gap: Option<f32>,
+
+    /// Uniform margin on all sides.
+    pub margin: Option<f32>,
+
+    /// Individual margin values [top, right, bottom, left].
+    pub margin_trbl: Option<[f32; 4]>,
+
+    // === Visual Properties ===
+    /// Background color (hex or `$palette` reference).
+    pub background: Option<String>,
+
+    /// Uniform corner radius for all corners.
+    pub corner_radius: Option<f32>,
+
+    /// Individual corner radii [top-left, top-right, bottom-right, bottom-left].
+    pub corner_radii: Option<[f32; 4]>,
+
+    /// Border width in pixels.
+    pub border_width: Option<f32>,
+
+    /// Border color (hex or `$palette` reference).
+    pub border_color: Option<String>,
+
+    /// Shadow blur radius (softness).
+    pub shadow_softness: Option<f32>,
+
+    /// Shadow color (hex or `$palette` reference).
+    pub shadow_color: Option<String>,
+
+    /// Shadow offset [x, y].
+    pub shadow_offset: Option<[f32; 2]>,
+
+    /// Uniform padding on all sides.
+    pub padding: Option<f32>,
+
+    /// Individual padding values [top, right, bottom, left].
+    pub padding_trbl: Option<[f32; 4]>,
+
+    /// Enable backdrop blur effect.
+    pub backdrop: Option<bool>,
+
+    /// Backdrop blur amount.
+    pub backdrop_blur: Option<f32>,
+
+    // === Transform Properties ===
+    /// Horizontal skew/shear factor.
+    pub skew_x: Option<f32>,
+
+    /// Rotation angle in radians.
+    pub rotation: Option<f32>,
+
+    /// Rotation angle in degrees (converted to radians).
+    pub rotation_degrees: Option<f32>,
+
+    // === Material Properties ===
+    /// Texture ID for material blending.
+    pub texture_id: Option<u32>,
+
+    /// Blend factor between color and texture (0.0-1.0).
+    pub texture_mix: Option<f32>,
+
+    /// Texture tiling scale [x, y].
+    pub texture_scale: Option<[f32; 2]>,
+
+    // === Distortion Properties ===
+    /// SDF distortion strength for wobbly edges.
+    pub distortion: Option<f32>,
+}
+
+impl StyleDef {
+    /// Creates a new empty style definition.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Converts this definition to a Lumina [`Style`], resolving color references.
+    pub fn to_style(&self, palette: &ColorPalette) -> Style {
+        let mut style = Style::new();
+
+        // Layout properties
+        if let Some(w) = &self.width {
+            style.width = parse_dimension(w);
+        }
+        if let Some(h) = &self.height {
+            style.height = parse_dimension(h);
+        }
+        if let Some(w) = &self.min_width {
+            style.min_width = parse_dimension(w);
+        }
+        if let Some(h) = &self.min_height {
+            style.min_height = parse_dimension(h);
+        }
+        if let Some(w) = &self.max_width {
+            style.max_width = parse_dimension(w);
+        }
+        if let Some(h) = &self.max_height {
+            style.max_height = parse_dimension(h);
+        }
+        if let Some(fd) = &self.flex_direction {
+            style.flex_direction = parse_flex_direction(fd);
+        }
+        if let Some(jc) = &self.justify_content {
+            style.justify_content = parse_justify_content(jc);
+        }
+        if let Some(ai) = &self.align_items {
+            style.align_items = parse_align_items(ai);
+        }
+        if let Some(fg) = self.flex_grow {
+            style.flex_grow = fg;
+        }
+        if let Some(fs) = self.flex_shrink {
+            style.flex_shrink = fs;
+        }
+        if let Some(g) = self.gap {
+            style.gap = g;
+        }
+        if let Some(m) = self.margin {
+            style.margin = [m; 4];
+        }
+        if let Some(m) = self.margin_trbl {
+            style.margin = m;
+        }
+
+        // Visual properties
+        if let Some(bg) = &self.background {
+            style.background = resolve_color(bg, palette);
+        }
+        if let Some(r) = self.corner_radius {
+            style.corner_radii = [r; 4];
+        }
+        if let Some(r) = self.corner_radii {
+            style.corner_radii = r;
+        }
+        if let Some(bw) = self.border_width {
+            style.border_width = bw;
+        }
+        if let Some(bc) = &self.border_color {
+            style.border_color = resolve_color(bc, palette);
+        }
+        if let Some(ss) = self.shadow_softness {
+            style.shadow_softness = ss;
+        }
+        if let Some(sc) = &self.shadow_color {
+            style.shadow_color = resolve_color(sc, palette);
+        }
+        if let Some(so) = self.shadow_offset {
+            style.shadow_offset = so;
+        }
+        if let Some(p) = self.padding {
+            style.padding = [p; 4];
+        }
+        if let Some(p) = self.padding_trbl {
+            style.padding = p;
+        }
+        if let Some(b) = self.backdrop {
+            style.backdrop = b;
+        }
+        if let Some(bb) = self.backdrop_blur {
+            style.backdrop_blur = bb;
+        }
+
+        // Transform properties
+        if let Some(sx) = self.skew_x {
+            style.skew_x = sx;
+        }
+        if let Some(r) = self.rotation {
+            style.rotation = r;
+        }
+        if let Some(rd) = self.rotation_degrees {
+            style.rotation = rd * std::f32::consts::PI / 180.0;
+        }
+
+        // Material properties
+        if let Some(tid) = self.texture_id {
+            style.texture = TextureId(tid);
+        }
+        if let Some(tm) = self.texture_mix {
+            style.texture_mix = tm;
+        }
+        if let Some(ts) = self.texture_scale {
+            style.texture_scale = ts;
+        }
+
+        // Distortion properties
+        if let Some(d) = self.distortion {
+            style.distortion = d;
+        }
+
+        style
+    }
+}
+
+/// Resolves a color string to a [`Color`].
+///
+/// If the string starts with `$`, looks up the color in the palette.
+/// Otherwise, parses as a hex color.
+///
+/// Supports hex formats:
+/// - `#RGB` (4-bit per channel)
+/// - `#RRGGBB` (8-bit per channel)
+/// - `#RRGGBBAA` (8-bit per channel with alpha)
+pub fn resolve_color(s: &str, palette: &ColorPalette) -> Color {
+    let hex = palette.resolve(s);
+    parse_hex_color(hex)
+}
+
+/// Parses a hex color string to a [`Color`].
+///
+/// Returns magenta (`#ff00ff`) for invalid formats as a visible error indicator.
+fn parse_hex_color(hex: &str) -> Color {
+    let hex = hex.trim_start_matches('#');
+
+    match hex.len() {
+        // #RGB format
+        3 => {
+            let r = u8::from_str_radix(&hex[0..1], 16).unwrap_or(255);
+            let g = u8::from_str_radix(&hex[1..2], 16).unwrap_or(0);
+            let b = u8::from_str_radix(&hex[2..3], 16).unwrap_or(255);
+            // Expand 4-bit to 8-bit: 0xF -> 0xFF
+            Color::from_rgba(
+                (r * 17) as f32 / 255.0,
+                (g * 17) as f32 / 255.0,
+                (b * 17) as f32 / 255.0,
+                1.0,
+            )
+        }
+        // #RRGGBB format
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(255);
+            let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+            let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(255);
+            Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
+        }
+        // #RRGGBBAA format
+        8 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(255);
+            let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+            let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(255);
+            let a = u8::from_str_radix(&hex[6..8], 16).unwrap_or(255);
+            Color::from_rgba(
+                r as f32 / 255.0,
+                g as f32 / 255.0,
+                b as f32 / 255.0,
+                a as f32 / 255.0,
+            )
+        }
+        // Invalid format - return magenta as error indicator
+        _ => Color::from_rgba(1.0, 0.0, 1.0, 1.0),
+    }
+}
+
+/// Parses a dimension string to a [`Dimension`].
+///
+/// Supported formats:
+/// - `"100px"` or `"100"` -> `Dimension::Px(100.0)`
+/// - `"50%"` -> `Dimension::Percent(50.0)`
+/// - `"auto"` -> `Dimension::Auto`
+fn parse_dimension(s: &str) -> Dimension {
+    let s = s.trim().to_lowercase();
+
+    if s == "auto" {
+        return Dimension::Auto;
+    }
+
+    if let Some(percent) = s.strip_suffix('%') {
+        if let Ok(value) = percent.trim().parse::<f32>() {
+            return Dimension::Percent(value);
+        }
+    }
+
+    // Try parsing as pixels (with or without "px" suffix)
+    let px_str = s.strip_suffix("px").unwrap_or(&s);
+    if let Ok(value) = px_str.trim().parse::<f32>() {
+        return Dimension::Px(value);
+    }
+
+    Dimension::Auto
+}
+
+/// Parses a flex direction string.
+fn parse_flex_direction(s: &str) -> FlexDirection {
+    match s.trim().to_lowercase().as_str() {
+        "row" => FlexDirection::Row,
+        "column" | "col" => FlexDirection::Column,
+        "row-reverse" | "rowreverse" => FlexDirection::RowReverse,
+        "column-reverse" | "columnreverse" | "col-reverse" => FlexDirection::ColumnReverse,
+        _ => FlexDirection::Row,
+    }
+}
+
+/// Parses a justify-content string.
+fn parse_justify_content(s: &str) -> JustifyContent {
+    match s.trim().to_lowercase().replace(['-', '_'], "").as_str() {
+        "start" | "flexstart" => JustifyContent::Start,
+        "end" | "flexend" => JustifyContent::End,
+        "center" => JustifyContent::Center,
+        "spacebetween" => JustifyContent::SpaceBetween,
+        "spacearound" => JustifyContent::SpaceAround,
+        "spaceevenly" => JustifyContent::SpaceEvenly,
+        _ => JustifyContent::Start,
+    }
+}
+
+/// Parses an align-items string.
+fn parse_align_items(s: &str) -> AlignItems {
+    match s.trim().to_lowercase().replace(['-', '_'], "").as_str() {
+        "stretch" => AlignItems::Stretch,
+        "start" | "flexstart" => AlignItems::Start,
+        "end" | "flexend" => AlignItems::End,
+        "center" => AlignItems::Center,
+        _ => AlignItems::Stretch,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ==================== ThemeFile Tests ====================
+
+    #[test]
+    fn test_theme_file_parses_valid_toml() {
+        let toml = r##"
+            [colors]
+            primary = "#3498db"
+            secondary = "#2ecc71"
+            background = "#1a1a2e"
+            surface = "#16213e"
+            text = "#ffffff"
+            error = "#e74c3c"
+
+            [styles.button]
+            background = "$primary"
+            corner_radius = 8.0
+        "##;
+
+        let theme = ThemeFile::from_toml(toml).unwrap();
+        assert_eq!(theme.colors.primary, "#3498db");
+        assert!(theme.styles.contains_key("button"));
+    }
+
+    #[test]
+    fn test_theme_file_rejects_invalid_toml() {
+        let toml = "this is not valid toml {{{";
+        let result = ThemeFile::from_toml(toml);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_theme_file_empty_is_valid() {
+        let theme = ThemeFile::from_toml("").unwrap();
+        assert!(theme.styles.is_empty());
+    }
+
+    #[test]
+    fn test_theme_file_get_style() {
+        let toml = r##"
+            [colors]
+            primary = "#ff0000"
+
+            [styles.card]
+            corner_radius = 12.0
+        "##;
+
+        let theme = ThemeFile::from_toml(toml).unwrap();
+        let style = theme.get_style("card");
+        assert!(style.is_some());
+        assert_eq!(style.unwrap().corner_radii, [12.0; 4]);
+    }
+
+    #[test]
+    fn test_theme_file_get_style_nonexistent() {
+        let theme = ThemeFile::new();
+        assert!(theme.get_style("nonexistent").is_none());
+    }
+
+    #[test]
+    fn test_theme_file_style_names() {
+        let toml = r##"
+            [styles.button]
+            corner_radius = 8.0
+
+            [styles.card]
+            corner_radius = 12.0
+        "##;
+
+        let theme = ThemeFile::from_toml(toml).unwrap();
+        let names: Vec<_> = theme.style_names().collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"button"));
+        assert!(names.contains(&"card"));
+    }
+
+    #[test]
+    fn test_theme_file_roundtrip() {
+        let toml = r##"
+            [colors]
+            primary = "#ff0000"
+
+            [styles.test]
+            corner_radius = 8.0
+        "##;
+
+        let theme = ThemeFile::from_toml(toml).unwrap();
+        let serialized = theme.to_toml().unwrap();
+        let reparsed = ThemeFile::from_toml(&serialized).unwrap();
+
+        assert_eq!(theme.colors.primary, reparsed.colors.primary);
+    }
+
+    // ==================== ColorPalette Tests ====================
+
+    #[test]
+    fn test_color_palette_default_values() {
+        let palette = ColorPalette::default();
+        assert_eq!(palette.primary, "#3498db");
+        assert_eq!(palette.secondary, "#2ecc71");
+        assert_eq!(palette.error, "#e74c3c");
+    }
+
+    #[test]
+    fn test_color_palette_resolve_palette_reference() {
+        let palette = ColorPalette {
+            primary: "#ff0000".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(palette.resolve("$primary"), "#ff0000");
+    }
+
+    #[test]
+    fn test_color_palette_resolve_custom_reference() {
+        let mut palette = ColorPalette::default();
+        palette.custom.insert("accent".to_string(), "#9b59b6".to_string());
+
+        assert_eq!(palette.resolve("$accent"), "#9b59b6");
+    }
+
+    #[test]
+    fn test_color_palette_resolve_unknown_returns_magenta() {
+        let palette = ColorPalette::default();
+        assert_eq!(palette.resolve("$nonexistent"), "#ff00ff");
+    }
+
+    #[test]
+    fn test_color_palette_resolve_hex_passthrough() {
+        let palette = ColorPalette::default();
+        assert_eq!(palette.resolve("#00ff00"), "#00ff00");
+    }
+
+    // ==================== Color Parsing Tests ====================
+
+    #[test]
+    fn test_parse_hex_color_rgb() {
+        let color = parse_hex_color("#f00");
+        assert!((color.r - 1.0).abs() < 0.01);
+        assert!((color.g - 0.0).abs() < 0.01);
+        assert!((color.b - 0.0).abs() < 0.01);
+        assert!((color.a - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_hex_color_rrggbb() {
+        let color = parse_hex_color("#00ff00");
+        assert!((color.r - 0.0).abs() < 0.01);
+        assert!((color.g - 1.0).abs() < 0.01);
+        assert!((color.b - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_hex_color_rrggbbaa() {
+        let color = parse_hex_color("#ff000080");
+        assert!((color.r - 1.0).abs() < 0.01);
+        assert!((color.a - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn test_parse_hex_color_invalid_returns_magenta() {
+        let color = parse_hex_color("invalid");
+        assert!((color.r - 1.0).abs() < 0.01);
+        assert!((color.g - 0.0).abs() < 0.01);
+        assert!((color.b - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_resolve_color_with_palette() {
+        let palette = ColorPalette {
+            primary: "#ff0000".to_string(),
+            ..Default::default()
+        };
+
+        let color = resolve_color("$primary", &palette);
+        assert!((color.r - 1.0).abs() < 0.01);
+    }
+
+    // ==================== Dimension Parsing Tests ====================
+
+    #[test]
+    fn test_parse_dimension_px() {
+        assert!(matches!(parse_dimension("100px"), Dimension::Px(v) if (v - 100.0).abs() < 0.01));
+    }
+
+    #[test]
+    fn test_parse_dimension_px_no_suffix() {
+        assert!(matches!(parse_dimension("50"), Dimension::Px(v) if (v - 50.0).abs() < 0.01));
+    }
+
+    #[test]
+    fn test_parse_dimension_percent() {
+        assert!(matches!(parse_dimension("75%"), Dimension::Percent(v) if (v - 75.0).abs() < 0.01));
+    }
+
+    #[test]
+    fn test_parse_dimension_auto() {
+        assert!(matches!(parse_dimension("auto"), Dimension::Auto));
+        assert!(matches!(parse_dimension("AUTO"), Dimension::Auto));
+    }
+
+    #[test]
+    fn test_parse_dimension_invalid() {
+        assert!(matches!(parse_dimension("invalid"), Dimension::Auto));
+    }
+
+    // ==================== FlexDirection Parsing Tests ====================
+
+    #[test]
+    fn test_parse_flex_direction_row() {
+        assert!(matches!(parse_flex_direction("row"), FlexDirection::Row));
+    }
+
+    #[test]
+    fn test_parse_flex_direction_column() {
+        assert!(matches!(parse_flex_direction("column"), FlexDirection::Column));
+        assert!(matches!(parse_flex_direction("col"), FlexDirection::Column));
+    }
+
+    #[test]
+    fn test_parse_flex_direction_row_reverse() {
+        assert!(matches!(parse_flex_direction("row-reverse"), FlexDirection::RowReverse));
+    }
+
+    #[test]
+    fn test_parse_flex_direction_column_reverse() {
+        assert!(matches!(parse_flex_direction("column-reverse"), FlexDirection::ColumnReverse));
+    }
+
+    // ==================== JustifyContent Parsing Tests ====================
+
+    #[test]
+    fn test_parse_justify_content_variants() {
+        assert!(matches!(parse_justify_content("start"), JustifyContent::Start));
+        assert!(matches!(parse_justify_content("end"), JustifyContent::End));
+        assert!(matches!(parse_justify_content("center"), JustifyContent::Center));
+        assert!(matches!(parse_justify_content("space-between"), JustifyContent::SpaceBetween));
+        assert!(matches!(parse_justify_content("space-around"), JustifyContent::SpaceAround));
+        assert!(matches!(parse_justify_content("space-evenly"), JustifyContent::SpaceEvenly));
+    }
+
+    // ==================== AlignItems Parsing Tests ====================
+
+    #[test]
+    fn test_parse_align_items_variants() {
+        assert!(matches!(parse_align_items("stretch"), AlignItems::Stretch));
+        assert!(matches!(parse_align_items("start"), AlignItems::Start));
+        assert!(matches!(parse_align_items("end"), AlignItems::End));
+        assert!(matches!(parse_align_items("center"), AlignItems::Center));
+    }
+
+    // ==================== StyleDef Tests ====================
+
+    #[test]
+    fn test_style_def_to_style_applies_corner_radius() {
+        let def = StyleDef {
+            corner_radius: Some(12.0),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert_eq!(style.corner_radii, [12.0; 4]);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_corner_radii() {
+        let def = StyleDef {
+            corner_radii: Some([1.0, 2.0, 3.0, 4.0]),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert_eq!(style.corner_radii, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_background() {
+        let def = StyleDef {
+            background: Some("#ff0000".to_string()),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert!((style.background.r - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_padding() {
+        let def = StyleDef {
+            padding: Some(16.0),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert_eq!(style.padding, [16.0; 4]);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_padding_trbl() {
+        let def = StyleDef {
+            padding_trbl: Some([10.0, 20.0, 30.0, 40.0]),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert_eq!(style.padding, [10.0, 20.0, 30.0, 40.0]);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_dimensions() {
+        let def = StyleDef {
+            width: Some("100px".to_string()),
+            height: Some("50%".to_string()),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert!(matches!(style.width, Dimension::Px(v) if (v - 100.0).abs() < 0.01));
+        assert!(matches!(style.height, Dimension::Percent(v) if (v - 50.0).abs() < 0.01));
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_shadow() {
+        let def = StyleDef {
+            shadow_softness: Some(16.0),
+            shadow_color: Some("#00000080".to_string()),
+            shadow_offset: Some([4.0, 8.0]),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert!((style.shadow_softness - 16.0).abs() < 0.01);
+        assert!((style.shadow_color.a - 0.5).abs() < 0.02);
+        assert_eq!(style.shadow_offset, [4.0, 8.0]);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_transforms() {
+        let def = StyleDef {
+            skew_x: Some(0.3),
+            rotation: Some(1.57),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert!((style.skew_x - 0.3).abs() < 0.01);
+        assert!((style.rotation - 1.57).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_rotation_degrees() {
+        let def = StyleDef {
+            rotation_degrees: Some(90.0),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert!((style.rotation - std::f32::consts::FRAC_PI_2).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_distortion() {
+        let def = StyleDef {
+            distortion: Some(1.5),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert!((style.distortion - 1.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_material() {
+        let def = StyleDef {
+            texture_id: Some(42),
+            texture_mix: Some(0.7),
+            texture_scale: Some([2.0, 2.0]),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert_eq!(style.texture.0, 42);
+        assert!((style.texture_mix - 0.7).abs() < 0.01);
+        assert_eq!(style.texture_scale, [2.0, 2.0]);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_backdrop() {
+        let def = StyleDef {
+            backdrop: Some(true),
+            backdrop_blur: Some(20.0),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert!(style.backdrop);
+        assert!((style.backdrop_blur - 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_flex_properties() {
+        let def = StyleDef {
+            flex_direction: Some("column".to_string()),
+            justify_content: Some("center".to_string()),
+            align_items: Some("start".to_string()),
+            flex_grow: Some(1.0),
+            flex_shrink: Some(0.0),
+            gap: Some(8.0),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette::default();
+        let style = def.to_style(&palette);
+
+        assert!(matches!(style.flex_direction, FlexDirection::Column));
+        assert!(matches!(style.justify_content, JustifyContent::Center));
+        assert!(matches!(style.align_items, AlignItems::Start));
+        assert!((style.flex_grow - 1.0).abs() < 0.01);
+        assert!((style.flex_shrink - 0.0).abs() < 0.01);
+        assert!((style.gap - 8.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_style_def_to_style_applies_border() {
+        let def = StyleDef {
+            border_width: Some(2.0),
+            border_color: Some("$error".to_string()),
+            ..Default::default()
+        };
+
+        let palette = ColorPalette {
+            error: "#ff0000".to_string(),
+            ..Default::default()
+        };
+        let style = def.to_style(&palette);
+
+        assert!((style.border_width - 2.0).abs() < 0.01);
+        assert!((style.border_color.r - 1.0).abs() < 0.01);
+    }
+}

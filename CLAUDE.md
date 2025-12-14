@@ -41,6 +41,29 @@ We aspire to the level of polish users experience on the best platforms—macOS,
 
 This bar is ambitious, but projects like COSMIC, Iced, and others have shown that the Rust ecosystem can achieve this level of quality. We're aiming to make it easier by handling the rendering layer well.
 
+## Lumina vs lumina-widgets
+
+Lumina is a **compositor**, not a widget toolkit. When evaluating whether a feature belongs in Lumina or the companion crate **lumina-widgets**, use this guide:
+
+| Belongs in **Lumina** | Belongs in **lumina-widgets** |
+|-----------------------|-------------------------------|
+| GPU rendering, shaders, pipelines | Buttons, text inputs, dropdowns |
+| Text shaping & glyph atlas | Tooltips, popovers, modals |
+| Layout engine (Taffy integration) | Form validation, input masking |
+| Backdrop blur, shadows, effects | Theming, style presets |
+| Accessibility bridges (AccessKit/ARIA) | Widget-level a11y semantics |
+| Platform input (keyboard, mouse, touch) | Focus management, tab order |
+| File dialogs, clipboard, system tray | File pickers with preview |
+| Keyboard shortcut registry | Context menus, command palettes |
+| IME composition state | Text input widget with cursor |
+| Spring physics, animation curves | Animated transitions between widget states |
+
+**Rule of thumb:** If it's about *how* pixels get to the screen, it's Lumina. If it's about *what* the user interacts with, it's lumina-widgets.
+
+**Example:** Phase 10 originally included "10.7: Tooltip system" but this was moved to lumina-widgets because tooltips involve state management (hover delays, positioning logic), rendering (styled containers), and theming—all widget concerns, not compositor infrastructure.
+
+When proposing new features, explicitly consider whether they belong in lumina-widgets instead.
+
 ## Core Principles
 
 ### 1. Excellence Over Expedience

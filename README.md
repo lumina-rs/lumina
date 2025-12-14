@@ -190,6 +190,23 @@ let parchment = View::new()
 
 Lumina is a **compositor**, not a widget toolkit. It handles the rendering layer so frameworks like Dioxus, Iced, or your custom solution can focus on component logic.
 
+### Lumina vs lumina-widgets
+
+Lumina focuses on rendering infrastructure. For ready-to-use widgets, see the companion crate **[lumina-widgets](https://github.com/example/lumina-widgets)**.
+
+| Belongs in **Lumina** | Belongs in **lumina-widgets** |
+|-----------------------|-------------------------------|
+| GPU rendering, shaders, pipelines | Buttons, text inputs, dropdowns |
+| Text shaping & glyph atlas | Tooltips, popovers, modals |
+| Layout engine (Taffy integration) | Form validation, input masking |
+| Backdrop blur, shadows, effects | Theming, style presets |
+| Accessibility bridges (AccessKit/ARIA) | Widget-level a11y semantics |
+| Platform input (keyboard, mouse, touch) | Focus management, tab order |
+| File dialogs, clipboard, system tray | File pickers with preview |
+| Keyboard shortcut registry | Context menus, command palettes |
+
+**Rule of thumb:** If it's about *how* pixels get to the screen, it's Lumina. If it's about *what* the user interacts with, it's lumina-widgets.
+
 ### Module Structure
 
 | Module | Purpose | Tests Without GPU? |

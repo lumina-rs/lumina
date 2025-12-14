@@ -45,6 +45,10 @@ pub mod web;
 ))]
 pub mod platform;
 
+// Developer tooling module (requires dev-tools feature)
+#[cfg(feature = "dev-tools")]
+pub mod tools;
+
 // Test utilities (only available in tests)
 #[cfg(test)]
 pub mod testing;
@@ -97,6 +101,10 @@ pub use platform::{
     FileFilter, MenuEntry, MenuError, MenuItemDef, SubmenuDef, SystemTray, TrayConfig, TrayError,
     TrayMenuEntry, TrayMenuItem,
 };
+
+// Developer tooling re-exports (requires dev-tools feature)
+#[cfg(feature = "dev-tools")]
+pub use tools::{ColorPalette, HotReloadError, HotReloader, StyleCache, StyleDef, ThemeFile};
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
