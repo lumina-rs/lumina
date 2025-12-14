@@ -7,8 +7,8 @@
 //! # Features
 //!
 //! - **Hot-reload styles**: TOML-based theme files that reload at runtime without recompilation
-//! - **Visual inspector** (Phase 11.4-11.6): F12-toggle overlay showing element bounds
-//! - **Physics recorder** (Phase 11.7-11.9): Timeline recording/playback for animation debugging
+//! - **Visual inspector**: F12-toggle overlay showing element bounds, padding, and margin
+//! - **Physics recorder**: Timeline recording/playback for animation debugging (coming soon)
 //!
 //! # Usage
 //!
@@ -19,7 +19,7 @@
 //! lumina = { version = "0.1", features = ["dev-tools"] }
 //! ```
 //!
-//! Then use the hot-reload system:
+//! ## Hot-Reload Styles
 //!
 //! ```ignore
 //! use lumina::tools::{HotReloader, StyleCache};
@@ -39,11 +39,39 @@
 //!     // Apply style to your UI
 //! }
 //! ```
+//!
+//! ## Visual Inspector
+//!
+//! ```ignore
+//! use lumina::tools::Inspector;
+//! use lumina::Key;
+//!
+//! let mut inspector = Inspector::new();
+//!
+//! // In your event loop:
+//! // Handle F12 to toggle
+//! if inspector.handle_key(Key::F12) {
+//!     // Key was consumed
+//! }
+//!
+//! // Update hover on mouse move
+//! inspector.update_hover(mouse_x, mouse_y, &view_tree);
+//!
+//! // Handle click to select
+//! if mouse_clicked {
+//!     inspector.handle_click(&view_tree);
+//! }
+//!
+//! // Render overlay quads
+//! let overlay = inspector.render(&view_tree);
+//! ```
 
 mod hot_reload;
+mod inspector;
 mod style_cache;
 mod style_format;
 
 pub use hot_reload::{HotReloadError, HotReloader};
+pub use inspector::{Inspector, InspectorConfig, InspectorData};
 pub use style_cache::StyleCache;
 pub use style_format::{ColorPalette, StyleDef, ThemeFile};

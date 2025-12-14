@@ -10,6 +10,49 @@ use taffy::prelude::*;
 use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, View, ViewId};
 use crate::backend::buffers::QuadInstance;
 
+/// A rectangle defined by position and size.
+///
+/// Used for hit testing and bounds queries in the layout system.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    /// X position (left edge)
+    pub x: f32,
+    /// Y position (top edge)
+    pub y: f32,
+    /// Width
+    pub width: f32,
+    /// Height
+    pub height: f32,
+}
+
+impl Rect {
+    /// Creates a new rectangle.
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self { x, y, width, height }
+    }
+
+    /// Returns true if the point (px, py) is inside this rectangle.
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px < self.x + self.width && py >= self.y && py < self.y + self.height
+    }
+
+    /// Returns the right edge (x + width).
+    pub fn right(&self) -> f32 {
+        self.x + self.width
+    }
+
+    /// Returns the bottom edge (y + height).
+    pub fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+}
+
+impl Default for Rect {
+    fn default() -> Self {
+        Self::new(0.0, 0.0, 0.0, 0.0)
+    }
+}
+
 /// Errors that can occur during layout operations.
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {
@@ -269,6 +312,141 @@ impl ViewTree {
         self.root = root;
         self.build_layout_tree();
     }
+
+    // === Hit Testing & Bounds Queries ===
+
+    /// Finds the deepest view at the given point.
+    ///
+    /// Returns the `ViewId` of the deepest (most nested) view that contains
+    /// the point, or `None` if no view is at that location.
+    ///
+    /// Uses depth-first traversal, returning the last (deepest) match.
+    pub fn node_at(&self, x: f32, y: f32) -> Option<ViewId> {
+        self.node_at_recursive(&self.root, 0.0, 0.0, x, y)
+    }
+
+    fn node_at_recursive(
+        &self,
+        view: &View,
+        parent_x: f32,
+        parent_y: f32,
+        target_x: f32,
+        target_y: f32,
+    ) -> Option<ViewId> {
+        let Some(&node) = self.view_to_node.get(&view.id()) else {
+            return None;
+        };
+
+        let Ok(layout) = self.layout.get_layout(node) else {
+            return None;
+        };
+
+        let x = parent_x + layout.location.x;
+        let y = parent_y + layout.location.y;
+        let bounds = Rect::new(x, y, layout.size.width, layout.size.height);
+
+        if !bounds.contains(target_x, target_y) {
+            return None;
+        }
+
+        // Check children first (depth-first, deepest match wins)
+        for child in &view.children {
+            if let Some(child_id) = self.node_at_recursive(child, x, y, target_x, target_y) {
+                return Some(child_id);
+            }
+        }
+
+        // No child matched, return this view
+        Some(view.id())
+    }
+
+    /// Gets the bounds of a view by its ID.
+    ///
+    /// Returns the absolute position and size of the view, or `None` if
+    /// the view is not found or layout hasn't been computed.
+    pub fn get_bounds(&self, view_id: ViewId) -> Option<Rect> {
+        self.get_bounds_recursive(&self.root, 0.0, 0.0, view_id)
+    }
+
+    fn get_bounds_recursive(
+        &self,
+        view: &View,
+        parent_x: f32,
+        parent_y: f32,
+        target_id: ViewId,
+    ) -> Option<Rect> {
+        let Some(&node) = self.view_to_node.get(&view.id()) else {
+            return None;
+        };
+
+        let Ok(layout) = self.layout.get_layout(node) else {
+            return None;
+        };
+
+        let x = parent_x + layout.location.x;
+        let y = parent_y + layout.location.y;
+
+        if view.id() == target_id {
+            return Some(Rect::new(x, y, layout.size.width, layout.size.height));
+        }
+
+        // Search children
+        for child in &view.children {
+            if let Some(rect) = self.get_bounds_recursive(child, x, y, target_id) {
+                return Some(rect);
+            }
+        }
+
+        None
+    }
+
+    /// Gets the padding values for a view by its ID.
+    ///
+    /// Returns the padding as `[top, right, bottom, left]`, or `None` if
+    /// the view is not found.
+    pub fn get_padding(&self, view_id: ViewId) -> Option<[f32; 4]> {
+        self.get_style_for_view(view_id).map(|style| style.padding)
+    }
+
+    /// Gets the margin values for a view by its ID.
+    ///
+    /// Returns the margin as `[top, right, bottom, left]`, or `None` if
+    /// the view is not found.
+    pub fn get_margin(&self, view_id: ViewId) -> Option<[f32; 4]> {
+        self.get_style_for_view(view_id).map(|style| style.margin)
+    }
+
+    /// Gets the style of a view by recursively searching the tree.
+    fn get_style_for_view(&self, target_id: ViewId) -> Option<&crate::api::Style> {
+        self.find_view_recursive(&self.root, target_id)
+            .map(|v| &v.style)
+    }
+
+    fn find_view_recursive<'a>(&'a self, view: &'a View, target_id: ViewId) -> Option<&'a View> {
+        if view.id() == target_id {
+            return Some(view);
+        }
+
+        for child in &view.children {
+            if let Some(found) = self.find_view_recursive(child, target_id) {
+                return Some(found);
+            }
+        }
+
+        None
+    }
+
+    /// Gets the NodeId for a ViewId.
+    ///
+    /// Returns `None` if the view is not in the tree.
+    pub fn view_to_node_id(&self, view_id: ViewId) -> Option<NodeId> {
+        self.view_to_node.get(&view_id).copied()
+    }
+
+    /// Returns an iterator over all (ViewId, NodeId) pairs in the tree.
+    pub fn view_node_pairs(&self) -> impl Iterator<Item = (&ViewId, &NodeId)> {
+        self.view_to_node.iter()
+    }
 }
 
 /// Converts a Lumina Style to a Taffy Style.
@@ -296,13 +474,13 @@ fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
             width: LengthPercentage::length(style.gap),
             height: LengthPercentage::length(style.gap),
         },
-        padding: Rect {
+        padding: taffy::Rect {
             top: LengthPercentage::length(style.padding[0]),
             right: LengthPercentage::length(style.padding[1]),
             bottom: LengthPercentage::length(style.padding[2]),
             left: LengthPercentage::length(style.padding[3]),
         },
-        margin: Rect {
+        margin: taffy::Rect {
             top: LengthPercentageAuto::length(style.margin[0]),
             right: LengthPercentageAuto::length(style.margin[1]),
             bottom: LengthPercentageAuto::length(style.margin[2]),
@@ -449,5 +627,184 @@ mod tests {
         let quads = tree.generate_quads();
         // View with visible background should generate a quad
         assert_eq!(quads.len(), 1);
+    }
+
+    // === Rect tests ===
+
+    #[test]
+    fn rect_new_and_fields() {
+        let rect = Rect::new(10.0, 20.0, 100.0, 50.0);
+        assert_eq!(rect.x, 10.0);
+        assert_eq!(rect.y, 20.0);
+        assert_eq!(rect.width, 100.0);
+        assert_eq!(rect.height, 50.0);
+    }
+
+    #[test]
+    fn rect_default() {
+        let rect = Rect::default();
+        assert_eq!(rect.x, 0.0);
+        assert_eq!(rect.y, 0.0);
+        assert_eq!(rect.width, 0.0);
+        assert_eq!(rect.height, 0.0);
+    }
+
+    #[test]
+    fn rect_contains_point_inside() {
+        let rect = Rect::new(10.0, 10.0, 100.0, 50.0);
+        assert!(rect.contains(50.0, 30.0)); // Center
+        assert!(rect.contains(10.0, 10.0)); // Top-left (inclusive)
+        assert!(rect.contains(109.9, 59.9)); // Just inside bottom-right
+    }
+
+    #[test]
+    fn rect_contains_point_outside() {
+        let rect = Rect::new(10.0, 10.0, 100.0, 50.0);
+        assert!(!rect.contains(0.0, 0.0)); // Above and left
+        assert!(!rect.contains(110.0, 60.0)); // At bottom-right (exclusive)
+        assert!(!rect.contains(50.0, 0.0)); // Above
+        assert!(!rect.contains(50.0, 100.0)); // Below
+    }
+
+    #[test]
+    fn rect_right_and_bottom() {
+        let rect = Rect::new(10.0, 20.0, 100.0, 50.0);
+        assert_eq!(rect.right(), 110.0);
+        assert_eq!(rect.bottom(), 70.0);
+    }
+
+    // === Hit Testing tests ===
+
+    #[test]
+    fn view_tree_node_at_returns_none_outside_bounds() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Point outside the view
+        assert!(tree.node_at(200.0, 200.0).is_none());
+    }
+
+    #[test]
+    fn view_tree_node_at_returns_view_inside_bounds() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let view_id = view.id();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Point inside the view
+        assert_eq!(tree.node_at(50.0, 50.0), Some(view_id));
+    }
+
+    #[test]
+    fn view_tree_node_at_returns_deepest_child() {
+        use crate::api::Color;
+
+        let child = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s
+        });
+        let child_id = child.id();
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s.width = Dimension::Px(100.0);
+                s.height = Dimension::Px(100.0);
+                s
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Point inside child should return child (deepest)
+        assert_eq!(tree.node_at(25.0, 25.0), Some(child_id));
+    }
+
+    #[test]
+    fn view_tree_get_bounds_returns_correct_rect() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(50.0);
+            s
+        });
+        let view_id = view.id();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let bounds = tree.get_bounds(view_id);
+        assert!(bounds.is_some());
+        let bounds = bounds.unwrap();
+        assert_eq!(bounds.width, 100.0);
+        assert_eq!(bounds.height, 50.0);
+    }
+
+    #[test]
+    fn view_tree_get_bounds_returns_none_for_unknown_id() {
+        let view = View::new();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Create a different view and get its ID (not in tree)
+        let other_view = View::new();
+        assert!(tree.get_bounds(other_view.id()).is_none());
+    }
+
+    #[test]
+    fn view_tree_get_padding_returns_values() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.padding = [10.0, 20.0, 30.0, 40.0];
+            s
+        });
+        let view_id = view.id();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let padding = tree.get_padding(view_id);
+        assert_eq!(padding, Some([10.0, 20.0, 30.0, 40.0]));
+    }
+
+    #[test]
+    fn view_tree_get_margin_returns_values() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.margin = [5.0, 10.0, 15.0, 20.0];
+            s
+        });
+        let view_id = view.id();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let margin = tree.get_margin(view_id);
+        assert_eq!(margin, Some([5.0, 10.0, 15.0, 20.0]));
     }
 }

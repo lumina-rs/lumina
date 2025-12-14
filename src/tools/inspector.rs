@@ -1,0 +1,818 @@
+//! Visual inspector for debugging layout and bounds.
+//!
+//! The inspector provides an F12-toggle overlay that shows element bounds,
+//! padding, and margin when hovering over UI elements. Useful for debugging
+//! layout issues during development.
+//!
+//! # Example
+//!
+//! ```ignore
+//! use lumina::tools::Inspector;
+//! use lumina::{Key, ViewTree};
+//!
+//! let mut inspector = Inspector::new();
+//!
+//! // In your event loop:
+//! // Handle F12 key press
+//! if key_pressed == Key::F12 {
+//!     inspector.toggle();
+//! }
+//!
+//! // Handle mouse movement
+//! inspector.update_hover(mouse_x, mouse_y, &view_tree);
+//!
+//! // Handle click to select and log info
+//! if mouse_clicked && inspector.is_enabled() {
+//!     inspector.handle_click(&view_tree);
+//! }
+//!
+//! // Generate overlay quads for rendering
+//! let overlay_quads = inspector.render(&view_tree);
+//! ```
+
+use crate::api::{Key, ViewId};
+use crate::backend::buffers::QuadInstance;
+use crate::layout::{Rect, ViewTree};
+use log::info;
+
+/// Inspection data for a single node.
+///
+/// Contains all the information needed to display the inspector overlay
+/// and log node details.
+#[derive(Debug, Clone)]
+pub struct InspectorData {
+    /// The view ID being inspected
+    pub view_id: ViewId,
+    /// Absolute bounds of the content area
+    pub bounds: Rect,
+    /// Padding values `[top, right, bottom, left]`
+    pub padding: [f32; 4],
+    /// Margin values `[top, right, bottom, left]`
+    pub margin: [f32; 4],
+}
+
+impl InspectorData {
+    /// Creates new inspector data for a view.
+    pub fn new(view_id: ViewId, bounds: Rect, padding: [f32; 4], margin: [f32; 4]) -> Self {
+        Self {
+            view_id,
+            bounds,
+            padding,
+            margin,
+        }
+    }
+
+    /// Returns the padding box (content + padding).
+    pub fn padding_box(&self) -> Rect {
+        Rect::new(
+            self.bounds.x - self.padding[3],
+            self.bounds.y - self.padding[0],
+            self.bounds.width + self.padding[1] + self.padding[3],
+            self.bounds.height + self.padding[0] + self.padding[2],
+        )
+    }
+
+    /// Returns the margin box (content + padding + margin).
+    pub fn margin_box(&self) -> Rect {
+        let padding_box = self.padding_box();
+        Rect::new(
+            padding_box.x - self.margin[3],
+            padding_box.y - self.margin[0],
+            padding_box.width + self.margin[1] + self.margin[3],
+            padding_box.height + self.margin[0] + self.margin[2],
+        )
+    }
+}
+
+/// Configuration for the visual inspector.
+#[derive(Debug, Clone)]
+pub struct InspectorConfig {
+    /// The key used to toggle the inspector (default: F12)
+    pub toggle_key: Key,
+    /// Whether to show padding visualization
+    pub show_padding: bool,
+    /// Whether to show margin visualization
+    pub show_margin: bool,
+    /// Whether to show content bounds
+    pub show_bounds: bool,
+    /// Color for content bounds outline (RGBA)
+    pub bounds_color: [f32; 4],
+    /// Color for padding area (RGBA)
+    pub padding_color: [f32; 4],
+    /// Color for margin area (RGBA)
+    pub margin_color: [f32; 4],
+    /// Color for selected element border (RGBA)
+    pub selection_color: [f32; 4],
+    /// Border width for outlines
+    pub border_width: f32,
+}
+
+impl Default for InspectorConfig {
+    fn default() -> Self {
+        Self {
+            toggle_key: Key::F12,
+            show_padding: true,
+            show_margin: true,
+            show_bounds: true,
+            // Blue for content bounds
+            bounds_color: [0.0, 0.5, 1.0, 0.3],
+            // Green for padding
+            padding_color: [0.0, 1.0, 0.0, 0.2],
+            // Orange for margin
+            margin_color: [1.0, 0.5, 0.0, 0.2],
+            // Magenta for selection
+            selection_color: [1.0, 0.0, 1.0, 1.0],
+            border_width: 2.0,
+        }
+    }
+}
+
+/// Visual inspector state.
+///
+/// The inspector tracks hover and selection state, and generates overlay
+/// quads for rendering debug visualizations.
+pub struct Inspector {
+    /// Whether the inspector is currently active
+    enabled: bool,
+    /// Currently hovered view (under cursor)
+    hovered: Option<ViewId>,
+    /// Currently selected view (clicked)
+    selected: Option<ViewId>,
+    /// Configuration options
+    config: InspectorConfig,
+}
+
+impl Inspector {
+    /// Creates a new inspector with default configuration.
+    pub fn new() -> Self {
+        Self {
+            enabled: false,
+            hovered: None,
+            selected: None,
+            config: InspectorConfig::default(),
+        }
+    }
+
+    /// Creates a new inspector with custom configuration.
+    pub fn with_config(config: InspectorConfig) -> Self {
+        Self {
+            enabled: false,
+            hovered: None,
+            selected: None,
+            config,
+        }
+    }
+
+    /// Returns the current configuration.
+    pub fn config(&self) -> &InspectorConfig {
+        &self.config
+    }
+
+    /// Returns a mutable reference to the configuration.
+    pub fn config_mut(&mut self) -> &mut InspectorConfig {
+        &mut self.config
+    }
+
+    /// Toggles the inspector on/off.
+    pub fn toggle(&mut self) {
+        self.enabled = !self.enabled;
+        if self.enabled {
+            info!("Inspector enabled - hover elements to inspect");
+        } else {
+            info!("Inspector disabled");
+            self.hovered = None;
+            self.selected = None;
+        }
+    }
+
+    /// Enables the inspector.
+    pub fn enable(&mut self) {
+        if !self.enabled {
+            self.enabled = true;
+            info!("Inspector enabled - hover elements to inspect");
+        }
+    }
+
+    /// Disables the inspector and clears state.
+    pub fn disable(&mut self) {
+        if self.enabled {
+            self.enabled = false;
+            self.hovered = None;
+            self.selected = None;
+            info!("Inspector disabled");
+        }
+    }
+
+    /// Returns true if the inspector is enabled.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Returns the currently hovered view ID, if any.
+    pub fn hovered(&self) -> Option<ViewId> {
+        self.hovered
+    }
+
+    /// Returns the currently selected view ID, if any.
+    pub fn selected(&self) -> Option<ViewId> {
+        self.selected
+    }
+
+    /// Handles a key press event.
+    ///
+    /// Returns `true` if the key was consumed (was the toggle key).
+    pub fn handle_key(&mut self, key: Key) -> bool {
+        if key == self.config.toggle_key {
+            self.toggle();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates the hovered node based on pointer position.
+    ///
+    /// Does nothing if the inspector is disabled.
+    pub fn update_hover(&mut self, x: f32, y: f32, view_tree: &ViewTree) {
+        if !self.enabled {
+            return;
+        }
+
+        self.hovered = view_tree.node_at(x, y);
+    }
+
+    /// Clears the hover state.
+    pub fn clear_hover(&mut self) {
+        self.hovered = None;
+    }
+
+    /// Handles a click event - selects the hovered node and logs info.
+    ///
+    /// Does nothing if the inspector is disabled.
+    pub fn handle_click(&mut self, view_tree: &ViewTree) {
+        if !self.enabled {
+            return;
+        }
+
+        if let Some(view_id) = self.hovered {
+            self.selected = Some(view_id);
+            self.log_node_info(view_id, view_tree);
+        }
+    }
+
+    /// Selects a specific view by ID.
+    pub fn select(&mut self, view_id: ViewId) {
+        self.selected = Some(view_id);
+    }
+
+    /// Clears the selection.
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
+    /// Gets inspection data for a view.
+    pub fn inspect(&self, view_id: ViewId, view_tree: &ViewTree) -> Option<InspectorData> {
+        let bounds = view_tree.get_bounds(view_id)?;
+        let padding = view_tree.get_padding(view_id).unwrap_or([0.0; 4]);
+        let margin = view_tree.get_margin(view_id).unwrap_or([0.0; 4]);
+
+        Some(InspectorData::new(view_id, bounds, padding, margin))
+    }
+
+    /// Gets inspection data for the currently hovered view.
+    pub fn inspect_hovered(&self, view_tree: &ViewTree) -> Option<InspectorData> {
+        self.hovered.and_then(|id| self.inspect(id, view_tree))
+    }
+
+    /// Gets inspection data for the currently selected view.
+    pub fn inspect_selected(&self, view_tree: &ViewTree) -> Option<InspectorData> {
+        self.selected.and_then(|id| self.inspect(id, view_tree))
+    }
+
+    /// Logs detailed information about a node to the log output.
+    fn log_node_info(&self, view_id: ViewId, view_tree: &ViewTree) {
+        if let Some(data) = self.inspect(view_id, view_tree) {
+            info!("=== Inspector: View {:?} ===", view_id);
+            info!(
+                "  Position: ({:.1}, {:.1})",
+                data.bounds.x, data.bounds.y
+            );
+            info!(
+                "  Size: {:.1} x {:.1}",
+                data.bounds.width, data.bounds.height
+            );
+            info!(
+                "  Padding: top={:.1}, right={:.1}, bottom={:.1}, left={:.1}",
+                data.padding[0], data.padding[1], data.padding[2], data.padding[3]
+            );
+            info!(
+                "  Margin: top={:.1}, right={:.1}, bottom={:.1}, left={:.1}",
+                data.margin[0], data.margin[1], data.margin[2], data.margin[3]
+            );
+            info!("=============================");
+        }
+    }
+
+    /// Generates debug overlay quads for rendering.
+    ///
+    /// Returns an empty vector if the inspector is disabled or no
+    /// elements are being inspected.
+    pub fn render(&self, view_tree: &ViewTree) -> Vec<QuadInstance> {
+        if !self.enabled {
+            return Vec::new();
+        }
+
+        let mut quads = Vec::new();
+
+        // Render hovered node
+        if let Some(data) = self.inspect_hovered(view_tree) {
+            self.render_inspection_data(&data, &mut quads, false);
+        }
+
+        // Render selected node with stronger highlight
+        if let Some(view_id) = self.selected {
+            // Only render selection if different from hovered
+            if self.hovered != Some(view_id) {
+                if let Some(data) = self.inspect(view_id, view_tree) {
+                    self.render_inspection_data(&data, &mut quads, true);
+                }
+            } else if let Some(bounds) = view_tree.get_bounds(view_id) {
+                // Add selection border to hovered element
+                quads.push(self.outline_quad(
+                    bounds.x,
+                    bounds.y,
+                    bounds.width,
+                    bounds.height,
+                    [0.0, 0.0, 0.0, 0.0], // Transparent fill
+                    self.config.selection_color,
+                ));
+            }
+        }
+
+        quads
+    }
+
+    fn render_inspection_data(
+        &self,
+        data: &InspectorData,
+        quads: &mut Vec<QuadInstance>,
+        is_selection: bool,
+    ) {
+        let border_color = if is_selection {
+            self.config.selection_color
+        } else {
+            [
+                self.config.bounds_color[0],
+                self.config.bounds_color[1],
+                self.config.bounds_color[2],
+                1.0, // Full opacity for border
+            ]
+        };
+
+        // Margin area (outermost, orange)
+        if self.config.show_margin {
+            let margin_box = data.margin_box();
+            quads.push(self.fill_quad(
+                margin_box.x,
+                margin_box.y,
+                margin_box.width,
+                margin_box.height,
+                self.config.margin_color,
+            ));
+        }
+
+        // Padding area (middle, green)
+        if self.config.show_padding {
+            let padding_box = data.padding_box();
+            quads.push(self.fill_quad(
+                padding_box.x,
+                padding_box.y,
+                padding_box.width,
+                padding_box.height,
+                self.config.padding_color,
+            ));
+        }
+
+        // Content bounds (innermost, blue with border)
+        if self.config.show_bounds {
+            quads.push(self.outline_quad(
+                data.bounds.x,
+                data.bounds.y,
+                data.bounds.width,
+                data.bounds.height,
+                self.config.bounds_color,
+                border_color,
+            ));
+        }
+    }
+
+    fn fill_quad(&self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> QuadInstance {
+        QuadInstance {
+            position: [x, y],
+            size: [w, h],
+            color,
+            radii: [0.0; 4],
+            border_width: 0.0,
+            border_color: [0.0; 4],
+            shadow_softness: 0.0,
+            shadow_color: [0.0; 4],
+            shadow_offset: [0.0; 2],
+            transform_style: [0.0; 4],
+            texture_params: [0.0; 4],
+            gradient_start: [0.0; 4],
+            gradient_end: [0.0; 4],
+            gradient_params: [0.0; 4],
+        }
+    }
+
+    fn outline_quad(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: [f32; 4],
+        border: [f32; 4],
+    ) -> QuadInstance {
+        QuadInstance {
+            position: [x, y],
+            size: [w, h],
+            color: fill,
+            radii: [0.0; 4],
+            border_width: self.config.border_width,
+            border_color: border,
+            shadow_softness: 0.0,
+            shadow_color: [0.0; 4],
+            shadow_offset: [0.0; 2],
+            transform_style: [0.0; 4],
+            texture_params: [0.0; 4],
+            gradient_start: [0.0; 4],
+            gradient_end: [0.0; 4],
+            gradient_params: [0.0; 4],
+        }
+    }
+}
+
+impl Default for Inspector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Color, Dimension, View};
+
+    fn create_test_tree() -> ViewTree {
+        let child = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.padding = [5.0, 5.0, 5.0, 5.0];
+            s.margin = [2.0, 2.0, 2.0, 2.0];
+            s
+        });
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(200.0);
+                s.padding = [10.0, 10.0, 10.0, 10.0];
+                s
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        tree
+    }
+
+    // === Inspector creation tests ===
+
+    #[test]
+    fn inspector_new_starts_disabled() {
+        let inspector = Inspector::new();
+        assert!(!inspector.is_enabled());
+        assert!(inspector.hovered().is_none());
+        assert!(inspector.selected().is_none());
+    }
+
+    #[test]
+    fn inspector_default_is_same_as_new() {
+        let inspector = Inspector::default();
+        assert!(!inspector.is_enabled());
+    }
+
+    #[test]
+    fn inspector_with_config_uses_custom_config() {
+        let config = InspectorConfig {
+            toggle_key: Key::F5,
+            ..Default::default()
+        };
+        let inspector = Inspector::with_config(config);
+        assert_eq!(inspector.config().toggle_key, Key::F5);
+    }
+
+    // === Toggle tests ===
+
+    #[test]
+    fn inspector_toggle_enables() {
+        let mut inspector = Inspector::new();
+        inspector.toggle();
+        assert!(inspector.is_enabled());
+    }
+
+    #[test]
+    fn inspector_toggle_twice_disables() {
+        let mut inspector = Inspector::new();
+        inspector.toggle();
+        inspector.toggle();
+        assert!(!inspector.is_enabled());
+    }
+
+    #[test]
+    fn inspector_enable_sets_enabled() {
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        assert!(inspector.is_enabled());
+    }
+
+    #[test]
+    fn inspector_disable_clears_state() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(25.0, 25.0, &tree);
+        inspector.handle_click(&tree);
+
+        assert!(inspector.hovered().is_some());
+        assert!(inspector.selected().is_some());
+
+        inspector.disable();
+        assert!(!inspector.is_enabled());
+        assert!(inspector.hovered().is_none());
+        assert!(inspector.selected().is_none());
+    }
+
+    // === Key handling tests ===
+
+    #[test]
+    fn inspector_handle_key_f12_toggles() {
+        let mut inspector = Inspector::new();
+        assert!(inspector.handle_key(Key::F12));
+        assert!(inspector.is_enabled());
+    }
+
+    #[test]
+    fn inspector_handle_key_other_returns_false() {
+        let mut inspector = Inspector::new();
+        assert!(!inspector.handle_key(Key::A));
+        assert!(!inspector.is_enabled());
+    }
+
+    #[test]
+    fn inspector_handle_key_custom_toggle_key() {
+        let config = InspectorConfig {
+            toggle_key: Key::F5,
+            ..Default::default()
+        };
+        let mut inspector = Inspector::with_config(config);
+
+        assert!(!inspector.handle_key(Key::F12)); // Not the toggle key
+        assert!(inspector.handle_key(Key::F5)); // Custom toggle key
+        assert!(inspector.is_enabled());
+    }
+
+    // === Hover tests ===
+
+    #[test]
+    fn inspector_update_hover_when_disabled_does_nothing() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.update_hover(100.0, 100.0, &tree);
+        assert!(inspector.hovered().is_none());
+    }
+
+    #[test]
+    fn inspector_update_hover_finds_node() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(25.0, 25.0, &tree);
+        assert!(inspector.hovered().is_some());
+    }
+
+    #[test]
+    fn inspector_update_hover_outside_clears() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(25.0, 25.0, &tree);
+        assert!(inspector.hovered().is_some());
+
+        inspector.update_hover(500.0, 500.0, &tree);
+        assert!(inspector.hovered().is_none());
+    }
+
+    #[test]
+    fn inspector_clear_hover_clears() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(25.0, 25.0, &tree);
+        inspector.clear_hover();
+        assert!(inspector.hovered().is_none());
+    }
+
+    // === Selection tests ===
+
+    #[test]
+    fn inspector_handle_click_selects_hovered() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(25.0, 25.0, &tree);
+        let hovered = inspector.hovered();
+
+        inspector.handle_click(&tree);
+        assert_eq!(inspector.selected(), hovered);
+    }
+
+    #[test]
+    fn inspector_handle_click_when_disabled_does_nothing() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.handle_click(&tree);
+        assert!(inspector.selected().is_none());
+    }
+
+    #[test]
+    fn inspector_select_sets_selection() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        inspector.select(root_id);
+        assert_eq!(inspector.selected(), Some(root_id));
+    }
+
+    #[test]
+    fn inspector_clear_selection_clears() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        inspector.select(root_id);
+        inspector.clear_selection();
+        assert!(inspector.selected().is_none());
+    }
+
+    // === Inspection data tests ===
+
+    #[test]
+    fn inspector_data_new_stores_values() {
+        let view_id = ViewId(42);
+        let bounds = Rect::new(10.0, 20.0, 100.0, 50.0);
+        let padding = [1.0, 2.0, 3.0, 4.0];
+        let margin = [5.0, 6.0, 7.0, 8.0];
+
+        let data = InspectorData::new(view_id, bounds, padding, margin);
+
+        assert_eq!(data.view_id.0, 42);
+        assert_eq!(data.bounds.x, 10.0);
+        assert_eq!(data.padding, padding);
+        assert_eq!(data.margin, margin);
+    }
+
+    #[test]
+    fn inspector_data_padding_box() {
+        let data = InspectorData::new(
+            ViewId(0),
+            Rect::new(100.0, 100.0, 200.0, 100.0),
+            [10.0, 20.0, 30.0, 40.0], // top, right, bottom, left
+            [0.0; 4],
+        );
+
+        let padding_box = data.padding_box();
+        assert_eq!(padding_box.x, 60.0); // 100 - 40 (left padding)
+        assert_eq!(padding_box.y, 90.0); // 100 - 10 (top padding)
+        assert_eq!(padding_box.width, 260.0); // 200 + 20 + 40
+        assert_eq!(padding_box.height, 140.0); // 100 + 10 + 30
+    }
+
+    #[test]
+    fn inspector_data_margin_box() {
+        let data = InspectorData::new(
+            ViewId(0),
+            Rect::new(100.0, 100.0, 200.0, 100.0),
+            [0.0; 4],
+            [5.0, 10.0, 15.0, 20.0], // top, right, bottom, left
+        );
+
+        let margin_box = data.margin_box();
+        assert_eq!(margin_box.x, 80.0); // 100 - 20 (left margin)
+        assert_eq!(margin_box.y, 95.0); // 100 - 5 (top margin)
+        assert_eq!(margin_box.width, 230.0); // 200 + 10 + 20
+        assert_eq!(margin_box.height, 120.0); // 100 + 5 + 15
+    }
+
+    #[test]
+    fn inspector_inspect_returns_data() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree);
+        assert!(data.is_some());
+        let data = data.unwrap();
+        assert_eq!(data.view_id, root_id);
+        assert_eq!(data.bounds.width, 200.0);
+    }
+
+    #[test]
+    fn inspector_inspect_hovered_returns_data() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(100.0, 100.0, &tree);
+
+        let data = inspector.inspect_hovered(&tree);
+        assert!(data.is_some());
+    }
+
+    #[test]
+    fn inspector_inspect_selected_returns_data() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        inspector.select(root_id);
+        let data = inspector.inspect_selected(&tree);
+        assert!(data.is_some());
+    }
+
+    // === Render tests ===
+
+    #[test]
+    fn inspector_render_returns_empty_when_disabled() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        let quads = inspector.render(&tree);
+        assert!(quads.is_empty());
+    }
+
+    #[test]
+    fn inspector_render_returns_quads_when_hovering() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(100.0, 100.0, &tree);
+
+        let quads = inspector.render(&tree);
+        assert!(!quads.is_empty());
+    }
+
+    #[test]
+    fn inspector_render_includes_selection() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        inspector.enable();
+        inspector.select(root_id);
+
+        let quads = inspector.render(&tree);
+        assert!(!quads.is_empty());
+    }
+
+    // === Config tests ===
+
+    #[test]
+    fn inspector_config_default_values() {
+        let config = InspectorConfig::default();
+        assert_eq!(config.toggle_key, Key::F12);
+        assert!(config.show_padding);
+        assert!(config.show_margin);
+        assert!(config.show_bounds);
+        assert_eq!(config.border_width, 2.0);
+    }
+
+    #[test]
+    fn inspector_config_mut_allows_modification() {
+        let mut inspector = Inspector::new();
+        inspector.config_mut().show_padding = false;
+        assert!(!inspector.config().show_padding);
+    }
+}

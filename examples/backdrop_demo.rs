@@ -7,6 +7,7 @@
 //! Controls:
 //! - Space: Toggle blur on/off
 //! - Up/Down: Adjust blur strength
+//! - F12: Toggle visual inspector
 //! - Q/Escape: Quit
 
 use std::collections::VecDeque;
@@ -17,6 +18,10 @@ use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
 use lumina::compositor::{BackdropConfig, Compositor};
+
+#[cfg(feature = "dev-tools")]
+use lumina::{Color, Dimension, Inspector, Key, View, ViewTree};
+
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -136,6 +141,12 @@ struct BackdropApp {
     frame_times: VecDeque<f64>,
     frame_count: u64,
     blur_sigma: f32,
+    // Inspector support
+    #[cfg(feature = "dev-tools")]
+    inspector: Inspector,
+    #[cfg(feature = "dev-tools")]
+    view_tree: Option<ViewTree>,
+    mouse_pos: (f32, f32),
 }
 
 impl BackdropApp {
@@ -155,6 +166,11 @@ impl BackdropApp {
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             blur_sigma: 16.0,
+            #[cfg(feature = "dev-tools")]
+            inspector: Inspector::new(),
+            #[cfg(feature = "dev-tools")]
+            view_tree: None,
+            mouse_pos: (0.0, 0.0),
         }
     }
 
@@ -303,6 +319,92 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
+/// Creates a ViewTree representing the foreground panels for inspector hit-testing.
+#[cfg(feature = "dev-tools")]
+fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
+    // Central panel dimensions
+    let panel_width = 400.0;
+    let panel_height = 300.0;
+    let x = (width - panel_width) / 2.0;
+    let y = (height - panel_height) / 2.0;
+
+    // Create inner content views
+    let inner_views: Vec<View> = (0..3)
+        .map(|i| {
+            View::new()
+                .with_style(|mut s| {
+                    s.background = Color::from_rgba(1.0, 1.0, 1.0, 0.1);
+                    s.width = Dimension::Px(panel_width - 60.0);
+                    s.height = Dimension::Px(60.0);
+                    s.corner_radii = [12.0, 12.0, 12.0, 12.0];
+                    s.margin = [if i == 0 { 40.0 } else { 20.0 }, 30.0, 0.0, 30.0];
+                    s
+                })
+                .label(format!("Inner Panel {}", i + 1))
+        })
+        .collect();
+
+    // Central panel with inner views as children
+    let central_panel = View::new()
+        .with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 1.0, 1.0, 0.15);
+            s.width = Dimension::Px(panel_width);
+            s.height = Dimension::Px(panel_height);
+            s.corner_radii = [24.0, 24.0, 24.0, 24.0];
+            s.border_width = 1.0;
+            s.border_color = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
+            s.padding = [0.0, 0.0, 0.0, 0.0];
+            s.margin = [y, 0.0, 0.0, x];
+            s
+        })
+        .label("Central Panel")
+        .children(inner_views);
+
+    // Floating indicator in top-right
+    let indicator = View::new()
+        .with_style(|mut s| {
+            s.background = Color::from_rgba(0.2, 0.8, 0.4, 0.9);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(40.0);
+            s.corner_radii = [8.0, 8.0, 8.0, 8.0];
+            s.border_width = 2.0;
+            s.border_color = Color::from_rgba(0.4, 1.0, 0.6, 1.0);
+            s.shadow_softness = 4.0;
+            s.shadow_color = Color::from_rgba(0.0, 0.0, 0.0, 0.3);
+            s.shadow_offset = [2.0, 2.0];
+            s.margin = [20.0, 20.0, 0.0, width - 120.0];
+            s
+        })
+        .label("Status Indicator");
+
+    // Root view containing all panels
+    let root = View::new()
+        .with_style(|mut s| {
+            s.width = Dimension::Px(width);
+            s.height = Dimension::Px(height);
+            s
+        })
+        .child(central_panel)
+        .child(indicator);
+
+    let mut tree = ViewTree::new(root);
+    tree.compute_layout(width, height).unwrap();
+    tree
+}
+
+/// Converts winit KeyCode to lumina Key
+#[cfg(feature = "dev-tools")]
+fn keycode_to_key(keycode: KeyCode) -> Option<Key> {
+    match keycode {
+        KeyCode::F12 => Some(Key::F12),
+        KeyCode::F11 => Some(Key::F11),
+        KeyCode::F5 => Some(Key::F5),
+        KeyCode::Escape => Some(Key::Escape),
+        KeyCode::Space => Some(Key::Space),
+        _ => None,
+    }
+}
+
 impl ApplicationHandler for BackdropApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -330,6 +432,16 @@ impl ApplicationHandler for BackdropApp {
         );
         self.compositor.set_scale_factor(scale_factor);
 
+        // Initialize ViewTree for inspector
+        #[cfg(feature = "dev-tools")]
+        {
+            let (w, h) = (
+                size.width as f32 / scale_factor,
+                size.height as f32 / scale_factor,
+            );
+            self.view_tree = Some(create_panel_view_tree(w, h));
+        }
+
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.start_time = Instant::now();
@@ -339,6 +451,8 @@ impl ApplicationHandler for BackdropApp {
         println!("Controls:");
         println!("  Space: Toggle blur on/off");
         println!("  Up/Down: Adjust blur strength (sigma)");
+        #[cfg(feature = "dev-tools")]
+        println!("  F12: Toggle visual inspector");
         println!("  Q/Escape: Quit");
         println!();
         println!("Blur sigma: {:.1}", self.blur_sigma);
@@ -351,6 +465,20 @@ impl ApplicationHandler for BackdropApp {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed() {
+                    // Try inspector first (F12)
+                    #[cfg(feature = "dev-tools")]
+                    if let PhysicalKey::Code(keycode) = event.physical_key {
+                        if let Some(key) = keycode_to_key(keycode) {
+                            if self.inspector.handle_key(key) {
+                                // Key was consumed by inspector
+                                if let Some(window) = &self.window {
+                                    window.request_redraw();
+                                }
+                                return;
+                            }
+                        }
+                    }
+
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
                             event_loop.exit();
@@ -381,10 +509,39 @@ impl ApplicationHandler for BackdropApp {
                     }
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                // Convert to logical coordinates
+                let (x, y) = self.compositor.to_logical(position.x as f32, position.y as f32);
+                self.mouse_pos = (x, y);
+
+                // Update inspector hover
+                #[cfg(feature = "dev-tools")]
+                if let Some(view_tree) = &self.view_tree {
+                    self.inspector.update_hover(x, y, view_tree);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if state.is_pressed() && button == winit::event::MouseButton::Left {
+                    // Handle inspector click
+                    #[cfg(feature = "dev-tools")]
+                    if self.inspector.is_enabled() {
+                        if let Some(view_tree) = &self.view_tree {
+                            self.inspector.handle_click(view_tree);
+                        }
+                    }
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                     self.compositor.resize(&gpu.device, size.width, size.height);
+
+                    // Rebuild ViewTree on resize
+                    #[cfg(feature = "dev-tools")]
+                    {
+                        let (w, h) = self.compositor.logical_size();
+                        self.view_tree = Some(create_panel_view_tree(w, h));
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -477,6 +634,30 @@ impl ApplicationHandler for BackdropApp {
                             None, // texture bind group
                         )
                         .expect("render_simple failed");
+                }
+
+                // Render inspector overlay if enabled
+                #[cfg(feature = "dev-tools")]
+                if self.inspector.is_enabled() {
+                    if let Some(view_tree) = &self.view_tree {
+                        let inspector_quads = self.inspector.render(view_tree);
+                        if !inspector_quads.is_empty() {
+                            gpu.ensure_capacity(inspector_quads.len());
+                            self.compositor
+                                .render_simple(
+                                    &mut encoder,
+                                    &gpu.queue,
+                                    &view,
+                                    &gpu.sdf_pipeline,
+                                    &gpu.instance_buffer,
+                                    &inspector_quads,
+                                    wgpu::Color::TRANSPARENT, // Don't clear - overlay
+                                    time,
+                                    None,
+                                )
+                                .expect("inspector overlay render failed");
+                        }
+                    }
                 }
 
                 gpu.queue.submit(std::iter::once(encoder.finish()));

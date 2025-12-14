@@ -80,7 +80,7 @@ pub use web::{
 };
 pub use compositor::{BackdropConfig, Compositor, CompositorError};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
-pub use layout::{Layout, LayoutError, ViewTree};
+pub use layout::{Layout, LayoutError, Rect, ViewTree};
 pub use text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
 
 // Platform integration re-exports (Linux DRM/KMS only)
@@ -104,7 +104,10 @@ pub use platform::{
 
 // Developer tooling re-exports (requires dev-tools feature)
 #[cfg(feature = "dev-tools")]
-pub use tools::{ColorPalette, HotReloadError, HotReloader, StyleCache, StyleDef, ThemeFile};
+pub use tools::{
+    ColorPalette, HotReloadError, HotReloader, Inspector, InspectorConfig, InspectorData,
+    StyleCache, StyleDef, ThemeFile,
+};
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
