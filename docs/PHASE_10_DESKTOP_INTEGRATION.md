@@ -8,11 +8,66 @@
 
 ---
 
+## Design Decisions
+
+### Module Organization
+
+Based on semantic clarity and avoiding unnecessary module proliferation:
+
+| Feature | Location | Rationale |
+|---------|----------|-----------|
+| Keyboard shortcuts | `src/api/shortcuts.rs` | User-facing input abstraction, alongside View/Style/Signal |
+| Drag & drop | `src/api/drag_drop.rs` | User-facing input abstraction |
+| File dialogs | `src/platform/desktop/dialogs.rs` | Platform-specific, requires external crate |
+| System tray | `src/platform/desktop/tray.rs` | Platform-specific, requires external crate |
+| Native menus | `src/platform/desktop/menu.rs` | Platform-specific, requires external crate |
+| Clipboard | `src/platform/desktop/clipboard.rs` | Platform-specific, requires external crate |
+
+### Feature Gating
+
+| Module | Feature Gate | Rationale |
+|--------|--------------|-----------|
+| `api/shortcuts.rs` | None (always available) | Pure Rust, zero dependencies, useful for all targets |
+| `api/drag_drop.rs` | None (always available) | Pure Rust, zero dependencies, useful for all targets |
+| `platform/desktop/*` | `desktop` feature | Requires external crates (rfd, tray-icon, muda, arboard) |
+
+### Platform Module Structure
+
+The `src/platform/` module expands to include both Linux-specific DRM code and cross-platform desktop features:
+
+```
+src/platform/
+├── mod.rs                    # Unified exports with conditional compilation
+├── drm/                      # Linux only (#[cfg(all(linux, feature = "platform-drm"))])
+│   ├── mod.rs
+│   ├── device.rs
+│   ├── modesetting.rs
+│   ├── buffer.rs
+│   └── mock.rs
+├── input/                    # Linux evdev only (#[cfg(all(linux, feature = "platform-drm"))])
+│   ├── mod.rs
+│   ├── evdev.rs
+│   ├── touch.rs
+│   └── mock.rs
+└── desktop/                  # Cross-platform (#[cfg(feature = "desktop")])
+    ├── mod.rs
+    ├── dialogs.rs
+    ├── tray.rs
+    ├── menu.rs
+    └── clipboard.rs
+```
+
+### Tooltips
+
+**Tooltips are NOT part of Phase 10.** They belong in `lumina-widgets` as they are a widget concern (state + rendering + theming), not compositor infrastructure. See lumina-widgets Phase 3 roadmap.
+
+---
+
 ## 10.1: Keyboard Shortcut System
 
 A platform-aware keyboard shortcut system that automatically maps Ctrl→Cmd on macOS.
 
-**New File: `src/input/shortcuts.rs`**
+**New File: `src/api/shortcuts.rs`** (always available, no feature gate)
 
 ```rust
 //! Platform-aware keyboard shortcut system
@@ -200,7 +255,7 @@ impl<T: Clone> Default for ShortcutRegistry<T> {
 
 Integration with native file open/save dialogs via the `rfd` crate.
 
-**New File: `src/platform/dialogs.rs`**
+**New File: `src/platform/desktop/dialogs.rs`** (requires `desktop` feature)
 
 ```rust
 //! Native file dialog integration
@@ -375,7 +430,7 @@ impl FileDialog {
 
 Cross-platform system tray icon with context menu.
 
-**New File: `src/platform/tray.rs`**
+**New File: `src/platform/desktop/tray.rs`** (requires `desktop` feature)
 
 ```rust
 //! System tray icon support
@@ -519,7 +574,7 @@ impl SystemTray {
 
 Application menu bar with accelerators.
 
-**New File: `src/platform/menu.rs`**
+**New File: `src/platform/desktop/menu.rs`** (requires `desktop` feature)
 
 ```rust
 //! Native application menu bar
@@ -718,7 +773,7 @@ impl AppMenuBar {
 
 Cross-platform clipboard read/write.
 
-**New File: `src/platform/clipboard.rs`**
+**New File: `src/platform/desktop/clipboard.rs`** (requires `desktop` feature)
 
 ```rust
 //! Clipboard operations
@@ -807,7 +862,7 @@ pub struct ClipboardImage {
 
 File drag & drop handling via winit integration.
 
-**New File: `src/input/drag_drop.rs`**
+**New File: `src/api/drag_drop.rs`** (always available, no feature gate)
 
 ```rust
 //! Drag and drop support
@@ -930,166 +985,6 @@ impl Default for DragDropHandler {
 
 ---
 
-## 10.7: Tooltip Support
-
-Tooltip management with positioning and timing.
-
-**New File: `src/ui/tooltip.rs`**
-
-```rust
-//! Tooltip system
-
-use std::time::{Duration, Instant};
-
-/// Tooltip configuration
-#[derive(Debug, Clone)]
-pub struct TooltipConfig {
-    /// Delay before showing tooltip
-    pub show_delay: Duration,
-    /// Duration to show tooltip (None = until mouse moves)
-    pub show_duration: Option<Duration>,
-    /// Offset from cursor
-    pub offset: (f32, f32),
-}
-
-impl Default for TooltipConfig {
-    fn default() -> Self {
-        Self {
-            show_delay: Duration::from_millis(500),
-            show_duration: None,
-            offset: (12.0, 12.0),
-        }
-    }
-}
-
-/// Current tooltip state
-#[derive(Debug, Clone)]
-pub enum TooltipState {
-    /// No tooltip active
-    Hidden,
-    /// Waiting to show tooltip
-    Pending {
-        text: String,
-        position: (f32, f32),
-        started: Instant,
-    },
-    /// Tooltip is visible
-    Visible {
-        text: String,
-        position: (f32, f32),
-        shown_at: Instant,
-    },
-}
-
-/// Tooltip manager
-pub struct TooltipManager {
-    config: TooltipConfig,
-    state: TooltipState,
-    last_position: (f32, f32),
-}
-
-impl TooltipManager {
-    pub fn new(config: TooltipConfig) -> Self {
-        Self {
-            config,
-            state: TooltipState::Hidden,
-            last_position: (0.0, 0.0),
-        }
-    }
-
-    /// Request to show a tooltip at a position
-    pub fn show(&mut self, text: impl Into<String>, x: f32, y: f32) {
-        let text = text.into();
-        let position = (x + self.config.offset.0, y + self.config.offset.1);
-
-        match &self.state {
-            TooltipState::Hidden => {
-                self.state = TooltipState::Pending {
-                    text,
-                    position,
-                    started: Instant::now(),
-                };
-            }
-            TooltipState::Pending { text: current, .. } if *current == text => {
-                // Same tooltip, just update position
-            }
-            TooltipState::Visible { text: current, .. } if *current == text => {
-                // Already visible with same text
-            }
-            _ => {
-                // Different tooltip requested
-                self.state = TooltipState::Pending {
-                    text,
-                    position,
-                    started: Instant::now(),
-                };
-            }
-        }
-    }
-
-    /// Hide the tooltip
-    pub fn hide(&mut self) {
-        self.state = TooltipState::Hidden;
-    }
-
-    /// Update cursor position (hides tooltip if moved too far)
-    pub fn update_cursor(&mut self, x: f32, y: f32) {
-        let dx = x - self.last_position.0;
-        let dy = y - self.last_position.1;
-        let distance = (dx * dx + dy * dy).sqrt();
-
-        self.last_position = (x, y);
-
-        // Hide if cursor moved significantly
-        if distance > 20.0 {
-            if let TooltipState::Visible { .. } = &self.state {
-                self.state = TooltipState::Hidden;
-            }
-        }
-    }
-
-    /// Update tooltip state (call each frame)
-    pub fn update(&mut self) {
-        match &self.state {
-            TooltipState::Pending { text, position, started } => {
-                if started.elapsed() >= self.config.show_delay {
-                    self.state = TooltipState::Visible {
-                        text: text.clone(),
-                        position: *position,
-                        shown_at: Instant::now(),
-                    };
-                }
-            }
-            TooltipState::Visible { shown_at, .. } => {
-                if let Some(duration) = self.config.show_duration {
-                    if shown_at.elapsed() >= duration {
-                        self.state = TooltipState::Hidden;
-                    }
-                }
-            }
-            TooltipState::Hidden => {}
-        }
-    }
-
-    /// Get the tooltip to render (if any)
-    pub fn get_visible(&self) -> Option<(&str, f32, f32)> {
-        if let TooltipState::Visible { text, position, .. } = &self.state {
-            Some((text.as_str(), position.0, position.1))
-        } else {
-            None
-        }
-    }
-}
-
-impl Default for TooltipManager {
-    fn default() -> Self {
-        Self::new(TooltipConfig::default())
-    }
-}
-```
-
----
-
 ## Feature Flag Integration
 
 **Cargo.toml:**
@@ -1185,9 +1080,9 @@ mod tests {
 }
 ```
 
-### 10.2-10.7 Tests
+### 10.2-10.6 Tests
 
-Similar test patterns for file dialogs, clipboard, drag/drop, and tooltips, testing:
+Similar test patterns for file dialogs, clipboard, and drag/drop, testing:
 - Configuration builders
 - State transitions
 - Edge cases (empty clipboard, cancelled dialogs, etc.)
@@ -1203,8 +1098,8 @@ Similar test patterns for file dialogs, clipboard, drag/drop, and tooltips, test
 - [ ] Native menu bar renders correctly per platform
 - [ ] Clipboard copy/paste works with text and images
 - [ ] Drag & drop files into window works
-- [ ] Tooltips appear after hover delay
-- [ ] All features disabled when `desktop` feature is off
+- [ ] Shortcuts and drag/drop work without `desktop` feature
+- [ ] Desktop features (dialogs, tray, menu, clipboard) disabled when `desktop` feature is off
 
 ---
 
@@ -1216,41 +1111,32 @@ After completing Phase 10, apply the Phase 7 Review Process.
 
 | Type | File | Review Focus |
 |------|------|--------------|
-| `Shortcut` | `src/input/shortcuts.rs` | Builder pattern, `matches()` logic |
-| `ShortcutRegistry` | `src/input/shortcuts.rs` | Generic over action type |
-| `FileDialogConfig` | `src/platform/dialogs.rs` | Builder pattern |
-| `FileFilter` | `src/platform/dialogs.rs` | Const constructors |
-| `SystemTray` | `src/platform/tray.rs` | Error handling |
-| `TrayError` | `src/platform/tray.rs` | thiserror, actionable messages |
-| `AppMenuBar` | `src/platform/menu.rs` | Platform attachment |
-| `Clipboard` | `src/platform/clipboard.rs` | Result types throughout |
-| `DragDropHandler` | `src/input/drag_drop.rs` | State machine clarity |
-| `TooltipManager` | `src/ui/tooltip.rs` | Timing configuration |
+| `Shortcut` | `src/api/shortcuts.rs` | Builder pattern, `matches()` logic |
+| `ShortcutRegistry` | `src/api/shortcuts.rs` | Generic over action type |
+| `DragDropHandler` | `src/api/drag_drop.rs` | State machine clarity |
+| `FileDialogConfig` | `src/platform/desktop/dialogs.rs` | Builder pattern |
+| `FileFilter` | `src/platform/desktop/dialogs.rs` | Const constructors |
+| `SystemTray` | `src/platform/desktop/tray.rs` | Error handling |
+| `TrayError` | `src/platform/desktop/tray.rs` | thiserror, actionable messages |
+| `AppMenuBar` | `src/platform/desktop/menu.rs` | Platform attachment |
+| `Clipboard` | `src/platform/desktop/clipboard.rs` | Result types throughout |
 
 ### Re-exports Required
 
 Add to `src/lib.rs`:
 ```rust
+// Always available (no feature gate)
+pub use api::{
+    Shortcut, Modifier, Key, ShortcutRegistry,
+    DragDropHandler, DragState,
+};
+
+// Desktop-only re-exports
 #[cfg(feature = "desktop")]
-pub mod platform {
-    pub use crate::platform::{
-        FileDialog, FileDialogConfig, FileFilter,
-        SystemTray, TrayConfig, TrayMenuItem, TrayMenuEntry, TrayError,
-        AppMenuBar, MenuItemDef, SubmenuDef, MenuEntry, MenuError,
-        Clipboard, ClipboardImage, ClipboardError,
-    };
-}
-
-pub mod input {
-    pub use crate::input::{
-        Shortcut, Modifier, Key, ShortcutRegistry,
-        DragDropHandler, DragState,
-    };
-}
-
-pub mod ui {
-    pub use crate::ui::{
-        TooltipManager, TooltipConfig, TooltipState,
-    };
-}
+pub use platform::desktop::{
+    FileDialog, FileDialogConfig, FileFilter,
+    SystemTray, TrayConfig, TrayMenuItem, TrayMenuEntry, TrayError,
+    AppMenuBar, MenuItemDef, SubmenuDef, MenuEntry, MenuError,
+    Clipboard, ClipboardImage, ClipboardError,
+};
 ```
