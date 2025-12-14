@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use taffy::prelude::*;
 
-use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, View, ViewId};
+use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, Position, View, ViewId};
 use crate::backend::buffers::QuadInstance;
 
 /// A rectangle defined by position and size.
@@ -416,6 +416,46 @@ impl ViewTree {
         self.get_style_for_view(view_id).map(|style| style.margin)
     }
 
+    /// Gets the computed padding from Taffy's layout for a view.
+    ///
+    /// Unlike `get_padding()` which returns raw style input values, this returns
+    /// the actual computed padding values from Taffy after layout resolution.
+    /// This is more accurate for inspector visualization as it reflects what
+    /// Taffy actually used for layout.
+    ///
+    /// Returns the padding as `[top, right, bottom, left]`, or `None` if
+    /// the view is not found or layout hasn't been computed.
+    pub fn get_computed_padding(&self, view_id: ViewId) -> Option<[f32; 4]> {
+        let node_id = self.view_to_node.get(&view_id)?;
+        let layout = self.layout.get_layout(*node_id).ok()?;
+        Some([
+            layout.padding.top,
+            layout.padding.right,
+            layout.padding.bottom,
+            layout.padding.left,
+        ])
+    }
+
+    /// Gets the computed margin from Taffy's layout for a view.
+    ///
+    /// Unlike `get_margin()` which returns raw style input values, this returns
+    /// the actual computed margin values from Taffy after layout resolution.
+    /// This handles auto margins, percentage margins, and other computed values
+    /// correctly, making it more accurate for inspector visualization.
+    ///
+    /// Returns the margin as `[top, right, bottom, left]`, or `None` if
+    /// the view is not found or layout hasn't been computed.
+    pub fn get_computed_margin(&self, view_id: ViewId) -> Option<[f32; 4]> {
+        let node_id = self.view_to_node.get(&view_id)?;
+        let layout = self.layout.get_layout(*node_id).ok()?;
+        Some([
+            layout.margin.top,
+            layout.margin.right,
+            layout.margin.bottom,
+            layout.margin.left,
+        ])
+    }
+
     /// Gets the style of a view by recursively searching the tree.
     fn get_style_for_view(&self, target_id: ViewId) -> Option<&crate::api::Style> {
         self.find_view_recursive(&self.root, target_id)
@@ -453,6 +493,13 @@ impl ViewTree {
 fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
     Style {
         display: Display::Flex,
+        position: convert_position(style.position),
+        inset: taffy::Rect {
+            top: convert_inset(style.inset_top),
+            right: convert_inset(style.inset_right),
+            bottom: convert_inset(style.inset_bottom),
+            left: convert_inset(style.inset_left),
+        },
         size: Size {
             width: convert_dimension(style.width),
             height: convert_dimension(style.height),
@@ -487,6 +534,20 @@ fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
             left: LengthPercentageAuto::length(style.margin[3]),
         },
         ..Default::default()
+    }
+}
+
+fn convert_position(pos: Position) -> taffy::style::Position {
+    match pos {
+        Position::Relative => taffy::style::Position::Relative,
+        Position::Absolute => taffy::style::Position::Absolute,
+    }
+}
+
+fn convert_inset(inset: Option<f32>) -> LengthPercentageAuto {
+    match inset {
+        Some(px) => LengthPercentageAuto::length(px),
+        None => LengthPercentageAuto::auto(),
     }
 }
 
@@ -806,5 +867,321 @@ mod tests {
 
         let margin = tree.get_margin(view_id);
         assert_eq!(margin, Some([5.0, 10.0, 15.0, 20.0]));
+    }
+
+    // === Absolute Positioning Tests ===
+
+    #[test]
+    fn absolute_position_with_top_left() {
+        use crate::api::Color;
+
+        // Create a parent container and an absolutely positioned child
+        let child = View::new().with_style(|mut s| {
+            s.position = Position::Absolute;
+            s.inset_top = Some(20.0);
+            s.inset_left = Some(30.0);
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(40.0);
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s
+        });
+        let child_id = child.id();
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(200.0);
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let bounds = tree.get_bounds(child_id).unwrap();
+        // Absolute child should be positioned at (30, 20) relative to parent
+        assert_eq!(bounds.x, 30.0);
+        assert_eq!(bounds.y, 20.0);
+        assert_eq!(bounds.width, 50.0);
+        assert_eq!(bounds.height, 40.0);
+    }
+
+    #[test]
+    fn absolute_position_with_top_right() {
+        use crate::api::Color;
+
+        let child = View::new().with_style(|mut s| {
+            s.position = Position::Absolute;
+            s.inset_top = Some(10.0);
+            s.inset_right = Some(15.0);
+            s.width = Dimension::Px(60.0);
+            s.height = Dimension::Px(30.0);
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s
+        });
+        let child_id = child.id();
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(200.0);
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let bounds = tree.get_bounds(child_id).unwrap();
+        // Absolute child should be positioned at x = 200 - 60 - 15 = 125
+        assert_eq!(bounds.x, 125.0);
+        assert_eq!(bounds.y, 10.0);
+        assert_eq!(bounds.width, 60.0);
+        assert_eq!(bounds.height, 30.0);
+    }
+
+    #[test]
+    fn absolute_position_does_not_affect_sibling_layout() {
+        use crate::api::Color;
+
+        // Create an absolutely positioned element and a normal element
+        let absolute_child = View::new().with_style(|mut s| {
+            s.position = Position::Absolute;
+            s.inset_top = Some(0.0);
+            s.inset_left = Some(0.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s
+        });
+
+        let normal_child = View::new().with_style(|mut s| {
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
+            s
+        });
+        let normal_child_id = normal_child.id();
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(200.0);
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            })
+            .child(absolute_child)
+            .child(normal_child);
+
+        let mut tree = ViewTree::new(parent);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Normal child should be at (0, 0) as if the absolute child doesn't exist
+        let bounds = tree.get_bounds(normal_child_id).unwrap();
+        assert_eq!(bounds.x, 0.0);
+        assert_eq!(bounds.y, 0.0);
+    }
+
+    #[test]
+    fn absolute_position_with_bottom_right() {
+        use crate::api::Color;
+
+        let child = View::new().with_style(|mut s| {
+            s.position = Position::Absolute;
+            s.inset_bottom = Some(10.0);
+            s.inset_right = Some(10.0);
+            s.width = Dimension::Px(40.0);
+            s.height = Dimension::Px(40.0);
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s
+        });
+        let child_id = child.id();
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(200.0);
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let bounds = tree.get_bounds(child_id).unwrap();
+        // Should be at bottom-right corner: x = 200 - 40 - 10 = 150, y = 200 - 40 - 10 = 150
+        assert_eq!(bounds.x, 150.0);
+        assert_eq!(bounds.y, 150.0);
+    }
+
+    #[test]
+    fn relative_position_is_default() {
+        use crate::api::Color;
+
+        // Default position should be Relative
+        // With Relative, insets do shift the element (like CSS position: relative)
+        let child = View::new().with_style(|mut s| {
+            // No position set (defaults to Relative)
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s
+        });
+        let child_id = child.id();
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(200.0);
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let bounds = tree.get_bounds(child_id).unwrap();
+        // With default Relative positioning and no insets, child is at normal position
+        assert_eq!(bounds.x, 0.0);
+        assert_eq!(bounds.y, 0.0);
+    }
+
+    #[test]
+    fn relative_position_with_insets_shifts_element() {
+        use crate::api::Color;
+
+        // Relative position with insets shifts the element from its normal position
+        // (like CSS position: relative with top/left)
+        let child = View::new().with_style(|mut s| {
+            s.position = Position::Relative;
+            s.inset_top = Some(25.0);
+            s.inset_left = Some(35.0);
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s
+        });
+        let child_id = child.id();
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(200.0);
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let bounds = tree.get_bounds(child_id).unwrap();
+        // Element is shifted by inset values from its normal position
+        assert_eq!(bounds.x, 35.0);
+        assert_eq!(bounds.y, 25.0);
+    }
+
+    // === Computed Padding/Margin Tests ===
+
+    #[test]
+    fn get_computed_padding_returns_taffy_values() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(200.0);
+            s.height = Dimension::Px(100.0);
+            s.padding = [10.0, 20.0, 30.0, 40.0]; // top, right, bottom, left
+            s
+        });
+        let view_id = view.id();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let computed = tree.get_computed_padding(view_id);
+        assert!(computed.is_some());
+        let computed = computed.unwrap();
+        // Taffy should resolve the padding values
+        assert_eq!(computed[0], 10.0); // top
+        assert_eq!(computed[1], 20.0); // right
+        assert_eq!(computed[2], 30.0); // bottom
+        assert_eq!(computed[3], 40.0); // left
+    }
+
+    #[test]
+    fn get_computed_margin_returns_taffy_values() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.margin = [5.0, 10.0, 15.0, 20.0]; // top, right, bottom, left
+            s
+        });
+        let view_id = view.id();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let computed = tree.get_computed_margin(view_id);
+        assert!(computed.is_some());
+        let computed = computed.unwrap();
+        // Taffy should resolve the margin values
+        assert_eq!(computed[0], 5.0); // top
+        assert_eq!(computed[1], 10.0); // right
+        assert_eq!(computed[2], 15.0); // bottom
+        assert_eq!(computed[3], 20.0); // left
+    }
+
+    #[test]
+    fn get_computed_padding_returns_none_for_unknown_view() {
+        let view = View::new();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Create a different view not in the tree
+        let other_view = View::new();
+        assert!(tree.get_computed_padding(other_view.id()).is_none());
+    }
+
+    #[test]
+    fn get_computed_margin_returns_none_for_unknown_view() {
+        let view = View::new();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Create a different view not in the tree
+        let other_view = View::new();
+        assert!(tree.get_computed_margin(other_view.id()).is_none());
+    }
+
+    #[test]
+    fn computed_values_match_style_for_fixed_values() {
+        use crate::api::Color;
+
+        // When using fixed px values, computed should match style input
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.padding = [8.0, 16.0, 8.0, 16.0];
+            s.margin = [4.0, 8.0, 4.0, 8.0];
+            s
+        });
+        let view_id = view.id();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let style_padding = tree.get_padding(view_id).unwrap();
+        let computed_padding = tree.get_computed_padding(view_id).unwrap();
+        assert_eq!(style_padding, computed_padding);
+
+        let style_margin = tree.get_margin(view_id).unwrap();
+        let computed_margin = tree.get_computed_margin(view_id).unwrap();
+        assert_eq!(style_margin, computed_margin);
     }
 }

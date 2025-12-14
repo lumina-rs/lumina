@@ -146,7 +146,7 @@ After 1.0, we'll follow semver strictly. But until then, the entire API surface 
 | Module | Purpose | Key Types |
 |--------|---------|-----------|
 | `a11y/` | Accessibility via AccessKit and ARIA | `AccessibilityAttrs`, `Role`, `AccessibilityTreeBuilder`, `WebAccessibilityBridge` |
-| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Signal`, `Effect`, `Computed`, `DisplayConfig`, `Shortcut`, `ShortcutRegistry`, `DragDropHandler` |
+| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Position`, `Signal`, `Effect`, `Computed`, `DisplayConfig`, `Shortcut`, `ShortcutRegistry`, `DragDropHandler` |
 | `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance`, `HeadlessContext`, `WebContext` |
 | `compositor/` | Render graph orchestration | `Compositor` |
 | `engine/` | High-refresh loop logic | `Engine` |
@@ -591,6 +591,11 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 
 | Property | Type | Description |
 |----------|------|-------------|
+| `position` | `Position` | `Relative` (default) or `Absolute` positioning mode |
+| `inset_top` | `Option<f32>` | Distance from top edge (for positioned elements) |
+| `inset_right` | `Option<f32>` | Distance from right edge (for positioned elements) |
+| `inset_bottom` | `Option<f32>` | Distance from bottom edge (for positioned elements) |
+| `inset_left` | `Option<f32>` | Distance from left edge (for positioned elements) |
 | `skew_x` | `f32` | Horizontal shear factor |
 | `rotation` | `f32` | Rotation in radians |
 | `texture` | `TextureId` | Material texture reference |

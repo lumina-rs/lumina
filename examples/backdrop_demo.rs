@@ -20,7 +20,10 @@ use lumina::backend::RenderError;
 use lumina::compositor::{BackdropConfig, Compositor};
 
 #[cfg(feature = "dev-tools")]
-use lumina::{Color, Dimension, Inspector, Key, View, ViewTree};
+use lumina::{
+    AlignItems, Color, Dimension, FlexDirection, Inspector, JustifyContent, Key, Position, View,
+    ViewTree,
+};
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -320,31 +323,39 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 }
 
 /// Creates a ViewTree representing the foreground panels for inspector hit-testing.
+///
+/// This uses proper flexbox layout instead of margin-based positioning hacks.
+/// The root centers its content, and the central panel uses column layout with
+/// gap for spacing between inner panels.
+///
+/// The status indicator uses absolute positioning to place it in the top-right
+/// corner without affecting the layout of other elements.
 #[cfg(feature = "dev-tools")]
 fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
-    // Central panel dimensions
     let panel_width = 400.0;
     let panel_height = 300.0;
-    let x = (width - panel_width) / 2.0;
-    let y = (height - panel_height) / 2.0;
 
-    // Create inner content views
+    // Inner content panels using proper flexbox layout.
+    // No margin needed - the parent's padding and gap handle all spacing.
     let inner_views: Vec<View> = (0..3)
         .map(|i| {
             View::new()
                 .with_style(|mut s| {
                     s.background = Color::from_rgba(1.0, 1.0, 1.0, 0.1);
-                    s.width = Dimension::Px(panel_width - 60.0);
+                    // Use percentage width to fill parent's content area
+                    s.width = Dimension::Percent(100.0);
                     s.height = Dimension::Px(60.0);
                     s.corner_radii = [12.0, 12.0, 12.0, 12.0];
-                    s.margin = [if i == 0 { 40.0 } else { 20.0 }, 30.0, 0.0, 30.0];
+                    // No margin - gap handles inter-element spacing
                     s
                 })
                 .label(format!("Inner Panel {}", i + 1))
         })
         .collect();
 
-    // Central panel with inner views as children
+    // Central panel uses column flexbox with padding and gap.
+    // Padding creates space between the panel edge and content.
+    // Gap creates space between child elements.
     let central_panel = View::new()
         .with_style(|mut s| {
             s.background = Color::from_rgba(1.0, 1.0, 1.0, 0.15);
@@ -353,39 +364,47 @@ fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
             s.corner_radii = [24.0, 24.0, 24.0, 24.0];
             s.border_width = 1.0;
             s.border_color = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
-            s.padding = [0.0, 0.0, 0.0, 0.0];
-            s.margin = [y, 0.0, 0.0, x];
+            // Column layout for vertical stacking
+            s.flex_direction = FlexDirection::Column;
+            // Padding: 40px top/bottom, 30px left/right (matches create_foreground_panels)
+            s.padding = [40.0, 30.0, 40.0, 30.0];
+            // Gap between inner panels (replaces the margin-based spacing)
+            s.gap = 20.0;
             s
         })
         .label("Central Panel")
         .children(inner_views);
 
-    // Floating indicator in top-right
-    let indicator = View::new()
+    // Status indicator using absolute positioning.
+    // Positioned in top-right corner: 20px from top, 20px from right.
+    let status_indicator = View::new()
         .with_style(|mut s| {
-            s.background = Color::from_rgba(0.2, 0.8, 0.4, 0.9);
+            s.position = Position::Absolute;
+            s.inset_top = Some(20.0);
+            s.inset_right = Some(20.0);
             s.width = Dimension::Px(100.0);
             s.height = Dimension::Px(40.0);
+            s.background = Color::from_rgba(0.2, 0.8, 0.4, 0.9);
             s.corner_radii = [8.0, 8.0, 8.0, 8.0];
             s.border_width = 2.0;
             s.border_color = Color::from_rgba(0.4, 1.0, 0.6, 1.0);
-            s.shadow_softness = 4.0;
-            s.shadow_color = Color::from_rgba(0.0, 0.0, 0.0, 0.3);
-            s.shadow_offset = [2.0, 2.0];
-            s.margin = [20.0, 20.0, 0.0, width - 120.0];
             s
         })
         .label("Status Indicator");
 
-    // Root view containing all panels
+    // Root view centers its children using flexbox.
+    // This is the proper way to center content - not margin hacks.
     let root = View::new()
         .with_style(|mut s| {
             s.width = Dimension::Px(width);
             s.height = Dimension::Px(height);
+            // Center children both horizontally and vertically
+            s.justify_content = JustifyContent::Center;
+            s.align_items = AlignItems::Center;
             s
         })
         .child(central_panel)
-        .child(indicator);
+        .child(status_indicator);
 
     let mut tree = ViewTree::new(root);
     tree.compute_layout(width, height).unwrap();

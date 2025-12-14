@@ -159,6 +159,26 @@ pub enum Dimension {
     Percent(f32),
 }
 
+/// Position mode for layout.
+///
+/// Controls how an element is positioned within its parent container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Position {
+    /// Element participates in normal flexbox/grid flow (default).
+    ///
+    /// The element is positioned according to the layout algorithm,
+    /// and inset values (`top`, `left`, etc.) are ignored.
+    #[default]
+    Relative,
+
+    /// Element is removed from normal flow and positioned relative to its
+    /// nearest positioned ancestor (or the containing block if none).
+    ///
+    /// Use `top`, `right`, `bottom`, `left` to specify the position.
+    /// The element does not affect the layout of siblings.
+    Absolute,
+}
+
 /// Style properties for a view.
 ///
 /// Uses a builder pattern for ergonomic styling:
@@ -198,8 +218,60 @@ pub struct Style {
     pub flex_shrink: f32,
     /// Gap between children in pixels.
     pub gap: f32,
-    /// Margin [top, right, bottom, left].
+
+    /// Margin around the element.
+    ///
+    /// # Layout Behavior
+    ///
+    /// Margin values are passed to Taffy for flexbox/grid layout. In flexbox,
+    /// margin creates space between this element and its siblings or parent edges.
+    ///
+    /// # Inspector Visualization
+    ///
+    /// The visual inspector displays margin as a colored box around the element.
+    /// This visualization assumes margin represents actual spacing, not positioning.
+    ///
+    /// # Recommended Patterns
+    ///
+    /// - **Centering**: Use `justify_content` and `align_items` on parent
+    /// - **Sibling spacing**: Use `gap` on parent
+    /// - **Internal spacing**: Use `padding`
+    /// - **Specific coordinates**: Use `position: Position::Absolute` with `top`/`left`/etc.
+    ///
+    /// # Format
+    ///
+    /// `[top, right, bottom, left]` in pixels.
     pub margin: [f32; 4],
+
+    // === Position Properties ===
+
+    /// Position mode for this element.
+    ///
+    /// - `Relative` (default): Element participates in normal layout flow.
+    /// - `Absolute`: Element is removed from flow and positioned via inset properties.
+    ///
+    /// See [`Position`] for details.
+    pub position: Position,
+
+    /// Distance from the top edge of the positioned ancestor.
+    ///
+    /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
+    pub inset_top: Option<f32>,
+
+    /// Distance from the right edge of the positioned ancestor.
+    ///
+    /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
+    pub inset_right: Option<f32>,
+
+    /// Distance from the bottom edge of the positioned ancestor.
+    ///
+    /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
+    pub inset_bottom: Option<f32>,
+
+    /// Distance from the left edge of the positioned ancestor.
+    ///
+    /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
+    pub inset_left: Option<f32>,
 
     // === Visual Properties ===
 
@@ -217,8 +289,24 @@ pub struct Style {
     pub shadow_color: Color,
     /// Shadow offset [x, y]
     pub shadow_offset: [f32; 2],
-    /// Padding [top, right, bottom, left]
+
+    /// Padding inside the element.
+    ///
+    /// # Layout Behavior
+    ///
+    /// Padding creates space between the element's border and its content/children.
+    /// In flexbox, this affects where children are positioned within the element.
+    ///
+    /// # Inspector Visualization
+    ///
+    /// The visual inspector displays padding as a colored box inside the element's
+    /// border, representing the space between the border and content.
+    ///
+    /// # Format
+    ///
+    /// `[top, right, bottom, left]` in pixels.
     pub padding: [f32; 4],
+
     /// Whether to apply backdrop blur effect
     pub backdrop: bool,
     /// Backdrop blur amount
@@ -267,6 +355,12 @@ impl Style {
             flex_shrink: 1.0,
             gap: 0.0,
             margin: [0.0; 4],
+            // Position defaults
+            position: Position::Relative,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
+            inset_left: None,
             // Visual defaults
             background: Color::TRANSPARENT,
             corner_radii: [0.0; 4],
@@ -424,6 +518,82 @@ impl Style {
     #[inline]
     pub const fn margin_edges(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
         self.margin = [top, right, bottom, left];
+        self
+    }
+
+    // === Position Builders ===
+
+    /// Sets the position mode.
+    #[inline]
+    pub const fn position(mut self, position: Position) -> Self {
+        self.position = position;
+        self
+    }
+
+    /// Sets the element to absolute positioning.
+    ///
+    /// Absolute elements are removed from normal layout flow and positioned
+    /// relative to their nearest positioned ancestor. Use `top()`, `right()`,
+    /// `bottom()`, `left()` to specify the position.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Position a badge in the top-right corner
+    /// Style::new()
+    ///     .absolute()
+    ///     .top(8.0)
+    ///     .right(8.0)
+    ///     .size(24.0, 24.0)
+    /// ```
+    #[inline]
+    pub const fn absolute(mut self) -> Self {
+        self.position = Position::Absolute;
+        self
+    }
+
+    /// Sets the distance from the top edge (for absolute positioning).
+    #[inline]
+    pub const fn top(mut self, px: f32) -> Self {
+        self.inset_top = Some(px);
+        self
+    }
+
+    /// Sets the distance from the right edge (for absolute positioning).
+    #[inline]
+    pub const fn right(mut self, px: f32) -> Self {
+        self.inset_right = Some(px);
+        self
+    }
+
+    /// Sets the distance from the bottom edge (for absolute positioning).
+    #[inline]
+    pub const fn bottom(mut self, px: f32) -> Self {
+        self.inset_bottom = Some(px);
+        self
+    }
+
+    /// Sets the distance from the left edge (for absolute positioning).
+    #[inline]
+    pub const fn left(mut self, px: f32) -> Self {
+        self.inset_left = Some(px);
+        self
+    }
+
+    /// Sets all inset values at once (for absolute positioning).
+    ///
+    /// # Arguments
+    ///
+    /// * `top` - Distance from top edge
+    /// * `right` - Distance from right edge
+    /// * `bottom` - Distance from bottom edge
+    /// * `left` - Distance from left edge
+    #[inline]
+    pub const fn inset(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        self.inset_top = Some(top);
+        self.inset_right = Some(right);
+        self.inset_bottom = Some(bottom);
+        self.inset_left = Some(left);
         self
     }
 

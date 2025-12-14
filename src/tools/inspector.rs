@@ -271,10 +271,15 @@ impl Inspector {
     }
 
     /// Gets inspection data for a view.
+    ///
+    /// Uses Taffy's computed layout values for padding and margin, which are
+    /// more accurate than raw style inputs. This correctly handles auto margins,
+    /// percentage values, and other computed properties.
     pub fn inspect(&self, view_id: ViewId, view_tree: &ViewTree) -> Option<InspectorData> {
         let bounds = view_tree.get_bounds(view_id)?;
-        let padding = view_tree.get_padding(view_id).unwrap_or([0.0; 4]);
-        let margin = view_tree.get_margin(view_id).unwrap_or([0.0; 4]);
+        // Use computed values from Taffy for accurate visualization
+        let padding = view_tree.get_computed_padding(view_id).unwrap_or([0.0; 4]);
+        let margin = view_tree.get_computed_margin(view_id).unwrap_or([0.0; 4]);
 
         Some(InspectorData::new(view_id, bounds, padding, margin))
     }

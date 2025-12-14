@@ -23,5 +23,7 @@ pub use display::DisplayConfig;
 pub use drag_drop::{DragDropHandler, DragState};
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
-pub use style::{AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Style, TextureId};
+pub use style::{
+    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Position, Style, TextureId,
+};
 pub use view::{View, ViewId};
