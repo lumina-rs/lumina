@@ -175,7 +175,7 @@ impl ApplicationHandler for App {
         }
 
         let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Hello Glass")
+            .with_title("Lumina - Hello SDF")
             .with_inner_size(winit::dpi::LogicalSize::new(800, 600));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
@@ -245,7 +245,7 @@ impl ApplicationHandler for App {
 fn main() {
     env_logger::init();
     println!("Lumina v{}", lumina::VERSION);
-    println!("Hello Glass - SDF Rendering Demo");
+    println!("Hello SDF - Signed Distance Field Rendering Demo");
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);

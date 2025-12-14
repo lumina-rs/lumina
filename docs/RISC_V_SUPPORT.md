@@ -106,7 +106,7 @@ cargo build --target riscv64gc-unknown-linux-gnu --features "desktop-minimal"
 ```bash
 # On RISC-V device with Mesa installed
 export LIBGL_ALWAYS_SOFTWARE=1
-cargo run --example hello_glass
+cargo run --example hello_sdf
 ```
 
 **Expected outcome**: Functional but slow (5-15 fps)

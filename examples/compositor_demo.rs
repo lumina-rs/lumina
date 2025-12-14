@@ -5,7 +5,7 @@
 //!
 //! - Window shadows using SDF
 //! - Title bar decorations
-//! - Glass/blur effects for panels
+//! - Backdrop blur effects for panels
 //! - Window stacking and compositing
 //!
 //! Note: This is a rendering demo only. It does not implement actual

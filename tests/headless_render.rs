@@ -207,10 +207,10 @@ fn render_multiple_quads() {
     save_png("tests/golden/multiple_quads_actual.png", &pixels, 400, 300);
 }
 
-/// Placeholder for glass effect test (requires compositor)
+/// Placeholder for backdrop blur effect test (requires compositor)
 #[test]
 #[ignore = "requires compositor integration - Phase 5.1"]
-fn golden_image_glass_effect() {
+fn golden_image_backdrop_effect() {
     // TODO: Implement when compositor is integrated with headless context
-    // This will test the blur and glass compositing pipeline
+    // This will test the blur and backdrop compositing pipeline
 }

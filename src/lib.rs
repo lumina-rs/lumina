@@ -74,7 +74,7 @@ pub use web::{
     cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
     StringSignal,
 };
-pub use compositor::{Compositor, CompositorError, GlassConfig};
+pub use compositor::{BackdropConfig, Compositor, CompositorError};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, LayoutError, ViewTree};
 pub use text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};

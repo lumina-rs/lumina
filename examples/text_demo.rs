@@ -223,7 +223,7 @@ impl App {
             in a single draw call using instanced rendering.\n\n\
             Features:\n\
             - Signed Distance Field (SDF) shapes with smooth edges\n\
-            - Real-time Gaussian blur for glass effects\n\
+            - Real-time Gaussian blur for backdrop effects\n\
             - Native text shaping via cosmic-text\n\
             - Per-glyph positioning for complex scripts\n\
             - Subpixel anti-aliasing";

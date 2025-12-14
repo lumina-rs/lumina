@@ -1,8 +1,8 @@
-//! Glass effect demonstration.
+//! Backdrop blur effect demonstration.
 //!
-//! This example demonstrates Lumina's real-time background blur and glass
+//! This example demonstrates Lumina's real-time background blur and
 //! compositing effects. It renders a colorful animated background, then
-//! applies a Gaussian blur and overlays translucent "glass" panels.
+//! applies a Gaussian blur and overlays translucent panels.
 //!
 //! Controls:
 //! - Space: Toggle blur on/off
@@ -16,7 +16,7 @@ use std::time::Instant;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
-use lumina::compositor::{Compositor, GlassConfig};
+use lumina::compositor::{BackdropConfig, Compositor};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -128,7 +128,7 @@ impl GpuState {
     }
 }
 
-struct GlassApp {
+struct BackdropApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Compositor,
@@ -138,10 +138,10 @@ struct GlassApp {
     blur_sigma: f32,
 }
 
-impl GlassApp {
+impl BackdropApp {
     fn new() -> Self {
         let mut compositor = Compositor::new();
-        compositor.set_glass_config(GlassConfig {
+        compositor.set_backdrop_config(BackdropConfig {
             blur_sigma: 16.0,
             downsample_factor: 0.5,
             tint: [1.0, 1.0, 1.0, 0.9],
@@ -225,11 +225,11 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
     instances
 }
 
-/// Creates the glass panel overlays (foreground).
-fn create_glass_panels(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
+/// Creates the panel overlays (foreground).
+fn create_foreground_panels(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
     let mut instances = Vec::with_capacity(5);
 
-    // Central glass panel
+    // Central panel
     let panel_width = 400.0;
     let panel_height = 300.0;
     let x = (width - panel_width) / 2.0;
@@ -303,14 +303,14 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
-impl ApplicationHandler for GlassApp {
+impl ApplicationHandler for BackdropApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
 
         let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Glass Effect Demo")
+            .with_title("Lumina Backdrop Blur Demo")
             .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
@@ -334,8 +334,8 @@ impl ApplicationHandler for GlassApp {
         self.gpu = Some(gpu);
         self.start_time = Instant::now();
 
-        println!("Lumina Glass Effect Demo");
-        println!("========================");
+        println!("Lumina Backdrop Blur Demo");
+        println!("=========================");
         println!("Controls:");
         println!("  Space: Toggle blur on/off");
         println!("  Up/Down: Adjust blur strength (sigma)");
@@ -356,25 +356,25 @@ impl ApplicationHandler for GlassApp {
                             event_loop.exit();
                         }
                         PhysicalKey::Code(KeyCode::Space) => {
-                            let enabled = !self.compositor.glass_enabled();
-                            self.compositor.set_glass_enabled(enabled);
+                            let enabled = !self.compositor.backdrop_enabled();
+                            self.compositor.set_backdrop_enabled(enabled);
                             println!(
-                                "Glass effect: {}",
+                                "Backdrop blur: {}",
                                 if enabled { "ENABLED" } else { "DISABLED" }
                             );
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
                             self.blur_sigma = (self.blur_sigma + 2.0).min(50.0);
-                            let mut config = *self.compositor.glass_config();
+                            let mut config = *self.compositor.backdrop_config();
                             config.blur_sigma = self.blur_sigma;
-                            self.compositor.set_glass_config(config);
+                            self.compositor.set_backdrop_config(config);
                             println!("Blur sigma: {:.1}", self.blur_sigma);
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
                             self.blur_sigma = (self.blur_sigma - 2.0).max(1.0);
-                            let mut config = *self.compositor.glass_config();
+                            let mut config = *self.compositor.backdrop_config();
                             config.blur_sigma = self.blur_sigma;
-                            self.compositor.set_glass_config(config);
+                            self.compositor.set_backdrop_config(config);
                             println!("Blur sigma: {:.1}", self.blur_sigma);
                         }
                         _ => {}
@@ -400,7 +400,7 @@ impl ApplicationHandler for GlassApp {
 
                 // Create instances in logical coordinates
                 let background = create_background_instances(width, height, time);
-                let foreground = create_glass_panels(width, height, time);
+                let foreground = create_foreground_panels(width, height, time);
 
                 // Ensure buffer capacity
                 let max_count = background.len().max(foreground.len());
@@ -442,37 +442,41 @@ impl ApplicationHandler for GlassApp {
                     a: 1.0,
                 };
 
-                if self.compositor.glass_enabled() && self.compositor.is_initialized() {
+                if self.compositor.backdrop_enabled() && self.compositor.is_initialized() {
                     // Multi-pass rendering with blur
-                    self.compositor.render_with_glass(
-                        &mut encoder,
-                        &gpu.device,
-                        &gpu.queue,
-                        &view,
-                        &gpu.sdf_pipeline,
-                        &gpu.instance_buffer,
-                        &background,
-                        &foreground,
-                        clear_color,
-                        time,
-                    ).expect("render_with_glass failed");
+                    self.compositor
+                        .render_with_backdrop(
+                            &mut encoder,
+                            &gpu.device,
+                            &gpu.queue,
+                            &view,
+                            &gpu.sdf_pipeline,
+                            &gpu.instance_buffer,
+                            &background,
+                            &foreground,
+                            clear_color,
+                            time,
+                        )
+                        .expect("render_with_backdrop failed");
                 } else {
                     // Simple single-pass rendering
                     let all_instances: Vec<_> = background
                         .into_iter()
                         .chain(foreground.into_iter())
                         .collect();
-                    self.compositor.render_simple(
-                        &mut encoder,
-                        &gpu.queue,
-                        &view,
-                        &gpu.sdf_pipeline,
-                        &gpu.instance_buffer,
-                        &all_instances,
-                        clear_color,
-                        time,
-                        None, // texture bind group
-                    ).expect("render_simple failed");
+                    self.compositor
+                        .render_simple(
+                            &mut encoder,
+                            &gpu.queue,
+                            &view,
+                            &gpu.sdf_pipeline,
+                            &gpu.instance_buffer,
+                            &all_instances,
+                            clear_color,
+                            time,
+                            None, // texture bind group
+                        )
+                        .expect("render_simple failed");
                 }
 
                 gpu.queue.submit(std::iter::once(encoder.finish()));
@@ -489,9 +493,9 @@ impl ApplicationHandler for GlassApp {
                 // Print stats every 120 frames
                 if self.frame_count % 120 == 0 {
                     println!(
-                        "FPS: {:.1} | Glass: {}",
+                        "FPS: {:.1} | Backdrop blur: {}",
                         self.avg_fps(),
-                        self.compositor.glass_enabled()
+                        self.compositor.backdrop_enabled()
                     );
                 }
 
@@ -510,6 +514,6 @@ fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = GlassApp::new();
+    let mut app = BackdropApp::new();
     event_loop.run_app(&mut app).unwrap();
 }

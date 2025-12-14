@@ -219,10 +219,10 @@ pub struct Style {
     pub shadow_offset: [f32; 2],
     /// Padding [top, right, bottom, left]
     pub padding: [f32; 4],
-    /// Whether to apply glass effect (background blur)
-    pub glass: bool,
-    /// Glass blur amount
-    pub glass_blur: f32,
+    /// Whether to apply backdrop blur effect
+    pub backdrop: bool,
+    /// Backdrop blur amount
+    pub backdrop_blur: f32,
 
     // === Transform Properties ===
 
@@ -276,8 +276,8 @@ impl Style {
             shadow_color: Color::TRANSPARENT,
             shadow_offset: [0.0, 0.0],
             padding: [0.0; 4],
-            glass: false,
-            glass_blur: 0.0,
+            backdrop: false,
+            backdrop_blur: 0.0,
             // Transform defaults
             skew_x: 0.0,
             rotation: 0.0,
@@ -481,11 +481,14 @@ impl Style {
         self
     }
 
-    /// Enables glass effect with the specified blur amount.
+    /// Enables backdrop blur effect with the specified blur amount.
+    ///
+    /// This applies a blur to content behind this element, similar to
+    /// CSS `backdrop-filter: blur()`.
     #[inline]
-    pub const fn glass(mut self, blur: f32) -> Self {
-        self.glass = true;
-        self.glass_blur = blur;
+    pub const fn backdrop(mut self, blur: f32) -> Self {
+        self.backdrop = true;
+        self.backdrop_blur = blur;
         self
     }
 

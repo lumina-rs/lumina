@@ -497,13 +497,13 @@ use lumina::testing::{GoldenTest, HeadlessTestHarness};
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_glass_panel() {
+fn golden_backdrop_panel() {
     let harness = HeadlessTestHarness::new(400, 300);
-    let quads = create_glass_panel();
+    let quads = create_backdrop_panel();
 
     harness.render(&quads);
 
-    GoldenTest::new("glass_panel")
+    GoldenTest::new("backdrop_panel")
         .compare(harness.read_pixels())
         .expect("Golden image mismatch");
 }

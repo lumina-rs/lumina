@@ -35,7 +35,7 @@ We aspire to the level of polish users experience on the best platforms—macOS,
 
 - Silky 120fps animations
 - Proper HiDPI that just works
-- Real-time blur and glass effects
+- Real-time blur and backdrop effects
 - Pixel-perfect typography
 - Accessibility built in, not bolted on
 
@@ -250,7 +250,7 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 - [x] Blur pipeline with ping-pong passes - `src/backend/pipelines/blur.rs`
 - [x] Blit pipeline for copy/composite - `src/backend/pipelines/blit.rs`
 - [x] Compositor multi-pass rendering - `src/compositor/mod.rs`
-- [x] Glass demo example - `examples/glass_demo.rs`
+- [x] Backdrop blur demo example - `examples/backdrop_demo.rs`
 
 ### Phase 3: Text & Layout (COMPLETE)
 - [x] Layout struct wrapping Taffy - `src/layout/mod.rs`
@@ -496,7 +496,7 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `src/backend/shaders/blur.wgsl` | Separable Gaussian blur shader | - |
 | `src/backend/shaders/blit.wgsl` | Full-screen blit/composite shader | - |
 | `src/backend/shaders/text.wgsl` | Glyph atlas text shader | - |
-| `src/compositor/mod.rs` | Multi-pass compositor with glass effects + text | - |
+| `src/compositor/mod.rs` | Multi-pass compositor with backdrop blur effects + text | - |
 | `src/a11y/mod.rs` | Accessibility module exports | - |
 | `src/a11y/node.rs` | Accessibility types (Role, AccessibilityAttrs) | 3 tests |
 | `src/a11y/tree.rs` | AccessKit tree builder and action handling | 4 tests |
@@ -530,8 +530,8 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `tests/headless_render.rs` | Headless GPU golden image tests | 6 tests |
 | `tests/platform_linux.rs` | DRM/KMS and evdev platform integration tests (Linux only) | 57 tests |
 | `examples/benchmark.rs` | 10k quad stress test | - |
-| `examples/hello_glass.rs` | Basic SDF rendering demo | - |
-| `examples/glass_demo.rs` | Multi-pass blur/glass effect demo | - |
+| `examples/hello_sdf.rs` | Basic SDF rendering demo | - |
+| `examples/backdrop_demo.rs` | Multi-pass backdrop blur effect demo | - |
 | `examples/text_demo.rs` | Text rendering demo with glyph atlas | - |
 | `examples/text_transform_demo.rs` | Italic, scale, rotation text transforms | - |
 | `examples/layout_demo.rs` | Flexbox layout demo with ViewTree | - |

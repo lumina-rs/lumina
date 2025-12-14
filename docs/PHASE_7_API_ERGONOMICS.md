@@ -129,7 +129,7 @@ pub use backend::textures::TextureManager;
 
 // Compositor
 pub use compositor::Compositor;
-pub use compositor::GlassConfig;
+pub use compositor::BackdropConfig;
 
 // Layout
 pub use layout::Layout;

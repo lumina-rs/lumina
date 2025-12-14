@@ -1,4 +1,4 @@
-//! Gaussian blur pipeline for glass effects.
+//! Gaussian blur pipeline for backdrop blur effects.
 //!
 //! Implements a separable two-pass Gaussian blur:
 //! 1. Horizontal pass: blur_a -> blur_b

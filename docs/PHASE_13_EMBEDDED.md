@@ -25,7 +25,7 @@ platform-drm = ["drm", "input", "nix"]
 # Optional components
 a11y = ["accesskit"]           # Accessibility support
 text = ["cosmic-text"]         # Text rendering
-blur = []                       # Glass/blur effects (compute-heavy)
+blur = []                       # Backdrop blur effects (compute-heavy)
 dev-tools = ["notify", "toml"] # Hot-reload, inspector
 
 # Convenience profiles

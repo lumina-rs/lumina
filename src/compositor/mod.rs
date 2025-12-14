@@ -64,9 +64,12 @@ pub enum CompositorError {
     TextPipelineNotInitialized,
 }
 
-/// Configuration for glass/blur effects.
+/// Configuration for backdrop blur effects.
+///
+/// This controls the multi-pass blur applied to content behind UI elements,
+/// similar to CSS `backdrop-filter: blur()`.
 #[derive(Debug, Clone, Copy)]
-pub struct GlassConfig {
+pub struct BackdropConfig {
     /// Blur strength (sigma). Higher values = more blur.
     pub blur_sigma: f32,
     /// Downsample factor for blur (0.5 = half size, 0.25 = quarter).
@@ -76,7 +79,7 @@ pub struct GlassConfig {
     pub tint: [f32; 4],
 }
 
-impl Default for GlassConfig {
+impl Default for BackdropConfig {
     fn default() -> Self {
         Self {
             blur_sigma: 12.0,
@@ -93,7 +96,7 @@ impl Default for GlassConfig {
 /// 2. Downsample: Copy scene to blur target (at reduced resolution)
 /// 3. Blur horizontal: Apply horizontal Gaussian blur
 /// 4. Blur vertical: Apply vertical Gaussian blur
-/// 5. Composite: Blend blurred background with glass elements and foreground
+/// 5. Composite: Blend blurred background with foreground elements
 /// 6. Text pass: Render text on top of everything
 ///
 /// # HiDPI Support
@@ -111,10 +114,10 @@ pub struct Compositor {
     blit_pipeline: Option<BlitPipeline>,
     /// Text rendering pipeline
     text_pipeline: Option<TextPipeline>,
-    /// Glass effect configuration
-    glass_config: GlassConfig,
-    /// Whether glass effects are enabled
-    glass_enabled: bool,
+    /// Backdrop blur effect configuration
+    backdrop_config: BackdropConfig,
+    /// Whether backdrop blur effects are enabled
+    backdrop_enabled: bool,
     /// Cached surface format
     surface_format: Option<wgpu::TextureFormat>,
     /// Physical viewport size in pixels
@@ -131,8 +134,8 @@ impl Compositor {
             blur_pipeline: None,
             blit_pipeline: None,
             text_pipeline: None,
-            glass_config: GlassConfig::default(),
-            glass_enabled: true,
+            backdrop_config: BackdropConfig::default(),
+            backdrop_enabled: true,
             surface_format: None,
             physical_size: (0, 0),
             scale_factor: 1.0,
@@ -215,7 +218,7 @@ impl Compositor {
 
     /// Initializes GPU resources for the compositor.
     ///
-    /// This must be called before rendering with glass effects. The `width` and
+    /// This must be called before rendering with backdrop blur effects. The `width` and
     /// `height` parameters should be the **physical** pixel dimensions of the
     /// render target (i.e., from `window.inner_size()`).
     pub fn initialize(
@@ -234,7 +237,7 @@ impl Compositor {
             width,
             height,
             surface_format,
-            self.glass_config.downsample_factor,
+            self.backdrop_config.downsample_factor,
         ));
 
         self.blur_pipeline = Some(BlurPipeline::new(device, surface_format));
@@ -262,24 +265,24 @@ impl Compositor {
         }
     }
 
-    /// Enables or disables glass effects.
-    pub fn set_glass_enabled(&mut self, enabled: bool) {
-        self.glass_enabled = enabled;
+    /// Enables or disables backdrop blur effects.
+    pub fn set_backdrop_enabled(&mut self, enabled: bool) {
+        self.backdrop_enabled = enabled;
     }
 
-    /// Returns whether glass effects are enabled.
-    pub fn glass_enabled(&self) -> bool {
-        self.glass_enabled
+    /// Returns whether backdrop blur effects are enabled.
+    pub fn backdrop_enabled(&self) -> bool {
+        self.backdrop_enabled
     }
 
-    /// Sets the glass effect configuration.
-    pub fn set_glass_config(&mut self, config: GlassConfig) {
-        self.glass_config = config;
+    /// Sets the backdrop blur effect configuration.
+    pub fn set_backdrop_config(&mut self, config: BackdropConfig) {
+        self.backdrop_config = config;
     }
 
-    /// Returns the current glass configuration.
-    pub fn glass_config(&self) -> &GlassConfig {
-        &self.glass_config
+    /// Returns the current backdrop configuration.
+    pub fn backdrop_config(&self) -> &BackdropConfig {
+        &self.backdrop_config
     }
 
     /// Returns a reference to the render target manager.
@@ -287,12 +290,12 @@ impl Compositor {
         self.render_targets.as_ref()
     }
 
-    /// Renders a frame with glass effects.
+    /// Renders a frame with backdrop blur effects.
     ///
     /// This implements the full multi-pass pipeline:
     /// 1. Render background content to scene target
     /// 2. Downsample and blur
-    /// 3. Composite blurred background with glass elements
+    /// 3. Composite blurred background with foreground elements
     /// 4. Render foreground content
     ///
     /// All instance coordinates should be in **logical pixels**. The compositor
@@ -316,7 +319,7 @@ impl Compositor {
     /// Returns [`CompositorError::NotInitialized`] if [`initialize`](Self::initialize)
     /// has not been called.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_with_glass(
+    pub fn render_with_backdrop(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
@@ -411,7 +414,7 @@ impl Compositor {
             &targets.blur_b.view,
             blur_width,
             blur_height,
-            self.glass_config.blur_sigma,
+            self.backdrop_config.blur_sigma,
         );
 
         // Pass 4: Vertical blur (blur_b -> blur_a)
@@ -423,7 +426,7 @@ impl Compositor {
             &targets.blur_a.view,
             blur_width,
             blur_height,
-            self.glass_config.blur_sigma,
+            self.backdrop_config.blur_sigma,
         );
 
         // Pass 5: Composite blurred result to output with tint
@@ -433,7 +436,7 @@ impl Compositor {
             device,
             &targets.blur_a.view,
             output_view,
-            self.glass_config.tint,
+            self.backdrop_config.tint,
             true,
         );
 
@@ -478,9 +481,9 @@ impl Compositor {
         Ok(())
     }
 
-    /// Simple render without glass effects (direct to output).
+    /// Simple render without backdrop blur effects (direct to output).
     ///
-    /// This is the fast path when glass is disabled. All instance coordinates
+    /// This is the fast path when backdrop blur is disabled. All instance coordinates
     /// should be in **logical pixels**. The compositor automatically scales
     /// them to physical pixels based on the configured scale factor.
     ///
@@ -733,17 +736,17 @@ mod tests {
     }
 
     #[test]
-    fn compositor_glass_config_default() {
+    fn compositor_backdrop_config_default() {
         let compositor = Compositor::new();
-        assert!(compositor.glass_enabled());
+        assert!(compositor.backdrop_enabled());
     }
 
     #[test]
-    fn compositor_toggle_glass() {
+    fn compositor_toggle_backdrop() {
         let mut compositor = Compositor::new();
-        compositor.set_glass_enabled(false);
-        assert!(!compositor.glass_enabled());
-        compositor.set_glass_enabled(true);
-        assert!(compositor.glass_enabled());
+        compositor.set_backdrop_enabled(false);
+        assert!(!compositor.backdrop_enabled());
+        compositor.set_backdrop_enabled(true);
+        assert!(compositor.backdrop_enabled());
     }
 }

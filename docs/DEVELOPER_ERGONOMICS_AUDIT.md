@@ -17,7 +17,7 @@ Lumina has a solid foundation with well-documented HiDPI support and thoughtful 
 
 **Location:** `src/compositor/mod.rs:294-302`, `550-556`
 
-The `render_with_glass()`, `render_simple()`, and `render_text()` methods silently return early if the compositor isn't initialized:
+The `render_with_backdrop()`, `render_simple()`, and `render_text()` methods silently return early if the compositor isn't initialized:
 
 ```rust
 let Some(ref targets) = self.render_targets else {
@@ -116,7 +116,7 @@ pub use backend::buffers::{QuadInstance, TextInstance};
 
 **Problem:** The `View` and `Style` types are well-designed but examples mostly bypass them for raw `QuadInstance` construction. The `ViewTree::generate_quads()` method exists but isn't showcased.
 
-**Example at:** `examples/hello_glass.rs:29-147` - 118 lines of manual QuadInstance construction
+**Example at:** `examples/hello_sdf.rs` - Manual QuadInstance construction
 
 **Recommendation:** Add a "hello_view.rs" example showing:
 
@@ -207,11 +207,11 @@ impl QuadInstance {
 
 ---
 
-#### 11. GlassConfig Has No Builder Pattern
+#### 11. BackdropConfig Has No Builder Pattern
 
 **Location:** `src/compositor/mod.rs:35-44`
 
-Unlike `Style` and `AccessibilityAttrs`, `GlassConfig` has no builder methods.
+Unlike `Style` and `AccessibilityAttrs`, `BackdropConfig` has no builder methods.
 
 ---
 
@@ -297,7 +297,7 @@ QuadInstance::new()
 ```rust
 // src/lib.rs - add these lines
 pub use backend::buffers::{QuadInstance, TextInstance};
-pub use compositor::GlassConfig;
+pub use compositor::BackdropConfig;
 ```
 
 ---
@@ -337,7 +337,7 @@ pub enum CompositorError {
 | Important | Naming inconsistencies | Low |
 | Nice-to-have | Logical/Physical newtypes | High |
 | Nice-to-have | QuadInstance builder | Medium |
-| Nice-to-have | GlassConfig builder | Low |
+| Nice-to-have | BackdropConfig builder | Low |
 
 ---
 

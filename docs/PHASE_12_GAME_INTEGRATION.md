@@ -142,18 +142,18 @@ impl Compositor {
         Ok(())
     }
 
-    /// Render with glass effects to an external texture
-    pub fn render_glass_to_view(
+    /// Render with backdrop blur effects to an external texture
+    pub fn render_backdrop_to_view(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         background_texture: &wgpu::TextureView,  // Scene behind UI
-        glass_quads: &[QuadInstance],
+        backdrop_quads: &[QuadInstance],
         overlay_quads: &[QuadInstance],
-        config: &GlassConfig,
+        config: &BackdropConfig,
     ) -> Result<(), CompositorError> {
-        // 1. Blur the background where glass panels are
-        // 2. Render glass panels with blurred background
+        // 1. Blur the background where backdrop panels are
+        // 2. Render backdrop panels with blurred background
         // 3. Render overlay quads on top
         // ...
         Ok(())
@@ -174,8 +174,8 @@ pub struct OverlayConfig {
     pub format: wgpu::TextureFormat,
     /// Whether to use premultiplied alpha
     pub premultiplied_alpha: bool,
-    /// Enable glass effects (requires background texture access)
-    pub glass_enabled: bool,
+    /// Enable backdrop blur effects (requires background texture access)
+    pub backdrop_enabled: bool,
 }
 
 impl Default for OverlayConfig {
@@ -183,7 +183,7 @@ impl Default for OverlayConfig {
         Self {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             premultiplied_alpha: true,
-            glass_enabled: false,
+            backdrop_enabled: false,
         }
     }
 }
@@ -806,7 +806,7 @@ mod overlay_compositor_tests {
         let config = OverlayConfig::default();
         assert_eq!(config.format, wgpu::TextureFormat::Rgba8UnormSrgb);
         assert!(config.premultiplied_alpha);
-        assert!(!config.glass_enabled);
+        assert!(!config.backdrop_enabled);
     }
 
     #[test]

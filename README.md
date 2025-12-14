@@ -19,7 +19,7 @@ We're building a compositor layer that framework authors can build upon—handli
 
 | Goal | How Lumina Helps |
 |------|------------------|
-| **Visual polish** | SDF-based rendering with proper anti-aliasing, real-time blur, and layered compositing. Glass effects that match modern OS aesthetics. |
+| **Visual polish** | SDF-based rendering with proper anti-aliasing, real-time blur, and layered compositing. Backdrop blur effects that match modern OS aesthetics. |
 | **Linux-first development** | Linux/Vulkan is our primary target. SteamOS, Wayland, and real hardware testing—not an afterthought. |
 | **Transparent HiDPI** | Automatic scaling. You work in logical pixels; we handle the rest. |
 | **Quality text rendering** | cosmic-text integration from System76—the same engine powering the COSMIC desktop. |
@@ -79,7 +79,7 @@ let card = View::new()
         Style::new()
             .background(Color::from_hex(0x1a1a2e).with_alpha(0.9))
             .corner_radius(16.0)
-            .glass(24.0)  // Real background blur
+            .backdrop(24.0)  // Real background blur
             .shadow(20.0, Color::BLACK.with_alpha(0.4), [0.0, 8.0])
             .padding(24.0),
     );
@@ -150,15 +150,15 @@ fn main() {
 }
 ```
 
-### Glass Effect Example
+### Backdrop Blur Effect Example
 
 ```rust
-// macOS-style frosted glass panel
-let glass_panel = View::new()
+// macOS-style frosted panel with backdrop blur
+let frosted_panel = View::new()
     .style(
         Style::new()
             .background(Color::WHITE.with_alpha(0.1))
-            .glass(32.0)  // 32px blur radius
+            .backdrop(32.0)  // 32px blur radius
             .corner_radius(20.0)
             .border(1.0, Color::WHITE.with_alpha(0.2))
             .shadow(24.0, Color::BLACK.with_alpha(0.2), [0.0, 10.0]),
@@ -209,7 +209,7 @@ Lumina is a **compositor**, not a widget toolkit. It handles the rendering layer
 - **10,000+ quads at 60fps** on integrated graphics
 - **Single draw call** for all shapes via instance batching
 - **Damage tracking** — only re-render what changed
-- **Downsample-before-blur** for efficient glass effects
+- **Downsample-before-blur** for efficient backdrop blur effects
 - **Zero allocations** in the hot render path
 
 ## Roadmap
@@ -234,7 +234,7 @@ Lumina is a **compositor**, not a widget toolkit. It handles the rendering layer
 ### What's Complete
 
 - **SDF renderer** with stylized effects (skew, rotation, distortion, textures)
-- **Multi-pass compositor** with real-time blur and glass effects
+- **Multi-pass compositor** with real-time blur and backdrop effects
 - **Text rendering** with cosmic-text (shaping, ligatures, emoji)
 - **Flexbox/Grid layout** via Taffy
 - **Reactive state** — Signal/Effect/Computed with automatic dependency tracking
@@ -280,8 +280,8 @@ cargo build
 cargo test
 
 # Run examples
-cargo run --example hello_glass      # Basic rendering
-cargo run --example glass_demo       # Blur effects
+cargo run --example hello_sdf        # Basic SDF rendering
+cargo run --example backdrop_demo    # Backdrop blur effects
 cargo run --example text_demo        # Typography
 cargo run --example high_refresh_demo # 120fps+ physics
 cargo run --example benchmark        # 10k quads stress test
