@@ -63,8 +63,8 @@ pub use api::{
 pub use backend::buffers::{QuadInstance, StyledTextInstance, TextInstance};
 pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use backend::{
-    HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError,
-    TextureManager,
+    HeadlessConfig, HeadlessContext, HeadlessError, HeadlessTextRenderer, PresentationMode,
+    Renderer, TextureError, TextureManager,
 };
 
 // Web-specific re-exports (only on wasm32)
@@ -83,6 +83,17 @@ pub use compositor::{BackdropConfig, Compositor, CompositorError};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 pub use layout::{Layout, LayoutError, Rect, ViewTree};
 pub use text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
+
+// SDF text re-exports (requires text-sdf feature)
+#[cfg(feature = "text-sdf")]
+pub use backend::buffers::SdfTextInstance;
+#[cfg(feature = "text-sdf")]
+pub use backend::pipelines::{SdfTextPipeline, SdfTextUniforms};
+#[cfg(feature = "text-sdf")]
+pub use text::{
+    GeneratedSdfGlyph, SdfAtlas, SdfCacheKey, SdfGenerator, SdfGeneratorConfig, SdfGlyphLocation,
+    SdfGlyphMetrics, SdfGlyphUv,
+};
 
 // Platform integration re-exports (Linux DRM/KMS only)
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]

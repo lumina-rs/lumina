@@ -25,7 +25,7 @@ mod renderer;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
+pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError, HeadlessTextRenderer};
 pub use readback::TextureReadback;
 pub use render_targets::{RenderTarget, RenderTargetManager};
 pub use renderer::{PresentationMode, RenderError, Renderer};
