@@ -6,13 +6,20 @@
 //! - `blit`: Full-screen texture copy/composite
 //! - `text`: Text rendering with texture atlas
 //! - `styled_text`: Text rendering with outlines and shadows
+//! - `sdf_text`: Resolution-independent SDF text rendering (feature: `text-sdf`)
 
 mod blur;
 mod blit;
 mod sdf;
 mod text;
 
+#[cfg(feature = "text-sdf")]
+mod sdf_text;
+
 pub use blur::{BlurPipeline, BlurUniforms};
 pub use blit::BlitPipeline;
 pub use sdf::{SdfPipeline, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
+
+#[cfg(feature = "text-sdf")]
+pub use sdf_text::{SdfTextPipeline, SdfTextUniforms};

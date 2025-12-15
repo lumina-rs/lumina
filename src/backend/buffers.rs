@@ -886,3 +886,241 @@ impl QuadInstance {
         }
     }
 }
+
+/// Instance data for SDF text rendering with MTSDF atlas.
+///
+/// Similar to [`StyledTextInstance`] but designed for resolution-independent
+/// SDF text rendering. The key difference is the `screen_px_range` parameter
+/// which controls anti-aliasing based on the ratio of screen pixels to SDF
+/// atlas pixels.
+///
+/// # SDF Rendering
+///
+/// Unlike rasterized text, SDF text is rendered at any scale without blur.
+/// The `screen_px_range` ensures consistent anti-aliasing thickness:
+/// - Larger values = sharper edges (for small text)
+/// - Smaller values = softer edges (for large text)
+///
+/// Formula: `screen_px_range = target_size / sdf_size * sdf_range`
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct SdfTextInstance {
+    /// Position [x, y] in pixels (top-left corner)
+    pub position: [f32; 2],
+    /// Size [width, height] in pixels
+    pub size: [f32; 2],
+    /// UV coordinates [u0, v0, u1, v1] for MTSDF atlas sampling
+    pub uv: [f32; 4],
+    /// Text fill color [r, g, b, a]
+    pub color: [f32; 4],
+    /// Transform parameters [skew_x, rotation, scale_x, scale_y]
+    pub transform: [f32; 4],
+    /// [origin_x, origin_y, screen_px_range, _]
+    /// - origin_x/y: Transform origin offset
+    /// - screen_px_range: Screen pixels per SDF range (for AA)
+    pub origin: [f32; 4],
+    /// Outline/stroke color [r, g, b, a]
+    pub outline_color: [f32; 4],
+    /// Outline parameters [width, _, _, _]
+    /// - width: Outline thickness in SDF distance units
+    pub outline_params: [f32; 4],
+    /// Shadow color [r, g, b, a]
+    pub shadow_color: [f32; 4],
+    /// Shadow parameters [offset_x, offset_y, _, _]
+    /// - offset_x/y: Shadow displacement in pixels
+    pub shadow_params: [f32; 4],
+}
+
+impl SdfTextInstance {
+    /// Vertex buffer layout for instanced rendering.
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &[
+            // position - location 2
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 0,
+                shader_location: 2,
+            },
+            // size - location 3
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 8,
+                shader_location: 3,
+            },
+            // uv - location 4
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16,
+                shader_location: 4,
+            },
+            // color - location 5
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 32,
+                shader_location: 5,
+            },
+            // transform - location 6
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 48,
+                shader_location: 6,
+            },
+            // origin (with screen_px_range) - location 7
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 64,
+                shader_location: 7,
+            },
+            // outline_color - location 8
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 80,
+                shader_location: 8,
+            },
+            // outline_params - location 9
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 96,
+                shader_location: 9,
+            },
+            // shadow_color - location 10
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 112,
+                shader_location: 10,
+            },
+            // shadow_params - location 11
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 128,
+                shader_location: 11,
+            },
+        ],
+    };
+
+    /// Creates a new SdfTextInstance with no effects.
+    pub const fn new(
+        position: [f32; 2],
+        size: [f32; 2],
+        uv: [f32; 4],
+        color: [f32; 4],
+        screen_px_range: f32,
+    ) -> Self {
+        Self {
+            position,
+            size,
+            uv,
+            color,
+            transform: [0.0, 0.0, 1.0, 1.0],
+            origin: [0.0, 0.0, screen_px_range, 0.0],
+            outline_color: [0.0, 0.0, 0.0, 0.0],
+            outline_params: [0.0, 0.0, 0.0, 0.0],
+            shadow_color: [0.0, 0.0, 0.0, 0.0],
+            shadow_params: [0.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    /// Creates an SdfTextInstance with full styling parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn with_style(
+        position: [f32; 2],
+        size: [f32; 2],
+        uv: [f32; 4],
+        color: [f32; 4],
+        screen_px_range: f32,
+        transform: [f32; 4],
+        origin: [f32; 2],
+        outline_color: [f32; 4],
+        outline_width: f32,
+        shadow_color: [f32; 4],
+        shadow_offset: [f32; 2],
+    ) -> Self {
+        Self {
+            position,
+            size,
+            uv,
+            color,
+            transform,
+            origin: [origin[0], origin[1], screen_px_range, 0.0],
+            outline_color,
+            outline_params: [outline_width, 0.0, 0.0, 0.0],
+            shadow_color,
+            shadow_params: [shadow_offset[0], shadow_offset[1], 0.0, 0.0],
+        }
+    }
+
+    /// Sets the outline/stroke color and width.
+    #[inline]
+    pub const fn outline(mut self, color: [f32; 4], width: f32) -> Self {
+        self.outline_color = color;
+        self.outline_params[0] = width;
+        self
+    }
+
+    /// Sets the drop shadow parameters.
+    #[inline]
+    pub const fn shadow(mut self, color: [f32; 4], offset: [f32; 2]) -> Self {
+        self.shadow_color = color;
+        self.shadow_params = [offset[0], offset[1], 0.0, 0.0];
+        self
+    }
+
+    /// Sets the skew/shear factor for italic effect.
+    #[inline]
+    pub const fn skew(mut self, skew_x: f32) -> Self {
+        self.transform[0] = skew_x;
+        self
+    }
+
+    /// Sets rotation in radians.
+    #[inline]
+    pub const fn rotation(mut self, radians: f32) -> Self {
+        self.transform[1] = radians;
+        self
+    }
+
+    /// Sets scale factors.
+    #[inline]
+    pub const fn scale(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.transform[2] = scale_x;
+        self.transform[3] = scale_y;
+        self
+    }
+
+    /// Sets the transform origin offset from position.
+    #[inline]
+    pub const fn transform_origin(mut self, offset_x: f32, offset_y: f32) -> Self {
+        self.origin[0] = offset_x;
+        self.origin[1] = offset_y;
+        self
+    }
+
+    /// Returns a new SdfTextInstance with position, size, and origin scaled.
+    #[inline]
+    pub fn scaled(&self, scale: f32) -> Self {
+        Self {
+            position: [self.position[0] * scale, self.position[1] * scale],
+            size: [self.size[0] * scale, self.size[1] * scale],
+            uv: self.uv,
+            color: self.color,
+            transform: self.transform,
+            origin: [
+                self.origin[0] * scale,
+                self.origin[1] * scale,
+                self.origin[2], // screen_px_range doesn't scale (already accounts for size)
+                0.0,
+            ],
+            outline_color: self.outline_color,
+            outline_params: self.outline_params, // outline width in SDF units, not pixels
+            shadow_color: self.shadow_color,
+            shadow_params: [
+                self.shadow_params[0] * scale,
+                self.shadow_params[1] * scale,
+                0.0,
+                0.0,
+            ],
+        }
+    }
+}
