@@ -49,8 +49,8 @@ pub mod platform;
 #[cfg(feature = "dev-tools")]
 pub mod tools;
 
-// Test utilities (only available in tests)
-#[cfg(test)]
+// Test utilities (available in tests and with testing feature)
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
@@ -120,6 +120,10 @@ pub use tools::{
     ColorPalette, HotReloadError, HotReloader, Inspector, InspectorConfig, InspectorData,
     StyleCache, StyleDef, ThemeFile,
 };
+
+// Testing utilities re-exports (requires testing feature)
+#[cfg(feature = "testing")]
+pub use testing::{ComparisonResult, GoldenTest, GoldenTestError, HeadlessTestHarness};
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

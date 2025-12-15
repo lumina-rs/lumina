@@ -22,6 +22,7 @@
 # Test outputs
 *.png
 !examples/assets/*.png
+!tests/golden/**/*.png
 
 # Profiling and debugging
 perf.data
