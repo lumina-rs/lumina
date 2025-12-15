@@ -56,8 +56,9 @@ pub mod testing;
 pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 pub use api::{
     batch, effect, memo, AlignItems, BlendMode, Color, Computed, Dimension, DisplayConfig,
-    DragDropHandler, DragState, Effect, FlexDirection, JustifyContent, Key, Modifier, Position,
-    Shortcut, ShortcutRegistry, Signal, SignalId, Style, TextureId, View, ViewId,
+    DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection, JustifyContent,
+    Key, KeyEvent, Modifier, Modifiers, PointerEvent, PointerEventKind, PointerType, Position,
+    ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, TextureId, View, ViewId,
 };
 pub use backend::buffers::{QuadInstance, StyledTextInstance, TextInstance};
 pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};

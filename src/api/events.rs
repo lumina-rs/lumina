@@ -1,0 +1,571 @@
+//! Event types for interactive UI.
+//!
+//! This module provides event types for handling user input:
+//! - [`PointerEvent`]: Mouse, touch, and pen events with position and modifier context
+//! - [`KeyEvent`]: Keyboard events with key and modifier information
+//! - [`ScrollEvent`]: Scroll/wheel events with delta information
+//! - [`EventResult`]: Return type for handlers to control propagation and capture
+//! - [`Modifiers`]: Modifier key state (shift, ctrl, alt, meta)
+//! - [`PointerType`]: Distinguishes mouse, touch, and pen input
+
+use super::shortcuts::Key;
+
+/// Pointer/mouse events with full context.
+///
+/// Represents mouse, touch, and pen input events with position in logical
+/// coordinates, button information, click count for multi-click detection,
+/// and modifier key state.
+///
+/// # Example
+///
+/// ```ignore
+/// View::new()
+///     .on_click(|e: &PointerEvent| {
+///         println!("Clicked at ({}, {})", e.x, e.y);
+///         if e.click_count >= 2 {
+///             println!("Double click!");
+///         }
+///         EventResult::Consume
+///     })
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct PointerEvent {
+    /// X position in logical coordinates.
+    pub x: f32,
+    /// Y position in logical coordinates.
+    pub y: f32,
+    /// Which button (0 = left/primary, 1 = right/secondary, 2 = middle).
+    pub button: u8,
+    /// Click count for multi-click detection (1 = single, 2 = double, 3 = triple).
+    ///
+    /// ViewTree tracks timing internally using the system double-click interval.
+    pub click_count: u8,
+    /// Pointer type for distinguishing mouse/touch/pen input.
+    pub pointer_type: PointerType,
+    /// Active modifier keys.
+    pub modifiers: Modifiers,
+}
+
+impl Default for PointerEvent {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            button: 0,
+            click_count: 1,
+            pointer_type: PointerType::default(),
+            modifiers: Modifiers::default(),
+        }
+    }
+}
+
+impl PointerEvent {
+    /// Creates a new pointer event at the given position.
+    pub fn new(x: f32, y: f32) -> Self {
+        Self {
+            x,
+            y,
+            ..Default::default()
+        }
+    }
+
+    /// Sets the button for this event.
+    pub fn with_button(mut self, button: u8) -> Self {
+        self.button = button;
+        self
+    }
+
+    /// Sets the click count for this event.
+    pub fn with_click_count(mut self, count: u8) -> Self {
+        self.click_count = count;
+        self
+    }
+
+    /// Sets the pointer type for this event.
+    pub fn with_pointer_type(mut self, pointer_type: PointerType) -> Self {
+        self.pointer_type = pointer_type;
+        self
+    }
+
+    /// Sets the modifiers for this event.
+    pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+}
+
+/// Type of pointer device.
+///
+/// Used to distinguish between mouse, touch, and pen input when handling
+/// pointer events, allowing for input-specific behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerType {
+    /// Mouse pointer input.
+    #[default]
+    Mouse,
+    /// Touch input (finger on touchscreen).
+    Touch,
+    /// Pen/stylus input.
+    Pen,
+}
+
+/// Result of handling an event.
+///
+/// Event handlers return `EventResult` to control propagation and pointer capture.
+/// This follows Phase 7's guidance of using a simple enum rather than a struct with booleans.
+///
+/// # Example
+///
+/// ```ignore
+/// // Consume event to stop propagation
+/// View::new().on_click(|_| EventResult::Consume)
+///
+/// // Capture pointer for drag operations
+/// View::new().on_pointer_down(|_| EventResult::ConsumeAndCapture)
+///
+/// // Release capture when done dragging
+/// View::new().on_pointer_up(|_| EventResult::Release)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EventResult {
+    /// Event was not handled, continue propagation.
+    #[default]
+    Propagate,
+    /// Event was handled, stop propagation.
+    Consume,
+    /// Event was handled, capture all future pointer events to this view.
+    ///
+    /// Use this when starting drag operations so that the view continues
+    /// receiving events even when the pointer leaves its bounds.
+    ConsumeAndCapture,
+    /// Release pointer capture (only meaningful if currently captured).
+    ///
+    /// Use this when ending drag operations to restore normal hit testing.
+    Release,
+}
+
+/// Keyboard events.
+///
+/// Represents key down, key up, and character input events with modifier state.
+/// Uses the same `Key` type as the keyboard shortcut system.
+#[derive(Debug, Clone)]
+pub enum KeyEvent {
+    /// A key was pressed down.
+    Down {
+        /// The key that was pressed.
+        key: Key,
+        /// Active modifier keys.
+        modifiers: Modifiers,
+    },
+    /// A key was released.
+    Up {
+        /// The key that was released.
+        key: Key,
+        /// Active modifier keys.
+        modifiers: Modifiers,
+    },
+    /// A character was typed (after keyboard layout processing).
+    ///
+    /// This is useful for text input where you need the actual character
+    /// rather than the physical key.
+    Char {
+        /// The character that was typed.
+        ch: char,
+        /// Active modifier keys.
+        modifiers: Modifiers,
+    },
+}
+
+impl KeyEvent {
+    /// Creates a key down event.
+    pub fn down(key: Key, modifiers: Modifiers) -> Self {
+        Self::Down { key, modifiers }
+    }
+
+    /// Creates a key up event.
+    pub fn up(key: Key, modifiers: Modifiers) -> Self {
+        Self::Up { key, modifiers }
+    }
+
+    /// Creates a character event.
+    pub fn char(ch: char, modifiers: Modifiers) -> Self {
+        Self::Char { ch, modifiers }
+    }
+
+    /// Returns the modifiers for this event.
+    pub fn modifiers(&self) -> Modifiers {
+        match self {
+            Self::Down { modifiers, .. } => *modifiers,
+            Self::Up { modifiers, .. } => *modifiers,
+            Self::Char { modifiers, .. } => *modifiers,
+        }
+    }
+
+    /// Returns the key if this is a Down or Up event.
+    pub fn key(&self) -> Option<Key> {
+        match self {
+            Self::Down { key, .. } => Some(*key),
+            Self::Up { key, .. } => Some(*key),
+            Self::Char { .. } => None,
+        }
+    }
+}
+
+/// Scroll events.
+///
+/// Represents scroll wheel or trackpad scroll events with delta information.
+/// Critical for scrollable containers.
+///
+/// # Example
+///
+/// ```ignore
+/// let scroll_offset = Signal::new(0.0);
+///
+/// View::new()
+///     .on_scroll({
+///         let offset = scroll_offset.clone();
+///         move |e| {
+///             offset.update(|v| *v = (*v + e.delta_y).max(0.0));
+///             EventResult::Consume
+///         }
+///     })
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct ScrollEvent {
+    /// X position where scroll occurred (logical coordinates).
+    pub x: f32,
+    /// Y position where scroll occurred (logical coordinates).
+    pub y: f32,
+    /// Horizontal scroll delta (positive = scroll right).
+    pub delta_x: f32,
+    /// Vertical scroll delta (positive = scroll down).
+    pub delta_y: f32,
+    /// Whether this is a precise (trackpad) or line-based (mouse wheel) scroll.
+    ///
+    /// When `true`, deltas are in pixels. When `false`, deltas represent
+    /// lines and should be multiplied by a line height.
+    pub precise: bool,
+    /// Active modifier keys.
+    pub modifiers: Modifiers,
+}
+
+impl Default for ScrollEvent {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            precise: false,
+            modifiers: Modifiers::default(),
+        }
+    }
+}
+
+impl ScrollEvent {
+    /// Creates a new scroll event at the given position.
+    pub fn new(x: f32, y: f32, delta_x: f32, delta_y: f32) -> Self {
+        Self {
+            x,
+            y,
+            delta_x,
+            delta_y,
+            ..Default::default()
+        }
+    }
+
+    /// Marks this scroll event as precise (trackpad-style).
+    pub fn with_precise(mut self, precise: bool) -> Self {
+        self.precise = precise;
+        self
+    }
+
+    /// Sets the modifiers for this event.
+    pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+}
+
+/// Modifier key state.
+///
+/// Tracks which modifier keys are held during an event. This is separate from
+/// the `Modifier` enum in shortcuts.rs because it represents actual key state
+/// rather than a shortcut definition.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    /// Shift key is held.
+    pub shift: bool,
+    /// Ctrl key is held.
+    pub ctrl: bool,
+    /// Alt key is held (Option on macOS).
+    pub alt: bool,
+    /// Meta key is held (Cmd on macOS, Win on Windows).
+    pub meta: bool,
+}
+
+impl Modifiers {
+    /// Creates a new modifiers state with all keys released.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Creates a modifiers state with shift held.
+    pub fn shift() -> Self {
+        Self {
+            shift: true,
+            ..Default::default()
+        }
+    }
+
+    /// Creates a modifiers state with ctrl held.
+    pub fn ctrl() -> Self {
+        Self {
+            ctrl: true,
+            ..Default::default()
+        }
+    }
+
+    /// Creates a modifiers state with alt held.
+    pub fn alt() -> Self {
+        Self {
+            alt: true,
+            ..Default::default()
+        }
+    }
+
+    /// Creates a modifiers state with meta held.
+    pub fn meta() -> Self {
+        Self {
+            meta: true,
+            ..Default::default()
+        }
+    }
+
+    /// Returns true if no modifiers are held.
+    pub fn is_empty(&self) -> bool {
+        !self.shift && !self.ctrl && !self.alt && !self.meta
+    }
+
+    /// Returns the primary modifier for the current platform.
+    ///
+    /// Returns `ctrl` on Windows/Linux, `meta` (Cmd) on macOS.
+    pub fn primary(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.meta
+        } else {
+            self.ctrl
+        }
+    }
+}
+
+/// The kind of pointer event for dispatch purposes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerEventKind {
+    /// Pointer button was pressed down.
+    Down,
+    /// Pointer button was released.
+    Up,
+    /// Pointer moved.
+    Move,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // PointerEvent tests
+
+    #[test]
+    fn pointer_event_default() {
+        let e = PointerEvent::default();
+        assert_eq!(e.x, 0.0);
+        assert_eq!(e.y, 0.0);
+        assert_eq!(e.button, 0);
+        assert_eq!(e.click_count, 1);
+        assert_eq!(e.pointer_type, PointerType::Mouse);
+        assert!(e.modifiers.is_empty());
+    }
+
+    #[test]
+    fn pointer_event_new() {
+        let e = PointerEvent::new(100.0, 200.0);
+        assert_eq!(e.x, 100.0);
+        assert_eq!(e.y, 200.0);
+    }
+
+    #[test]
+    fn pointer_event_builder() {
+        let e = PointerEvent::new(10.0, 20.0)
+            .with_button(1)
+            .with_click_count(2)
+            .with_pointer_type(PointerType::Touch)
+            .with_modifiers(Modifiers::shift());
+
+        assert_eq!(e.x, 10.0);
+        assert_eq!(e.y, 20.0);
+        assert_eq!(e.button, 1);
+        assert_eq!(e.click_count, 2);
+        assert_eq!(e.pointer_type, PointerType::Touch);
+        assert!(e.modifiers.shift);
+    }
+
+    // PointerType tests
+
+    #[test]
+    fn pointer_type_default() {
+        assert_eq!(PointerType::default(), PointerType::Mouse);
+    }
+
+    #[test]
+    fn pointer_type_equality() {
+        assert_eq!(PointerType::Touch, PointerType::Touch);
+        assert_ne!(PointerType::Mouse, PointerType::Touch);
+    }
+
+    // EventResult tests
+
+    #[test]
+    fn event_result_default() {
+        assert_eq!(EventResult::default(), EventResult::Propagate);
+    }
+
+    #[test]
+    fn event_result_variants() {
+        assert_ne!(EventResult::Propagate, EventResult::Consume);
+        assert_ne!(EventResult::Consume, EventResult::ConsumeAndCapture);
+        assert_ne!(EventResult::ConsumeAndCapture, EventResult::Release);
+    }
+
+    // KeyEvent tests
+
+    #[test]
+    fn key_event_down() {
+        let e = KeyEvent::down(Key::A, Modifiers::shift());
+        assert_eq!(e.key(), Some(Key::A));
+        assert!(e.modifiers().shift);
+    }
+
+    #[test]
+    fn key_event_up() {
+        let e = KeyEvent::up(Key::Space, Modifiers::ctrl());
+        assert_eq!(e.key(), Some(Key::Space));
+        assert!(e.modifiers().ctrl);
+    }
+
+    #[test]
+    fn key_event_char() {
+        let e = KeyEvent::char('x', Modifiers::none());
+        assert_eq!(e.key(), None);
+        if let KeyEvent::Char { ch, .. } = e {
+            assert_eq!(ch, 'x');
+        } else {
+            panic!("Expected Char variant");
+        }
+    }
+
+    // ScrollEvent tests
+
+    #[test]
+    fn scroll_event_default() {
+        let e = ScrollEvent::default();
+        assert_eq!(e.x, 0.0);
+        assert_eq!(e.y, 0.0);
+        assert_eq!(e.delta_x, 0.0);
+        assert_eq!(e.delta_y, 0.0);
+        assert!(!e.precise);
+    }
+
+    #[test]
+    fn scroll_event_new() {
+        let e = ScrollEvent::new(50.0, 100.0, -10.0, 20.0);
+        assert_eq!(e.x, 50.0);
+        assert_eq!(e.y, 100.0);
+        assert_eq!(e.delta_x, -10.0);
+        assert_eq!(e.delta_y, 20.0);
+    }
+
+    #[test]
+    fn scroll_event_builder() {
+        let e = ScrollEvent::new(0.0, 0.0, 0.0, 100.0)
+            .with_precise(true)
+            .with_modifiers(Modifiers::alt());
+
+        assert!(e.precise);
+        assert!(e.modifiers.alt);
+    }
+
+    // Modifiers tests
+
+    #[test]
+    fn modifiers_default() {
+        let m = Modifiers::default();
+        assert!(!m.shift);
+        assert!(!m.ctrl);
+        assert!(!m.alt);
+        assert!(!m.meta);
+        assert!(m.is_empty());
+    }
+
+    #[test]
+    fn modifiers_none() {
+        let m = Modifiers::none();
+        assert!(m.is_empty());
+    }
+
+    #[test]
+    fn modifiers_shift() {
+        let m = Modifiers::shift();
+        assert!(m.shift);
+        assert!(!m.ctrl);
+        assert!(!m.is_empty());
+    }
+
+    #[test]
+    fn modifiers_ctrl() {
+        let m = Modifiers::ctrl();
+        assert!(m.ctrl);
+        assert!(!m.shift);
+    }
+
+    #[test]
+    fn modifiers_alt() {
+        let m = Modifiers::alt();
+        assert!(m.alt);
+    }
+
+    #[test]
+    fn modifiers_meta() {
+        let m = Modifiers::meta();
+        assert!(m.meta);
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn modifiers_primary_non_mac() {
+        let ctrl = Modifiers::ctrl();
+        assert!(ctrl.primary());
+
+        let meta = Modifiers::meta();
+        assert!(!meta.primary());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn modifiers_primary_mac() {
+        let meta = Modifiers::meta();
+        assert!(meta.primary());
+
+        let ctrl = Modifiers::ctrl();
+        assert!(!ctrl.primary());
+    }
+
+    // PointerEventKind tests
+
+    #[test]
+    fn pointer_event_kind_equality() {
+        assert_eq!(PointerEventKind::Down, PointerEventKind::Down);
+        assert_ne!(PointerEventKind::Down, PointerEventKind::Up);
+        assert_ne!(PointerEventKind::Up, PointerEventKind::Move);
+    }
+}

@@ -1,7 +1,102 @@
 //! The fundamental building block of UI composition.
 
 use crate::a11y::{AccessibilityAttrs, Role};
+use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
 use crate::api::{Color, Style, TextureId};
+
+/// Event handlers for interactive views.
+///
+/// Handlers return [`EventResult`] to control propagation and capture.
+/// This struct is boxed and optional in [`View`] to minimize memory overhead
+/// for non-interactive views.
+///
+/// # Example
+///
+/// Most users won't create `EventHandlers` directly. Instead, use the builder
+/// methods on [`View`]:
+///
+/// ```ignore
+/// View::new()
+///     .on_click(|e| { println!("Clicked!"); EventResult::Consume })
+///     .on_mouse_enter(|_| { is_hovered.set(true); EventResult::Propagate })
+/// ```
+pub struct EventHandlers {
+    // Pointer events
+    /// Handler called when view is clicked (pointer down + up on same view).
+    pub on_click: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    /// Handler called on double-click (when click_count >= 2).
+    pub on_double_click: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    /// Handler called on right-click or Ctrl+click on macOS.
+    pub on_context_menu: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    /// Handler called when pointer button is pressed down.
+    pub on_pointer_down: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    /// Handler called when pointer button is released.
+    pub on_pointer_up: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    /// Handler called when pointer moves over this view.
+    pub on_pointer_move: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+
+    // Hover events (include position for directional effects)
+    /// Handler called when pointer enters this view's bounds.
+    pub on_mouse_enter: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    /// Handler called when pointer leaves this view's bounds.
+    pub on_mouse_leave: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+
+    // Scroll
+    /// Handler called when scroll/wheel event occurs over this view.
+    pub on_scroll: Option<Box<dyn Fn(&ScrollEvent) -> EventResult>>,
+
+    // Focus
+    /// Handler called when this view gains focus.
+    pub on_focus: Option<Box<dyn Fn() -> EventResult>>,
+    /// Handler called when this view loses focus.
+    pub on_blur: Option<Box<dyn Fn() -> EventResult>>,
+
+    // Keyboard
+    /// Handler called when a key is pressed while this view is focused.
+    pub on_key_down: Option<Box<dyn Fn(&KeyEvent) -> EventResult>>,
+    /// Handler called when a key is released while this view is focused.
+    pub on_key_up: Option<Box<dyn Fn(&KeyEvent) -> EventResult>>,
+}
+
+impl Default for EventHandlers {
+    fn default() -> Self {
+        Self {
+            on_click: None,
+            on_double_click: None,
+            on_context_menu: None,
+            on_pointer_down: None,
+            on_pointer_up: None,
+            on_pointer_move: None,
+            on_mouse_enter: None,
+            on_mouse_leave: None,
+            on_scroll: None,
+            on_focus: None,
+            on_blur: None,
+            on_key_down: None,
+            on_key_up: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for EventHandlers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventHandlers")
+            .field("on_click", &self.on_click.as_ref().map(|_| "..."))
+            .field("on_double_click", &self.on_double_click.as_ref().map(|_| "..."))
+            .field("on_context_menu", &self.on_context_menu.as_ref().map(|_| "..."))
+            .field("on_pointer_down", &self.on_pointer_down.as_ref().map(|_| "..."))
+            .field("on_pointer_up", &self.on_pointer_up.as_ref().map(|_| "..."))
+            .field("on_pointer_move", &self.on_pointer_move.as_ref().map(|_| "..."))
+            .field("on_mouse_enter", &self.on_mouse_enter.as_ref().map(|_| "..."))
+            .field("on_mouse_leave", &self.on_mouse_leave.as_ref().map(|_| "..."))
+            .field("on_scroll", &self.on_scroll.as_ref().map(|_| "..."))
+            .field("on_focus", &self.on_focus.as_ref().map(|_| "..."))
+            .field("on_blur", &self.on_blur.as_ref().map(|_| "..."))
+            .field("on_key_down", &self.on_key_down.as_ref().map(|_| "..."))
+            .field("on_key_up", &self.on_key_up.as_ref().map(|_| "..."))
+            .finish()
+    }
+}
 
 /// A view in the UI hierarchy.
 ///
@@ -24,7 +119,17 @@ use crate::api::{Color, Style, TextureId};
 ///         .grunge_texture(TextureId(1), 0.4)
 ///         .wobbly_edges(1.5))
 /// ```
-#[derive(Clone)]
+///
+/// # Event Handling
+/// ```ignore
+/// View::new()
+///     .on_click(|e| {
+///         println!("Clicked at ({}, {})", e.x, e.y);
+///         EventResult::Consume
+///     })
+///     .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+///     .on_pointer_up(|_| EventResult::Release)
+/// ```
 pub struct View {
     /// Unique identifier for this view
     pub(crate) id: ViewId,
@@ -34,6 +139,8 @@ pub struct View {
     pub(crate) children: Vec<View>,
     /// Accessibility attributes for screen readers
     pub(crate) a11y: AccessibilityAttrs,
+    /// Optional event handlers (None for most views to save memory)
+    pub(crate) handlers: Option<Box<EventHandlers>>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -49,6 +156,7 @@ impl View {
             style: Style::new(),
             children: Vec::new(),
             a11y: AccessibilityAttrs::default(),
+            handlers: None,
         }
     }
 
@@ -188,6 +296,307 @@ impl View {
     #[inline]
     pub fn a11y(&self) -> &AccessibilityAttrs {
         &self.a11y
+    }
+
+    // === Event Handlers ===
+
+    /// Registers a click handler.
+    ///
+    /// Click events fire when a pointer down and up occur on the same view.
+    /// The handler receives position, button, click count, and modifier information.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_click(|e| {
+    ///         println!("Clicked at ({}, {})", e.x, e.y);
+    ///         EventResult::Consume
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_click<F: Fn(&PointerEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
+        self.ensure_handlers().on_click = Some(Box::new(handler));
+        self
+    }
+
+    /// Convenience: click handler that always consumes the event.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_click_consume(|e| {
+    ///         println!("Clicked!");
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_click_consume<F: Fn(&PointerEvent) + 'static>(self, handler: F) -> Self {
+        self.on_click(move |e| {
+            handler(e);
+            EventResult::Consume
+        })
+    }
+
+    /// Registers a double-click handler.
+    ///
+    /// Fires when `click_count >= 2`. Useful for resetting values to defaults
+    /// or selecting entire words/lines.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_double_click(|e| {
+    ///         knob_value.set(default_value);  // Reset to default
+    ///         EventResult::Consume
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_double_click<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_double_click = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a context menu handler.
+    ///
+    /// Fires on right-click or Ctrl+click on macOS. Position is included
+    /// for menu placement.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_context_menu(|e| {
+    ///         show_context_menu(e.x, e.y);
+    ///         EventResult::Consume
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_context_menu<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_context_menu = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a pointer down handler.
+    ///
+    /// Return `EventResult::ConsumeAndCapture` to capture all future pointer
+    /// events to this view (for drag operations).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_pointer_down(|_| {
+    ///         dragging.set(true);
+    ///         EventResult::ConsumeAndCapture
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_pointer_down<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_pointer_down = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a pointer up handler.
+    ///
+    /// Return `EventResult::Release` to release pointer capture.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_pointer_up(|_| {
+    ///         dragging.set(false);
+    ///         EventResult::Release
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_pointer_up<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_pointer_up = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a pointer move handler.
+    ///
+    /// When pointer is captured, this handler receives events even when
+    /// the pointer is outside the view's bounds.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_pointer_move(|e| {
+    ///         if dragging.get() {
+    ///             value.update(|v| *v += e.y * 0.01);
+    ///         }
+    ///         EventResult::Consume
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_pointer_move<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_pointer_move = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a mouse enter handler.
+    ///
+    /// Position is the entry point, useful for directional effects.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_mouse_enter(|e| {
+    ///         hovered.set(true);
+    ///         light_direction.set((e.x, e.y));
+    ///         EventResult::Propagate
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_mouse_enter<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_mouse_enter = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a mouse leave handler.
+    ///
+    /// Position is the exit point.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_mouse_leave(|_| {
+    ///         hovered.set(false);
+    ///         EventResult::Propagate
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_mouse_leave<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_mouse_leave = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a scroll handler.
+    ///
+    /// Receives scroll/wheel events with delta information.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_scroll(|e| {
+    ///         scroll_offset.update(|v| *v = (*v + e.delta_y).max(0.0));
+    ///         EventResult::Consume
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_scroll<F: Fn(&ScrollEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
+        self.ensure_handlers().on_scroll = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a focus gained handler.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_focus(|| {
+    ///         focused.set(true);
+    ///         EventResult::Propagate
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_focus<F: Fn() -> EventResult + 'static>(mut self, handler: F) -> Self {
+        self.ensure_handlers().on_focus = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a focus lost handler.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_blur(|| {
+    ///         focused.set(false);
+    ///         EventResult::Propagate
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_blur<F: Fn() -> EventResult + 'static>(mut self, handler: F) -> Self {
+        self.ensure_handlers().on_blur = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a key down handler.
+    ///
+    /// Only receives events when this view is focused.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::Key;
+    ///
+    /// View::new()
+    ///     .on_key_down(|e| {
+    ///         if let Some(Key::Escape) = e.key() {
+    ///             close_dialog();
+    ///             return EventResult::Consume;
+    ///         }
+    ///         EventResult::Propagate
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_key_down<F: Fn(&KeyEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
+        self.ensure_handlers().on_key_down = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a key up handler.
+    ///
+    /// Only receives events when this view is focused.
+    #[inline]
+    pub fn on_key_up<F: Fn(&KeyEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
+        self.ensure_handlers().on_key_up = Some(Box::new(handler));
+        self
+    }
+
+    /// Returns a reference to the event handlers, if any.
+    #[inline]
+    pub fn handlers(&self) -> Option<&EventHandlers> {
+        self.handlers.as_deref()
+    }
+
+    /// Ensures the handlers struct exists and returns a mutable reference.
+    fn ensure_handlers(&mut self) -> &mut EventHandlers {
+        if self.handlers.is_none() {
+            self.handlers = Some(Box::default());
+        }
+        self.handlers.as_mut().unwrap()
     }
 }
 

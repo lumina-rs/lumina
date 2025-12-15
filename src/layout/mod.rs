@@ -4,9 +4,12 @@
 //! capabilities for the view hierarchy.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use taffy::prelude::*;
 
+use crate::api::events::{EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+use crate::api::shortcuts::Key;
 use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, Position, View, ViewId};
 use crate::backend::buffers::QuadInstance;
 
@@ -152,11 +155,11 @@ impl Default for Layout {
     }
 }
 
-/// A tree of views with computed layout.
+/// A tree of views with computed layout and event handling.
 ///
 /// ViewTree manages the synchronization between the View hierarchy and
-/// the Taffy layout engine, providing methods to compute layout and
-/// generate render instances.
+/// the Taffy layout engine, providing methods to compute layout, handle
+/// events, and generate render instances.
 pub struct ViewTree {
     /// The root view
     root: View,
@@ -166,49 +169,74 @@ pub struct ViewTree {
     view_to_node: HashMap<ViewId, NodeId>,
     /// Root node ID
     root_node: Option<NodeId>,
+
+    // === Interaction State ===
+    /// The view currently under the pointer (for hover effects)
+    hovered_view: Option<ViewId>,
+    /// The view that currently has keyboard focus
+    focused_view: Option<ViewId>,
+    /// True if focus came from keyboard (show focus ring)
+    focus_visible: bool,
+    /// View where pointer was pressed (for click detection)
+    pointer_down_view: Option<ViewId>,
+    /// When the pointer went down
+    pointer_down_time: Instant,
+    /// View that has captured all pointer events (for drag operations)
+    captured_view: Option<ViewId>,
+
+    // === Double-click Tracking ===
+    /// When the last click occurred
+    last_click_time: Instant,
+    /// Position of the last click
+    last_click_pos: (f32, f32),
+    /// Current click count (1, 2, or 3)
+    click_count: u8,
+    /// System double-click interval (default 500ms)
+    double_click_interval: Duration,
+    /// Max movement for multi-click (default 4.0 pixels)
+    double_click_distance: f32,
 }
 
 impl ViewTree {
     /// Creates a new ViewTree with the given root view.
     pub fn new(root: View) -> Self {
+        let now = Instant::now();
         let mut tree = Self {
             root,
             layout: Layout::new(),
             view_to_node: HashMap::new(),
             root_node: None,
+            // Interaction state
+            hovered_view: None,
+            focused_view: None,
+            focus_visible: false,
+            pointer_down_view: None,
+            pointer_down_time: now,
+            captured_view: None,
+            // Double-click tracking
+            last_click_time: now,
+            last_click_pos: (0.0, 0.0),
+            click_count: 0,
+            double_click_interval: Duration::from_millis(500),
+            double_click_distance: 4.0,
         };
         tree.build_layout_tree();
         tree
     }
 
     /// Rebuilds the layout tree from the view hierarchy.
+    ///
+    /// This method avoids cloning View by using a helper function that
+    /// takes separate mutable references to the parts we need to modify.
     fn build_layout_tree(&mut self) {
         self.view_to_node.clear();
-        self.root_node = Some(self.build_node(&self.root.clone()));
-    }
-
-    /// Recursively builds Taffy nodes from a View.
-    fn build_node(&mut self, view: &View) -> NodeId {
-        let taffy_style = convert_style_to_taffy(&view.style);
-
-        let child_nodes: Vec<NodeId> = view
-            .children
-            .iter()
-            .map(|child| self.build_node(child))
-            .collect();
-
-        let node = if child_nodes.is_empty() {
-            self.layout
-                .create_node(taffy_style)
-                .expect("failed to create layout node - this is a Lumina bug")
-        } else {
-            self.layout
-                .create_node_with_children(taffy_style, &child_nodes)
-                .expect("failed to create layout node with children - this is a Lumina bug")
-        };
-
-        self.view_to_node.insert(view.id(), node);
-        node
+        // Use a helper function to avoid borrow conflicts between &self.root and &mut self
+        let root_node = build_node_recursive(
+            &self.root,
+            &mut self.layout,
+            &mut self.view_to_node,
+        );
+        self.root_node = Some(root_node);
     }
 
     /// Computes the layout for the given available space.
@@ -647,6 +675,380 @@ impl ViewTree {
         self.find_view_recursive(&self.root, view_id)
             .map(|v| &v.a11y)
     }
+
+    // === Event Handling ===
+
+    /// Handle a pointer event, dispatching to appropriate views.
+    ///
+    /// Returns true if the event was consumed.
+    pub fn handle_pointer_event(&mut self, event: PointerEvent, kind: PointerEventKind) -> bool {
+        // If pointer is captured, route all events to captured view
+        let view_id = if let Some(captured) = self.captured_view {
+            captured
+        } else {
+            match self.node_at(event.x, event.y) {
+                Some(id) => id,
+                None => return false,
+            }
+        };
+
+        match kind {
+            PointerEventKind::Down => self.handle_pointer_down(view_id, event),
+            PointerEventKind::Up => self.handle_pointer_up(view_id, event),
+            PointerEventKind::Move => self.handle_pointer_move(view_id, event),
+        }
+    }
+
+    /// Handle pointer down event.
+    fn handle_pointer_down(&mut self, view_id: ViewId, event: PointerEvent) -> bool {
+        // Track for click detection
+        self.pointer_down_view = Some(view_id);
+        self.pointer_down_time = Instant::now();
+
+        // Update focus (clicking focuses the element)
+        self.set_focus(Some(view_id));
+        self.focus_visible = false; // Hide focus ring for mouse interaction
+
+        // Call handler if present
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event) {
+            return self.handle_result(result, view_id);
+        }
+        false
+    }
+
+    /// Handle pointer up event.
+    fn handle_pointer_up(&mut self, view_id: ViewId, mut event: PointerEvent) -> bool {
+        let was_captured = self.captured_view.is_some();
+
+        // Check for click (down and up on same view)
+        if self.pointer_down_view == Some(view_id) {
+            // Update click count for double/triple click detection
+            event.click_count = self.compute_click_count(event.x, event.y);
+
+            // Context menu: right-click or Ctrl+click on macOS
+            let is_context_menu = event.button == 1
+                || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
+
+            if is_context_menu {
+                if let Some(result) = self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event) {
+                    if matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
+                        self.pointer_down_view = None;
+                        return true;
+                    }
+                }
+            }
+
+            // Double-click handler (fires when click_count >= 2)
+            if event.click_count >= 2 {
+                if let Some(result) = self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event) {
+                    if matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
+                        self.pointer_down_view = None;
+                        return true;
+                    }
+                }
+            }
+
+            // Regular click handler
+            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event) {
+                if matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
+                    self.pointer_down_view = None;
+                    return true;
+                }
+            }
+        }
+
+        // Handle pointer up
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_up.as_ref(), &event) {
+            // Release always releases capture
+            if matches!(result, EventResult::Release) || was_captured {
+                self.captured_view = None;
+            }
+            self.pointer_down_view = None;
+            return self.handle_result(result, view_id);
+        }
+
+        self.pointer_down_view = None;
+        false
+    }
+
+    /// Handle pointer move event.
+    fn handle_pointer_move(&mut self, view_id: ViewId, event: PointerEvent) -> bool {
+        self.update_hover(event.x, event.y, &event);
+
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event) {
+            return self.handle_result(result, view_id);
+        }
+        false
+    }
+
+    /// Update hover state and fire enter/leave events.
+    fn update_hover(&mut self, x: f32, y: f32, event: &PointerEvent) {
+        let new_hovered = self.node_at(x, y);
+
+        if new_hovered != self.hovered_view {
+            // Fire leave on old view
+            if let Some(old_id) = self.hovered_view {
+                let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event);
+            }
+
+            // Fire enter on new view
+            if let Some(new_id) = new_hovered {
+                let _ = self.call_handler(new_id, |h| h.on_mouse_enter.as_ref(), event);
+            }
+
+            self.hovered_view = new_hovered;
+        }
+    }
+
+    /// Compute click count based on timing and position.
+    fn compute_click_count(&mut self, x: f32, y: f32) -> u8 {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_click_time);
+        let distance = ((x - self.last_click_pos.0).powi(2) + (y - self.last_click_pos.1).powi(2)).sqrt();
+
+        // Use system double-click interval and distance threshold
+        if elapsed < self.double_click_interval && distance < self.double_click_distance {
+            self.click_count = (self.click_count + 1).min(3);
+        } else {
+            self.click_count = 1;
+        }
+
+        self.last_click_time = now;
+        self.last_click_pos = (x, y);
+        self.click_count
+    }
+
+    /// Handle a scroll event.
+    ///
+    /// Returns true if the event was consumed.
+    pub fn handle_scroll_event(&mut self, event: ScrollEvent) -> bool {
+        let Some(view_id) = self.node_at(event.x, event.y) else {
+            return false;
+        };
+
+        if let Some(result) = self.call_scroll_handler(view_id, &event) {
+            return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+        }
+        false
+    }
+
+    /// Handle a keyboard event. Dispatches to focused view.
+    ///
+    /// Returns true if the event was consumed.
+    pub fn handle_key_event(&mut self, event: KeyEvent) -> bool {
+        let Some(focused_id) = self.focused_view else {
+            return false;
+        };
+
+        // Space/Enter on focused element triggers click (accessibility)
+        if let KeyEvent::Down { key: Key::Space | Key::Enter, modifiers } = &event {
+            if let Some(bounds) = self.get_bounds(focused_id) {
+                let pointer_event = PointerEvent {
+                    x: bounds.x + bounds.width / 2.0,
+                    y: bounds.y + bounds.height / 2.0,
+                    button: 0,
+                    click_count: 1,
+                    pointer_type: PointerType::Mouse,
+                    modifiers: *modifiers,
+                };
+                if let Some(result) = self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event) {
+                    if matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Dispatch to key handler
+        match &event {
+            KeyEvent::Down { .. } => {
+                if let Some(result) = self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event) {
+                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                }
+            }
+            KeyEvent::Up { .. } => {
+                if let Some(result) = self.call_key_handler(focused_id, |h| h.on_key_up.as_ref(), &event) {
+                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                }
+            }
+            KeyEvent::Char { .. } => {}
+        }
+        false
+    }
+
+    /// Helper to process EventResult.
+    fn handle_result(&mut self, result: EventResult, view_id: ViewId) -> bool {
+        match result {
+            EventResult::Propagate => false,
+            EventResult::Consume => true,
+            EventResult::ConsumeAndCapture => {
+                self.captured_view = Some(view_id);
+                true
+            }
+            EventResult::Release => {
+                self.captured_view = None;
+                true
+            }
+        }
+    }
+
+    /// Call a pointer event handler on a view.
+    fn call_handler<'a, F>(
+        &'a self,
+        view_id: ViewId,
+        get_handler: F,
+        event: &PointerEvent,
+    ) -> Option<EventResult>
+    where
+        F: Fn(&'a crate::api::EventHandlers) -> Option<&'a Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    {
+        let view = self.find_view_recursive(&self.root, view_id)?;
+        let handlers = view.handlers.as_ref()?;
+        let handler = get_handler(handlers)?;
+        Some(handler(event))
+    }
+
+    /// Call a scroll event handler on a view.
+    fn call_scroll_handler(&self, view_id: ViewId, event: &ScrollEvent) -> Option<EventResult> {
+        let view = self.find_view_recursive(&self.root, view_id)?;
+        let handlers = view.handlers.as_ref()?;
+        let handler = handlers.on_scroll.as_ref()?;
+        Some(handler(event))
+    }
+
+    /// Call a key event handler on a view.
+    fn call_key_handler<'a, F>(
+        &'a self,
+        view_id: ViewId,
+        get_handler: F,
+        event: &KeyEvent,
+    ) -> Option<EventResult>
+    where
+        F: Fn(&'a crate::api::EventHandlers) -> Option<&'a Box<dyn Fn(&KeyEvent) -> EventResult>>,
+    {
+        let view = self.find_view_recursive(&self.root, view_id)?;
+        let handlers = view.handlers.as_ref()?;
+        let handler = get_handler(handlers)?;
+        Some(handler(event))
+    }
+
+    // === Focus Management ===
+
+    /// Sets keyboard focus to the specified view.
+    ///
+    /// Fires `on_blur` on the previously focused view and `on_focus` on the new view.
+    pub fn set_focus(&mut self, view_id: Option<ViewId>) {
+        if self.focused_view == view_id {
+            return;
+        }
+
+        // Fire blur on old view
+        if let Some(old_id) = self.focused_view {
+            let _ = self.call_focus_handler(old_id, |h| h.on_blur.as_ref());
+        }
+
+        // Update focus
+        self.focused_view = view_id;
+
+        // Fire focus on new view
+        if let Some(new_id) = view_id {
+            let _ = self.call_focus_handler(new_id, |h| h.on_focus.as_ref());
+        }
+    }
+
+    /// Call a focus event handler on a view.
+    fn call_focus_handler<'a, F>(&'a self, view_id: ViewId, get_handler: F) -> Option<EventResult>
+    where
+        F: Fn(&'a crate::api::EventHandlers) -> Option<&'a Box<dyn Fn() -> EventResult>>,
+    {
+        let view = self.find_view_recursive(&self.root, view_id)?;
+        let handlers = view.handlers.as_ref()?;
+        let handler = get_handler(handlers)?;
+        Some(handler())
+    }
+
+    /// Returns the currently focused view, if any.
+    pub fn focused(&self) -> Option<ViewId> {
+        self.focused_view
+    }
+
+    /// Returns whether focus ring should be visible (focus came from keyboard).
+    pub fn is_focus_visible(&self) -> bool {
+        self.focus_visible
+    }
+
+    /// Sets whether focus ring should be visible.
+    pub fn set_focus_visible(&mut self, visible: bool) {
+        self.focus_visible = visible;
+    }
+
+    /// Returns the currently hovered view, if any.
+    pub fn hovered(&self) -> Option<ViewId> {
+        self.hovered_view
+    }
+
+    /// Captures pointer events to a specific view (for drag operations).
+    ///
+    /// While captured, all pointer events go to this view regardless of position.
+    pub fn capture_pointer(&mut self, view_id: ViewId) {
+        self.captured_view = Some(view_id);
+    }
+
+    /// Releases pointer capture.
+    pub fn release_pointer(&mut self) {
+        self.captured_view = None;
+    }
+
+    /// Returns the view that has captured pointer events, if any.
+    pub fn captured(&self) -> Option<ViewId> {
+        self.captured_view
+    }
+
+    /// Sets the double-click interval.
+    ///
+    /// The default is 500ms. On platforms with a system setting, you may want
+    /// to query and set this value.
+    pub fn set_double_click_interval(&mut self, interval: Duration) {
+        self.double_click_interval = interval;
+    }
+
+    /// Sets the maximum distance for multi-click detection.
+    ///
+    /// If the pointer moves more than this distance between clicks, the click
+    /// count resets to 1. The default is 4.0 logical pixels.
+    pub fn set_double_click_distance(&mut self, distance: f32) {
+        self.double_click_distance = distance;
+    }
+}
+
+/// Recursively builds Taffy nodes from a View.
+///
+/// This is a free function to avoid borrow conflicts in ViewTree::build_layout_tree.
+fn build_node_recursive(
+    view: &View,
+    layout: &mut Layout,
+    view_to_node: &mut HashMap<ViewId, NodeId>,
+) -> NodeId {
+    let taffy_style = convert_style_to_taffy(&view.style);
+
+    let child_nodes: Vec<NodeId> = view
+        .children
+        .iter()
+        .map(|child| build_node_recursive(child, layout, view_to_node))
+        .collect();
+
+    let node = if child_nodes.is_empty() {
+        layout
+            .create_node(taffy_style)
+            .expect("failed to create layout node - this is a Lumina bug")
+    } else {
+        layout
+            .create_node_with_children(taffy_style, &child_nodes)
+            .expect("failed to create layout node with children - this is a Lumina bug")
+    };
+
+    view_to_node.insert(view.id(), node);
+    node
 }
 
 /// Converts a Lumina Style to a Taffy Style.

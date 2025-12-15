@@ -41,12 +41,12 @@ We aspire to the level of polish users experience on the best platforms—macOS,
 
 This bar is ambitious, but projects like COSMIC, Iced, and others have shown that the Rust ecosystem can achieve this level of quality. We're aiming to make it easier by handling the rendering layer well.
 
-## Lumina vs lumina-widgets
+## Lumina vs lumina-ui
 
-Lumina is a **compositor**, not a widget toolkit. When evaluating whether a feature belongs in Lumina or the companion crate **lumina-widgets**, use this guide:
+Lumina is a **compositor**, not a widget toolkit. When evaluating whether a feature belongs in Lumina or the companion crate **lumina-ui**, use this guide:
 
-| Belongs in **Lumina** | Belongs in **lumina-widgets** |
-|-----------------------|-------------------------------|
+| Belongs in **Lumina** | Belongs in **lumina-ui** |
+|-----------------------|--------------------------|
 | GPU rendering, shaders, pipelines | Buttons, text inputs, dropdowns |
 | Text shaping & glyph atlas | Tooltips, popovers, modals |
 | Layout engine (Taffy integration) | Form validation, input masking |
@@ -58,11 +58,11 @@ Lumina is a **compositor**, not a widget toolkit. When evaluating whether a feat
 | IME composition state | Text input widget with cursor |
 | Spring physics, animation curves | Animated transitions between widget states |
 
-**Rule of thumb:** If it's about *how* pixels get to the screen, it's Lumina. If it's about *what* the user interacts with, it's lumina-widgets.
+**Rule of thumb:** If it's about *how* pixels get to the screen, it's Lumina. If it's about *what* the user interacts with, it's lumina-ui.
 
-**Example:** Phase 10 originally included "10.7: Tooltip system" but this was moved to lumina-widgets because tooltips involve state management (hover delays, positioning logic), rendering (styled containers), and theming—all widget concerns, not compositor infrastructure.
+**Example:** Phase 10 originally included "10.7: Tooltip system" but this was moved to lumina-ui because tooltips involve state management (hover delays, positioning logic), rendering (styled containers), and theming—all widget concerns, not compositor infrastructure.
 
-When proposing new features, explicitly consider whether they belong in lumina-widgets instead.
+When proposing new features, explicitly consider whether they belong in lumina-ui instead.
 
 ## Core Principles
 
@@ -146,11 +146,11 @@ After 1.0, we'll follow semver strictly. But until then, the entire API surface 
 | Module | Purpose | Key Types |
 |--------|---------|-----------|
 | `a11y/` | Accessibility via AccessKit and ARIA | `AccessibilityAttrs`, `Role`, `AccessibilityTreeBuilder`, `WebAccessibilityBridge` |
-| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Position`, `Signal`, `Effect`, `Computed`, `DisplayConfig`, `Shortcut`, `ShortcutRegistry`, `DragDropHandler` |
+| `api/` | Public user-facing API | `View`, `Style`, `Color`, `Position`, `Signal`, `Effect`, `Computed`, `DisplayConfig`, `Shortcut`, `ShortcutRegistry`, `DragDropHandler`, `PointerEvent`, `KeyEvent`, `ScrollEvent`, `EventResult`, `EventHandlers` |
 | `backend/` | WGPU GPU management | `Renderer`, `SdfPipeline`, `QuadInstance`, `HeadlessContext`, `WebContext` |
 | `compositor/` | Render graph orchestration | `Compositor` |
 | `engine/` | High-refresh loop logic | `Engine` |
-| `layout/` | Taffy layout integration | `Layout` |
+| `layout/` | Taffy layout integration | `Layout`, `ViewTree` (with event dispatch) |
 | `math/` | Pure, testable logic | `Spring`, `Spring1D`, `spring_step`, `calculate_gaussian_weights` |
 | `platform/desktop/` | Desktop integration (desktop feature) | `FileDialog`, `SystemTray`, `AppMenuBar`, `Clipboard`, `ClipboardImage` |
 | `testing/` | Test utilities (cfg(test)) | `GoldenTest`, `HeadlessTestHarness` |
@@ -222,6 +222,98 @@ The shader supports stylized rendering beyond clean rectangles:
 6. **Composite** - Final shadow + shape mixing
 
 **Performance:** All stages use branchless `mix()`/`step()` patterns for GPU efficiency.
+
+### Event Handling
+
+Views can register event handlers for interactive behavior. Handlers return `EventResult` to control propagation and pointer capture.
+
+**Basic click handling:**
+```rust
+View::new()
+    .on_click(|e| {
+        println!("Clicked at ({}, {})", e.x, e.y);
+        EventResult::Consume
+    })
+```
+
+**Drag operations with pointer capture:**
+```rust
+let dragging = Signal::new(false);
+View::new()
+    .on_pointer_down({
+        let dragging = dragging.clone();
+        move |_| {
+            dragging.set(true);
+            EventResult::ConsumeAndCapture  // Capture pointer
+        }
+    })
+    .on_pointer_move({
+        let dragging = dragging.clone();
+        move |e| {
+            if dragging.get() {
+                // Update value based on drag
+            }
+            EventResult::Consume
+        }
+    })
+    .on_pointer_up({
+        let dragging = dragging.clone();
+        move |_| {
+            dragging.set(false);
+            EventResult::Release  // Release capture
+        }
+    })
+```
+
+**Event dispatch via ViewTree:**
+```rust
+// In your event loop
+match event {
+    MouseDown { x, y, button } => {
+        let event = PointerEvent::new(x, y).with_button(button);
+        view_tree.handle_pointer_event(event, PointerEventKind::Down);
+    }
+    MouseUp { x, y, button } => {
+        let event = PointerEvent::new(x, y).with_button(button);
+        view_tree.handle_pointer_event(event, PointerEventKind::Up);
+    }
+    MouseMove { x, y } => {
+        let event = PointerEvent::new(x, y);
+        view_tree.handle_pointer_event(event, PointerEventKind::Move);
+    }
+    Scroll { x, y, delta_x, delta_y } => {
+        let event = ScrollEvent::new(x, y, delta_x, delta_y);
+        view_tree.handle_scroll_event(event);
+    }
+    KeyDown { key, modifiers } => {
+        let event = KeyEvent::down(key, modifiers);
+        view_tree.handle_key_event(event);
+    }
+}
+```
+
+**Available handlers:**
+| Handler | Fires when | Notes |
+|---------|-----------|-------|
+| `on_click` | Pointer down+up on same view | Receives click count for double-click |
+| `on_double_click` | `click_count >= 2` | Convenience for double-click handling |
+| `on_context_menu` | Right-click or Ctrl+click (macOS) | Position included for menu placement |
+| `on_pointer_down` | Pointer button pressed | Return `ConsumeAndCapture` for drag |
+| `on_pointer_up` | Pointer button released | Return `Release` to release capture |
+| `on_pointer_move` | Pointer moves | Receives events even outside bounds when captured |
+| `on_mouse_enter` | Pointer enters view bounds | Position is entry point |
+| `on_mouse_leave` | Pointer exits view bounds | Position is exit point |
+| `on_scroll` | Scroll wheel/trackpad | Includes delta and precision info |
+| `on_focus` | View gains keyboard focus | |
+| `on_blur` | View loses keyboard focus | |
+| `on_key_down` | Key pressed (when focused) | |
+| `on_key_up` | Key released (when focused) | |
+
+**EventResult variants:**
+- `Propagate`: Not handled, allow other handlers
+- `Consume`: Handled, stop propagation
+- `ConsumeAndCapture`: Handled + capture all future pointer events
+- `Release`: Release pointer capture
 
 ## Development Guidelines
 
@@ -512,13 +604,14 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 |------|---------|-------|
 | `Cargo.toml` | Dependencies and feature flags | - |
 | `src/lib.rs` | Crate root, public exports | - |
-| `src/api/view.rs` | Core View abstraction with `with_style()` closure API | - |
+| `src/api/view.rs` | Core View abstraction with event handlers and `with_style()` API | - |
 | `src/api/style.rs` | Style builder (transforms, materials, distortion) | - |
 | `src/api/color.rs` | Color with HDR and sRGB support | - |
 | `src/api/state.rs` | Reactive state: Signal, Effect, Computed, batch() | 16 tests |
 | `src/api/display.rs` | HiDPI display configuration and coordinate conversion | 5 tests |
 | `src/api/shortcuts.rs` | Platform-aware keyboard shortcuts (Ctrl→Cmd) | 30 tests |
 | `src/api/drag_drop.rs` | Drag and drop file handling | 23 tests |
+| `src/api/events.rs` | Event types: PointerEvent, KeyEvent, ScrollEvent, EventResult | 21 tests |
 | `src/backend/renderer.rs` | WGPU device/queue initialization | - |
 | `src/backend/buffers.rs` | QuadVertex and QuadInstance (extended attrs) | - |
 | `src/backend/render_targets.rs` | Offscreen texture management for multi-pass | 2 tests |
@@ -565,7 +658,7 @@ The Rust ecosystem has already proven it can match this bar—cosmic-text, wgpu,
 | `src/engine/mod.rs` | Decoupled simulation/render engine | 4 tests |
 | `src/engine/interpolation.rs` | State interpolation for smooth rendering | 4 tests |
 | `src/engine/damage.rs` | Dirty rect tracking for efficient redraws | 7 tests |
-| `src/layout/mod.rs` | Taffy layout integration | - |
+| `src/layout/mod.rs` | Taffy layout integration with event dispatch | - |
 | `src/text/mod.rs` | Cosmic-text integration, TextTransform | 10 tests |
 | `tests/headless_render.rs` | Headless GPU golden image tests | 6 tests |
 | `tests/platform_linux.rs` | DRM/KMS and evdev platform integration tests (Linux only) | 57 tests |
