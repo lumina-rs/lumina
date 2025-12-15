@@ -153,13 +153,19 @@ fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>
     let offset_uv = offset_px * uv_scale;
     let sample_uv = uv + offset_uv;
 
+    // Small epsilon to handle float precision at the edges
+    let epsilon = 0.0001;
+
     // Return 0 if outside bounds (don't clamp - we want empty space outside the glyph)
-    if sample_uv.x < uv_bounds.x || sample_uv.x > uv_bounds.z ||
-       sample_uv.y < uv_bounds.y || sample_uv.y > uv_bounds.w {
+    if sample_uv.x < uv_bounds.x - epsilon || sample_uv.x > uv_bounds.z + epsilon ||
+       sample_uv.y < uv_bounds.y - epsilon || sample_uv.y > uv_bounds.w + epsilon {
         return 0.0;
     }
 
-    return textureSample(glyph_atlas, glyph_sampler, sample_uv).r;
+    // Clamp to bounds to ensure we don't sample neighbors in the atlas
+    let clamped_uv = clamp(sample_uv, uv_bounds.xy, uv_bounds.zw);
+
+    return textureSample(glyph_atlas, glyph_sampler, clamped_uv).r;
 }
 
 // 16-tap outline kernel - samples at cardinal, diagonal, and intermediate angles
