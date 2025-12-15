@@ -1,0 +1,452 @@
+//! GPU texture atlas for SDF glyph caching (MTSDF format).
+//!
+//! Similar to [`GlyphAtlas`](super::GlyphAtlas) but stores Multi-channel Signed
+//! Distance Fields instead of rasterized coverage. MTSDF uses 4 channels:
+//! - RGB: Multi-channel SDF for sharp corner preservation
+//! - A: True SDF for effects (outlines, glows, shadows)
+//!
+//! # Key Differences from Raster Atlas
+//!
+//! | Aspect | Raster (GlyphAtlas) | SDF (SdfAtlas) |
+//! |--------|---------------------|----------------|
+//! | Format | R8 (1 byte/pixel) | RGBA8 (4 bytes/pixel) |
+//! | Cache key | font_id + glyph_id + size | font_id + glyph_id (size-independent) |
+//! | Scaling | Blurs at non-native size | Sharp at any scale |
+//! | Memory | ~1MB for 1024² | ~16MB for 2048² |
+//! | Best for | Body text at fixed size | Headlines, animated text, zoom |
+//!
+//! # Resolution Independence
+//!
+//! SDF glyphs are generated at a fixed size (e.g., 48px) but can be rendered
+//! at any size without blur. The `screen_px_range` parameter in the shader
+//! ensures consistent anti-aliasing thickness regardless of render scale.
+
+use std::collections::HashMap;
+
+/// UV coordinates for a cached SDF glyph in the atlas.
+#[derive(Debug, Clone, Copy)]
+pub struct SdfGlyphUv {
+    /// Top-left U coordinate (0.0-1.0)
+    pub u0: f32,
+    /// Top-left V coordinate (0.0-1.0)
+    pub v0: f32,
+    /// Bottom-right U coordinate (0.0-1.0)
+    pub u1: f32,
+    /// Bottom-right V coordinate (0.0-1.0)
+    pub v1: f32,
+}
+
+/// Metrics for an SDF glyph, used to properly position and scale during rendering.
+#[derive(Debug, Clone, Copy)]
+pub struct SdfGlyphMetrics {
+    /// Width of the glyph in the atlas (pixels)
+    pub width: u32,
+    /// Height of the glyph in the atlas (pixels)
+    pub height: u32,
+    /// The em size (pixels per em) at which the SDF was generated
+    pub sdf_size: f32,
+    /// Distance field range in pixels (spread)
+    pub range: f32,
+    /// Glyph bounds in em units relative to typographic origin (pen position on baseline).
+    ///
+    /// To position at render time (Y-down screen coordinates):
+    /// ```ignore
+    /// let x = pen_x + plane_bounds.left * font_size;
+    /// let y = baseline_y - plane_bounds.top * font_size;
+    /// let w = plane_bounds.width() * font_size;
+    /// let h = plane_bounds.height() * font_size;
+    /// ```
+    pub plane_bounds: fontdf::PlaneBounds,
+}
+
+/// Location and metrics for a cached SDF glyph.
+#[derive(Debug, Clone, Copy)]
+pub struct SdfGlyphLocation {
+    /// X position in atlas (pixels)
+    pub x: u32,
+    /// Y position in atlas (pixels)
+    pub y: u32,
+    /// Glyph metrics
+    pub metrics: SdfGlyphMetrics,
+}
+
+impl SdfGlyphLocation {
+    /// Converts pixel location to UV coordinates.
+    pub fn to_uv(&self, atlas_size: u32) -> SdfGlyphUv {
+        let size = atlas_size as f32;
+        SdfGlyphUv {
+            u0: self.x as f32 / size,
+            v0: self.y as f32 / size,
+            u1: (self.x + self.metrics.width) as f32 / size,
+            v1: (self.y + self.metrics.height) as f32 / size,
+        }
+    }
+}
+
+/// Cache key for SDF glyphs.
+///
+/// Unlike raster glyphs, SDF glyphs are resolution-independent, so the key
+/// does not include font size. One SDF can be rendered at any size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SdfCacheKey {
+    /// Font identifier from fontdb
+    pub font_id: fontdb::ID,
+    /// Glyph identifier within the font
+    pub glyph_id: u16,
+}
+
+impl SdfCacheKey {
+    /// Creates a new cache key.
+    pub fn new(font_id: fontdb::ID, glyph_id: u16) -> Self {
+        Self { font_id, glyph_id }
+    }
+}
+
+/// A shelf in the bin packing algorithm.
+#[derive(Debug)]
+struct Shelf {
+    /// Y position of this shelf
+    y: u32,
+    /// Height of this shelf (tallest glyph placed)
+    height: u32,
+    /// Current X cursor position
+    x_cursor: u32,
+}
+
+/// SDF glyph atlas for caching MTSDF glyphs on the GPU.
+///
+/// Uses shelf-based bin packing similar to [`GlyphAtlas`](super::GlyphAtlas).
+/// The atlas stores RGBA8 MTSDF data where RGB channels contain the multi-channel
+/// SDF for sharp corners, and the A channel contains the true SDF for effects.
+///
+/// # Usage
+///
+/// ```ignore
+/// // Create atlas (2048x2048 = 16MB for RGBA8)
+/// let mut sdf_atlas = SdfAtlas::new(&device, 2048);
+///
+/// // Insert generated MTSDF glyph
+/// let location = sdf_atlas.insert(
+///     &queue,
+///     SdfCacheKey::new(font_id, glyph_id),
+///     width, height,
+///     &mtsdf_rgba_data,
+///     metrics,
+/// )?;
+///
+/// // Get UV coordinates for rendering
+/// let uv = sdf_atlas.get_uv(&cache_key);
+/// ```
+pub struct SdfAtlas {
+    /// The GPU texture (RGBA8)
+    texture: wgpu::Texture,
+    /// Texture view for binding
+    texture_view: wgpu::TextureView,
+    /// Atlas size (square texture)
+    size: u32,
+    /// Cached glyph locations
+    cache: HashMap<SdfCacheKey, SdfGlyphLocation>,
+    /// Current shelves for bin packing
+    shelves: Vec<Shelf>,
+    /// Padding between glyphs (larger than raster due to SDF spread)
+    padding: u32,
+    /// Total pixels used (for usage tracking)
+    pixels_used: u64,
+    /// Whether we've logged the 80% warning
+    warned_80_percent: bool,
+}
+
+impl SdfAtlas {
+    /// Default atlas size (2048x2048 = 16MB for RGBA8)
+    pub const DEFAULT_SIZE: u32 = 2048;
+
+    /// Default padding between glyphs (accounts for SDF spread)
+    pub const DEFAULT_PADDING: u32 = 2;
+
+    /// Creates a new SDF atlas with the given size.
+    pub fn new(device: &wgpu::Device, size: u32) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("SDF Glyph Atlas Texture"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // RGBA8 for MTSDF (RGB = multi-channel SDF, A = true SDF)
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        Self {
+            texture,
+            texture_view,
+            size,
+            cache: HashMap::new(),
+            shelves: Vec::new(),
+            padding: Self::DEFAULT_PADDING,
+            pixels_used: 0,
+            warned_80_percent: false,
+        }
+    }
+
+    /// Creates a new SDF atlas with default size.
+    pub fn with_default_size(device: &wgpu::Device) -> Self {
+        Self::new(device, Self::DEFAULT_SIZE)
+    }
+
+    /// Returns the atlas texture view.
+    #[inline]
+    pub fn texture_view(&self) -> &wgpu::TextureView {
+        &self.texture_view
+    }
+
+    /// Returns the atlas size.
+    #[inline]
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    /// Looks up a cached glyph by its cache key.
+    pub fn get(&self, key: &SdfCacheKey) -> Option<&SdfGlyphLocation> {
+        self.cache.get(key)
+    }
+
+    /// Looks up a cached glyph and returns UV coordinates.
+    pub fn get_uv(&self, key: &SdfCacheKey) -> Option<SdfGlyphUv> {
+        self.cache.get(key).map(|loc| loc.to_uv(self.size))
+    }
+
+    /// Looks up a cached glyph and returns both UV and metrics.
+    pub fn get_uv_and_metrics(&self, key: &SdfCacheKey) -> Option<(SdfGlyphUv, SdfGlyphMetrics)> {
+        self.cache
+            .get(key)
+            .map(|loc| (loc.to_uv(self.size), loc.metrics))
+    }
+
+    /// Allocates space for a glyph and returns its location.
+    ///
+    /// Returns `None` if the atlas is full.
+    fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if width == 0 || height == 0 {
+            return Some((0, 0));
+        }
+
+        let padded_width = width + self.padding;
+        let padded_height = height + self.padding;
+
+        // Try to find an existing shelf that fits
+        for shelf in &mut self.shelves {
+            if shelf.height >= padded_height && shelf.x_cursor + padded_width <= self.size {
+                let x = shelf.x_cursor;
+                let y = shelf.y;
+                shelf.x_cursor += padded_width;
+
+                // Track pixel usage
+                self.pixels_used += width as u64 * height as u64;
+                self.check_usage_warning();
+
+                return Some((x, y));
+            }
+        }
+
+        // Need a new shelf
+        let y = self.shelves.last().map(|s| s.y + s.height).unwrap_or(0);
+
+        if y + padded_height > self.size {
+            // Atlas is full
+            return None;
+        }
+
+        self.shelves.push(Shelf {
+            y,
+            height: padded_height,
+            x_cursor: padded_width,
+        });
+
+        // Track pixel usage
+        self.pixels_used += width as u64 * height as u64;
+        self.check_usage_warning();
+
+        Some((0, y))
+    }
+
+    /// Checks if we should emit a usage warning (80% threshold).
+    fn check_usage_warning(&mut self) {
+        if !self.warned_80_percent && self.fill_percentage() > 80.0 {
+            self.warned_80_percent = true;
+            eprintln!(
+                "[lumina::text::sdf] WARNING: SDF atlas is {:.1}% full ({} glyphs cached). \
+                Consider using a larger atlas size or clearing unused glyphs.",
+                self.fill_percentage(),
+                self.cache.len()
+            );
+        }
+    }
+
+    /// Inserts an MTSDF glyph into the atlas.
+    ///
+    /// The glyph data should be RGBA8 format (4 bytes per pixel).
+    /// Returns the UV coordinates and metrics if successful, or `None` if full.
+    ///
+    /// # Arguments
+    /// * `queue` - GPU command queue for texture upload
+    /// * `key` - Cache key (font_id + glyph_id)
+    /// * `width` - Glyph width in pixels
+    /// * `height` - Glyph height in pixels
+    /// * `data` - RGBA8 pixel data
+    /// * `metrics` - Glyph metrics for positioning
+    pub fn insert(
+        &mut self,
+        queue: &wgpu::Queue,
+        key: SdfCacheKey,
+        width: u32,
+        height: u32,
+        data: &[u8],
+        metrics: SdfGlyphMetrics,
+    ) -> Option<(SdfGlyphUv, SdfGlyphMetrics)> {
+        // Check if already cached
+        if let Some(loc) = self.cache.get(&key) {
+            return Some((loc.to_uv(self.size), loc.metrics));
+        }
+
+        // Allocate space
+        let (x, y) = match self.allocate(width, height) {
+            Some(pos) => pos,
+            None => {
+                if !self.warned_80_percent {
+                    self.warned_80_percent = true;
+                    eprintln!(
+                        "[lumina::text::sdf] WARNING: SDF atlas is FULL ({} glyphs cached). \
+                        New glyphs will not be rendered.",
+                        self.cache.len()
+                    );
+                }
+                return None;
+            }
+        };
+
+        // Upload pixel data if non-empty
+        if width > 0 && height > 0 && !data.is_empty() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4), // RGBA8 = 4 bytes per pixel
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+        let location = SdfGlyphLocation { x, y, metrics };
+        let uv = location.to_uv(self.size);
+        self.cache.insert(key, location);
+
+        Some((uv, metrics))
+    }
+
+    /// Clears the atlas cache (does not clear GPU texture).
+    pub fn clear(&mut self) {
+        self.cache.clear();
+        self.shelves.clear();
+        self.pixels_used = 0;
+        self.warned_80_percent = false;
+    }
+
+    /// Returns the number of cached glyphs.
+    #[inline]
+    pub fn glyph_count(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Returns true if the atlas has no cached glyphs.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.cache.is_empty()
+    }
+
+    /// Returns atlas usage statistics.
+    ///
+    /// Returns a tuple of (pixels_used, total_pixels).
+    #[inline]
+    pub fn usage(&self) -> (u64, u64) {
+        let total = self.size as u64 * self.size as u64;
+        (self.pixels_used, total)
+    }
+
+    /// Returns the atlas fill percentage (0.0 to 100.0).
+    #[inline]
+    pub fn fill_percentage(&self) -> f32 {
+        let total = self.size as u64 * self.size as u64;
+        if total == 0 {
+            return 0.0;
+        }
+        (self.pixels_used as f64 / total as f64 * 100.0) as f32
+    }
+
+    /// Returns true if the atlas is nearly full (>80% capacity).
+    #[inline]
+    pub fn is_nearly_full(&self) -> bool {
+        self.fill_percentage() > 80.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sdf_glyph_location_to_uv() {
+        let location = SdfGlyphLocation {
+            x: 0,
+            y: 0,
+            metrics: SdfGlyphMetrics {
+                width: 512,
+                height: 256,
+                sdf_size: 48.0,
+                range: 4.0,
+                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
+            },
+        };
+        let uv = location.to_uv(1024);
+        assert_eq!(uv.u0, 0.0);
+        assert_eq!(uv.v0, 0.0);
+        assert_eq!(uv.u1, 0.5);
+        assert_eq!(uv.v1, 0.25);
+    }
+
+    #[test]
+    fn test_sdf_cache_key_equality() {
+        let key1 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
+        let key2 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
+        let key3 = SdfCacheKey::new(fontdb::ID::dummy(), 66);
+
+        assert_eq!(key1, key2);
+        assert_ne!(key1, key3);
+    }
+
+    #[test]
+    fn test_fill_percentage_calculation() {
+        // Test percentage calculation math
+        let used: u64 = 2097152; // 50% of 2048^2
+        let total: u64 = 4194304;
+        let percentage = (used as f64 / total as f64 * 100.0) as f32;
+        assert!((percentage - 50.0).abs() < 0.1);
+    }
+}

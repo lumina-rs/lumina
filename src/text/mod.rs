@@ -33,10 +33,28 @@
 //!
 //! If you forget to set the scale factor on either component, text or shapes
 //! will appear at the wrong size on HiDPI displays.
+//!
+//! # SDF Text (feature: `text-sdf`)
+//!
+//! When the `text-sdf` feature is enabled, this module also provides SDF-based
+//! text rendering for resolution-independent text that scales without blur.
+//! See [`SdfAtlas`] for details.
 
 mod atlas;
 
+#[cfg(feature = "text-sdf")]
+mod sdf_atlas;
+
+#[cfg(feature = "text-sdf")]
+mod sdf_generator;
+
 pub use atlas::{GlyphAtlas, GlyphLocation, GlyphUv};
+
+#[cfg(feature = "text-sdf")]
+pub use sdf_atlas::{SdfAtlas, SdfCacheKey, SdfGlyphLocation, SdfGlyphMetrics, SdfGlyphUv};
+
+#[cfg(feature = "text-sdf")]
+pub use sdf_generator::{GeneratedSdfGlyph, SdfGenerator, SdfGeneratorConfig};
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
 
@@ -937,6 +955,302 @@ impl TextRenderer {
     /// Returns a mutable reference to the swash cache.
     pub fn swash_cache_mut(&mut self) -> &mut SwashCache {
         &mut self.swash_cache
+    }
+
+    /// Returns a reference to the font system.
+    pub fn font_system(&self) -> &FontSystem {
+        &self.font_system
+    }
+}
+
+// =============================================================================
+// SDF Text Methods (feature: text-sdf)
+// =============================================================================
+
+#[cfg(feature = "text-sdf")]
+use crate::backend::buffers::SdfTextInstance;
+
+#[cfg(feature = "text-sdf")]
+impl TextRenderer {
+    /// Prepares text for SDF rendering.
+    ///
+    /// Unlike raster rendering, SDF text is resolution-independent. The `target_size`
+    /// determines the display size, while the actual SDF is generated at a fixed
+    /// atlas size for quality.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer (from `create_buffer`)
+    /// * `sdf_atlas` - The SDF glyph atlas
+    /// * `sdf_generator` - The SDF generator
+    /// * `queue` - GPU command queue
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `color` - Text color [r, g, b, a]
+    /// * `target_size` - Desired display font size in logical pixels
+    ///
+    /// # Returns
+    /// Vector of SDF text instances ready for rendering, or empty if generation fails.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Create buffer at layout size (e.g., 24px for metric calculation)
+    /// let buffer = text_renderer.create_buffer("Hello", 24.0, 28.8);
+    ///
+    /// // Render at dynamic size (e.g., animated 48px)
+    /// let instances = text_renderer.prepare_buffer_sdf(
+    ///     &buffer, &mut sdf_atlas, &sdf_generator, &queue,
+    ///     [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], 48.0,
+    /// );
+    /// ```
+    pub fn prepare_buffer_sdf(
+        &mut self,
+        buffer: &Buffer,
+        sdf_atlas: &mut SdfAtlas,
+        sdf_generator: &SdfGenerator,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+        target_size: f32,
+    ) -> Vec<SdfTextInstance> {
+        let mut instances = Vec::new();
+        let scale = self.scale_factor;
+        let inv_scale = 1.0 / scale;
+
+        // Get the layout font size from buffer metrics
+        let layout_size = buffer.metrics().font_size * inv_scale;
+
+        // Scale factor from layout to target size
+        let size_scale = target_size / layout_size;
+
+        // SDF parameters for anti-aliasing
+        let sdf_size = sdf_generator.glyph_size() as f32;
+        let sdf_range = sdf_generator.range();
+        let screen_px_range = (target_size / sdf_size) * sdf_range;
+
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let cache_key = physical_glyph.cache_key;
+
+                // Create SDF cache key (font_id + glyph_id, size-independent)
+                let sdf_key = SdfCacheKey::new(cache_key.font_id, cache_key.glyph_id);
+
+                // Try to get from SDF atlas or generate
+                let (uv, metrics) = match sdf_atlas.get_uv_and_metrics(&sdf_key) {
+                    Some(result) => result,
+                    None => {
+                        // Need to generate - get font data
+                        let font_data = match self.get_font_data(cache_key.font_id) {
+                            Some(data) => data,
+                            None => continue,
+                        };
+
+                        // Generate MTSDF with plane_bounds for positioning
+                        let generated = match sdf_generator.generate_glyph(
+                            &font_data,
+                            0, // font index
+                            cache_key.glyph_id,
+                        ) {
+                            Some(g) => g,
+                            None => continue, // No outline (e.g., space)
+                        };
+
+                        // Insert into atlas with plane_bounds metadata
+                        let metrics = SdfGlyphMetrics {
+                            width: generated.width,
+                            height: generated.height,
+                            sdf_size,
+                            range: sdf_range,
+                            plane_bounds: generated.plane_bounds,
+                        };
+
+                        match sdf_atlas.insert(
+                            queue,
+                            sdf_key,
+                            generated.width,
+                            generated.height,
+                            &generated.data,
+                            metrics,
+                        ) {
+                            Some(result) => result,
+                            None => continue, // Atlas full
+                        }
+                    }
+                };
+
+                // Calculate glyph position using plane_bounds.
+                //
+                // plane_bounds is in em units (0-1 = 1em) relative to the typographic origin:
+                // - left/right: horizontal offset from pen position
+                // - bottom/top: vertical offset from baseline (Y-up in font coords)
+                //
+                // For Y-down screen coordinates, we flip the Y:
+                //   glyph_y = baseline_y - plane_bounds.top * target_size
+
+                // Pen position from text shaping (scaled to target size)
+                let pen_x = physical_glyph.x as f32 * inv_scale * size_scale;
+                let baseline_y = run.line_y * inv_scale * size_scale;
+
+                // Position using plane_bounds (em units * target_size = pixels)
+                let pb = &metrics.plane_bounds;
+                let glyph_x = position[0] + pen_x + pb.left * target_size;
+                let glyph_y = position[1] + baseline_y - pb.top * target_size;
+                let glyph_w = pb.width() * target_size;
+                let glyph_h = pb.height() * target_size;
+
+                instances.push(SdfTextInstance::new(
+                    [glyph_x, glyph_y],
+                    [glyph_w, glyph_h],
+                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                    color,
+                    screen_px_range,
+                ));
+            }
+        }
+
+        instances
+    }
+
+    /// Prepares styled SDF text with outline and shadow effects.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `sdf_atlas` - The SDF glyph atlas
+    /// * `sdf_generator` - The SDF generator
+    /// * `queue` - GPU command queue
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `style` - Text styling (fill, outline, shadow, transform)
+    /// * `target_size` - Desired display font size in logical pixels
+    pub fn prepare_buffer_sdf_styled(
+        &mut self,
+        buffer: &Buffer,
+        sdf_atlas: &mut SdfAtlas,
+        sdf_generator: &SdfGenerator,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        style: TextStyle,
+        target_size: f32,
+    ) -> Vec<SdfTextInstance> {
+        let mut instances = Vec::new();
+        let scale = self.scale_factor;
+        let inv_scale = 1.0 / scale;
+
+        let layout_size = buffer.metrics().font_size * inv_scale;
+        let size_scale = target_size / layout_size;
+
+        let sdf_size = sdf_generator.glyph_size() as f32;
+        let sdf_range = sdf_generator.range();
+        let screen_px_range = (target_size / sdf_size) * sdf_range;
+
+        let transform = style.transform;
+        let (scale_x, scale_y) = transform.scale;
+        let line_height = buffer.metrics().line_height * inv_scale * size_scale;
+
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let cache_key = physical_glyph.cache_key;
+                let sdf_key = SdfCacheKey::new(cache_key.font_id, cache_key.glyph_id);
+
+                let (uv, metrics) = match sdf_atlas.get_uv_and_metrics(&sdf_key) {
+                    Some(result) => result,
+                    None => {
+                        let font_data = match self.get_font_data(cache_key.font_id) {
+                            Some(data) => data,
+                            None => continue,
+                        };
+
+                        let generated = match sdf_generator.generate_glyph(
+                            &font_data,
+                            0,
+                            cache_key.glyph_id,
+                        ) {
+                            Some(g) => g,
+                            None => continue,
+                        };
+
+                        let metrics = SdfGlyphMetrics {
+                            width: generated.width,
+                            height: generated.height,
+                            sdf_size,
+                            range: sdf_range,
+                            plane_bounds: generated.plane_bounds,
+                        };
+
+                        match sdf_atlas.insert(
+                            queue,
+                            sdf_key,
+                            generated.width,
+                            generated.height,
+                            &generated.data,
+                            metrics,
+                        ) {
+                            Some(result) => result,
+                            None => continue,
+                        }
+                    }
+                };
+
+                // Calculate glyph position using plane_bounds.
+                // See prepare_buffer_sdf for detailed explanation.
+
+                // Pen position from text shaping (scaled to target size)
+                let pen_x = physical_glyph.x as f32 * inv_scale * size_scale;
+                let baseline_y = run.line_y * inv_scale * size_scale;
+
+                // Position using plane_bounds (em units * target_size = pixels)
+                let pb = &metrics.plane_bounds;
+                let base_x = pen_x + pb.left * target_size;
+                let base_y = baseline_y - pb.top * target_size;
+                let base_w = pb.width() * target_size;
+                let base_h = pb.height() * target_size;
+
+                // Apply transform scale
+                let glyph_x = position[0] + base_x * scale_x;
+                let glyph_y = position[1] + base_y * scale_y;
+                let glyph_w = base_w * scale_x;
+                let glyph_h = base_h * scale_y;
+
+                let origin = if transform.origin == (0.0, 0.0) {
+                    [0.0, line_height * scale_y]
+                } else {
+                    [transform.origin.0 * scale_x, transform.origin.1 * scale_y]
+                };
+
+                instances.push(SdfTextInstance::with_style(
+                    [glyph_x, glyph_y],
+                    [glyph_w, glyph_h],
+                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                    style.fill,
+                    screen_px_range,
+                    [transform.skew, transform.rotation, 1.0, 1.0], // Scale applied above
+                    origin,
+                    style.outline_color,
+                    style.outline_width,
+                    style.shadow_color,
+                    style.shadow_offset,
+                ));
+            }
+        }
+
+        instances
+    }
+
+    /// Gets font data bytes for a font ID.
+    ///
+    /// This extracts the raw font file bytes from fontdb, which is needed
+    /// for SDF generation via swash.
+    fn get_font_data(&self, font_id: fontdb::ID) -> Option<Vec<u8>> {
+        let db = self.font_system.db();
+
+        // Get the face info to find the source
+        let face = db.face(font_id)?;
+
+        // Get the font source
+        match &face.source {
+            fontdb::Source::Binary(data) => Some(data.as_ref().as_ref().to_vec()),
+            fontdb::Source::File(path) => std::fs::read(path).ok(),
+            fontdb::Source::SharedFile(_path, data) => Some(data.as_ref().as_ref().to_vec()),
+        }
     }
 }
 
