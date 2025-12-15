@@ -57,6 +57,43 @@ struct VertexOutput {
     @location(8) uv_bounds: vec4<f32>, // [uv_min.x, uv_min.y, uv_max.x, uv_max.y] for clamping
 }
 
+// Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
+// r = sqrt(i / 32.0), theta = i * 2.3999632
+const vogel_offsets: array<vec2<f32>, 32> = array<vec2<f32>, 32>(
+    vec2<f32>(0.0, 0.0),
+    vec2<f32>(-0.130350, 0.119411),
+    vec2<f32>(0.021856, -0.249043),
+    vec2<f32>(0.186296, 0.242990),
+    vec2<f32>(-0.348149, -0.061583),
+    vec2<f32>(0.333524, -0.212160),
+    vec2<f32>(-0.112412, 0.418167),
+    vec2<f32>(-0.215570, -0.415066),
+    vec2<f32>(0.469661, 0.171519),
+    vec2<f32>(-0.490208, 0.202351),
+    vec2<f32>(0.236937, -0.506321),
+    vec2<f32>(0.175471, 0.559428),
+    vec2<f32>(-0.529832, -0.307048),
+    vec2<f32>(0.622511, -0.136858),
+    vec2<f32>(-0.380412, 0.541098),
+    vec2<f32>(-0.087986, -0.678976),
+    vec2<f32>(0.540689, 0.455693),
+    vec2<f32>(-0.728247, 0.030116),
+    vec2<f32>(0.531622, -0.529035),
+    vec2<f32>(-0.035592, 0.769729),
+    vec2<f32>(-0.506525, -0.606986),
+    vec2<f32>(0.802858, 0.108023),
+    vec2<f32>(-0.680619, 0.473558),
+    vec2<f32>(0.186074, -0.827119),
+    vec2<f32>(0.430572, 0.751404),
+    vec2<f32>(-0.842070, -0.268642),
+    vec2<f32>(0.818272, -0.378063),
+    vec2<f32>(-0.354619, 0.847346),
+    vec2<f32>(-0.316594, -0.880209),
+    vec2<f32>(0.842676, 0.442886),
+    vec2<f32>(-0.936264, 0.246797),
+    vec2<f32>(0.532319, -0.827881)
+);
+
 // Build 2D affine transform matrix: scale -> shear -> rotate
 fn build_transform(skew_x: f32, rotation: f32, scale: vec2<f32>) -> mat2x2<f32> {
     let cos_r = cos(rotation);
@@ -217,15 +254,19 @@ fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>
         return sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
     }
 
-    // Soft shadow - 5-tap blur (center + 4 cardinal)
-    let center = sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
-    let s0 = sample_alpha_bounded(uv, -offset + vec2<f32>(-blur, 0.0), uv_scale, uv_bounds);
-    let s1 = sample_alpha_bounded(uv, -offset + vec2<f32>(blur, 0.0), uv_scale, uv_bounds);
-    let s2 = sample_alpha_bounded(uv, -offset + vec2<f32>(0.0, -blur), uv_scale, uv_bounds);
-    let s3 = sample_alpha_bounded(uv, -offset + vec2<f32>(0.0, blur), uv_scale, uv_bounds);
-
-    // Weighted average (center has more weight)
-    return (center * 2.0 + s0 + s1 + s2 + s3) / 6.0;
+    // High-quality 32-tap Vogel Disk blur kernel (Golden Angle Spiral)
+    // Uses precomputed offsets to avoid expensive runtime trig/sqrt operations.
+    // This is friendly to embedded GPUs while maintaining "best-in-class" quality.
+    
+    var accum: f32 = 0.0;
+    
+    // Unrolled loop over constant array is highly efficient
+    for (var i = 0; i < 32; i = i + 1) {
+        let tap_offset = vogel_offsets[i] * blur;
+        accum += sample_alpha_bounded(uv, -offset + tap_offset, uv_scale, uv_bounds);
+    }
+    
+    return accum * 0.03125; // Multiply by 1.0/32.0
 }
 
 // Alpha composite helper: A over B (both non-premultiplied)
