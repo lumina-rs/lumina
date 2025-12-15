@@ -54,7 +54,7 @@ When you build on Lumina, UI rendering becomes a solved problem. You don't debug
 ### Visual Quality That Matches macOS
 
 - **Real-time background blur** with multi-pass Gaussian
-- **Soft shadows** computed analytically in-shader (no geometry, no baking)
+- **High-quality soft shadows** using a 32-tap Vogel Disk blur for smooth, Gaussian-like falloff
 - **Per-corner radius** for asymmetric rounded rectangles
 - **HDR support** for OLED and wide-gamut displays
 - **120fps+ rendering** with proper frame pacing
@@ -190,12 +190,12 @@ let parchment = View::new()
 
 Lumina is a **compositor**, not a widget toolkit. It handles the rendering layer so frameworks like Dioxus, Iced, or your custom solution can focus on component logic.
 
-### Lumina vs lumina-widgets
+### Lumina vs lumina-ui
 
-Lumina focuses on rendering infrastructure. For ready-to-use widgets, see the companion crate **[lumina-widgets](https://github.com/example/lumina-widgets)**.
+Lumina focuses on rendering infrastructure. For the declarative UI framework with ready-to-use widgets, see the companion crate **[lumina-ui](https://github.com/example/lumina-ui)**.
 
-| Belongs in **Lumina** | Belongs in **lumina-widgets** |
-|-----------------------|-------------------------------|
+| Belongs in **Lumina** | Belongs in **lumina-ui** |
+|-----------------------|--------------------------|
 | GPU rendering, shaders, pipelines | Buttons, text inputs, dropdowns |
 | Text shaping & glyph atlas | Tooltips, popovers, modals |
 | Layout engine (Taffy integration) | Form validation, input masking |
@@ -205,7 +205,7 @@ Lumina focuses on rendering infrastructure. For ready-to-use widgets, see the co
 | File dialogs, clipboard, system tray | File pickers with preview |
 | Keyboard shortcut registry | Context menus, command palettes |
 
-**Rule of thumb:** If it's about *how* pixels get to the screen, it's Lumina. If it's about *what* the user interacts with, it's lumina-widgets.
+**Rule of thumb:** If it's about *how* pixels get to the screen, it's Lumina. If it's about *what* the user interacts with, it's lumina-ui.
 
 ### Module Structure
 
