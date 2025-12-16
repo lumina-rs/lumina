@@ -297,6 +297,7 @@ impl KawasePipeline {
     ///
     /// This is the low-level method. For most use cases, prefer
     /// [`encode_blur`](Self::encode_blur) which handles ping-pong buffering.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode_iteration(
         &self,
         encoder: &mut wgpu::CommandEncoder,

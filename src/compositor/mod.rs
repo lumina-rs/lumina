@@ -114,6 +114,7 @@ pub struct BackdropConfig {
     /// - Gaussian: sigma value (0.0-50.0)
     /// - Kawase: iteration count derived from this (maps to visual equivalence)
     /// - DualFilter: number of levels derived from this
+    ///
     /// Default: 20.0
     pub blur_radius: f32,
 

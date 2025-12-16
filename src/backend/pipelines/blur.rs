@@ -58,10 +58,23 @@ pub struct BlurPassParams<'a> {
 /// This eliminates per-frame bind group allocations during blur passes.
 /// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
 /// render targets are resized/recreated.
+///
+/// # Two-Buffer Design
+///
+/// Uses separate uniform buffers for horizontal and vertical passes to avoid
+/// a GPU race condition. With a single buffer, both `queue.write_buffer()` calls
+/// are staged before GPU execution, causing the second write to overwrite the first.
+/// Separate buffers ensure each pass sees its correct direction value.
 pub struct BlurPipeline {
     pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
+    /// Uniform buffer for horizontal pass (direction = [1, 0])
+    horizontal_uniform_buffer: wgpu::Buffer,
+    /// Uniform buffer for vertical pass (direction = [0, 1])
+    vertical_uniform_buffer: wgpu::Buffer,
+    /// Bind group for horizontal pass uniforms
+    horizontal_uniform_bind_group: wgpu::BindGroup,
+    /// Bind group for vertical pass uniforms
+    vertical_uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Cached bind groups keyed by texture view pointer address.
@@ -157,21 +170,39 @@ impl BlurPipeline {
             cache: None,
         });
 
-        // Create uniform buffer
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Blur Uniform Buffer"),
+        // Create separate uniform buffers for horizontal and vertical passes
+        // This avoids a race condition where both queue.write_buffer() calls
+        // are staged before GPU execution, causing the second to overwrite the first.
+        let horizontal_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Blur Horizontal Uniform Buffer"),
             size: std::mem::size_of::<BlurUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        // Create uniform bind group
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blur Uniform Bind Group"),
+        let vertical_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Blur Vertical Uniform Buffer"),
+            size: std::mem::size_of::<BlurUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Create bind groups for each pass
+        let horizontal_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blur Horizontal Uniform Bind Group"),
             layout: &uniform_bind_group_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
+                resource: horizontal_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        let vertical_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blur Vertical Uniform Bind Group"),
+            layout: &uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: vertical_uniform_buffer.as_entire_binding(),
             }],
         });
 
@@ -188,8 +219,10 @@ impl BlurPipeline {
 
         Self {
             pipeline,
-            uniform_buffer,
-            uniform_bind_group,
+            horizontal_uniform_buffer,
+            vertical_uniform_buffer,
+            horizontal_uniform_bind_group,
+            vertical_uniform_bind_group,
             texture_bind_group_layout,
             sampler,
             cached_bind_groups: RefCell::new(HashMap::new()),
@@ -266,21 +299,10 @@ impl BlurPipeline {
         self.cached_bind_groups.borrow().len()
     }
 
-    /// Updates the uniform buffer with new blur parameters.
-    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &BlurUniforms) {
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
-    }
-
     /// Returns a reference to the render pipeline.
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
-    }
-
-    /// Returns a reference to the uniform bind group.
-    #[inline]
-    pub fn uniform_bind_group(&self) -> &wgpu::BindGroup {
-        &self.uniform_bind_group
     }
 
     /// Returns a reference to the texture bind group layout.
@@ -306,7 +328,12 @@ impl BlurPipeline {
             sigma: params.sigma,
             _padding: 0.0,
         };
-        self.update_uniforms(queue, &uniforms);
+        // Write to horizontal-specific buffer to avoid race condition
+        queue.write_buffer(
+            &self.horizontal_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&uniforms),
+        );
 
         // Ensure bind group is cached (returns key for lookup)
         let cache_key = self.ensure_bind_group_cached(device, params.source);
@@ -328,7 +355,7 @@ impl BlurPipeline {
         });
 
         render_pass.set_pipeline(&self.pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+        render_pass.set_bind_group(0, &self.horizontal_uniform_bind_group, &[]);
         // Borrow cache for reading during render pass
         let cache = self.cached_bind_groups.borrow();
         render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
@@ -352,7 +379,12 @@ impl BlurPipeline {
             sigma: params.sigma,
             _padding: 0.0,
         };
-        self.update_uniforms(queue, &uniforms);
+        // Write to vertical-specific buffer to avoid race condition
+        queue.write_buffer(
+            &self.vertical_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&uniforms),
+        );
 
         // Ensure bind group is cached (returns key for lookup)
         let cache_key = self.ensure_bind_group_cached(device, params.source);
@@ -374,7 +406,7 @@ impl BlurPipeline {
         });
 
         render_pass.set_pipeline(&self.pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+        render_pass.set_bind_group(0, &self.vertical_uniform_bind_group, &[]);
         // Borrow cache for reading during render pass
         let cache = self.cached_bind_groups.borrow();
         render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);

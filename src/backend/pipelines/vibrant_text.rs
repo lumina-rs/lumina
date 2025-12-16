@@ -90,12 +90,18 @@ pub struct VibrantTextPipeline {
     pipeline: wgpu::RenderPipeline,
     simple_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
+    // Stored to keep the layout alive; not read after construction
+    #[allow(dead_code)]
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     uniform_bind_group: wgpu::BindGroup,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     backdrop_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    // Stored to keep the buffer alive; not read after construction
+    #[allow(dead_code)]
     vertex_buffer: wgpu::Buffer,
+    // Stored for consistency; not read after construction
+    #[allow(dead_code)]
     instance_buffer_layout: wgpu::VertexBufferLayout<'static>,
     /// Cached bind groups for text atlas textures
     cached_atlas_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
@@ -236,7 +242,7 @@ impl VibrantTextPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[instance_buffer_layout.clone()],
+                buffers: std::slice::from_ref(&instance_buffer_layout),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -278,7 +284,7 @@ impl VibrantTextPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[instance_buffer_layout.clone()],
+                buffers: std::slice::from_ref(&instance_buffer_layout),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

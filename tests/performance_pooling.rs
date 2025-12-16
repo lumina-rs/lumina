@@ -407,16 +407,14 @@ fn blur_pipeline_caching_across_passes() {
             label: Some("Test Encoder 1"),
         });
 
-    pipeline.encode_horizontal_pass(
-        &mut encoder,
-        ctx.queue(),
-        ctx.device(),
-        &source_view,
-        &target_view,
-        100,
-        100,
-        8.0,
-    );
+    let params1 = lumina::backend::pipelines::BlurPassParams {
+        source: &source_view,
+        target: &target_view,
+        width: 100,
+        height: 100,
+        sigma: 8.0,
+    };
+    pipeline.encode_horizontal_pass(&mut encoder, ctx.queue(), ctx.device(), &params1);
 
     // Submit the work
     ctx.queue().submit(Some(encoder.finish()));
@@ -431,16 +429,14 @@ fn blur_pipeline_caching_across_passes() {
             label: Some("Test Encoder 2"),
         });
 
-    pipeline.encode_horizontal_pass(
-        &mut encoder2,
-        ctx.queue(),
-        ctx.device(),
-        &source_view,
-        &target_view,
-        100,
-        100,
-        8.0,
-    );
+    let params2 = lumina::backend::pipelines::BlurPassParams {
+        source: &source_view,
+        target: &target_view,
+        width: 100,
+        height: 100,
+        sigma: 8.0,
+    };
+    pipeline.encode_horizontal_pass(&mut encoder2, ctx.queue(), ctx.device(), &params2);
 
     ctx.queue().submit(Some(encoder2.finish()));
 
@@ -454,16 +450,14 @@ fn blur_pipeline_caching_across_passes() {
             label: Some("Test Encoder 3"),
         });
 
-    pipeline.encode_vertical_pass(
-        &mut encoder3,
-        ctx.queue(),
-        ctx.device(),
-        &target_view,
-        &source_view,
-        100,
-        100,
-        8.0,
-    );
+    let params3 = lumina::backend::pipelines::BlurPassParams {
+        source: &target_view,
+        target: &source_view,
+        width: 100,
+        height: 100,
+        sigma: 8.0,
+    };
+    pipeline.encode_vertical_pass(&mut encoder3, ctx.queue(), ctx.device(), &params3);
 
     ctx.queue().submit(Some(encoder3.finish()));
 
