@@ -20,13 +20,21 @@
 #![warn(clippy::all)]
 #![deny(unsafe_code)]
 
-pub mod a11y;
+// Core modules (always available)
 pub mod api;
 pub mod backend;
 pub mod compositor;
 pub mod engine;
 pub mod layout;
 pub mod math;
+pub mod memory;
+
+// Accessibility module (requires a11y feature)
+#[cfg(feature = "a11y")]
+pub mod a11y;
+
+// Text rendering module (requires text feature)
+#[cfg(feature = "text")]
 pub mod text;
 
 // Web-specific module (only on wasm32)
@@ -53,24 +61,41 @@ pub mod tools;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+// Accessibility re-exports (requires a11y feature)
+#[cfg(feature = "a11y")]
 pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
+
+// Core API re-exports (always available)
 pub use api::{
     batch, effect, memo, AlignItems, BlendMode, Color, Computed, Dimension, DisplayConfig,
     DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection, JustifyContent,
     Key, KeyEvent, Modifier, Modifiers, PointerEvent, PointerEventKind, PointerType, Position,
     ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, TextureId, View, ViewId,
 };
-pub use backend::buffers::{QuadInstance, StyledTextInstance, TextInstance};
+
+// Backend re-exports - buffer types
+pub use backend::buffers::QuadInstance;
+#[cfg(feature = "text")]
+pub use backend::buffers::{StyledTextInstance, TextInstance};
+
+// Backend re-exports - pipelines
+#[cfg(feature = "text")]
 pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
-pub use backend::{
-    HeadlessConfig, HeadlessContext, HeadlessError, HeadlessTextRenderer, PresentationMode,
-    Renderer, TextureError, TextureManager,
+
+// Backend re-exports - core types
+pub use backend::{HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError, TextureManager};
+#[cfg(feature = "text")]
+pub use backend::HeadlessTextRenderer;
+
+// Memory utilities re-exports (always available)
+pub use memory::{
+    BufferFullError, FrameAllocation, FrameAllocator, ObjectPool, PoolHandle, StaticQuadBuffer,
 };
 
 // Web-specific re-exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]
 pub use backend::{WebContext, WebError};
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "a11y"))]
 pub use a11y::{
     live_to_aria_string, role_to_aria_string, WebA11yError, WebA11yResult, WebAccessibilityBridge,
 };
@@ -79,10 +104,21 @@ pub use web::{
     cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
     StringSignal,
 };
+
+// Compositor re-exports (always available)
 pub use compositor::{BackdropConfig, Compositor, CompositorError, OverlayCompositor, OverlayConfig};
+
+// Engine re-exports (always available)
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
+
+// Layout re-exports (always available)
 pub use layout::{FocusState, Layout, LayoutError, Rect, ViewTree};
+
+// Math re-exports (always available)
 pub use math::{distance_scale, world_to_screen};
+
+// Text re-exports (requires text feature)
+#[cfg(feature = "text")]
 pub use text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
 
 // SDF text re-exports (requires text-sdf feature)

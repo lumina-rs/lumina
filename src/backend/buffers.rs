@@ -617,24 +617,30 @@ impl QuadInstance {
         ],
     };
 
+    /// Default QuadInstance value for use in const contexts (e.g., array initialization).
+    ///
+    /// This is equivalent to `QuadInstance::new()` but can be used where a const value is required,
+    /// such as initializing fixed-size arrays in `StaticQuadBuffer`.
+    pub const DEFAULT: Self = Self {
+        position: [0.0, 0.0],
+        size: [100.0, 100.0],
+        color: [1.0, 1.0, 1.0, 1.0],
+        radii: [0.0; 4],
+        border_width: 0.0,
+        border_color: [0.0, 0.0, 0.0, 0.0],
+        shadow_softness: 0.0,
+        shadow_color: [0.0, 0.0, 0.0, 0.0],
+        shadow_offset: [0.0, 0.0],
+        transform_style: [0.0, 0.0, 0.0, 0.0],
+        texture_params: [0.0, 1.0, 1.0, 0.0],
+        gradient_start: [0.0, 0.0, 0.0, 0.0],
+        gradient_end: [0.0, 0.0, 0.0, 0.0],
+        gradient_params: [0.0, 0.0, 0.0, 0.0],
+    };
+
     /// Creates a new QuadInstance with default values (no transforms, no texture, no gradient).
     pub const fn new() -> Self {
-        Self {
-            position: [0.0, 0.0],
-            size: [100.0, 100.0],
-            color: [1.0, 1.0, 1.0, 1.0],
-            radii: [0.0; 4],
-            border_width: 0.0,
-            border_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_softness: 0.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_offset: [0.0, 0.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0], // no skew, no rotation, pure vector, no distortion
-            texture_params: [0.0, 1.0, 1.0, 0.0],  // no texture, 1:1 scale
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0], // no gradient
-        }
+        Self::DEFAULT
     }
 
     // =========================================================================

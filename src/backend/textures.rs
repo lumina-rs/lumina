@@ -143,6 +143,11 @@ impl TextureManager {
 
     /// Loads a texture from raw RGBA pixel data.
     ///
+    /// This is the preferred method for embedded systems where you want to avoid
+    /// image decoding overhead. The data is uploaded directly to the GPU without
+    /// any processing. Use this with pre-converted `.raw` files or procedurally
+    /// generated pixel data.
+    ///
     /// Returns a [`TextureId`] that can be used in quads.
     ///
     /// # Arguments
@@ -157,7 +162,7 @@ impl TextureManager {
     ///
     /// # Panics
     ///
-    /// Panics if `pixels.len() != width * height * 4`.
+    /// Panics if `pixels.len() != width * height * 4` (data length mismatch).
     #[allow(clippy::too_many_arguments)]
     pub fn load_rgba(
         &mut self,
@@ -322,6 +327,25 @@ impl TextureManager {
     pub fn is_empty(&self) -> bool {
         self.textures.is_empty()
     }
+
+    /// Returns information about a loaded texture.
+    ///
+    /// Returns `None` if the texture ID is invalid or is `TextureId::NONE`.
+    pub fn get_info(&self, id: TextureId) -> Option<TextureInfo> {
+        self.textures.get(&id.0).map(|t| TextureInfo {
+            width: t.width,
+            height: t.height,
+        })
+    }
+}
+
+/// Information about a loaded texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureInfo {
+    /// Texture width in pixels.
+    pub width: u32,
+    /// Texture height in pixels.
+    pub height: u32,
 }
 
 #[cfg(test)]

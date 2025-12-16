@@ -28,10 +28,11 @@ glam = "0.30.9"
 taffy = "0.9.2"
 
 # Typography - Native-quality text shaping with font fallback
-cosmic-text = "0.15.0"
+# Optional: disabled for embedded-minimal builds with pre-rendered text assets
+cosmic-text = { version = "0.15.0", optional = true }
 
 # Font database (re-exported by cosmic-text, but we need it directly for SDF cache keys)
-fontdb = "0.23"
+fontdb = { version = "0.23", optional = true }
 
 # SDF text generation (optional, for resolution-independent text)
 fontdf = { path = "../fontdf", optional = true, features = ["swash"] }
@@ -39,8 +40,9 @@ fontdf = { path = "../fontdf", optional = true, features = ["swash"] }
 swash = { version = "0.2", optional = true }
 
 # Accessibility - OS-level screen reader integration
-accesskit = "0.21.1"
-accesskit_winit = "0.29.2"
+# Optional: disabled for embedded builds where accessibility isn't available
+accesskit = { version = "0.21.1", optional = true }
+accesskit_winit = { version = "0.29.2", optional = true }
 
 # Utilities - Zero-cost safe data casting for GPU buffers
 bytemuck = { version = "1.24.0", features = ["derive"] }
@@ -121,13 +123,37 @@ muda = { version = "0.17.1", optional = true }
 arboard = { version = "3.6.1", optional = true }
 
 [features]
-default = []
+# Default: full desktop experience with text and accessibility
+default = ["desktop", "a11y", "text"]
+
+# === Core Optional Components ===
+
+# Accessibility support (AccessKit on desktop, ARIA on web)
+# Disabled for embedded builds where screen readers aren't available
+a11y = ["accesskit", "accesskit_winit"]
+
+# Text rendering via cosmic-text
+# Disabled only for embedded-minimal builds with pre-rendered text assets
+text = ["cosmic-text", "fontdb"]
+
+# Backdrop blur effects (compute-heavy, optional for performance)
+blur = []
+
+# === Testing & Development ===
+
 # Testing utilities for golden image comparison (used by integration tests)
 testing = []
 # Enable HDR composition with Rgba16Float textures for OLED displays
 hdr = []
 # Enable additional debug overlays and validation
 debug-overlay = []
+
+# Developer tooling features (hot-reload, inspector, physics recorder)
+# Enables runtime style editing and debugging tools
+dev-tools = ["dep:serde", "dep:serde_json", "dep:toml", "dep:notify"]
+
+# === Graphics Backends ===
+
 # Enable Vulkan backend (default on Linux/SteamOS)
 vulkan = ["wgpu/vulkan"]
 # Enable Metal backend (default on macOS/iOS)
@@ -138,35 +164,42 @@ dx12 = ["wgpu/dx12"]
 webgpu = ["wgpu/webgpu"]
 # Enable WebGL2 backend for broader browser compatibility
 webgl = ["wgpu/webgl"]
+# Enable OpenGL ES backend for embedded devices
+gles = ["wgpu/gles"]
 # WASM/Web target support (automatically enabled for wasm32 builds)
 wasm = []
 
-# Platform integration features (Linux only)
+# === Platform Integration (Linux) ===
+
 # DRM/KMS direct rendering - for kiosk, embedded, and compositor use cases
 # Includes evdev input handling. No C library dependencies.
 platform-drm = ["drm", "drm-fourcc", "evdev", "nix"]
 # GBM buffer support for zero-copy GPU rendering on DRM/KMS
 # Requires libgbm system library (part of Mesa)
 platform-gbm = ["platform-drm", "gbm"]
-# Convenience alias for embedded/kiosk builds
-embedded = ["platform-drm"]
 # Full platform integration with GPU buffer support
 platform-full = ["platform-gbm"]
+
+# === Desktop Integration ===
 
 # Desktop integration features (file dialogs, system tray, menus, clipboard)
 # Not available on wasm32
 desktop = ["rfd", "tray-icon", "muda", "arboard"]
 
-# Developer tooling features (hot-reload, inspector, physics recorder)
-# Enables runtime style editing and debugging tools
-dev-tools = ["dep:serde", "dep:serde_json", "dep:toml", "dep:notify"]
+# === Text Rendering ===
 
 # SDF text rendering for resolution-independent text (sharp at any scale)
 # Enables headlines, animated text, accessibility zoom without blur
-text-sdf = ["dep:fontdf", "dep:swash"]
+text-sdf = ["text", "dep:fontdf", "dep:swash"]
 
+# === Convenience Profiles ===
+
+# Embedded with text rendering (kiosks, smart appliances, industrial panels)
+embedded = ["platform-drm", "text"]
+# Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
+embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "platform-full", "text-sdf"]
+full = ["desktop", "a11y", "text", "blur", "dev-tools", "platform-full", "text-sdf"]
 
 # Performance-optimized release profile
 [profile.release]
@@ -189,3 +222,12 @@ opt-level = 3
 inherits = "release"
 debug = true
 strip = "none"
+
+# Size-optimized profile for embedded targets
+[profile.embedded]
+inherits = "release"
+opt-level = "z"      # Optimize for size
+lto = true           # Link-time optimization
+codegen-units = 1    # Better optimization
+strip = true         # Strip symbols
+panic = "abort"      # Smaller panic handling

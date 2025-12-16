@@ -28,6 +28,7 @@
 //! ```
 
 use crate::compositor::Compositor;
+#[cfg(feature = "text")]
 use crate::text::TextRenderer;
 
 /// Display configuration for HiDPI rendering.
@@ -159,10 +160,19 @@ impl DisplayConfig {
     /// // Apply to both renderers at once
     /// config.apply_scale(&mut compositor, &mut text_renderer);
     /// ```
+    #[cfg(feature = "text")]
     #[inline]
     pub fn apply_scale(&self, compositor: &mut Compositor, text_renderer: &mut TextRenderer) {
         compositor.set_scale_factor(self.scale_factor);
         text_renderer.set_scale_factor(self.scale_factor);
+    }
+
+    /// Applies the scale factor to the compositor only.
+    ///
+    /// Use this when text rendering is disabled.
+    #[inline]
+    pub fn apply_scale_compositor(&self, compositor: &mut Compositor) {
+        compositor.set_scale_factor(self.scale_factor);
     }
 }
 

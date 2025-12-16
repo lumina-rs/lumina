@@ -615,9 +615,10 @@ impl ViewTree {
     /// Gets the display label for a view.
     ///
     /// Returns the explicit label if set, otherwise infers a meaningful label from:
-    /// 1. The view's accessibility role (if not GenericContainer)
+    /// 1. The view's accessibility role (if not GenericContainer) - requires `a11y` feature
     /// 2. The parent's label + child index
     /// 3. A style summary (size and background color)
+    #[cfg(feature = "a11y")]
     pub fn get_display_label(&self, view_id: ViewId) -> Option<String> {
         let view = self.find_view_recursive(&self.root, view_id)?;
 
@@ -673,6 +674,22 @@ impl ViewTree {
         Some(self.get_style_summary(view_id))
     }
 
+    /// Gets the display label for a view (without accessibility).
+    ///
+    /// When accessibility is disabled, falls back to view path or style summary.
+    #[cfg(not(feature = "a11y"))]
+    pub fn get_display_label(&self, view_id: ViewId) -> Option<String> {
+        // Build a path from parent labels + child index
+        if let Some(path) = self.get_view_path(view_id) {
+            if !path.is_empty() {
+                return Some(path);
+            }
+        }
+
+        // Fall back to style summary
+        Some(self.get_style_summary(view_id))
+    }
+
     /// Gets the hierarchical path to a view.
     ///
     /// Returns a string like "Central Panel > child[1]" showing the path
@@ -681,6 +698,7 @@ impl ViewTree {
         self.get_view_path_recursive(&self.root, view_id, &mut Vec::new())
     }
 
+    #[cfg(feature = "a11y")]
     #[allow(clippy::only_used_in_recursion)] // &self is needed to call self recursively
     fn get_view_path_recursive(
         &self,
@@ -712,6 +730,41 @@ impl ViewTree {
                 .clone()
                 .unwrap_or_else(|| format!("child[{}]", index));
 
+            let prev_len = path_parts.len();
+            path_parts.push(child_label);
+
+            if let Some(result) = self.get_view_path_recursive(child, target_id, path_parts) {
+                return Some(result);
+            }
+
+            path_parts.truncate(prev_len);
+        }
+
+        path_parts.pop();
+        None
+    }
+
+    #[cfg(not(feature = "a11y"))]
+    #[allow(clippy::only_used_in_recursion)]
+    fn get_view_path_recursive(
+        &self,
+        view: &View,
+        target_id: ViewId,
+        path_parts: &mut Vec<String>,
+    ) -> Option<String> {
+        if view.id() == target_id {
+            if path_parts.is_empty() {
+                return Some(String::new());
+            }
+            return Some(path_parts.join(" > "));
+        }
+
+        // Without a11y, use view ID for labels
+        let label = format!("View({})", view.id().0);
+        path_parts.push(label);
+
+        for (index, child) in view.children.iter().enumerate() {
+            let child_label = format!("child[{}]", index);
             let prev_len = path_parts.len();
             path_parts.push(child_label);
 
@@ -764,7 +817,8 @@ impl ViewTree {
         }
     }
 
-    /// Gets the accessibility attributes for a view.
+    /// Gets the accessibility attributes for a view (requires `a11y` feature).
+    #[cfg(feature = "a11y")]
     pub fn get_a11y(&self, view_id: ViewId) -> Option<&crate::a11y::AccessibilityAttrs> {
         self.find_view_recursive(&self.root, view_id)
             .map(|v| &v.a11y)

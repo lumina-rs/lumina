@@ -738,11 +738,13 @@ impl HeadlessContext {
 }
 
 // =============================================================================
-// HeadlessTextRenderer - High-level convenience API
+// HeadlessTextRenderer - High-level convenience API (requires `text` feature)
 // =============================================================================
 
+#[cfg(feature = "text")]
 use crate::text::{GlyphAtlas, TextRenderer};
 
+#[cfg(feature = "text")]
 /// High-level helper for headless text rendering.
 ///
 /// This struct wraps [`HeadlessContext`] and manages the glyph atlas and text
@@ -783,6 +785,7 @@ pub struct HeadlessTextRenderer {
     sdf_atlas_bind_group: wgpu::BindGroup,
 }
 
+#[cfg(feature = "text")]
 impl HeadlessTextRenderer {
     /// Creates a new headless text renderer with the given dimensions.
     ///

@@ -1,5 +1,6 @@
 //! The fundamental building block of UI composition.
 
+#[cfg(feature = "a11y")]
 use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
 use crate::api::{Color, Style, TextureId};
@@ -131,7 +132,8 @@ pub struct View {
     pub(crate) style: Style,
     /// Child views
     pub(crate) children: Vec<View>,
-    /// Accessibility attributes for screen readers
+    /// Accessibility attributes for screen readers (requires `a11y` feature)
+    #[cfg(feature = "a11y")]
     pub(crate) a11y: AccessibilityAttrs,
     /// Optional event handlers (None for most views to save memory)
     pub(crate) handlers: Option<Box<EventHandlers>>,
@@ -149,6 +151,7 @@ impl View {
             id: ViewId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
             style: Style::new(),
             children: Vec::new(),
+            #[cfg(feature = "a11y")]
             a11y: AccessibilityAttrs::default(),
             handlers: None,
         }
@@ -238,9 +241,14 @@ impl View {
         self.id
     }
 
-    // === Accessibility Methods ===
+    // === Accessibility Methods (requires `a11y` feature) ===
+    //
+    // NOTE: When the `a11y` feature is disabled, these methods are completely
+    // removed from the API (not stubbed). This is by design - see Phase 13 docs.
+    // Cross-platform code should use `#[cfg(feature = "a11y")]` blocks.
 
     /// Sets full accessibility attributes for this view.
+    #[cfg(feature = "a11y")]
     #[inline]
     pub fn accessibility(mut self, attrs: AccessibilityAttrs) -> Self {
         self.a11y = attrs;
@@ -250,6 +258,7 @@ impl View {
     /// Sets the accessible label (name) for screen readers.
     ///
     /// This is the primary text that assistive technologies will announce.
+    #[cfg(feature = "a11y")]
     #[inline]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.a11y.label = Some(label.into());
@@ -257,6 +266,7 @@ impl View {
     }
 
     /// Sets the accessible description for additional context.
+    #[cfg(feature = "a11y")]
     #[inline]
     pub fn a11y_description(mut self, desc: impl Into<String>) -> Self {
         self.a11y.description = Some(desc.into());
@@ -264,6 +274,7 @@ impl View {
     }
 
     /// Sets the semantic role for accessibility.
+    #[cfg(feature = "a11y")]
     #[inline]
     pub fn role(mut self, role: Role) -> Self {
         self.a11y.role = role;
@@ -271,6 +282,7 @@ impl View {
     }
 
     /// Marks this view as disabled for accessibility.
+    #[cfg(feature = "a11y")]
     #[inline]
     pub fn a11y_disabled(mut self, disabled: bool) -> Self {
         self.a11y.disabled = disabled;
@@ -280,6 +292,7 @@ impl View {
     /// Hides this view from the accessibility tree.
     ///
     /// Use for decorative elements that don't convey meaningful information.
+    #[cfg(feature = "a11y")]
     #[inline]
     pub fn a11y_hidden(mut self, hidden: bool) -> Self {
         self.a11y.hidden = hidden;
@@ -287,6 +300,7 @@ impl View {
     }
 
     /// Returns a reference to the accessibility attributes.
+    #[cfg(feature = "a11y")]
     #[inline]
     pub fn a11y(&self) -> &AccessibilityAttrs {
         &self.a11y

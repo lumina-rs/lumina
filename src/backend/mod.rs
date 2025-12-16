@@ -25,11 +25,13 @@ mod renderer;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError, HeadlessTextRenderer};
+pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
+#[cfg(feature = "text")]
+pub use headless::HeadlessTextRenderer;
 pub use readback::TextureReadback;
 pub use render_targets::{RenderTarget, RenderTargetManager};
 pub use renderer::{PresentationMode, RenderError, Renderer};
-pub use textures::{TextureError, TextureManager};
+pub use textures::{TextureError, TextureInfo, TextureManager};
 
 // Web-specific exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]
