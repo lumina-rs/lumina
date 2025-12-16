@@ -142,6 +142,9 @@ text = ["cosmic-text", "fontdb"]
 # Backdrop blur effects (compute-heavy, optional for performance)
 blur = []
 
+# Platform backend trait for external platform integrations (e.g., Redox/Orbital)
+# Exposes PlatformBackend trait that external crates can implement
+platform-trait = []
 
 # === Testing & Development ===
 

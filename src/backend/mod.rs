@@ -11,6 +11,7 @@
 //!
 //! - **Desktop**: Uses [`Renderer`] with winit window integration
 //! - **Web/WASM**: Uses [`WebContext`] with HTML canvas integration
+//! - **Custom platforms**: Implement [`PlatformBackend`] trait (requires `platform-trait` feature)
 
 pub mod buffers;
 pub mod headless;
@@ -20,6 +21,10 @@ pub mod render_targets;
 pub mod textures;
 
 mod renderer;
+
+// Platform backend trait for external integrations
+#[cfg(feature = "platform-trait")]
+pub mod platform_trait;
 
 // Web-specific backend (only on wasm32)
 #[cfg(target_arch = "wasm32")]
@@ -36,3 +41,9 @@ pub use textures::{TextureError, TextureInfo, TextureManager};
 // Web-specific exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]
 pub use web::{WebContext, WebError};
+
+// Platform trait exports (requires platform-trait feature)
+#[cfg(feature = "platform-trait")]
+pub use platform_trait::{
+    PlatformBackend, PlatformError, PlatformEvent, PlatformKey, PlatformModifiers,
+};

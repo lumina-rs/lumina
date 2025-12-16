@@ -87,6 +87,10 @@ pub use backend::{HeadlessConfig, HeadlessContext, HeadlessError, PresentationMo
 #[cfg(feature = "text")]
 pub use backend::HeadlessTextRenderer;
 
+// Platform trait re-exports (requires platform-trait feature)
+#[cfg(feature = "platform-trait")]
+pub use backend::{PlatformBackend, PlatformError, PlatformEvent, PlatformKey, PlatformModifiers};
+
 // Memory utilities re-exports (always available)
 pub use memory::{
     BufferFullError, FrameAllocation, FrameAllocator, ObjectPool, PoolHandle, StaticQuadBuffer,
