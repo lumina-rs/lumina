@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
 
 /// Uniform data for blit operations.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -39,6 +40,9 @@ pub struct BlitCopyParams<'a> {
     /// Optional scissor rect for region-specific blitting (x, y, width, height in physical pixels).
     /// If None, renders to full target.
     pub scissor_rect: Option<[u32; 4]>,
+    /// Optional source UV rect for sampling a sub-region (x, y, width, height in 0-1 UV space).
+    /// If None, samples the entire source texture [0, 0, 1, 1].
+    pub source_rect: Option<[f32; 4]>,
 }
 
 /// Pipeline for blitting textures.
@@ -288,7 +292,7 @@ impl BlitPipeline {
     ) {
         let uniforms = BlitUniforms {
             tint: params.tint,
-            source_rect: [0.0, 0.0, 1.0, 1.0],
+            source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         };
         self.update_uniforms(queue, &uniforms);
 
@@ -325,6 +329,81 @@ impl BlitPipeline {
         render_pass.set_pipeline(&self.copy_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         // Borrow cache for reading during render pass
+        let cache = self.cached_bind_groups.borrow();
+        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+
+    /// Encodes a copy pass with isolated uniform data.
+    ///
+    /// This method creates a temporary uniform buffer and bind group for each invocation,
+    /// avoiding the GPU race condition that occurs when multiple blits with different
+    /// source_rect values are encoded into the same command encoder.
+    ///
+    /// Use this method when you need to call multiple blits with different source_rect
+    /// values within the same command encoder submission.
+    pub fn encode_copy_isolated(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        _queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &BlitCopyParams<'_>,
+    ) {
+        let uniforms = BlitUniforms {
+            tint: params.tint,
+            source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+        };
+
+        // Create a temporary uniform buffer for this specific blit
+        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Blit Temp Uniform Buffer"),
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        // Create a temporary bind group for the uniforms
+        let uniform_bind_group_layout = self.copy_pipeline.get_bind_group_layout(0);
+        let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blit Temp Uniform Bind Group"),
+            layout: &uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: temp_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        // Ensure texture bind group is cached
+        let cache_key = self.ensure_bind_group_cached(device, params.source);
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Blit Copy Pass (Isolated)"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        // Set scissor rect if provided
+        if let Some(rect) = params.scissor_rect {
+            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+        }
+
+        render_pass.set_pipeline(&self.copy_pipeline);
+        render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
         let cache = self.cached_bind_groups.borrow();
         render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
         render_pass.draw(0..3, 0..1);

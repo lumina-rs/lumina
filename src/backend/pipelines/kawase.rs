@@ -28,6 +28,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
 
 /// Uniform data passed to the Kawase blur shader.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -395,6 +396,107 @@ impl KawasePipeline {
                 offset,
                 linear_space,
             );
+
+            result_in_a = i % 2 == 1;
+        }
+
+        result_in_a
+    }
+
+    /// Encodes a complete Kawase blur with isolated uniform data per iteration.
+    ///
+    /// This method creates temporary uniform buffers and bind groups for each
+    /// iteration, avoiding the GPU race condition that occurs when multiple blurs
+    /// with different parameters are encoded into the same command encoder.
+    ///
+    /// Use this method when you need to blur multiple regions within the same
+    /// command encoder submission (e.g., per-region backdrop blur).
+    ///
+    /// # Returns
+    ///
+    /// Returns `true` if the result is in `blur_a`, `false` if in `blur_b`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_blur_isolated(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        blur_a: &wgpu::TextureView,
+        blur_b: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        iterations: u32,
+        linear_space: bool,
+    ) -> bool {
+        let iterations = iterations.max(1);
+        let mut result_in_a = false;
+
+        let texel_size = [1.0 / width as f32, 1.0 / height as f32];
+
+        for i in 0..iterations {
+            // Offset increases each iteration: 0.5, 1.5, 2.5, 3.5, ...
+            let offset = i as f32 + 0.5;
+
+            let uniforms = KawaseUniforms {
+                texel_size,
+                offset,
+                _padding: 0.0,
+            };
+
+            // Create a temporary uniform buffer for this specific iteration
+            let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Kawase Temp Uniform Buffer"),
+                contents: bytemuck::bytes_of(&uniforms),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+
+            // Create a temporary bind group for the uniforms
+            let uniform_bind_group_layout = self.pipeline.get_bind_group_layout(0);
+            let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Kawase Temp Uniform Bind Group"),
+                layout: &uniform_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: temp_uniform_buffer.as_entire_binding(),
+                }],
+            });
+
+            // Alternate between textures
+            let (source, target) = if i % 2 == 0 {
+                (blur_a, blur_b)
+            } else {
+                (blur_b, blur_a)
+            };
+
+            // Ensure source texture bind group is cached
+            let cache_key = self.ensure_bind_group_cached(device, source);
+
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Kawase Blur Pass (Isolated)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            let pipeline = if linear_space {
+                &self.pipeline_linear
+            } else {
+                &self.pipeline
+            };
+
+            render_pass.set_pipeline(pipeline);
+            render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
+            let cache = self.cached_bind_groups.borrow();
+            render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+            render_pass.draw(0..3, 0..1);
 
             result_in_a = i % 2 == 1;
         }

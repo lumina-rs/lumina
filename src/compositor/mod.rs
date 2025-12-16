@@ -37,6 +37,10 @@
 //! If you forget to set the scale factor on the text renderer, text will
 //! appear at the wrong size on HiDPI displays.
 
+mod region_blur_pool;
+
+pub use region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};
+
 use std::sync::Arc;
 
 use crate::api::Color;
@@ -65,6 +69,18 @@ pub enum CompositorError {
     /// Call [`Compositor::initialize`] to set up the text pipeline.
     #[error("Text pipeline not initialized - call initialize() first")]
     TextPipelineNotInitialized,
+
+    /// Too many backdrop regions requested.
+    ///
+    /// Call [`Compositor::set_max_backdrop_regions`] to increase capacity,
+    /// or reduce the number of regions in your render call.
+    #[error("Too many backdrop regions: requested {requested}, capacity {capacity}. Call set_max_backdrop_regions() to increase capacity")]
+    TooManyBackdropRegions {
+        /// Number of regions requested
+        requested: usize,
+        /// Current pool capacity
+        capacity: usize,
+    },
 }
 
 /// Blur algorithm selection for backdrop effects.
@@ -466,6 +482,8 @@ pub struct Compositor {
     sdf_pipeline: Option<SdfPipeline>,
     /// Instance buffer (for render_to_view)
     instance_buffer: Option<wgpu::Buffer>,
+    /// Per-region blur target pool for artifact-free multi-region rendering
+    region_blur_pool: Option<RegionBlurPool>,
 }
 
 /// Initial instance buffer capacity for render_to_view
@@ -493,6 +511,7 @@ impl Compositor {
             stored_queue: None,
             sdf_pipeline: None,
             instance_buffer: None,
+            region_blur_pool: None,
         }
     }
 
@@ -574,6 +593,7 @@ impl Compositor {
             stored_queue: Some(queue),
             sdf_pipeline: Some(sdf_pipeline),
             instance_buffer: Some(instance_buffer),
+            region_blur_pool: None,
         }
     }
 
@@ -720,6 +740,11 @@ impl Compositor {
         self.physical_size = (width, height);
         if let Some(ref mut targets) = self.render_targets {
             targets.resize(device, width, height);
+            // Resize region blur pool to match new blur target dimensions
+            if let Some(ref mut pool) = self.region_blur_pool {
+                let (blur_w, blur_h) = targets.blur_size();
+                pool.resize(device, blur_w, blur_h);
+            }
         }
         // Clear bind group caches since texture views have changed
         self.clear_bind_group_caches();
@@ -743,6 +768,40 @@ impl Compositor {
     /// Returns the current backdrop configuration.
     pub fn backdrop_config(&self) -> &BackdropConfig {
         &self.backdrop_config
+    }
+
+    /// Sets the maximum number of simultaneous backdrop regions.
+    ///
+    /// Call this before `render_with_backdrop_regions()` to pre-allocate
+    /// the per-region blur texture pool. If not called, the pool is lazily
+    /// initialized with `DEFAULT_MAX_REGIONS` (8) capacity.
+    ///
+    /// # Arguments
+    /// * `device` - The WGPU device
+    /// * `max_regions` - Maximum number of simultaneous regions (1-16)
+    ///
+    /// # Panics
+    /// Panics if `max_regions` exceeds `MAX_REGIONS_LIMIT` (16) or if
+    /// the compositor hasn't been initialized.
+    pub fn set_max_backdrop_regions(&mut self, device: &wgpu::Device, max_regions: usize) {
+        let targets = self.render_targets.as_ref()
+            .expect("Compositor must be initialized before setting max backdrop regions");
+        let format = self.surface_format
+            .expect("Surface format must be set");
+        let (blur_w, blur_h) = targets.blur_size();
+
+        self.region_blur_pool = Some(RegionBlurPool::new(
+            device,
+            max_regions,
+            blur_w,
+            blur_h,
+            format,
+        ));
+    }
+
+    /// Returns the maximum number of backdrop regions, or None if not initialized.
+    pub fn max_backdrop_regions(&self) -> Option<usize> {
+        self.region_blur_pool.as_ref().map(|p| p.capacity())
     }
 
     /// Returns a reference to the render target manager.
@@ -1038,6 +1097,7 @@ impl Compositor {
                 tint: [1.0, 1.0, 1.0, 1.0],
                 clear: true,
                 scissor_rect: None,
+                source_rect: None,
             },
         );
 
@@ -1171,6 +1231,7 @@ impl Compositor {
                     tint: self.backdrop_config.tint,
                     clear: true,
                     scissor_rect: None,
+                    source_rect: None,
                 },
             );
         }
@@ -1433,8 +1494,6 @@ impl Compositor {
         }
 
         let scene_view = &targets.scene.view;
-        let blur_a_view = &targets.blur_a.view;
-        let blur_b_view = &targets.blur_b.view;
 
         // Pass 1: Render background to scene target
         {
@@ -1464,19 +1523,32 @@ impl Compositor {
             }
         }
 
-        // Pass 2: Downsample scene to blur_a
-        blit_pipeline.encode_copy(
-            encoder,
-            queue,
-            device,
-            &BlitCopyParams {
-                source: scene_view,
-                target: blur_a_view,
-                tint: [1.0, 1.0, 1.0, 1.0],
-                clear: true,
-                scissor_rect: None,
-            },
-        );
+        // Lazy-initialize region blur pool if needed
+        let format = self.surface_format.ok_or(CompositorError::NotInitialized)?;
+        if self.region_blur_pool.is_none() {
+            self.region_blur_pool = Some(RegionBlurPool::new(
+                device,
+                DEFAULT_MAX_REGIONS,
+                blur_width,
+                blur_height,
+                format,
+            ));
+        }
+
+        // Get pool reference (we know it exists now)
+        let pool = self.region_blur_pool.as_ref().unwrap();
+
+        // Validate we have capacity
+        if !pool.has_capacity_for(regions.len()) {
+            return Err(CompositorError::TooManyBackdropRegions {
+                requested: regions.len(),
+                capacity: pool.capacity(),
+            });
+        }
+
+        // Calculate viewport size in logical pixels for ExpandedRect calculations
+        let logical_width = width as f32 / scale;
+        let logical_height = height as f32 / scale;
 
         // Clear the output with the background color first
         {
@@ -1497,21 +1569,51 @@ impl Compositor {
             });
         }
 
-        // Process each region
-        for region in regions {
+        // Phase 1: Blit each region's expanded area to its dedicated blur target
+        let mut expanded_rects = Vec::with_capacity(regions.len());
+        for (i, region) in regions.iter().enumerate() {
             let config = &region.config;
-            let (rx, ry, rw, rh) = region.bounds();
 
-            // Scale rect to physical pixels
-            let physical_rect = [
-                (rx * scale) as u32,
-                (ry * scale) as u32,
-                (rw * scale).ceil() as u32,
-                (rh * scale).ceil() as u32,
-            ];
+            // Calculate expanded rect with padding for clean blur edges
+            // Note: All values are in logical pixels - the blur_radius stays in logical
+            // space to match the rect and viewport dimensions
+            let expanded = ExpandedRect::new(
+                region.rect,
+                config.blur_radius,
+                (logical_width, logical_height),
+            );
+            expanded_rects.push(expanded);
 
-            // Blur the scene with this region's configuration
-            let blur_result_in_a = match config.algorithm {
+            // Source UV rect: sample just this region from the scene texture
+            // Note: expanded is in logical pixels, so we divide by logical dimensions
+            let source_uv = expanded.source_uv_rect((logical_width, logical_height));
+
+            // Blit scene[expanded_rect] → pool.blur_a[i]
+            // Use encode_copy_isolated to avoid uniform buffer race condition
+            blit_pipeline.encode_copy_isolated(
+                encoder,
+                queue,
+                device,
+                &BlitCopyParams {
+                    source: scene_view,
+                    target: pool.blur_a_view(i),
+                    tint: [1.0, 1.0, 1.0, 1.0],
+                    clear: true,
+                    scissor_rect: None,
+                    source_rect: Some(source_uv),
+                },
+            );
+        }
+
+        // Phase 2: Blur each region's target
+        // Store which buffer contains the result for each region
+        let mut blur_results_in_a = Vec::with_capacity(regions.len());
+        for (i, region) in regions.iter().enumerate() {
+            let config = &region.config;
+            let blur_a = pool.blur_a_view(i);
+            let blur_b = pool.blur_b_view(i);
+
+            let result_in_a = match config.algorithm {
                 BlurAlgorithm::Gaussian => {
                     let blur_pipeline = self.blur_pipeline.as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
@@ -1520,8 +1622,8 @@ impl Compositor {
                     blur_pipeline.encode_horizontal_pass(
                         encoder, queue, device,
                         &BlurPassParams {
-                            source: blur_a_view,
-                            target: blur_b_view,
+                            source: blur_a,
+                            target: blur_b,
                             width: blur_width,
                             height: blur_height,
                             sigma,
@@ -1530,8 +1632,8 @@ impl Compositor {
                     blur_pipeline.encode_vertical_pass(
                         encoder, queue, device,
                         &BlurPassParams {
-                            source: blur_b_view,
-                            target: blur_a_view,
+                            source: blur_b,
+                            target: blur_a,
                             width: blur_width,
                             height: blur_height,
                             sigma,
@@ -1544,16 +1646,51 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?;
                     let iterations = KawasePipeline::radius_to_iterations(config.blur_radius);
 
-                    kawase_pipeline.encode_blur(
-                        encoder, queue, device,
-                        blur_a_view, blur_b_view,
+                    // Use encode_blur_isolated to avoid uniform buffer race condition
+                    // when multiple regions are blurred in the same command encoder
+                    kawase_pipeline.encode_blur_isolated(
+                        encoder, device,
+                        blur_a, blur_b,
                         blur_width, blur_height,
                         iterations, config.linear_space,
                     )
                 }
             };
+            blur_results_in_a.push(result_in_a);
+        }
 
-            let blur_result_view = if blur_result_in_a { blur_a_view } else { blur_b_view };
+        // Phase 3: Composite each region to the output
+        for (i, region) in regions.iter().enumerate() {
+            let config = &region.config;
+            let expanded = &expanded_rects[i];
+            let blur_result_view = if blur_results_in_a[i] {
+                pool.blur_a_view(i)
+            } else {
+                pool.blur_b_view(i)
+            };
+
+            let (rx, ry, rw, rh) = region.bounds();
+
+            // Scale original rect to physical pixels for scissor
+            let physical_rect_f = [
+                rx * scale,
+                ry * scale,
+                rw * scale,
+                rh * scale,
+            ];
+            let physical_rect = [
+                physical_rect_f[0] as u32,
+                physical_rect_f[1] as u32,
+                physical_rect_f[2].ceil() as u32,
+                physical_rect_f[3].ceil() as u32,
+            ];
+
+            // Calculate adjusted source_rect that compensates for scissor position
+            // This ensures the scissor region maps correctly to the composite UV rect
+            let adjusted_source_rect = expanded.adjusted_source_rect_for_scissor(
+                physical_rect_f,
+                (width as f32, height as f32),
+            );
 
             // Composite to output with scissor rect
             let has_material_effects =
@@ -1565,13 +1702,13 @@ impl Compositor {
                 let material_pipeline = self.material_pipeline.as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
 
-                material_pipeline.encode_composite(
+                material_pipeline.encode_composite_with_source_rect(
                     encoder, queue, device,
                     &MaterialCompositeParams {
                         source: blur_result_view,
                         target: output_view,
                         tint: config.tint,
-                        clear: false, // Don't clear, we're rendering into specific regions
+                        clear: false,
                         vibrancy: config.vibrancy,
                         brightness: config.brightness,
                         noise_intensity: config.noise_intensity,
@@ -1580,58 +1717,23 @@ impl Compositor {
                         time,
                         scissor_rect: Some(physical_rect),
                     },
+                    adjusted_source_rect,
                 );
             } else {
-                // Simple blit with scissor rect
-                // For simple blits, we need to create a custom render pass with scissor
-                let uniforms = crate::backend::pipelines::BlitUniforms {
-                    tint: config.tint,
-                    source_rect: [0.0, 0.0, 1.0, 1.0],
-                };
-                blit_pipeline.update_uniforms(queue, &uniforms);
-
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Blit Copy Pass (Scissored)"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: output_view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-
-                render_pass.set_scissor_rect(
-                    physical_rect[0],
-                    physical_rect[1],
-                    physical_rect[2],
-                    physical_rect[3],
-                );
-                render_pass.set_pipeline(blit_pipeline.copy_pipeline());
-                render_pass.set_bind_group(0, blit_pipeline.uniform_bind_group(), &[]);
-                // Note: This requires the blit pipeline to have the blur result texture bound
-                // For now, we create a temporary bind group
-                let temp_bind_group = blit_pipeline.create_texture_bind_group(device, blur_result_view);
-                render_pass.set_bind_group(1, &temp_bind_group, &[]);
-                render_pass.draw(0..3, 0..1);
-            }
-
-            // Re-downsample for next region (they share the blur buffer)
-            // This could be optimized by caching blur results for identical configs
-            if regions.len() > 1 {
-                blit_pipeline.encode_copy(
-                    encoder, queue, device,
+                // Simple blit with scissor rect and adjusted source_rect UV mapping
+                // Use encode_copy_isolated to avoid uniform buffer race condition
+                // when multiple regions are composited in the same command encoder
+                blit_pipeline.encode_copy_isolated(
+                    encoder,
+                    queue,
+                    device,
                     &BlitCopyParams {
-                        source: scene_view,
-                        target: blur_a_view,
-                        tint: [1.0, 1.0, 1.0, 1.0],
-                        clear: true,
-                        scissor_rect: None,
+                        source: blur_result_view,
+                        target: output_view,
+                        tint: config.tint,
+                        clear: false,
+                        scissor_rect: Some(physical_rect),
+                        source_rect: Some(adjusted_source_rect),
                     },
                 );
             }
