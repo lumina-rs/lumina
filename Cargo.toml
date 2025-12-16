@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "lumina-effects"]
+
 [package]
 name = "lumina"
 version = "0.1.0"
@@ -72,6 +75,8 @@ notify = { version = "8.0.0", optional = true }
 pollster = "0.4.0"
 # Temporary files for hot-reload tests
 tempfile = "3.10"
+# Effects crate for demos
+lumina-effects = { path = "lumina-effects", features = ["all"] }
 
 # WASM-specific dependencies (only compiled for wasm32 targets)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -138,6 +143,10 @@ text = ["cosmic-text", "fontdb"]
 
 # Backdrop blur effects (compute-heavy, optional for performance)
 blur = []
+
+# Compositor effects infrastructure (trait, registry, config)
+# Enable this to integrate with lumina-effects crate
+effects = []
 
 # === Testing & Development ===
 

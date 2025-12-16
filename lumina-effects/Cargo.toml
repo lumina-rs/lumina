@@ -1,0 +1,45 @@
+[package]
+name = "lumina-effects"
+version = "0.1.0"
+edition = "2024"
+authors = ["Lumina Contributors"]
+description = "Compiz-style compositor effects for Lumina (wobbly windows, magic lamp, dissolve)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/example/lumina"
+keywords = ["ui", "effects", "compositor", "animation", "wobbly"]
+categories = ["gui", "graphics", "rendering"]
+rust-version = "1.88"
+
+[lib]
+name = "lumina_effects"
+path = "src/lib.rs"
+
+[dependencies]
+# Core lumina crate with effects trait
+lumina = { path = "..", features = ["effects"] }
+
+# Math - SIMD-optimized linear algebra
+glam = "0.30.9"
+
+# GPU buffer casting
+bytemuck = { version = "1.24.0", features = ["derive"] }
+
+# Logging
+log = "0.4.29"
+
+[dev-dependencies]
+# Testing utilities
+pollster = "0.4.0"
+
+[features]
+# Default: all main effects enabled
+default = ["wobbly", "magic-lamp", "dissolve"]
+
+# Individual effect toggles
+wobbly = []
+magic-lamp = []
+dissolve = []
+particles = []
+
+# All effects including optional ones
+all = ["wobbly", "magic-lamp", "dissolve", "particles"]
