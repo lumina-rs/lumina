@@ -220,10 +220,10 @@ impl AppMenuBar {
             loop {
                 match receiver.recv() {
                     Ok(event) => {
-                        if let Some(custom_id) = item_map.get(&event.id) {
-                            if tx.send(custom_id.clone()).is_err() {
-                                return;
-                            }
+                        if let Some(custom_id) = item_map.get(&event.id)
+                            && tx.send(custom_id.clone()).is_err()
+                        {
+                            return;
                         }
                     }
                     Err(_) => return,

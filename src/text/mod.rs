@@ -1001,6 +1001,7 @@ impl TextRenderer {
     ///     [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], 48.0,
     /// );
     /// ```
+    #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
     pub fn prepare_buffer_sdf(
         &mut self,
         buffer: &Buffer,
@@ -1121,6 +1122,7 @@ impl TextRenderer {
     /// * `position` - Base position [x, y] in logical pixels
     /// * `style` - Text styling (fill, outline, shadow, transform)
     /// * `target_size` - Desired display font size in logical pixels
+    #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
     pub fn prepare_buffer_sdf_styled(
         &mut self,
         buffer: &Buffer,

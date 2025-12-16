@@ -482,12 +482,13 @@ impl<T> ObjectPool<T> {
     ///
     /// If the handle is already stale (object was already freed), this is a no-op.
     pub fn free(&mut self, handle: PoolHandle) {
-        if let Some(slot) = self.slots.get_mut(handle.index as usize) {
-            if slot.generation == handle.generation && slot.value.is_some() {
-                slot.value = None;
-                slot.generation = slot.generation.wrapping_add(1);
-                self.free_list.push(handle.index as usize);
-            }
+        if let Some(slot) = self.slots.get_mut(handle.index as usize)
+            && slot.generation == handle.generation
+            && slot.value.is_some()
+        {
+            slot.value = None;
+            slot.generation = slot.generation.wrapping_add(1);
+            self.free_list.push(handle.index as usize);
         }
     }
 
