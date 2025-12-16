@@ -1233,6 +1233,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fontdf"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "swash",
+]
+
+[[package]]
 name = "foreign-types"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2205,6 +2213,8 @@ dependencies = [
  "drm-fourcc",
  "env_logger",
  "evdev",
+ "fontdb",
+ "fontdf",
  "gbm",
  "glam",
  "image",
@@ -2216,6 +2226,8 @@ dependencies = [
  "pollster",
  "rfd",
  "serde",
+ "serde_json",
+ "swash",
  "taffy",
  "tempfile",
  "thiserror 2.0.17",

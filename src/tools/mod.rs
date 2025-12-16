@@ -8,7 +8,7 @@
 //!
 //! - **Hot-reload styles**: TOML-based theme files that reload at runtime without recompilation
 //! - **Visual inspector**: F12-toggle overlay showing element bounds, padding, and margin
-//! - **Physics recorder**: Timeline recording/playback for animation debugging (coming soon)
+//! - **Physics recorder**: Timeline recording/playback for spring animation debugging
 //!
 //! # Usage
 //!
@@ -65,13 +65,53 @@
 //! // Render overlay quads
 //! let overlay = inspector.render(&view_tree);
 //! ```
+//!
+//! ## Physics Recorder
+//!
+//! ```ignore
+//! use lumina::tools::{PhysicsRecorder, SpringSnapshot, TimelineOverlay};
+//! use lumina::math::Spring1D;
+//!
+//! let mut recorder = PhysicsRecorder::new();
+//! let mut overlay = TimelineOverlay::new();
+//! let mut button_scale = Spring1D::new(1.0);
+//!
+//! // Register springs to track
+//! let scale_id = recorder.register_1d("button_scale", 180.0, 1.0);
+//!
+//! // Start recording
+//! recorder.toggle();
+//!
+//! // In your update loop:
+//! button_scale.update(dt);
+//! recorder.record(alpha, |idx| match idx {
+//!     0 => SpringSnapshot::from_1d(
+//!         button_scale.position(),
+//!         button_scale.velocity,
+//!         button_scale.target,
+//!         button_scale.is_animating(),
+//!     ),
+//!     _ => SpringSnapshot::default(),
+//! });
+//!
+//! // Render timeline overlay
+//! overlay.update_layout(screen_width, screen_height);
+//! let quads = overlay.render(&recorder);
+//! ```
 
 mod hot_reload;
 mod inspector;
+mod physics_recorder;
 mod style_cache;
 mod style_format;
+mod timeline_overlay;
 
 pub use hot_reload::{HotReloadError, HotReloader};
 pub use inspector::{Inspector, InspectorConfig, InspectorData};
+pub use physics_recorder::{
+    PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo, SpringSnapshot,
+    MAX_SPRINGS,
+};
 pub use style_cache::StyleCache;
 pub use style_format::{ColorPalette, StyleDef, ThemeFile};
+pub use timeline_overlay::{TimelineConfig, TimelineHit, TimelineOverlay};

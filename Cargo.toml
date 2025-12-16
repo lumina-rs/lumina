@@ -58,6 +58,8 @@ image = { version = "0.25.9", default-features = false, features = ["png"] }
 # Developer tooling dependencies (feature-gated)
 # Serialization for theme/style files
 serde = { version = "1.0", features = ["derive"], optional = true }
+# JSON serialization for physics recorder export
+serde_json = { version = "1.0", optional = true }
 # TOML parsing for theme files
 toml = { version = "0.9.8", optional = true }
 # File system watching for hot-reload
@@ -157,7 +159,7 @@ desktop = ["rfd", "tray-icon", "muda", "arboard"]
 
 # Developer tooling features (hot-reload, inspector, physics recorder)
 # Enables runtime style editing and debugging tools
-dev-tools = ["dep:serde", "dep:toml", "dep:notify"]
+dev-tools = ["dep:serde", "dep:serde_json", "dep:toml", "dep:notify"]
 
 # SDF text rendering for resolution-independent text (sharp at any scale)
 # Enables headlines, animated text, accessibility zoom without blur

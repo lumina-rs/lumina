@@ -118,7 +118,8 @@ pub use platform::{
 #[cfg(feature = "dev-tools")]
 pub use tools::{
     ColorPalette, HotReloadError, HotReloader, Inspector, InspectorConfig, InspectorData,
-    StyleCache, StyleDef, ThemeFile,
+    PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo, SpringSnapshot,
+    StyleCache, StyleDef, ThemeFile, TimelineConfig, TimelineHit, TimelineOverlay, MAX_SPRINGS,
 };
 
 // Testing utilities re-exports (requires testing feature)
