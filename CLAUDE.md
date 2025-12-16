@@ -111,7 +111,6 @@ For implementation details, see:
 - Phase 11: Developer Tooling (hot-reload, inspector)
 - Phase 12: Game Engine Integration (Bevy)
 - Phase 13: Embedded Optimization
-- Phase 14: Compositor Effects (Compiz-style)
 
 ## Development Guidelines
 

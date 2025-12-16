@@ -57,10 +57,6 @@ pub mod platform;
 #[cfg(feature = "dev-tools")]
 pub mod tools;
 
-// Compositor effects module (requires effects feature)
-#[cfg(feature = "effects")]
-pub mod effects;
-
 // Test utilities (available in tests and with testing feature)
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -161,13 +157,6 @@ pub use tools::{
     ColorPalette, HotReloadError, HotReloader, Inspector, InspectorConfig, InspectorData,
     PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo, SpringSnapshot,
     StyleCache, StyleDef, ThemeFile, TimelineConfig, TimelineHit, TimelineOverlay, MAX_SPRINGS,
-};
-
-// Compositor effects re-exports (requires effects feature)
-#[cfg(feature = "effects")]
-pub use effects::{
-    EffectConfig, EffectId, EffectOutput, EffectParams, EffectRegistry, EffectTrigger,
-    EffectTriggerKind, WindowEffect, WindowEffectOverride, WindowId,
 };
 
 // Testing utilities re-exports (requires testing feature)
