@@ -507,11 +507,10 @@ fn parse_dimension(s: &str) -> Dimension {
         return Dimension::Auto;
     }
 
-    if let Some(percent) = s.strip_suffix('%') {
-        if let Ok(value) = percent.trim().parse::<f32>() {
+    if let Some(percent) = s.strip_suffix('%')
+        && let Ok(value) = percent.trim().parse::<f32>() {
             return Dimension::Percent(value);
         }
-    }
 
     // Try parsing as pixels (with or without "px" suffix)
     let px_str = s.strip_suffix("px").unwrap_or(&s);

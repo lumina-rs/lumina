@@ -12,7 +12,7 @@ use crate::api::ViewId;
 /// Converts a Lumina ViewId to an AccessKit NodeId.
 #[inline]
 pub fn view_id_to_node_id(view_id: ViewId) -> NodeId {
-    NodeId(view_id.0.into())
+    NodeId(view_id.0)
 }
 
 /// Converts a Lumina Role to an AccessKit Role.
@@ -195,7 +195,7 @@ pub enum AccessibilityAction {
 /// Converts an AccessKit action request to a Lumina action.
 pub fn convert_action(node_id: NodeId, action: accesskit::Action) -> Option<AccessibilityAction> {
     // Extract ViewId from NodeId (reverse of view_id_to_node_id)
-    let view_id = ViewId(node_id.0 as u64);
+    let view_id = ViewId(node_id.0);
 
     match action {
         accesskit::Action::Focus => Some(AccessibilityAction::Focus(view_id)),

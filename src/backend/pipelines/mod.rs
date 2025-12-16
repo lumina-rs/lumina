@@ -16,8 +16,8 @@ mod text;
 #[cfg(feature = "text-sdf")]
 mod sdf_text;
 
-pub use blur::{BlurPipeline, BlurUniforms};
-pub use blit::BlitPipeline;
+pub use blur::{BlurPassParams, BlurPipeline, BlurUniforms};
+pub use blit::{BlitCopyParams, BlitPipeline};
 pub use sdf::{SdfPipeline, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 

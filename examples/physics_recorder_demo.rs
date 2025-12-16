@@ -12,6 +12,8 @@
 //! - Q/Escape: Quit
 //!
 //! The timeline bar at the bottom allows scrubbing through recorded spring states.
+//!
+//! Recordings are saved to `.lumina/recordings/` which is gitignored by default.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -512,32 +514,21 @@ impl PhysicsRecorderApp {
     }
 
     fn save_recording(&self) {
-        match self.recorder.export_json() {
-            Ok(json) => {
-                let path = "physics_recording.json";
-                if std::fs::write(path, &json).is_ok() {
-                    println!("Saved recording to {}", path);
-                } else {
-                    eprintln!("Failed to write file");
-                }
-            }
-            Err(e) => eprintln!("Failed to export: {}", e),
+        match self.recorder.save_to_file(None) {
+            Ok(path) => println!("Saved recording to {}", path.display()),
+            Err(e) => eprintln!("Failed to save: {}", e),
         }
     }
 
     fn load_recording(&mut self) {
-        let path = "physics_recording.json";
-        match std::fs::read_to_string(path) {
-            Ok(json) => {
-                if self.recorder.import_json(&json).is_ok() {
-                    println!("Loaded recording from {} ({} frames)", path, self.recorder.frame_count());
-                    self.timeline.set_visible(true);
-                    self.recorder.scrub(0.0);
-                } else {
-                    eprintln!("Failed to parse recording");
-                }
+        let path = PhysicsRecorder::default_output_path();
+        match self.recorder.load_from_file(None) {
+            Ok(()) => {
+                println!("Loaded recording from {} ({} frames)", path.display(), self.recorder.frame_count());
+                self.timeline.set_visible(true);
+                self.recorder.scrub(0.0);
             }
-            Err(_) => eprintln!("No recording file found at {}", path),
+            Err(e) => eprintln!("Failed to load from {}: {}", path.display(), e),
         }
     }
 }

@@ -158,6 +158,7 @@ impl TextureManager {
     /// # Panics
     ///
     /// Panics if `pixels.len() != width * height * 4`.
+    #[allow(clippy::too_many_arguments)]
     pub fn load_rgba(
         &mut self,
         device: &wgpu::Device,
@@ -274,6 +275,7 @@ impl TextureManager {
     ///     Some("Gradient"),
     /// );
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub fn create_procedural(
         &mut self,
         device: &wgpu::Device,

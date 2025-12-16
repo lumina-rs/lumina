@@ -38,7 +38,7 @@
 //! appear at the wrong size on HiDPI displays.
 
 use crate::backend::buffers::{QuadInstance, TextInstance};
-use crate::backend::pipelines::{BlitPipeline, BlurPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
+use crate::backend::pipelines::{BlitCopyParams, BlitPipeline, BlurPassParams, BlurPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
 use crate::backend::render_targets::RenderTargetManager;
 
 /// Errors that can occur during compositor operations.
@@ -421,10 +421,12 @@ impl Compositor {
             encoder,
             queue,
             device,
-            scene_view,
-            blur_a_view,
-            [1.0, 1.0, 1.0, 1.0],
-            true,
+            &BlitCopyParams {
+                source: scene_view,
+                target: blur_a_view,
+                tint: [1.0, 1.0, 1.0, 1.0],
+                clear: true,
+            },
         );
 
         // Pass 3 & 4: Blur passes (Horizontal + Vertical)
@@ -434,11 +436,13 @@ impl Compositor {
                 encoder,
                 queue,
                 device,
-                blur_a_view,
-                blur_b_view,
-                blur_width,
-                blur_height,
-                self.backdrop_config.blur_sigma,
+                &BlurPassParams {
+                    source: blur_a_view,
+                    target: blur_b_view,
+                    width: blur_width,
+                    height: blur_height,
+                    sigma: self.backdrop_config.blur_sigma,
+                },
             );
 
             // Pass 4: Vertical blur (blur_b -> blur_a)
@@ -446,11 +450,13 @@ impl Compositor {
                 encoder,
                 queue,
                 device,
-                blur_b_view,
-                blur_a_view,
-                blur_width,
-                blur_height,
-                self.backdrop_config.blur_sigma,
+                &BlurPassParams {
+                    source: blur_b_view,
+                    target: blur_a_view,
+                    width: blur_width,
+                    height: blur_height,
+                    sigma: self.backdrop_config.blur_sigma,
+                },
             );
         }
 
@@ -459,10 +465,12 @@ impl Compositor {
             encoder,
             queue,
             device,
-            blur_a_view,
-            output_view,
-            self.backdrop_config.tint,
-            true,
+            &BlitCopyParams {
+                source: blur_a_view,
+                target: output_view,
+                tint: self.backdrop_config.tint,
+                clear: true,
+            },
         );
 
         // Pass 6: Render foreground on top

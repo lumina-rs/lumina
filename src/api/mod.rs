@@ -23,11 +23,11 @@ mod view;
 
 pub use color::Color;
 pub use display::DisplayConfig;
-pub use drag_drop::{DragDropHandler, DragState};
+pub use drag_drop::{DragDropHandler, DragState, FileFilter};
 pub use events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
 pub use style::{
     AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Position, Style, TextureId,
 };
-pub use view::{EventHandlers, View, ViewId};
+pub use view::{EventHandlers, FocusHandler, KeyHandler, PointerHandler, ScrollHandler, View, ViewId};

@@ -28,6 +28,9 @@
 
 use std::path::PathBuf;
 
+/// Type alias for file acceptance filter predicates.
+pub type FileFilter = Box<dyn Fn(&PathBuf) -> bool + Send + Sync>;
+
 /// State of a drag operation.
 ///
 /// The drag state machine transitions between:
@@ -37,8 +40,10 @@ use std::path::PathBuf;
 /// - `Hovering` -> `Dropped` (when files are released)
 /// - `Dropped` -> `None` (after files are taken via `take_dropped()`)
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub enum DragState {
     /// No drag operation in progress.
+    #[default]
     None,
     /// Files are being dragged over the window.
     Hovering {
@@ -91,11 +96,6 @@ impl DragState {
     }
 }
 
-impl Default for DragState {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 /// Handler for drag and drop operations.
 ///
@@ -124,7 +124,7 @@ impl Default for DragState {
 /// ```
 pub struct DragDropHandler {
     state: DragState,
-    accept_filter: Option<Box<dyn Fn(&PathBuf) -> bool + Send + Sync>>,
+    accept_filter: Option<FileFilter>,
 }
 
 impl DragDropHandler {

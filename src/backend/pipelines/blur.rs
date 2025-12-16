@@ -36,6 +36,20 @@ impl Default for BlurUniforms {
     }
 }
 
+/// Parameters for a blur pass operation.
+pub struct BlurPassParams<'a> {
+    /// Source texture view to read from.
+    pub source: &'a wgpu::TextureView,
+    /// Target texture view to write to.
+    pub target: &'a wgpu::TextureView,
+    /// Width of the textures in pixels.
+    pub width: u32,
+    /// Height of the textures in pixels.
+    pub height: u32,
+    /// Blur sigma (controls kernel size and spread).
+    pub sigma: f32,
+}
+
 /// Pipeline for Gaussian blur rendering.
 ///
 /// # Performance: Bind Group Caching
@@ -277,8 +291,6 @@ impl BlurPipeline {
 
     /// Encodes a horizontal blur pass.
     ///
-    /// Reads from `source_view` and writes to `target_view`.
-    ///
     /// This method uses bind group caching for improved performance.
     /// The bind group is cached based on the source texture view pointer.
     pub fn encode_horizontal_pass(
@@ -286,27 +298,23 @@ impl BlurPipeline {
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         device: &wgpu::Device,
-        source_view: &wgpu::TextureView,
-        target_view: &wgpu::TextureView,
-        width: u32,
-        height: u32,
-        sigma: f32,
+        params: &BlurPassParams<'_>,
     ) {
         let uniforms = BlurUniforms {
             direction: [1.0, 0.0], // Horizontal
-            texel_size: [1.0 / width as f32, 1.0 / height as f32],
-            sigma,
+            texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
+            sigma: params.sigma,
             _padding: 0.0,
         };
         self.update_uniforms(queue, &uniforms);
 
         // Ensure bind group is cached (returns key for lookup)
-        let cache_key = self.ensure_bind_group_cached(device, source_view);
+        let cache_key = self.ensure_bind_group_cached(device, params.source);
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Blur Horizontal Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target_view,
+                view: params.target,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -329,8 +337,6 @@ impl BlurPipeline {
 
     /// Encodes a vertical blur pass.
     ///
-    /// Reads from `source_view` and writes to `target_view`.
-    ///
     /// This method uses bind group caching for improved performance.
     /// The bind group is cached based on the source texture view pointer.
     pub fn encode_vertical_pass(
@@ -338,27 +344,23 @@ impl BlurPipeline {
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         device: &wgpu::Device,
-        source_view: &wgpu::TextureView,
-        target_view: &wgpu::TextureView,
-        width: u32,
-        height: u32,
-        sigma: f32,
+        params: &BlurPassParams<'_>,
     ) {
         let uniforms = BlurUniforms {
             direction: [0.0, 1.0], // Vertical
-            texel_size: [1.0 / width as f32, 1.0 / height as f32],
-            sigma,
+            texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
+            sigma: params.sigma,
             _padding: 0.0,
         };
         self.update_uniforms(queue, &uniforms);
 
         // Ensure bind group is cached (returns key for lookup)
-        let cache_key = self.ensure_bind_group_cached(device, source_view);
+        let cache_key = self.ensure_bind_group_cached(device, params.source);
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Blur Vertical Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target_view,
+                view: params.target,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),

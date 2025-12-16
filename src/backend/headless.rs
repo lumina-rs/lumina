@@ -421,12 +421,10 @@ impl HeadlessContext {
         atlas_bind_group: &wgpu::BindGroup,
         clear_color: Option<wgpu::Color>,
     ) {
-        if instances.is_empty() && clear_color.is_some() {
-            self.clear(clear_color.unwrap());
-            return;
-        }
-
         if instances.is_empty() {
+            if let Some(color) = clear_color {
+                self.clear(color);
+            }
             return;
         }
 
@@ -508,12 +506,10 @@ impl HeadlessContext {
         atlas_bind_group: &wgpu::BindGroup,
         clear_color: Option<wgpu::Color>,
     ) {
-        if instances.is_empty() && clear_color.is_some() {
-            self.clear(clear_color.unwrap());
-            return;
-        }
-
         if instances.is_empty() {
+            if let Some(color) = clear_color {
+                self.clear(color);
+            }
             return;
         }
 
@@ -656,12 +652,10 @@ impl HeadlessContext {
         sdf_range: f32,
         clear_color: Option<wgpu::Color>,
     ) {
-        if instances.is_empty() && clear_color.is_some() {
-            self.clear(clear_color.unwrap());
-            return;
-        }
-
         if instances.is_empty() {
+            if let Some(color) = clear_color {
+                self.clear(color);
+            }
             return;
         }
 

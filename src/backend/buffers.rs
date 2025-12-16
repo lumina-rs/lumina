@@ -518,6 +518,12 @@ pub struct QuadInstance {
     pub gradient_params: [f32; 4],
 }
 
+impl Default for QuadInstance {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl QuadInstance {
     /// Vertex buffer layout for instanced rendering.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {

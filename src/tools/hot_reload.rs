@@ -111,11 +111,10 @@ impl HotReloader {
 
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().map_or(false, |ext| ext == "toml") {
-                if let Err(e) = self.load_theme(&path) {
+            if path.extension().is_some_and(|ext| ext == "toml")
+                && let Err(e) = self.load_theme(&path) {
                     log::warn!("Failed to load theme {:?}: {}", path, e);
                 }
-            }
         }
 
         Ok(())
@@ -198,7 +197,7 @@ impl HotReloader {
         }
 
         for path in event.paths {
-            if path.extension().map_or(false, |ext| ext == "toml") {
+            if path.extension().is_some_and(|ext| ext == "toml") {
                 if let Err(e) = self.load_theme(&path) {
                     log::warn!("Failed to reload theme {:?}: {}", path, e);
                 } else if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {

@@ -115,7 +115,7 @@ impl<T: Clone> Signal<T> {
                 // Check if already tracking (avoid duplicates)
                 let already_tracked = observers
                     .iter()
-                    .any(|w| w.upgrade().map_or(false, |e| Rc::ptr_eq(&e, &weak_effect.upgrade().unwrap())));
+                    .any(|w| w.upgrade().is_some_and(|e| Rc::ptr_eq(&e, &weak_effect.upgrade().unwrap())));
                 if !already_tracked {
                     observers.push(weak_effect.clone());
                 }

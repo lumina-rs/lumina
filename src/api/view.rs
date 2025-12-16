@@ -4,6 +4,18 @@ use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
 use crate::api::{Color, Style, TextureId};
 
+/// Type alias for pointer event handlers.
+pub type PointerHandler = Box<dyn Fn(&PointerEvent) -> EventResult>;
+
+/// Type alias for scroll event handlers.
+pub type ScrollHandler = Box<dyn Fn(&ScrollEvent) -> EventResult>;
+
+/// Type alias for key event handlers.
+pub type KeyHandler = Box<dyn Fn(&KeyEvent) -> EventResult>;
+
+/// Type alias for focus event handlers.
+pub type FocusHandler = Box<dyn Fn() -> EventResult>;
+
 /// Event handlers for interactive views.
 ///
 /// Handlers return [`EventResult`] to control propagation and capture.
@@ -20,63 +32,45 @@ use crate::api::{Color, Style, TextureId};
 ///     .on_click(|e| { println!("Clicked!"); EventResult::Consume })
 ///     .on_mouse_enter(|_| { is_hovered.set(true); EventResult::Propagate })
 /// ```
+#[derive(Default)]
 pub struct EventHandlers {
     // Pointer events
     /// Handler called when view is clicked (pointer down + up on same view).
-    pub on_click: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    pub on_click: Option<PointerHandler>,
     /// Handler called on double-click (when click_count >= 2).
-    pub on_double_click: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    pub on_double_click: Option<PointerHandler>,
     /// Handler called on right-click or Ctrl+click on macOS.
-    pub on_context_menu: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    pub on_context_menu: Option<PointerHandler>,
     /// Handler called when pointer button is pressed down.
-    pub on_pointer_down: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    pub on_pointer_down: Option<PointerHandler>,
     /// Handler called when pointer button is released.
-    pub on_pointer_up: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    pub on_pointer_up: Option<PointerHandler>,
     /// Handler called when pointer moves over this view.
-    pub on_pointer_move: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    pub on_pointer_move: Option<PointerHandler>,
 
     // Hover events (include position for directional effects)
     /// Handler called when pointer enters this view's bounds.
-    pub on_mouse_enter: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    pub on_mouse_enter: Option<PointerHandler>,
     /// Handler called when pointer leaves this view's bounds.
-    pub on_mouse_leave: Option<Box<dyn Fn(&PointerEvent) -> EventResult>>,
+    pub on_mouse_leave: Option<PointerHandler>,
 
     // Scroll
     /// Handler called when scroll/wheel event occurs over this view.
-    pub on_scroll: Option<Box<dyn Fn(&ScrollEvent) -> EventResult>>,
+    pub on_scroll: Option<ScrollHandler>,
 
     // Focus
     /// Handler called when this view gains focus.
-    pub on_focus: Option<Box<dyn Fn() -> EventResult>>,
+    pub on_focus: Option<FocusHandler>,
     /// Handler called when this view loses focus.
-    pub on_blur: Option<Box<dyn Fn() -> EventResult>>,
+    pub on_blur: Option<FocusHandler>,
 
     // Keyboard
     /// Handler called when a key is pressed while this view is focused.
-    pub on_key_down: Option<Box<dyn Fn(&KeyEvent) -> EventResult>>,
+    pub on_key_down: Option<KeyHandler>,
     /// Handler called when a key is released while this view is focused.
-    pub on_key_up: Option<Box<dyn Fn(&KeyEvent) -> EventResult>>,
+    pub on_key_up: Option<KeyHandler>,
 }
 
-impl Default for EventHandlers {
-    fn default() -> Self {
-        Self {
-            on_click: None,
-            on_double_click: None,
-            on_context_menu: None,
-            on_pointer_down: None,
-            on_pointer_up: None,
-            on_pointer_move: None,
-            on_mouse_enter: None,
-            on_mouse_leave: None,
-            on_scroll: None,
-            on_focus: None,
-            on_blur: None,
-            on_key_down: None,
-            on_key_up: None,
-        }
-    }
-}
 
 impl std::fmt::Debug for EventHandlers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

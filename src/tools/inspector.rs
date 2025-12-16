@@ -373,11 +373,10 @@ impl Inspector {
             }
 
             // Show hierarchy path if available
-            if let Some(path) = view_tree.get_view_path(view_id) {
-                if !path.is_empty() {
+            if let Some(path) = view_tree.get_view_path(view_id)
+                && !path.is_empty() {
                     info!("  Path: {}", path);
                 }
-            }
 
             info!("=============================");
         }

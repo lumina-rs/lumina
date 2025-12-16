@@ -30,3 +30,9 @@ perf.data.old
 flamegraph.svg
 cachegrind.out.*
 callgrind.out.*
+
+# Debug output (physics recordings, etc.)
+.lumina/
+
+# Documentation drafts and plans
+docs/

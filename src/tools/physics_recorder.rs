@@ -37,11 +37,9 @@
 //!     _ => SpringSnapshot::default(),
 //! });
 //!
-//! // Export for bug reports
-//! #[cfg(feature = "serde")]
-//! if let Ok(json) = recorder.export_json() {
-//!     std::fs::write("physics_recording.json", json).ok();
-//! }
+//! // Export for bug reports (saves to .lumina/recordings/)
+//! #[cfg(feature = "dev-tools")]
+//! recorder.save_to_file(None).ok();
 //! ```
 
 use std::time::Instant;
@@ -198,10 +196,12 @@ impl From<&PhysicsFrame> for PhysicsFrameSerde {
 #[cfg(feature = "dev-tools")]
 impl From<PhysicsFrameSerde> for PhysicsFrame {
     fn from(serde: PhysicsFrameSerde) -> Self {
-        let mut frame = PhysicsFrame::default();
-        frame.timestamp_ms = serde.timestamp_ms;
-        frame.alpha = serde.alpha;
-        frame.spring_count = serde.springs.len().min(MAX_SPRINGS) as u8;
+        let mut frame = PhysicsFrame {
+            timestamp_ms: serde.timestamp_ms,
+            alpha: serde.alpha,
+            spring_count: serde.springs.len().min(MAX_SPRINGS) as u8,
+            ..Default::default()
+        };
         for (i, snap) in serde.springs.into_iter().take(MAX_SPRINGS).enumerate() {
             frame.springs[i] = snap;
         }
@@ -403,11 +403,10 @@ impl PhysicsRecorder {
         let now = Instant::now();
         let sample_interval_ns = 1_000_000_000 / self.config.sample_rate as u64;
 
-        if let Some(last) = self.last_sample {
-            if now.duration_since(last).as_nanos() < sample_interval_ns as u128 {
+        if let Some(last) = self.last_sample
+            && now.duration_since(last).as_nanos() < sample_interval_ns as u128 {
                 return;
             }
-        }
         self.last_sample = Some(now);
 
         // Calculate timestamp
@@ -588,6 +587,63 @@ impl PhysicsRecorder {
         let serde_data: RecordingExportSerde = serde_json::from_str(json)?;
         let data: RecordingExport = serde_data.into();
         self.import(data);
+        Ok(())
+    }
+
+    /// Returns the default output directory for physics recordings.
+    ///
+    /// This is `.lumina/recordings/` in the current working directory.
+    /// The directory is gitignored by default.
+    pub fn default_output_dir() -> std::path::PathBuf {
+        std::path::PathBuf::from(".lumina/recordings")
+    }
+
+    /// Returns the default file path for a physics recording.
+    ///
+    /// Uses `.lumina/recordings/physics_recording.json` by default.
+    pub fn default_output_path() -> std::path::PathBuf {
+        Self::default_output_dir().join("physics_recording.json")
+    }
+
+    /// Save recording to a file, creating directories as needed.
+    ///
+    /// If no path is provided, saves to `.lumina/recordings/physics_recording.json`.
+    /// Returns the path where the file was saved.
+    #[cfg(feature = "dev-tools")]
+    pub fn save_to_file(&self, path: Option<&std::path::Path>) -> std::io::Result<std::path::PathBuf> {
+        let path = path
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(Self::default_output_path);
+
+        // Ensure parent directory exists
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let json = self.export_json().map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e)
+        })?;
+
+        std::fs::write(&path, json)?;
+        log::info!("Saved physics recording to {}", path.display());
+        Ok(path)
+    }
+
+    /// Load recording from a file.
+    ///
+    /// If no path is provided, loads from `.lumina/recordings/physics_recording.json`.
+    #[cfg(feature = "dev-tools")]
+    pub fn load_from_file(&mut self, path: Option<&std::path::Path>) -> std::io::Result<()> {
+        let path = path
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(Self::default_output_path);
+
+        let json = std::fs::read_to_string(&path)?;
+        self.import_json(&json).map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e)
+        })?;
+
+        log::info!("Loaded physics recording from {} ({} frames)", path.display(), self.frame_count());
         Ok(())
     }
 

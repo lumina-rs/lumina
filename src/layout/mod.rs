@@ -361,13 +361,8 @@ impl ViewTree {
         target_x: f32,
         target_y: f32,
     ) -> Option<ViewId> {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            return None;
-        };
-
-        let Ok(layout) = self.layout.get_layout(node) else {
-            return None;
-        };
+        let &node = self.view_to_node.get(&view.id())?;
+        let layout = self.layout.get_layout(node).ok()?;
 
         let x = parent_x + layout.location.x;
         let y = parent_y + layout.location.y;
@@ -403,13 +398,8 @@ impl ViewTree {
         parent_y: f32,
         target_id: ViewId,
     ) -> Option<Rect> {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            return None;
-        };
-
-        let Ok(layout) = self.layout.get_layout(node) else {
-            return None;
-        };
+        let &node = self.view_to_node.get(&view.id())?;
+        let layout = self.layout.get_layout(node).ok()?;
 
         let x = parent_x + layout.location.x;
         let y = parent_y + layout.location.y;
@@ -490,6 +480,7 @@ impl ViewTree {
             .map(|v| &v.style)
     }
 
+    #[allow(clippy::only_used_in_recursion)] // &self is needed to call self recursively
     fn find_view_recursive<'a>(&'a self, view: &'a View, target_id: ViewId) -> Option<&'a View> {
         if view.id() == target_id {
             return Some(view);
@@ -570,11 +561,10 @@ impl ViewTree {
         }
 
         // Build a path from parent labels + child index
-        if let Some(path) = self.get_view_path(view_id) {
-            if !path.is_empty() {
+        if let Some(path) = self.get_view_path(view_id)
+            && !path.is_empty() {
                 return Some(path);
             }
-        }
 
         // Fall back to style summary
         Some(self.get_style_summary(view_id))
@@ -588,6 +578,7 @@ impl ViewTree {
         self.get_view_path_recursive(&self.root, view_id, &mut Vec::new())
     }
 
+    #[allow(clippy::only_used_in_recursion)] // &self is needed to call self recursively
     fn get_view_path_recursive(
         &self,
         view: &View,
@@ -729,32 +720,27 @@ impl ViewTree {
             let is_context_menu = event.button == 1
                 || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
 
-            if is_context_menu {
-                if let Some(result) = self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event) {
-                    if matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
+            if is_context_menu
+                && let Some(result) = self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event)
+                    && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
                         self.pointer_down_view = None;
                         return true;
                     }
-                }
-            }
 
             // Double-click handler (fires when click_count >= 2)
-            if event.click_count >= 2 {
-                if let Some(result) = self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event) {
-                    if matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
+            if event.click_count >= 2
+                && let Some(result) = self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event)
+                    && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
                         self.pointer_down_view = None;
                         return true;
                     }
-                }
-            }
 
             // Regular click handler
-            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event) {
-                if matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
+            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event)
+                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
                     self.pointer_down_view = None;
                     return true;
                 }
-            }
         }
 
         // Handle pointer up
@@ -841,8 +827,8 @@ impl ViewTree {
         };
 
         // Space/Enter on focused element triggers click (accessibility)
-        if let KeyEvent::Down { key: Key::Space | Key::Enter, modifiers } = &event {
-            if let Some(bounds) = self.get_bounds(focused_id) {
+        if let KeyEvent::Down { key: Key::Space | Key::Enter, modifiers } = &event
+            && let Some(bounds) = self.get_bounds(focused_id) {
                 let pointer_event = PointerEvent {
                     x: bounds.x + bounds.width / 2.0,
                     y: bounds.y + bounds.height / 2.0,
@@ -851,13 +837,11 @@ impl ViewTree {
                     pointer_type: PointerType::Mouse,
                     modifiers: *modifiers,
                 };
-                if let Some(result) = self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event) {
-                    if matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
+                if let Some(result) = self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)
+                    && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
                         return true;
                     }
-                }
             }
-        }
 
         // Dispatch to key handler
         match &event {

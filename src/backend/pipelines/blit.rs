@@ -26,6 +26,18 @@ impl Default for BlitUniforms {
     }
 }
 
+/// Parameters for a blit copy operation.
+pub struct BlitCopyParams<'a> {
+    /// Source texture view to read from.
+    pub source: &'a wgpu::TextureView,
+    /// Target texture view to write to.
+    pub target: &'a wgpu::TextureView,
+    /// Tint color multiplied with source texture.
+    pub tint: [f32; 4],
+    /// Whether to clear the target before blitting.
+    pub clear: bool,
+}
+
 /// Pipeline for blitting textures.
 ///
 /// # Performance: Bind Group Caching
@@ -269,21 +281,18 @@ impl BlitPipeline {
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         device: &wgpu::Device,
-        source_view: &wgpu::TextureView,
-        target_view: &wgpu::TextureView,
-        tint: [f32; 4],
-        clear: bool,
+        params: &BlitCopyParams<'_>,
     ) {
         let uniforms = BlitUniforms {
-            tint,
+            tint: params.tint,
             source_rect: [0.0, 0.0, 1.0, 1.0],
         };
         self.update_uniforms(queue, &uniforms);
 
         // Ensure bind group is cached (returns key for lookup)
-        let cache_key = self.ensure_bind_group_cached(device, source_view);
+        let cache_key = self.ensure_bind_group_cached(device, params.source);
 
-        let load_op = if clear {
+        let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
         } else {
             wgpu::LoadOp::Load
@@ -292,7 +301,7 @@ impl BlitPipeline {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Blit Copy Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target_view,
+                view: params.target,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: load_op,
