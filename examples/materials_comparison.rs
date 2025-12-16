@@ -254,10 +254,16 @@ impl ComparisonApp {
             }
         };
 
+        // Use corner radius matching the foreground panels (16.0)
+        let corner_radius = 16.0;
+
         positions
             .iter()
             .zip(configs.iter())
-            .map(|((x, y), config)| BackdropRegion::new(*x, *y, half_w, half_h, *config))
+            .map(|((x, y), config)| {
+                BackdropRegion::new(*x, *y, half_w, half_h, *config)
+                    .with_corner_radius(corner_radius)
+            })
             .collect()
     }
 }

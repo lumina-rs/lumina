@@ -23,6 +23,11 @@ struct MaterialUniforms {
     screen_offset: vec2<f32>,
     // Padding for alignment
     _padding: vec2<f32>,
+    // Clip rect in pixels: (x, y, width, height). For SDF corner masking.
+    // Set to (0, 0, 0, 0) to disable masking.
+    clip_rect: vec4<f32>,
+    // Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left]
+    corner_radii: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -126,9 +131,61 @@ fn apply_noise(color: vec3<f32>, screen_pos: vec2<f32>, intensity: f32, stable: 
     return color + vec3<f32>(noise * intensity);
 }
 
+// Signed distance function for rounded rectangle
+// p: point relative to rectangle center
+// b: half-size of rectangle (width/2, height/2)
+// r: corner radii [top-left, top-right, bottom-right, bottom-left]
+fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
+    // Select corner radius based on quadrant
+    var radii = r;
+    if p.x > 0.0 {
+        radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z); // swap left/right
+    }
+    if p.y > 0.0 {
+        radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x); // swap top/bottom
+    }
+    let radius = radii.x;
+
+    let q = abs(p) - b + vec2<f32>(radius);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+}
+
+// Calculate alpha for SDF-based masking with anti-aliasing
+fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
+    // Check if masking is enabled (clip_rect has non-zero size)
+    let clip_size = uniforms.clip_rect.zw;
+    if clip_size.x <= 0.0 || clip_size.y <= 0.0 {
+        return 1.0; // No masking
+    }
+
+    // Check if any corner radius is non-zero
+    let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
+                         max(uniforms.corner_radii.z, uniforms.corner_radii.w));
+    if max_radius <= 0.0 {
+        return 1.0; // No rounded corners, scissor rect handles clipping
+    }
+
+    // Calculate position relative to clip rect center
+    let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
+    let p = frag_pos - clip_center;
+
+    // Calculate SDF
+    let half_size = clip_size * 0.5;
+    let dist = sd_rounded_box(p, half_size, uniforms.corner_radii);
+
+    // Anti-aliased edge (1 pixel transition)
+    return 1.0 - smoothstep(-1.0, 1.0, dist);
+}
+
 // Main material composite fragment shader
 @fragment
 fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Apply SDF mask for rounded corners
+    let mask_alpha = sdf_mask_alpha(in.position.xy);
+    if mask_alpha <= 0.0 {
+        discard;
+    }
+
     // Unpack material parameters
     let vibrancy = uniforms.material.x;
     let brightness = uniforms.material.y;
@@ -168,12 +225,21 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise), color.a);
     }
 
-    // Clamp to valid range
+    // Apply mask alpha for anti-aliased edges and clamp to valid range
+    color.a *= mask_alpha;
     return clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
 // Simple copy variant (no material processing, for performance)
 @fragment
 fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(source_texture, source_sampler, in.uv) * uniforms.tint;
+    // Apply SDF mask for rounded corners
+    let mask_alpha = sdf_mask_alpha(in.position.xy);
+    if mask_alpha <= 0.0 {
+        discard;
+    }
+
+    var color = textureSample(source_texture, source_sampler, in.uv) * uniforms.tint;
+    color.a *= mask_alpha;
+    return color;
 }

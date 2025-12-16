@@ -354,15 +354,41 @@ impl BackdropConfig {
 pub struct BackdropRegion {
     /// Bounding rectangle in logical pixels: (x, y, width, height).
     pub rect: [f32; 4],
+    /// Corner radii in logical pixels: [top-left, top-right, bottom-right, bottom-left].
+    /// Set to [0.0; 4] for sharp corners.
+    pub corner_radii: [f32; 4],
     /// Configuration for this region's backdrop effect.
     pub config: BackdropConfig,
 }
 
 impl BackdropRegion {
-    /// Creates a new backdrop region.
+    /// Creates a new backdrop region with sharp corners.
     pub fn new(x: f32, y: f32, width: f32, height: f32, config: BackdropConfig) -> Self {
         Self {
             rect: [x, y, width, height],
+            corner_radii: [0.0; 4],
+            config,
+        }
+    }
+
+    /// Creates a new backdrop region with rounded corners.
+    ///
+    /// # Arguments
+    /// * `x`, `y` - Position in logical pixels
+    /// * `width`, `height` - Size in logical pixels
+    /// * `corner_radii` - Corner radii [top-left, top-right, bottom-right, bottom-left]
+    /// * `config` - Backdrop configuration
+    pub fn new_rounded(
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        corner_radii: [f32; 4],
+        config: BackdropConfig,
+    ) -> Self {
+        Self {
+            rect: [x, y, width, height],
+            corner_radii,
             config,
         }
     }
@@ -382,10 +408,30 @@ impl BackdropRegion {
         Self::new(x, y, width, height, BackdropConfig::vibrant_dark())
     }
 
+    /// Sets uniform corner radius, returning self for chaining.
+    #[must_use]
+    pub fn with_corner_radius(mut self, radius: f32) -> Self {
+        self.corner_radii = [radius; 4];
+        self
+    }
+
+    /// Sets per-corner radii, returning self for chaining.
+    #[must_use]
+    pub fn with_corner_radii(mut self, radii: [f32; 4]) -> Self {
+        self.corner_radii = radii;
+        self
+    }
+
     /// Returns the region bounds as (x, y, width, height).
     #[inline]
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
         (self.rect[0], self.rect[1], self.rect[2], self.rect[3])
+    }
+
+    /// Returns true if any corner has a non-zero radius.
+    #[inline]
+    pub fn has_rounded_corners(&self) -> bool {
+        self.corner_radii.iter().any(|&r| r > 0.0)
     }
 }
 
@@ -1098,6 +1144,7 @@ impl Compositor {
                 clear: true,
                 scissor_rect: None,
                 source_rect: None,
+                corner_radii: [0.0; 4],
             },
         );
 
@@ -1217,6 +1264,7 @@ impl Compositor {
                     stable_noise: self.backdrop_config.noise_stable,
                     time,
                     scissor_rect: None,
+                    corner_radii: [0.0; 4],
                 },
             );
         } else {
@@ -1232,6 +1280,7 @@ impl Compositor {
                     clear: true,
                     scissor_rect: None,
                     source_rect: None,
+                    corner_radii: [0.0; 4],
                 },
             );
         }
@@ -1601,6 +1650,7 @@ impl Compositor {
                     clear: true,
                     scissor_rect: None,
                     source_rect: Some(source_uv),
+                    corner_radii: [0.0; 4],
                 },
             );
         }
@@ -1692,6 +1742,14 @@ impl Compositor {
                 (width as f32, height as f32),
             );
 
+            // Scale corner radii to physical pixels
+            let physical_corner_radii = [
+                region.corner_radii[0] * scale,
+                region.corner_radii[1] * scale,
+                region.corner_radii[2] * scale,
+                region.corner_radii[3] * scale,
+            ];
+
             // Composite to output with scissor rect
             let has_material_effects =
                 (config.vibrancy - 1.0).abs() > 0.001 ||
@@ -1716,6 +1774,7 @@ impl Compositor {
                         stable_noise: config.noise_stable,
                         time,
                         scissor_rect: Some(physical_rect),
+                        corner_radii: physical_corner_radii,
                     },
                     adjusted_source_rect,
                 );
@@ -1734,6 +1793,7 @@ impl Compositor {
                         clear: false,
                         scissor_rect: Some(physical_rect),
                         source_rect: Some(adjusted_source_rect),
+                        corner_radii: physical_corner_radii,
                     },
                 );
             }

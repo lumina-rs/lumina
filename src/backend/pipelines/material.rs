@@ -29,6 +29,12 @@ pub struct MaterialUniforms {
     pub screen_offset: [f32; 2],
     /// Padding for alignment
     pub _padding: [f32; 2],
+    /// Clip rect in pixels: (x, y, width, height). Used for SDF corner masking.
+    /// Set to (0, 0, 0, 0) to disable masking.
+    pub clip_rect: [f32; 4],
+    /// Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left].
+    /// Set to [0.0; 4] for sharp corners.
+    pub corner_radii: [f32; 4],
 }
 
 impl Default for MaterialUniforms {
@@ -39,6 +45,8 @@ impl Default for MaterialUniforms {
             material: [1.0, 0.0, 0.0, 3.0], // vibrancy=1, brightness=0, noise=0, flags=3 (linear+stable)
             screen_offset: [0.0, 0.0],
             _padding: [0.0, 0.0],
+            clip_rect: [0.0, 0.0, 0.0, 0.0], // Disabled by default
+            corner_radii: [0.0; 4],
         }
     }
 }
@@ -68,7 +76,16 @@ impl MaterialUniforms {
             material: [vibrancy, brightness, noise_intensity, flags],
             screen_offset: [time.sin() * 0.5 + 0.5, time.cos() * 0.5 + 0.5],
             _padding: [0.0, 0.0],
+            clip_rect: [0.0, 0.0, 0.0, 0.0],
+            corner_radii: [0.0; 4],
         }
+    }
+
+    /// Sets the clip rect and corner radii for SDF masking.
+    pub fn with_rounded_clip(mut self, clip_rect: [f32; 4], corner_radii: [f32; 4]) -> Self {
+        self.clip_rect = clip_rect;
+        self.corner_radii = corner_radii;
+        self
     }
 }
 
@@ -97,6 +114,9 @@ pub struct MaterialCompositeParams<'a> {
     /// Optional scissor rect for per-element rendering (x, y, width, height in physical pixels).
     /// If None, renders to full target.
     pub scissor_rect: Option<[u32; 4]>,
+    /// Corner radii for SDF masking in physical pixels: [top-left, top-right, bottom-right, bottom-left].
+    /// Only used when scissor_rect is Some. Set to [0.0; 4] for sharp corners.
+    pub corner_radii: [f32; 4],
 }
 
 /// Pipeline for material compositing.
@@ -344,7 +364,7 @@ impl MaterialPipeline {
         device: &wgpu::Device,
         params: &MaterialCompositeParams<'_>,
     ) {
-        let uniforms = MaterialUniforms::from_config(
+        let mut uniforms = MaterialUniforms::from_config(
             params.tint,
             params.vibrancy,
             params.brightness,
@@ -353,6 +373,13 @@ impl MaterialPipeline {
             params.stable_noise,
             params.time,
         );
+
+        // Set clip rect and corner radii for SDF masking
+        if let Some(rect) = params.scissor_rect {
+            uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
+            uniforms.corner_radii = params.corner_radii;
+        }
+
         self.update_uniforms(queue, &uniforms);
 
         let cache_key = self.ensure_bind_group_cached(device, params.source);
@@ -420,6 +447,13 @@ impl MaterialPipeline {
             params.time,
         );
         uniforms.source_rect = source_rect;
+
+        // Set clip rect and corner radii for SDF masking
+        if let Some(rect) = params.scissor_rect {
+            uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
+            uniforms.corner_radii = params.corner_radii;
+        }
+
         self.update_uniforms(queue, &uniforms);
 
         let cache_key = self.ensure_bind_group_cached(device, params.source);
@@ -480,8 +514,9 @@ mod tests {
 
     #[test]
     fn material_uniforms_size() {
-        // Verify uniform struct is 64 bytes (16 x f32)
-        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 64);
+        // Verify uniform struct is 96 bytes (24 x f32)
+        // tint(4) + source_rect(4) + material(4) + screen_offset(2) + padding(2) + clip_rect(4) + corner_radii(4)
+        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 96);
     }
 
     #[test]

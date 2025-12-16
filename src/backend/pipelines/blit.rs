@@ -16,6 +16,12 @@ pub struct BlitUniforms {
     pub tint: [f32; 4],
     /// Source UV rect: (x, y, width, height)
     pub source_rect: [f32; 4],
+    /// Clip rect in pixels: (x, y, width, height). Used for SDF corner masking.
+    /// Set to (0, 0, 0, 0) to disable masking.
+    pub clip_rect: [f32; 4],
+    /// Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left].
+    /// Set to [0.0; 4] for sharp corners.
+    pub corner_radii: [f32; 4],
 }
 
 impl Default for BlitUniforms {
@@ -23,6 +29,8 @@ impl Default for BlitUniforms {
         Self {
             tint: [1.0, 1.0, 1.0, 1.0],
             source_rect: [0.0, 0.0, 1.0, 1.0],
+            clip_rect: [0.0, 0.0, 0.0, 0.0],
+            corner_radii: [0.0; 4],
         }
     }
 }
@@ -43,6 +51,9 @@ pub struct BlitCopyParams<'a> {
     /// Optional source UV rect for sampling a sub-region (x, y, width, height in 0-1 UV space).
     /// If None, samples the entire source texture [0, 0, 1, 1].
     pub source_rect: Option<[f32; 4]>,
+    /// Corner radii for SDF masking in physical pixels: [top-left, top-right, bottom-right, bottom-left].
+    /// Only used when scissor_rect is Some. Set to [0.0; 4] for sharp corners.
+    pub corner_radii: [f32; 4],
 }
 
 /// Pipeline for blitting textures.
@@ -290,9 +301,20 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
+        let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
+            (
+                [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32],
+                params.corner_radii,
+            )
+        } else {
+            ([0.0, 0.0, 0.0, 0.0], [0.0; 4])
+        };
+
         let uniforms = BlitUniforms {
             tint: params.tint,
             source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            clip_rect,
+            corner_radii,
         };
         self.update_uniforms(queue, &uniforms);
 
@@ -349,9 +371,20 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
+        let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
+            (
+                [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32],
+                params.corner_radii,
+            )
+        } else {
+            ([0.0, 0.0, 0.0, 0.0], [0.0; 4])
+        };
+
         let uniforms = BlitUniforms {
             tint: params.tint,
             source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            clip_rect,
+            corner_radii,
         };
 
         // Create a temporary uniform buffer for this specific blit
@@ -423,7 +456,8 @@ mod tests {
 
     #[test]
     fn blit_uniforms_size() {
-        // Verify uniform struct is 32 bytes (8 x f32)
-        assert_eq!(std::mem::size_of::<BlitUniforms>(), 32);
+        // Verify uniform struct is 64 bytes (16 x f32)
+        // tint(4) + source_rect(4) + clip_rect(4) + corner_radii(4)
+        assert_eq!(std::mem::size_of::<BlitUniforms>(), 64);
     }
 }
