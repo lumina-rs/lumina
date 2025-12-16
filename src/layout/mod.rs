@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use glam::Vec2;
 use taffy::prelude::*;
 
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
@@ -53,6 +54,66 @@ impl Rect {
 impl Default for Rect {
     fn default() -> Self {
         Self::new(0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+/// Focus state for overlay UI.
+///
+/// Tracks which element has keyboard focus. This is a standalone struct
+/// designed for game engine integration scenarios where you need focus
+/// tracking separate from the full ViewTree event handling system.
+///
+/// For most applications, use [`ViewTree::set_focus`] and [`ViewTree::focused`]
+/// instead. This struct is provided for cases where you're managing input
+/// routing yourself (e.g., in a game engine integration).
+///
+/// # Example
+///
+/// ```rust
+/// use lumina::layout::FocusState;
+/// use lumina::ViewId;
+///
+/// let mut focus = FocusState::new();
+///
+/// // No element focused initially
+/// assert!(focus.focused().is_none());
+///
+/// // Focus an element (ViewId is typically from your UI tree)
+/// let button_id = ViewId::new();
+/// focus.set_focus(Some(button_id));
+/// assert!(focus.has_focus(button_id));
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FocusState {
+    focused: Option<ViewId>,
+}
+
+impl FocusState {
+    /// Creates a new focus state with no element focused.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the focused element.
+    ///
+    /// Pass `None` to clear focus.
+    pub fn set_focus(&mut self, node: Option<ViewId>) {
+        self.focused = node;
+    }
+
+    /// Returns the currently focused element, if any.
+    pub fn focused(&self) -> Option<ViewId> {
+        self.focused
+    }
+
+    /// Returns `true` if the specified node has focus.
+    pub fn has_focus(&self, node: ViewId) -> bool {
+        self.focused == Some(node)
+    }
+
+    /// Clears focus (sets focused element to `None`).
+    pub fn clear(&mut self) {
+        self.focused = None;
     }
 }
 
@@ -351,6 +412,48 @@ impl ViewTree {
     /// Uses depth-first traversal, returning the last (deepest) match.
     pub fn node_at(&self, x: f32, y: f32) -> Option<ViewId> {
         self.node_at_recursive(&self.root, 0.0, 0.0, x, y)
+    }
+
+    /// Finds the deepest view at the given point (Vec2 variant).
+    ///
+    /// This is a convenience method that accepts a `glam::Vec2` for integration
+    /// with game engines that use glam for their math types.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use glam::Vec2;
+    ///
+    /// // In your input handler
+    /// let pointer_pos = Vec2::new(mouse_x, mouse_y);
+    /// if let Some(view_id) = view_tree.node_at_pos(pointer_pos) {
+    ///     // UI element is under pointer
+    /// }
+    /// ```
+    pub fn node_at_pos(&self, pos: Vec2) -> Option<ViewId> {
+        self.node_at(pos.x, pos.y)
+    }
+
+    /// Checks if a point is over any UI element.
+    ///
+    /// Returns `true` if the point is within the bounds of any view in the tree.
+    /// Useful for determining whether to consume input events or pass them
+    /// through to the game.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use glam::Vec2;
+    ///
+    /// let pointer_pos = Vec2::new(mouse_x, mouse_y);
+    /// if view_tree.is_point_over_ui(pointer_pos) {
+    ///     // Consume the input - UI handles it
+    /// } else {
+    ///     // Pass input through to game
+    /// }
+    /// ```
+    pub fn is_point_over_ui(&self, pos: Vec2) -> bool {
+        self.node_at_pos(pos).is_some()
     }
 
     fn node_at_recursive(
@@ -1729,5 +1832,128 @@ mod tests {
         let style_margin = tree.get_margin(view_id).unwrap();
         let computed_margin = tree.get_computed_margin(view_id).unwrap();
         assert_eq!(style_margin, computed_margin);
+    }
+
+    // === FocusState Tests ===
+
+    #[test]
+    fn focus_state_default_is_none() {
+        let focus = FocusState::default();
+        assert!(focus.focused().is_none());
+    }
+
+    #[test]
+    fn focus_state_new_is_none() {
+        let focus = FocusState::new();
+        assert!(focus.focused().is_none());
+    }
+
+    #[test]
+    fn focus_state_set_and_get() {
+        let mut focus = FocusState::new();
+        let view = View::new();
+        let id = view.id();
+
+        focus.set_focus(Some(id));
+        assert_eq!(focus.focused(), Some(id));
+    }
+
+    #[test]
+    fn focus_state_has_focus() {
+        let mut focus = FocusState::new();
+        let view1 = View::new();
+        let view2 = View::new();
+        let id1 = view1.id();
+        let id2 = view2.id();
+
+        focus.set_focus(Some(id1));
+        assert!(focus.has_focus(id1));
+        assert!(!focus.has_focus(id2));
+    }
+
+    #[test]
+    fn focus_state_clear() {
+        let mut focus = FocusState::new();
+        let view = View::new();
+        let id = view.id();
+
+        focus.set_focus(Some(id));
+        focus.clear();
+        assert!(focus.focused().is_none());
+    }
+
+    // === Vec2 Hit-Testing Tests ===
+
+    #[test]
+    fn view_tree_node_at_pos_returns_view() {
+        use crate::api::Color;
+        use glam::Vec2;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let view_id = view.id();
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Point inside the view
+        let result = tree.node_at_pos(Vec2::new(50.0, 50.0));
+        assert_eq!(result, Some(view_id));
+    }
+
+    #[test]
+    fn view_tree_node_at_pos_returns_none_outside() {
+        use crate::api::Color;
+        use glam::Vec2;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // Point outside the view
+        let result = tree.node_at_pos(Vec2::new(200.0, 200.0));
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn view_tree_is_point_over_ui_true() {
+        use crate::api::Color;
+        use glam::Vec2;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        assert!(tree.is_point_over_ui(Vec2::new(50.0, 50.0)));
+    }
+
+    #[test]
+    fn view_tree_is_point_over_ui_false() {
+        use crate::api::Color;
+        use glam::Vec2;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        assert!(!tree.is_point_over_ui(Vec2::new(200.0, 200.0)));
     }
 }

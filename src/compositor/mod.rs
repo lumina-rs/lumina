@@ -37,6 +37,9 @@
 //! If you forget to set the scale factor on the text renderer, text will
 //! appear at the wrong size on HiDPI displays.
 
+use std::sync::Arc;
+
+use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::backend::pipelines::{BlitCopyParams, BlitPipeline, BlurPassParams, BlurPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
 use crate::backend::render_targets::RenderTargetManager;
@@ -93,6 +96,40 @@ impl Default for BackdropConfig {
     }
 }
 
+/// Configuration for overlay/game UI mode.
+///
+/// Use this when integrating Lumina with a game engine to render UI
+/// as an overlay texture that can be composited over the game scene.
+#[derive(Debug, Clone)]
+pub struct OverlayConfig {
+    /// Texture format to use (must match game's format).
+    pub format: wgpu::TextureFormat,
+    /// Whether to use premultiplied alpha.
+    pub premultiplied_alpha: bool,
+    /// Enable backdrop blur effects (requires background texture access).
+    pub backdrop_enabled: bool,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            premultiplied_alpha: true,
+            backdrop_enabled: false,
+        }
+    }
+}
+
+impl OverlayConfig {
+    /// Creates a new overlay configuration with the specified texture format.
+    pub fn with_format(format: wgpu::TextureFormat) -> Self {
+        Self {
+            format,
+            ..Default::default()
+        }
+    }
+}
+
 /// The compositor orchestrates rendering passes.
 ///
 /// It manages the multi-pass rendering pipeline:
@@ -138,7 +175,18 @@ pub struct Compositor {
     scaled_quad_buffer: Vec<QuadInstance>,
     /// Reusable buffer for scaled text instances (avoids per-frame allocations)
     scaled_text_buffer: Vec<TextInstance>,
+    /// Stored device reference (for game engine integration)
+    stored_device: Option<Arc<wgpu::Device>>,
+    /// Stored queue reference (for game engine integration)
+    stored_queue: Option<Arc<wgpu::Queue>>,
+    /// SDF pipeline (for render_to_view)
+    sdf_pipeline: Option<SdfPipeline>,
+    /// Instance buffer (for render_to_view)
+    instance_buffer: Option<wgpu::Buffer>,
 }
+
+/// Initial instance buffer capacity for render_to_view
+const INITIAL_INSTANCE_CAPACITY: usize = 1024;
 
 impl Compositor {
     /// Creates a new compositor.
@@ -155,7 +203,105 @@ impl Compositor {
             scale_factor: 1.0,
             scaled_quad_buffer: Vec::new(),
             scaled_text_buffer: Vec::new(),
+            stored_device: None,
+            stored_queue: None,
+            sdf_pipeline: None,
+            instance_buffer: None,
         }
+    }
+
+    /// Creates a compositor from an existing wgpu device and queue.
+    ///
+    /// Use this when integrating with a game engine that owns the GPU context.
+    /// The compositor will use the provided device for all GPU operations,
+    /// enabling zero-overhead integration.
+    ///
+    /// This constructor initializes all pipelines immediately, so the compositor
+    /// is ready to render without calling [`initialize`](Self::initialize).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Get device/queue from your game engine
+    /// let device: Arc<wgpu::Device> = game_engine.device();
+    /// let queue: Arc<wgpu::Queue> = game_engine.queue();
+    ///
+    /// let compositor = Compositor::from_device(
+    ///     device,
+    ///     queue,
+    ///     1920,
+    ///     1080,
+    ///     wgpu::TextureFormat::Rgba8UnormSrgb,
+    /// );
+    /// ```
+    pub fn from_device(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        // Initialize SDF pipeline
+        let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
+
+        // Initialize instance buffer
+        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Lumina Overlay Instance Buffer"),
+            size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Initialize other pipelines
+        let blur_pipeline = BlurPipeline::new(&device, format);
+        let blit_pipeline = BlitPipeline::new(&device, format);
+        let text_pipeline = TextPipeline::new(&device, &queue, format);
+        let backdrop_config = BackdropConfig::default();
+
+        let render_targets = RenderTargetManager::new(
+            &device,
+            width,
+            height,
+            format,
+            backdrop_config.downsample_factor,
+        );
+
+        Self {
+            render_targets: Some(render_targets),
+            blur_pipeline: Some(blur_pipeline),
+            blit_pipeline: Some(blit_pipeline),
+            text_pipeline: Some(text_pipeline),
+            backdrop_config,
+            backdrop_enabled: false, // Overlay mode typically doesn't use backdrop
+            surface_format: Some(format),
+            physical_size: (width, height),
+            scale_factor: 1.0,
+            scaled_quad_buffer: Vec::new(),
+            scaled_text_buffer: Vec::new(),
+            stored_device: Some(device),
+            stored_queue: Some(queue),
+            sdf_pipeline: Some(sdf_pipeline),
+            instance_buffer: Some(instance_buffer),
+        }
+    }
+
+    /// Returns the stored device, if the compositor was created with [`from_device`](Self::from_device).
+    ///
+    /// Use this to access the GPU device for creating shared resources.
+    pub fn device(&self) -> Option<&Arc<wgpu::Device>> {
+        self.stored_device.as_ref()
+    }
+
+    /// Returns the stored queue, if the compositor was created with [`from_device`](Self::from_device).
+    ///
+    /// Use this to access the GPU queue for shared command submission.
+    pub fn queue(&self) -> Option<&Arc<wgpu::Queue>> {
+        self.stored_queue.as_ref()
+    }
+
+    /// Returns whether the SDF pipeline is initialized and ready.
+    pub fn sdf_pipeline_ready(&self) -> bool {
+        self.sdf_pipeline.is_some()
     }
 
     // =========================================================================
@@ -307,6 +453,163 @@ impl Compositor {
     /// Returns a reference to the render target manager.
     pub fn render_targets(&self) -> Option<&RenderTargetManager> {
         self.render_targets.as_ref()
+    }
+
+    // =========================================================================
+    // Game Engine Integration (Render-to-Texture)
+    // =========================================================================
+
+    /// Renders quads to an external texture view.
+    ///
+    /// This method is designed for game engine integration where you want to
+    /// render UI to a texture that can be composited over your game scene.
+    ///
+    /// The compositor must have been created with [`from_device`](Self::from_device)
+    /// to use this method.
+    ///
+    /// # Arguments
+    ///
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `target` - The texture view to render to (must have `RENDER_ATTACHMENT` usage)
+    /// * `quads` - Quad instances to render (in logical pixels)
+    /// * `clear_color` - Color to clear the target with, or `None` to preserve existing content
+    /// * `time` - Current time for animated effects
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::NotInitialized`] if the compositor was not created
+    /// with [`from_device`](Self::from_device).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Create a render target texture
+    /// let ui_texture = device.create_texture(&wgpu::TextureDescriptor {
+    ///     label: Some("lumina_ui"),
+    ///     size: wgpu::Extent3d { width: 1920, height: 1080, depth_or_array_layers: 1 },
+    ///     format: wgpu::TextureFormat::Rgba8UnormSrgb,
+    ///     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    ///     // ...
+    /// });
+    ///
+    /// // Render UI to this texture
+    /// compositor.render_to_view(
+    ///     &mut encoder,
+    ///     &ui_texture.create_view(&Default::default()),
+    ///     &quads,
+    ///     Some(Color::TRANSPARENT),
+    ///     time,
+    /// )?;
+    /// ```
+    pub fn render_to_view(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        quads: &[QuadInstance],
+        clear_color: Option<Color>,
+        time: f32,
+    ) -> Result<(), CompositorError> {
+        let sdf_pipeline = self.sdf_pipeline.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let instance_buffer = self.instance_buffer.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let queue = self.stored_queue.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let (width, height) = self.physical_size;
+        let scale = self.scale_factor;
+        let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Update SDF uniforms
+        let uniforms = Uniforms {
+            viewport_size: [width as f32, height as f32],
+            time,
+            _padding: 0.0,
+        };
+        sdf_pipeline.update_uniforms(queue, &uniforms);
+
+        // Scale and upload instance data
+        let count = quads.len();
+        if count > 0 {
+            if needs_scaling {
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(quads.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(quads));
+            }
+        }
+
+        // Create render pass with optional clear
+        let load_op = match clear_color {
+            Some(color) => wgpu::LoadOp::Clear(wgpu::Color {
+                r: color.r as f64,
+                g: color.g as f64,
+                b: color.b as f64,
+                a: color.a as f64,
+            }),
+            None => wgpu::LoadOp::Load,
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Overlay Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        if count > 0 {
+            render_pass.set_pipeline(sdf_pipeline.pipeline());
+            render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+            render_pass.draw(0..6, 0..count as u32);
+        }
+
+        Ok(())
+    }
+
+    /// Renders quads immediately without managing the command encoder.
+    ///
+    /// Creates an encoder internally and submits immediately. For batched
+    /// submission with other GPU work, use [`render_to_view`](Self::render_to_view)
+    /// instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::NotInitialized`] if the compositor was not created
+    /// with [`from_device`](Self::from_device).
+    pub fn render_to_view_immediate(
+        &mut self,
+        target: &wgpu::TextureView,
+        quads: &[QuadInstance],
+        clear_color: Option<Color>,
+        time: f32,
+    ) -> Result<(), CompositorError> {
+        // Clone Arcs to avoid borrow conflict
+        let device = self.stored_device.clone()
+            .ok_or(CompositorError::NotInitialized)?;
+        let queue = self.stored_queue.clone()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Lumina Overlay Encoder"),
+        });
+
+        self.render_to_view(&mut encoder, target, quads, clear_color, time)?;
+
+        queue.submit(std::iter::once(encoder.finish()));
+        Ok(())
     }
 
     /// Renders a frame with backdrop blur effects.
@@ -987,5 +1290,237 @@ mod tests {
         assert!(!compositor.backdrop_enabled());
         compositor.set_backdrop_enabled(true);
         assert!(compositor.backdrop_enabled());
+    }
+
+    #[test]
+    fn overlay_config_default_values() {
+        let config = OverlayConfig::default();
+        assert_eq!(config.format, wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert!(config.premultiplied_alpha);
+        assert!(!config.backdrop_enabled);
+    }
+
+    #[test]
+    fn overlay_config_with_format() {
+        let config = OverlayConfig::with_format(wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(config.format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert!(config.premultiplied_alpha); // Defaults preserved
+    }
+
+    #[test]
+    fn compositor_device_queue_none_without_from_device() {
+        let compositor = Compositor::new();
+        assert!(compositor.device().is_none());
+        assert!(compositor.queue().is_none());
+        assert!(!compositor.sdf_pipeline_ready());
+    }
+}
+
+/// Overlay compositor for game engine integration.
+///
+/// This is a convenience wrapper around [`Compositor`] that manages an internal
+/// render target texture, providing a simpler API for rendering UI as an
+/// overlay texture that can be composited over a game scene.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::compositor::{OverlayCompositor, OverlayConfig};
+/// use std::sync::Arc;
+///
+/// // Get device/queue from your game engine
+/// let device: Arc<wgpu::Device> = game_engine.device();
+/// let queue: Arc<wgpu::Queue> = game_engine.queue();
+///
+/// // Create overlay compositor
+/// let mut overlay = OverlayCompositor::new(
+///     device,
+///     queue,
+///     1920,
+///     1080,
+///     OverlayConfig::default(),
+/// );
+///
+/// // In render loop
+/// let mut encoder = device.create_command_encoder(&Default::default());
+/// let ui_view = overlay.render(&mut encoder, &quads, 0.0)?;
+///
+/// // Composite ui_view over your game scene
+/// ```
+pub struct OverlayCompositor {
+    inner: Compositor,
+    config: OverlayConfig,
+    ui_texture: wgpu::Texture,
+    ui_view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
+impl OverlayCompositor {
+    /// Creates a new overlay compositor.
+    ///
+    /// The overlay will render to an internal texture that can be sampled
+    /// in your game's final composite pass.
+    pub fn new(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        width: u32,
+        height: u32,
+        config: OverlayConfig,
+    ) -> Self {
+        let inner = Compositor::from_device(
+            device.clone(),
+            queue,
+            width,
+            height,
+            config.format,
+        );
+
+        let (ui_texture, ui_view) = Self::create_texture(&device, width, height, &config);
+
+        Self {
+            inner,
+            config,
+            ui_texture,
+            ui_view,
+            width,
+            height,
+        }
+    }
+
+    fn create_texture(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        config: &OverlayConfig,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("lumina_overlay_target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        (texture, view)
+    }
+
+    /// Renders UI to the internal texture and returns its view.
+    ///
+    /// The returned view can be sampled in your game's final composite pass.
+    ///
+    /// # Arguments
+    ///
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `quads` - Quad instances to render (in logical pixels)
+    /// * `time` - Current time for animated effects
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError`] if rendering fails.
+    pub fn render(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        quads: &[QuadInstance],
+        time: f32,
+    ) -> Result<&wgpu::TextureView, CompositorError> {
+        self.inner.render_to_view(
+            encoder,
+            &self.ui_view,
+            quads,
+            Some(Color::TRANSPARENT),
+            time,
+        )?;
+        Ok(&self.ui_view)
+    }
+
+    /// Renders UI immediately without managing the command encoder.
+    ///
+    /// Creates an encoder internally and submits immediately.
+    /// Use [`render`](Self::render) for batched submission with other GPU work.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError`] if rendering fails.
+    pub fn render_immediate(
+        &mut self,
+        quads: &[QuadInstance],
+        time: f32,
+    ) -> Result<&wgpu::TextureView, CompositorError> {
+        self.inner.render_to_view_immediate(
+            &self.ui_view,
+            quads,
+            Some(Color::TRANSPARENT),
+            time,
+        )?;
+        Ok(&self.ui_view)
+    }
+
+    /// Returns the UI texture view for compositing.
+    ///
+    /// This can be bound as a texture in your game's shader to composite
+    /// the UI over the game scene.
+    pub fn texture_view(&self) -> &wgpu::TextureView {
+        &self.ui_view
+    }
+
+    /// Returns the raw UI texture.
+    ///
+    /// Useful for advanced use cases where you need direct texture access.
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.ui_texture
+    }
+
+    /// Resizes the overlay render target.
+    ///
+    /// Call this when the game window is resized.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == self.width && height == self.height {
+            return;
+        }
+
+        self.width = width;
+        self.height = height;
+
+        // Clone device Arc to avoid borrow conflict
+        if let Some(device) = self.inner.device().cloned() {
+            let (texture, view) = Self::create_texture(&device, width, height, &self.config);
+            self.ui_texture = texture;
+            self.ui_view = view;
+            self.inner.resize(&device, width, height);
+        }
+    }
+
+    /// Returns the current overlay size.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Returns the underlying compositor for advanced configuration.
+    pub fn compositor(&self) -> &Compositor {
+        &self.inner
+    }
+
+    /// Returns a mutable reference to the underlying compositor.
+    pub fn compositor_mut(&mut self) -> &mut Compositor {
+        &mut self.inner
+    }
+
+    /// Sets the display scale factor for HiDPI rendering.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        self.inner.set_scale_factor(scale);
+    }
+
+    /// Returns the current display scale factor.
+    pub fn scale_factor(&self) -> f32 {
+        self.inner.scale_factor()
     }
 }

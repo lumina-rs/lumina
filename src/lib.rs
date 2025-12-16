@@ -79,9 +79,10 @@ pub use web::{
     cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
     StringSignal,
 };
-pub use compositor::{BackdropConfig, Compositor, CompositorError};
+pub use compositor::{BackdropConfig, Compositor, CompositorError, OverlayCompositor, OverlayConfig};
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
-pub use layout::{Layout, LayoutError, Rect, ViewTree};
+pub use layout::{FocusState, Layout, LayoutError, Rect, ViewTree};
+pub use math::{distance_scale, world_to_screen};
 pub use text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
 
 // SDF text re-exports (requires text-sdf feature)
