@@ -170,6 +170,7 @@ impl BackdropApp {
             blur_sigma: 16.0,
             downsample_factor: 0.5,
             tint: [1.0, 1.0, 1.0, 0.9],
+            pass_count: 1,
         });
 
         Self {

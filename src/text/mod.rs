@@ -1024,7 +1024,8 @@ impl TextRenderer {
         // SDF parameters for anti-aliasing
         let sdf_size = sdf_generator.glyph_size() as f32;
         let sdf_range = sdf_generator.range();
-        let screen_px_range = (target_size / sdf_size) * sdf_range;
+        // Multiply by 2.0 because SDF range covers [-range, +range] (total span 2*range)
+        let screen_px_range = (target_size / sdf_size) * sdf_range * 2.0;
 
         for run in buffer.layout_runs() {
             for glyph in run.glyphs.iter() {
@@ -1139,7 +1140,8 @@ impl TextRenderer {
 
         let sdf_size = sdf_generator.glyph_size() as f32;
         let sdf_range = sdf_generator.range();
-        let screen_px_range = (target_size / sdf_size) * sdf_range;
+        // Multiply by 2.0 because SDF range covers [-range, +range] (total span 2*range)
+        let screen_px_range = (target_size / sdf_size) * sdf_range * 2.0;
 
         let transform = style.transform;
         let (scale_x, scale_y) = transform.scale;
@@ -1210,16 +1212,46 @@ impl TextRenderer {
                 let glyph_w = base_w * scale_x;
                 let glyph_h = base_h * scale_y;
 
+                // Calculate padding needed for outline and shadow
+                // The quad needs to be expanded to have room for effects outside the glyph
+                
+                let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur + 2.0;
+                let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur + 2.0;
+                // Pad enough for outline too (though outline is usually small)
+                // Use max of outline and shadow padding?
+                let pad_x = shadow_pad_x.max(style.outline_width + 2.0);
+                let pad_y = shadow_pad_y.max(style.outline_width + 2.0);
+
+                // Expanded quad position and size
+                let expanded_x = glyph_x - pad_x;
+                let expanded_y = glyph_y - pad_y;
+                let expanded_w = glyph_w + pad_x * 2.0;
+                let expanded_h = glyph_h + pad_y * 2.0;
+
+                // Calculate expanded UV coordinates
+                // UV per pixel for the original glyph
+                let uv_per_px_x = (uv.u1 - uv.u0) / glyph_w;
+                let uv_per_px_y = (uv.v1 - uv.v0) / glyph_h;
+
+                let expanded_u0 = uv.u0 - pad_x * uv_per_px_x;
+                let expanded_v0 = uv.v0 - pad_y * uv_per_px_y;
+                let expanded_u1 = uv.u1 + pad_x * uv_per_px_x;
+                let expanded_v1 = uv.v1 + pad_y * uv_per_px_y;
+
+                // Convert shadow offset to UV units
+                let shadow_uv_offset_x = style.shadow_offset[0] * uv_per_px_x;
+                let shadow_uv_offset_y = style.shadow_offset[1] * uv_per_px_y;
+
                 let origin = if transform.origin == (0.0, 0.0) {
-                    [0.0, line_height * scale_y]
+                    [pad_x, line_height * scale_y + pad_y]
                 } else {
-                    [transform.origin.0 * scale_x, transform.origin.1 * scale_y]
+                    [transform.origin.0 * scale_x + pad_x, transform.origin.1 * scale_y + pad_y]
                 };
 
-                instances.push(SdfTextInstance::with_style(
-                    [glyph_x, glyph_y],
-                    [glyph_w, glyph_h],
-                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                let mut instance = SdfTextInstance::with_style(
+                    [expanded_x, expanded_y],
+                    [expanded_w, expanded_h],
+                    [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
                     style.fill,
                     screen_px_range,
                     [transform.skew, transform.rotation, 1.0, 1.0], // Scale applied above
@@ -1227,8 +1259,11 @@ impl TextRenderer {
                     style.outline_color,
                     style.outline_width,
                     style.shadow_color,
-                    style.shadow_offset,
-                ));
+                    [shadow_uv_offset_x, shadow_uv_offset_y],
+                );
+                // Set the original glyph UV bounds for sampling bounds checking
+                instance.glyph_uv_bounds = [uv.u0, uv.v0, uv.u1, uv.v1];
+                instances.push(instance);
             }
         }
 

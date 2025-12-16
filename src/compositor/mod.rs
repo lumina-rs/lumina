@@ -77,6 +77,9 @@ pub struct BackdropConfig {
     pub downsample_factor: f32,
     /// Tint color applied to blurred background (RGBA).
     pub tint: [f32; 4],
+    /// Number of blur passes. Defaults to 1.
+    /// Dual-pass (2) provides higher quality, similar to Apple OS blur.
+    pub pass_count: u32,
 }
 
 impl Default for BackdropConfig {
@@ -85,6 +88,7 @@ impl Default for BackdropConfig {
             blur_sigma: 12.0,
             downsample_factor: 0.5,
             tint: [1.0, 1.0, 1.0, 0.8],
+            pass_count: 1,
         }
     }
 }
@@ -423,29 +427,32 @@ impl Compositor {
             true,
         );
 
-        // Pass 3: Horizontal blur (blur_a -> blur_b)
-        blur_pipeline.encode_horizontal_pass(
-            encoder,
-            queue,
-            device,
-            blur_a_view,
-            blur_b_view,
-            blur_width,
-            blur_height,
-            self.backdrop_config.blur_sigma,
-        );
+        // Pass 3 & 4: Blur passes (Horizontal + Vertical)
+        for _ in 0..self.backdrop_config.pass_count {
+            // Pass 3: Horizontal blur (blur_a -> blur_b)
+            blur_pipeline.encode_horizontal_pass(
+                encoder,
+                queue,
+                device,
+                blur_a_view,
+                blur_b_view,
+                blur_width,
+                blur_height,
+                self.backdrop_config.blur_sigma,
+            );
 
-        // Pass 4: Vertical blur (blur_b -> blur_a)
-        blur_pipeline.encode_vertical_pass(
-            encoder,
-            queue,
-            device,
-            blur_b_view,
-            blur_a_view,
-            blur_width,
-            blur_height,
-            self.backdrop_config.blur_sigma,
-        );
+            // Pass 4: Vertical blur (blur_b -> blur_a)
+            blur_pipeline.encode_vertical_pass(
+                encoder,
+                queue,
+                device,
+                blur_b_view,
+                blur_a_view,
+                blur_width,
+                blur_height,
+                self.backdrop_config.blur_sigma,
+            );
+        }
 
         // Pass 5: Composite blurred result to output with tint
         blit_pipeline.encode_copy(
@@ -962,6 +969,7 @@ mod tests {
     fn compositor_backdrop_config_default() {
         let compositor = Compositor::new();
         assert!(compositor.backdrop_enabled());
+        assert_eq!(compositor.backdrop_config().pass_count, 1);
     }
 
     #[test]

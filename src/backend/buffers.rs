@@ -929,6 +929,8 @@ pub struct SdfTextInstance {
     /// Shadow parameters [offset_x, offset_y, _, _]
     /// - offset_x/y: Shadow displacement in pixels
     pub shadow_params: [f32; 4],
+    /// Original glyph UV bounds [u0, v0, u1, v1] for sampling bounds
+    pub glyph_uv_bounds: [f32; 4],
 }
 
 impl SdfTextInstance {
@@ -997,6 +999,12 @@ impl SdfTextInstance {
                 offset: 128,
                 shader_location: 11,
             },
+            // glyph_uv_bounds - location 12
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 144,
+                shader_location: 12,
+            },
         ],
     };
 
@@ -1019,6 +1027,7 @@ impl SdfTextInstance {
             outline_params: [0.0, 0.0, 0.0, 0.0],
             shadow_color: [0.0, 0.0, 0.0, 0.0],
             shadow_params: [0.0, 0.0, 0.0, 0.0],
+            glyph_uv_bounds: uv,
         }
     }
 
@@ -1048,6 +1057,7 @@ impl SdfTextInstance {
             outline_params: [outline_width, 0.0, 0.0, 0.0],
             shadow_color,
             shadow_params: [shadow_offset[0], shadow_offset[1], 0.0, 0.0],
+            glyph_uv_bounds: uv,
         }
     }
 
@@ -1121,6 +1131,7 @@ impl SdfTextInstance {
                 0.0,
                 0.0,
             ],
+            glyph_uv_bounds: self.glyph_uv_bounds,
         }
     }
 }

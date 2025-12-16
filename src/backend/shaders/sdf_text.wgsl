@@ -1,0 +1,225 @@
+// SDF text rendering shader (MTSDF format).
+//
+// Renders resolution-independent text using Multi-channel Signed Distance Fields.
+// - RGB channels: Multi-channel SDF for sharp corner preservation
+// - A channel: True SDF for effects (outlines, glows, shadows)
+//
+// Key features:
+// - Sharp text at any scale (no blur when zooming)
+// - Configurable outline/stroke effects using true SDF
+// - Drop shadows with offset
+// - Consistent anti-aliasing via screen_px_range
+
+// Uniforms for viewport transformation and SDF parameters
+// Layout: 32 bytes total (2x vec4)
+struct Uniforms {
+    // [viewport_width, viewport_height, atlas_width, atlas_height]
+    viewport_atlas: vec4<f32>,
+    // [sdf_range, padding, padding, padding]
+    params: vec4<f32>,
+}
+
+@group(0) @binding(0)
+var<uniform> uniforms: Uniforms;
+
+// MTSDF atlas texture (RGBA8)
+@group(1) @binding(0)
+var sdf_atlas: texture_2d<f32>;
+
+@group(1) @binding(1)
+var sdf_sampler: sampler;
+
+// Vertex inputs (unit quad)
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+}
+
+// Instance inputs
+struct InstanceInput {
+    @location(2) inst_position: vec2<f32>,
+    @location(3) inst_size: vec2<f32>,
+    @location(4) inst_uv: vec4<f32>,           // u0, v0, u1, v1
+    @location(5) inst_color: vec4<f32>,
+    @location(6) inst_transform: vec4<f32>,    // [skew_x, rotation, scale_x, scale_y]
+    @location(7) inst_origin: vec4<f32>,       // [origin_x, origin_y, screen_px_range, _]
+    @location(8) inst_outline_color: vec4<f32>,
+    @location(9) inst_outline_params: vec4<f32>,  // [width, _, _, _]
+    @location(10) inst_shadow_color: vec4<f32>,
+    @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, _, _] (UV units)
+    @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1]
+}
+
+// Vertex outputs
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) outline_color: vec4<f32>,
+    @location(3) outline_width: f32,
+    @location(4) shadow_color: vec4<f32>,
+    @location(5) shadow_offset: vec2<f32>,
+    @location(6) screen_px_range: f32,
+    @location(7) glyph_uv_bounds: vec4<f32>,
+}
+
+// Compute median of three values (MSDF reconstruction)
+fn median3(r: f32, g: f32, b: f32) -> f32 {
+    return max(min(r, g), min(max(r, g), b));
+}
+
+// Sample atlas safely (returns empty/outside value if out of bounds)
+fn sample_atlas_safe(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
+    if (uv.x < bounds.x || uv.x > bounds.z || uv.y < bounds.y || uv.y > bounds.w) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    return textureSample(sdf_atlas, sdf_sampler, uv);
+}
+
+// Build 2D affine transform matrix: scale -> shear -> rotate
+fn build_transform(skew_x: f32, rotation: f32, scale: vec2<f32>) -> mat2x2<f32> {
+    let cos_r = cos(rotation);
+    let sin_r = sin(rotation);
+
+    // Scale matrix
+    let scale_mat = mat2x2<f32>(
+        vec2<f32>(scale.x, 0.0),
+        vec2<f32>(0.0, scale.y)
+    );
+
+    // Rotation matrix
+    let rot = mat2x2<f32>(
+        vec2<f32>(cos_r, sin_r),
+        vec2<f32>(-sin_r, cos_r)
+    );
+
+    // Shear/skew matrix (horizontal shear)
+    let shear = mat2x2<f32>(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(skew_x, 1.0)
+    );
+
+    // Combined: scale -> shear -> rotate
+    return rot * shear * scale_mat;
+}
+
+@vertex
+fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
+    var out: VertexOutput;
+
+    // Unpack transform parameters
+    let skew_x = instance.inst_transform.x;
+    let rotation = instance.inst_transform.y;
+    let scale = vec2<f32>(
+        select(instance.inst_transform.z, 1.0, instance.inst_transform.z == 0.0),
+        select(instance.inst_transform.w, 1.0, instance.inst_transform.w == 0.0)
+    );
+
+    // Transform origin and screen_px_range packed together
+    let origin = instance.inst_origin.xy;
+    let screen_px_range = instance.inst_origin.z;
+
+    // Check if any transform is applied
+    let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
+                        abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
+
+    var pixel_pos: vec2<f32>;
+
+    if has_transform {
+        let transform = build_transform(skew_x, rotation, scale);
+        let local = vertex.position * instance.inst_size - origin;
+        let transformed = transform * local + origin;
+        pixel_pos = instance.inst_position + transformed;
+    } else {
+        pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
+    }
+
+    // Convert to NDC
+    let ndc = vec2<f32>(
+        (pixel_pos.x / uniforms.viewport_atlas.xy.x) * 2.0 - 1.0,
+        1.0 - (pixel_pos.y / uniforms.viewport_atlas.xy.y) * 2.0
+    );
+
+    out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
+
+    // Interpolate UV coordinates
+    out.uv = mix(
+        instance.inst_uv.xy,
+        instance.inst_uv.zw,
+        vertex.uv
+    );
+
+    out.color = instance.inst_color;
+    out.outline_color = instance.inst_outline_color;
+    out.outline_width = instance.inst_outline_params.x;
+    out.shadow_color = instance.inst_shadow_color;
+    out.shadow_offset = instance.inst_shadow_params.xy;
+    out.screen_px_range = screen_px_range;
+    out.glyph_uv_bounds = instance.inst_glyph_uv_bounds;
+
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Sample MTSDF atlas safely
+    let mtsdf = sample_atlas_safe(in.uv, in.glyph_uv_bounds);
+
+    // Reconstruct signed distance from multi-channel (median of RGB)
+    let msdf_dist = median3(mtsdf.r, mtsdf.g, mtsdf.b);
+    // True SDF from alpha channel (for effects)
+    let true_sdf = mtsdf.a;
+
+    // Convert from [0, 1] to signed distance
+    // Standard MSDF convention: >0.5 is inside the glyph, <0.5 is outside
+    // After subtraction: positive sd = inside, negative sd = outside
+    let sd = msdf_dist - 0.5;
+    let true_sd = true_sdf - 0.5;
+
+    // Screen-space anti-aliasing
+    // screen_px_range determines how many screen pixels the SDF range covers
+    let px_range = max(in.screen_px_range, 1.0);
+
+    // Compute alpha with anti-aliasing
+    // The 0.5 offset centers the AA on the edge
+    let fill_alpha = clamp(sd * px_range + 0.5, 0.0, 1.0);
+
+    // Start with fill color
+    var final_color = in.color.rgb;
+    var final_alpha = in.color.a * fill_alpha;
+
+    // Apply outline if width > 0
+    if in.outline_width > 0.0 {
+        // Use true SDF for outline (smoother, better for effects)
+        // Outline is at distance = outline_width from edge
+        let outline_dist = true_sd + in.outline_width / px_range;
+        let outline_alpha = clamp(outline_dist * px_range + 0.5, 0.0, 1.0);
+
+        // Blend: outline behind fill
+        let outline_visible = outline_alpha * (1.0 - fill_alpha);
+        final_color = mix(
+            in.outline_color.rgb * in.outline_color.a * outline_visible,
+            final_color * final_alpha,
+            final_alpha / max(final_alpha + outline_visible * in.outline_color.a, 0.001)
+        );
+        final_alpha = final_alpha + outline_visible * in.outline_color.a;
+    }
+
+    // Apply shadow if alpha > 0
+    if in.shadow_color.a > 0.0 {
+        // Sample at offset for shadow
+        // Shadow offset is in UV units, negative to sample "backwards" to source
+        let shadow_uv = in.uv - in.shadow_offset;
+        let shadow_mtsdf = sample_atlas_safe(shadow_uv, in.glyph_uv_bounds);
+        let shadow_sd = median3(shadow_mtsdf.r, shadow_mtsdf.g, shadow_mtsdf.b) - 0.5;
+        let shadow_alpha = clamp(shadow_sd * px_range + 0.5, 0.0, 1.0) * in.shadow_color.a;
+
+        // Composite shadow behind everything
+        let shadow_visible = shadow_alpha * (1.0 - final_alpha);
+        final_color = final_color * final_alpha + in.shadow_color.rgb * shadow_visible;
+        final_alpha = final_alpha + shadow_visible;
+    }
+
+    // Premultiplied alpha output
+    return vec4<f32>(final_color, final_alpha);
+}
