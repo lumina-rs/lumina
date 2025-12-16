@@ -243,34 +243,23 @@ fn create_dock_instances(width: f32, height: f32, dock_icon_pos: Vec2) -> Vec<Qu
     let mut instances = Vec::with_capacity(3);
 
     // Dock bar background
-    instances.push(QuadInstance {
-        position: [0.0, height - 50.0],
-        size: [width, 50.0],
-        color: [0.15, 0.15, 0.2, 0.95],
-        radii: [0.0, 0.0, 0.0, 0.0],
-        border_width: 0.0,
-        border_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_softness: 10.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.5],
-        shadow_offset: [0.0, -4.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        ..QuadInstance::new()
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(0.0, height - 50.0)
+            .size(width, 50.0)
+            .color(0.15, 0.15, 0.2, 0.95)
+            .shadow(10.0, [0.0, 0.0, 0.0, 0.5], [0.0, -4.0])
+    );
 
     // Dock icon (target for minimize)
-    instances.push(QuadInstance {
-        position: [dock_icon_pos.x - 20.0, height - 45.0],
-        size: [40.0, 40.0],
-        color: [0.3, 0.5, 0.8, 1.0],
-        radii: [8.0, 8.0, 8.0, 8.0],
-        border_width: 2.0,
-        border_color: [0.5, 0.7, 1.0, 1.0],
-        shadow_softness: 0.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_offset: [0.0, 0.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        ..QuadInstance::new()
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(dock_icon_pos.x - 20.0, height - 45.0)
+            .size(40.0, 40.0)
+            .color(0.3, 0.5, 0.8, 1.0)
+            .corner_radius(8.0)
+            .border(2.0, 0.5, 0.7, 1.0, 1.0)
+    );
 
     instances
 }
@@ -294,19 +283,15 @@ fn create_button_instances(
         [0.3, 0.5, 0.8, 1.0]
     };
 
-    instances.push(QuadInstance {
-        position: [minimize_button.x, minimize_button.y],
-        size: [minimize_button.width, minimize_button.height],
-        color: min_color,
-        radii: [8.0, 8.0, 8.0, 8.0],
-        border_width: 2.0,
-        border_color: [0.5, 0.7, 1.0, 1.0],
-        shadow_softness: 4.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.3],
-        shadow_offset: [2.0, 2.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        ..QuadInstance::new()
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(minimize_button.x, minimize_button.y)
+            .size(minimize_button.width, minimize_button.height)
+            .color_rgba(min_color)
+            .corner_radius(8.0)
+            .border(2.0, 0.5, 0.7, 1.0, 1.0)
+            .shadow(4.0, [0.0, 0.0, 0.0, 0.3], [2.0, 2.0])
+    );
 
     // Restore button
     let rest_hovered = restore_button.contains(mouse_pos.x, mouse_pos.y);
@@ -318,19 +303,15 @@ fn create_button_instances(
         [0.3, 0.7, 0.4, 1.0]
     };
 
-    instances.push(QuadInstance {
-        position: [restore_button.x, restore_button.y],
-        size: [restore_button.width, restore_button.height],
-        color: rest_color,
-        radii: [8.0, 8.0, 8.0, 8.0],
-        border_width: 2.0,
-        border_color: [0.5, 0.9, 0.6, 1.0],
-        shadow_softness: 4.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.3],
-        shadow_offset: [2.0, 2.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        ..QuadInstance::new()
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(restore_button.x, restore_button.y)
+            .size(restore_button.width, restore_button.height)
+            .color_rgba(rest_color)
+            .corner_radius(8.0)
+            .border(2.0, 0.5, 0.9, 0.6, 1.0)
+            .shadow(4.0, [0.0, 0.0, 0.0, 0.3], [2.0, 2.0])
+    );
 
     instances
 }
@@ -340,34 +321,24 @@ fn create_window_instances(bounds: Rect) -> Vec<QuadInstance> {
     let mut instances = Vec::with_capacity(6);
 
     // Main window background
-    instances.push(QuadInstance {
-        position: [bounds.x, bounds.y],
-        size: [bounds.width, bounds.height],
-        color: [0.2, 0.25, 0.35, 1.0],
-        radii: [12.0, 12.0, 12.0, 12.0],
-        border_width: 2.0,
-        border_color: [0.4, 0.5, 0.6, 1.0],
-        shadow_softness: 20.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.5],
-        shadow_offset: [8.0, 8.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        ..QuadInstance::new()
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(bounds.x, bounds.y)
+            .size(bounds.width, bounds.height)
+            .color(0.2, 0.25, 0.35, 1.0)
+            .corner_radius(12.0)
+            .border(2.0, 0.4, 0.5, 0.6, 1.0)
+            .shadow(20.0, [0.0, 0.0, 0.0, 0.5], [8.0, 8.0])
+    );
 
     // Title bar
-    instances.push(QuadInstance {
-        position: [bounds.x + 10.0, bounds.y + 10.0],
-        size: [bounds.width - 20.0, 36.0],
-        color: [0.3, 0.35, 0.45, 1.0],
-        radii: [6.0, 6.0, 6.0, 6.0],
-        border_width: 0.0,
-        border_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_softness: 0.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_offset: [0.0, 0.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        ..QuadInstance::new()
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(bounds.x + 10.0, bounds.y + 10.0)
+            .size(bounds.width - 20.0, 36.0)
+            .color(0.3, 0.35, 0.45, 1.0)
+            .corner_radius(6.0)
+    );
 
     // Content panels
     let colors = [
@@ -380,19 +351,14 @@ fn create_window_instances(bounds: Rect) -> Vec<QuadInstance> {
         let panel_h = 80.0;
         let y = bounds.y + 56.0 + i as f32 * (panel_h + 10.0);
 
-        instances.push(QuadInstance {
-            position: [bounds.x + 15.0, y],
-            size: [bounds.width - 30.0, panel_h],
-            color: *color,
-            radii: [6.0, 6.0, 6.0, 6.0],
-            border_width: 1.0,
-            border_color: [1.0, 1.0, 1.0, 0.3],
-            shadow_softness: 0.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_offset: [0.0, 0.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0],
-            ..QuadInstance::new()
-        });
+        instances.push(
+            QuadInstance::new()
+                .at(bounds.x + 15.0, y)
+                .size(bounds.width - 30.0, panel_h)
+                .color_rgba(*color)
+                .corner_radius(6.0)
+                .border(1.0, 1.0, 1.0, 1.0, 0.3)
+        );
     }
 
     instances

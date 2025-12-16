@@ -342,15 +342,13 @@ impl App {
         let card_gap = 12.0;
 
         // Header background
-        quads.push(QuadInstance {
-            position: [0.0, 0.0],
-            size: [w, header_h],
-            color: theme.card,
-            shadow_softness: 4.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.15],
-            shadow_offset: [0.0, 2.0],
-            ..QuadInstance::new()
-        });
+        quads.push(
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(w, header_h)
+                .color_rgba(theme.card)
+                .shadow(4.0, [0.0, 0.0, 0.0, 0.15], [0.0, 2.0])
+        );
 
         // Title
         let title_buf = self.text_renderer.create_buffer("Task Manager", 24.0, 32.0);
@@ -372,13 +370,13 @@ impl App {
         // Theme toggle button
         let theme_btn_w = 70.0;
         let theme_btn_x = w - padding - 180.0;
-        quads.push(QuadInstance {
-            position: [theme_btn_x, 15.0],
-            size: [theme_btn_w, 30.0],
-            color: theme.accent,
-            radii: [6.0; 4],
-            ..QuadInstance::new()
-        });
+        quads.push(
+            QuadInstance::new()
+                .at(theme_btn_x, 15.0)
+                .size(theme_btn_w, 30.0)
+                .color_rgba(theme.accent)
+                .corner_radius(6.0)
+        );
         let label = if is_dark { "Light" } else { "Dark" };
         let btn_buf = self.text_renderer.create_buffer(label, 12.0, 16.0);
         text.extend(self.text_renderer.prepare_buffer(
@@ -396,22 +394,22 @@ impl App {
             let is_hovered = self.hovered_task == Some(task.id);
 
             // Card background
-            quads.push(QuadInstance {
-                position: [padding, card_y],
-                size: [w - padding * 2.0, card_h],
-                color: if is_hovered {
+            let mut card_instance = QuadInstance::new()
+                .at(padding, card_y)
+                .size(w - padding * 2.0, card_h)
+                .color_rgba(if is_hovered {
                     [theme.card[0] + 0.03, theme.card[1] + 0.03, theme.card[2] + 0.03, 1.0]
                 } else {
                     theme.card
-                },
-                radii: [10.0; 4],
-                shadow_softness: if is_hovered { 12.0 } else { 6.0 },
-                shadow_color: [0.0, 0.0, 0.0, 0.12],
-                shadow_offset: [0.0, if is_hovered { 4.0 } else { 2.0 }],
-                border_width: if task.completed { 2.0 } else { 0.0 },
-                border_color: theme.success,
-                ..QuadInstance::new()
-            });
+                })
+                .corner_radius(10.0)
+                .shadow(if is_hovered { 12.0 } else { 6.0 }, [0.0, 0.0, 0.0, 0.12], [0.0, if is_hovered { 4.0 } else { 2.0 }]);
+
+            if task.completed {
+                card_instance = card_instance.border(2.0, theme.success[0], theme.success[1], theme.success[2], theme.success[3]);
+            }
+
+            quads.push(card_instance);
 
             // Register button for hit testing
             self.buttons.push(Button {
@@ -425,25 +423,27 @@ impl App {
             // Checkbox
             let checkbox_x = padding + 16.0;
             let checkbox_y = card_y + (card_h - 20.0) / 2.0;
-            quads.push(QuadInstance {
-                position: [checkbox_x, checkbox_y],
-                size: [20.0, 20.0],
-                color: if task.completed { theme.success } else { theme.bg },
-                radii: [5.0; 4],
-                border_width: if task.completed { 0.0 } else { 2.0 },
-                border_color: theme.border,
-                ..QuadInstance::new()
-            });
+            let mut checkbox_instance = QuadInstance::new()
+                .at(checkbox_x, checkbox_y)
+                .size(20.0, 20.0)
+                .color_rgba(if task.completed { theme.success } else { theme.bg })
+                .corner_radius(5.0);
+
+            if !task.completed {
+                checkbox_instance = checkbox_instance.border(2.0, theme.border[0], theme.border[1], theme.border[2], theme.border[3]);
+            }
+
+            quads.push(checkbox_instance);
 
             // Checkmark (simple square)
             if task.completed {
-                quads.push(QuadInstance {
-                    position: [checkbox_x + 5.0, checkbox_y + 5.0],
-                    size: [10.0, 10.0],
-                    color: [1.0, 1.0, 1.0, 1.0],
-                    radii: [2.0; 4],
-                    ..QuadInstance::new()
-                });
+                quads.push(
+                    QuadInstance::new()
+                        .at(checkbox_x + 5.0, checkbox_y + 5.0)
+                        .size(10.0, 10.0)
+                        .color(1.0, 1.0, 1.0, 1.0)
+                        .corner_radius(2.0)
+                );
             }
 
             // Task title

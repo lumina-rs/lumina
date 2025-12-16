@@ -155,26 +155,19 @@ impl App {
         // Create background panels
         let bg_instances = vec![
             // Main background panel
-            QuadInstance {
-                position: [40.0, 40.0],
-                size: [width - 80.0, height - 80.0],
-                color: [0.15, 0.15, 0.2, 1.0],
-                radii: [16.0; 4],
-                border_width: 2.0,
-                border_color: [0.3, 0.3, 0.4, 1.0],
-                shadow_softness: 20.0,
-                shadow_color: [0.0, 0.0, 0.0, 0.5],
-                shadow_offset: [4.0, 4.0],
-                ..QuadInstance::new()
-            },
+            QuadInstance::new()
+                .at(40.0, 40.0)
+                .size(width - 80.0, height - 80.0)
+                .color(0.15, 0.15, 0.2, 1.0)
+                .corner_radii([16.0; 4])
+                .border(2.0, 0.3, 0.3, 0.4, 1.0)
+                .shadow(20.0, [0.0, 0.0, 0.0, 0.5], [4.0, 4.0]),
             // Accent bar
-            QuadInstance {
-                position: [60.0, 60.0],
-                size: [width - 120.0, 6.0],
-                color: [0.4, 0.6, 1.0, 1.0],
-                radii: [3.0; 4],
-                ..QuadInstance::new()
-            },
+            QuadInstance::new()
+                .at(60.0, 60.0)
+                .size(width - 120.0, 6.0)
+                .color(0.4, 0.6, 1.0, 1.0)
+                .corner_radii([3.0; 4]),
         ];
 
         // Create text content

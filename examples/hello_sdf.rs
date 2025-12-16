@@ -30,96 +30,63 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
     let mut instances = Vec::new();
 
     // Background card with shadow
-    instances.push(QuadInstance {
-        position: [50.0, 50.0],
-        size: [width - 100.0, height - 100.0],
-        color: [0.1, 0.1, 0.15, 1.0],
-        radii: [24.0, 24.0, 24.0, 24.0],
-        border_width: 1.0,
-        border_color: [1.0, 1.0, 1.0, 0.1],
-        shadow_softness: 30.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.5],
-        shadow_offset: [0.0, 10.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0],
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(50.0, 50.0)
+            .size(width - 100.0, height - 100.0)
+            .color(0.1, 0.1, 0.15, 1.0)
+            .corner_radii([24.0, 24.0, 24.0, 24.0])
+            .border_rgba(1.0, [1.0, 1.0, 1.0, 0.1])
+            .shadow(30.0, [0.0, 0.0, 0.0, 0.5], [0.0, 10.0])
+    );
 
     // Animated floating card
     let bob = (time * 2.0).sin() * 10.0;
-    instances.push(QuadInstance {
-        position: [100.0, 120.0 + bob],
-        size: [200.0, 150.0],
-        color: [0.4, 0.2, 0.8, 1.0],
-        radii: [16.0, 16.0, 16.0, 16.0],
-        border_width: 2.0,
-        border_color: [1.0, 1.0, 1.0, 0.3],
-        shadow_softness: 20.0,
-        shadow_color: [0.2, 0.0, 0.4, 0.4],
-        shadow_offset: [5.0, 8.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0],
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(100.0, 120.0 + bob)
+            .size(200.0, 150.0)
+            .color(0.4, 0.2, 0.8, 1.0)
+            .corner_radii([16.0, 16.0, 16.0, 16.0])
+            .border_rgba(2.0, [1.0, 1.0, 1.0, 0.3])
+            .shadow(20.0, [0.2, 0.0, 0.4, 0.4], [5.0, 8.0])
+    );
 
     // Skewed card (slanted geometry)
-    instances.push(QuadInstance {
-        position: [350.0, 120.0],
-        size: [180.0, 140.0],
-        color: [0.2, 0.6, 0.4, 1.0],
-        radii: [12.0, 12.0, 12.0, 12.0],
-        border_width: 0.0,
-        border_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_softness: 15.0,
-        shadow_color: [0.0, 0.2, 0.1, 0.3],
-        shadow_offset: [4.0, 6.0],
-        transform_style: [0.2, 0.0, 0.0, 0.0], // skew_x = 0.2
-        texture_params: [0.0, 1.0, 1.0, 0.0],
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0],
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(350.0, 120.0)
+            .size(180.0, 140.0)
+            .color(0.2, 0.6, 0.4, 1.0)
+            .corner_radii([12.0, 12.0, 12.0, 12.0])
+            .shadow(15.0, [0.0, 0.2, 0.1, 0.3], [4.0, 6.0])
+            .skew(0.2)
+    );
 
     // Rotating card
     let rotation = time * 0.5;
-    instances.push(QuadInstance {
-        position: [580.0, 140.0],
-        size: [120.0, 120.0],
-        color: [0.8, 0.4, 0.2, 1.0],
-        radii: [8.0, 8.0, 8.0, 8.0],
-        border_width: 3.0,
-        border_color: [1.0, 0.8, 0.6, 0.5],
-        shadow_softness: 12.0,
-        shadow_color: [0.3, 0.1, 0.0, 0.3],
-        shadow_offset: [3.0, 5.0],
-        transform_style: [0.0, rotation, 0.0, 0.0], // rotation
-        texture_params: [0.0, 1.0, 1.0, 0.0],
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0],
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(580.0, 140.0)
+            .size(120.0, 120.0)
+            .color(0.8, 0.4, 0.2, 1.0)
+            .corner_radii([8.0, 8.0, 8.0, 8.0])
+            .border_rgba(3.0, [1.0, 0.8, 0.6, 0.5])
+            .shadow(12.0, [0.3, 0.1, 0.0, 0.3], [3.0, 5.0])
+            .rotation(rotation)
+    );
 
     // Wobbly/distorted card
-    instances.push(QuadInstance {
-        position: [100.0, 320.0],
-        size: [220.0, 160.0],
-        color: [0.6, 0.3, 0.5, 1.0],
-        radii: [20.0, 20.0, 20.0, 20.0],
-        border_width: 2.0,
-        border_color: [1.0, 0.6, 0.8, 0.4],
-        shadow_softness: 18.0,
-        shadow_color: [0.2, 0.0, 0.1, 0.3],
-        shadow_offset: [4.0, 7.0],
-        transform_style: [0.0, 0.0, 0.0, 5.0], // distortion = 5.0
-        texture_params: [0.0, 1.0, 1.0, 0.0],
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0],
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(100.0, 320.0)
+            .size(220.0, 160.0)
+            .color(0.6, 0.3, 0.5, 1.0)
+            .corner_radii([20.0, 20.0, 20.0, 20.0])
+            .border_rgba(2.0, [1.0, 0.6, 0.8, 0.4])
+            .shadow(18.0, [0.2, 0.0, 0.1, 0.3], [4.0, 7.0])
+            .distortion(5.0)
+    );
 
     // Pills/buttons row
     let colors = [
@@ -129,41 +96,26 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         [0.9, 0.9, 0.3, 1.0],
     ];
     for (i, color) in colors.iter().enumerate() {
-        instances.push(QuadInstance {
-            position: [370.0 + (i as f32 * 70.0), 350.0],
-            size: [60.0, 36.0],
-            color: *color,
-            radii: [18.0, 18.0, 18.0, 18.0], // Pill shape
-            border_width: 0.0,
-            border_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_softness: 8.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.2],
-            shadow_offset: [2.0, 3.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0],
-        });
+        instances.push(
+            QuadInstance::new()
+                .at(370.0 + (i as f32 * 70.0), 350.0)
+                .size(60.0, 36.0)
+                .color_rgba(*color)
+                .corner_radii([18.0, 18.0, 18.0, 18.0])
+                .shadow(8.0, [0.0, 0.0, 0.0, 0.2], [2.0, 3.0])
+        );
     }
 
     // Mixed corner radii card
-    instances.push(QuadInstance {
-        position: [370.0, 420.0],
-        size: [260.0, 80.0],
-        color: [0.15, 0.15, 0.2, 1.0],
-        radii: [0.0, 40.0, 0.0, 40.0], // Asymmetric radii
-        border_width: 2.0,
-        border_color: [0.5, 0.5, 0.6, 0.5],
-        shadow_softness: 10.0,
-        shadow_color: [0.0, 0.0, 0.0, 0.25],
-        shadow_offset: [0.0, 4.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0],
-    });
+    instances.push(
+        QuadInstance::new()
+            .at(370.0, 420.0)
+            .size(260.0, 80.0)
+            .color(0.15, 0.15, 0.2, 1.0)
+            .corner_radii([0.0, 40.0, 0.0, 40.0])
+            .border_rgba(2.0, [0.5, 0.5, 0.6, 0.5])
+            .shadow(10.0, [0.0, 0.0, 0.0, 0.25], [0.0, 4.0])
+    );
 
     instances
 }

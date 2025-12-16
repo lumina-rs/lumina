@@ -118,22 +118,17 @@ fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) 
         // Some quads rotate (every 17th)
         let rotation = if i % 17 == 0 { time * 0.5 } else { 0.0 };
 
-        instances.push(QuadInstance {
-            position: [base_x + offset_x, base_y + offset_y],
-            size: [size, size],
-            color: [r, g, b, 1.0],
-            radii: [radius, radius, radius, radius],
-            border_width,
-            border_color: [1.0, 1.0, 1.0, 0.5],
-            shadow_softness,
-            shadow_color: [0.0, 0.0, 0.0, shadow_alpha],
-            shadow_offset: [2.0, 3.0],
-            transform_style: [skew, rotation, 0.0, 0.0],
-            texture_params: [0.0, 1.0, 1.0, 0.0],
-            gradient_start: [0.0, 0.0, 0.0, 0.0],
-            gradient_end: [0.0, 0.0, 0.0, 0.0],
-            gradient_params: [0.0, 0.0, 0.0, 0.0],
-        });
+        instances.push(
+            QuadInstance::new()
+                .at(base_x + offset_x, base_y + offset_y)
+                .size(size, size)
+                .color(r, g, b, 1.0)
+                .corner_radii([radius, radius, radius, radius])
+                .border_rgba(border_width, [1.0, 1.0, 1.0, 0.5])
+                .shadow(shadow_softness, [0.0, 0.0, 0.0, shadow_alpha], [2.0, 3.0])
+                .skew(skew)
+                .rotation(rotation)
+        );
     }
 
     instances

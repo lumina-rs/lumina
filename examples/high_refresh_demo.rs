@@ -258,19 +258,13 @@ impl HighRefreshApp {
                 0.0,
             );
 
-            let base_instance = QuadInstance {
-                position: [0.0, 0.0],
-                size: [ball.radius * 2.0, ball.radius * 2.0],
-                color: ball.color,
-                radii: [ball.radius, ball.radius, ball.radius, ball.radius],
-                border_width: 2.0,
-                border_color: [1.0, 1.0, 1.0, 0.3],
-                shadow_softness: 8.0,
-                shadow_color: [0.0, 0.0, 0.0, 0.4],
-                shadow_offset: [3.0, 4.0],
-                transform_style: [0.0, 0.0, 0.0, 0.0],
-                ..QuadInstance::new()
-            };
+            let base_instance = QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(ball.radius * 2.0, ball.radius * 2.0)
+                .color_rgba(ball.color)
+                .corner_radii([ball.radius, ball.radius, ball.radius, ball.radius])
+                .border(2.0, 1.0, 1.0, 1.0, 0.3)
+                .shadow(8.0, [0.0, 0.0, 0.0, 0.4], [3.0, 4.0]);
 
             self.interpolated_state.push(base_instance, initial_state);
             self.balls.push(ball);
@@ -389,36 +383,25 @@ impl HighRefreshApp {
         // Add damage visualization if enabled
         if self.show_damage && !self.damage_tracker.needs_full_redraw() {
             let scissor = self.damage_tracker.compute_scissor_region();
-            all_quads.push(QuadInstance {
-                position: [scissor.x as f32, scissor.y as f32],
-                size: [scissor.width as f32, scissor.height as f32],
-                color: [1.0, 0.0, 0.0, 0.1],
-                radii: [0.0; 4],
-                border_width: 2.0,
-                border_color: [1.0, 0.0, 0.0, 0.5],
-                shadow_softness: 0.0,
-                shadow_color: [0.0; 4],
-                shadow_offset: [0.0; 2],
-                transform_style: [0.0; 4],
-                ..QuadInstance::new()
-            });
+            all_quads.push(
+                QuadInstance::new()
+                    .at(scissor.x as f32, scissor.y as f32)
+                    .size(scissor.width as f32, scissor.height as f32)
+                    .color(1.0, 0.0, 0.0, 0.1)
+                    .border(2.0, 1.0, 0.0, 0.0, 0.5)
+            );
         }
 
         // Add HUD background panel
         let hud_height = 140.0;
-        all_quads.push(QuadInstance {
-            position: [10.0, 10.0],
-            size: [320.0, hud_height],
-            color: [0.0, 0.0, 0.0, 0.7],
-            radii: [8.0; 4],
-            border_width: 1.0,
-            border_color: [0.3, 0.3, 0.4, 0.8],
-            shadow_softness: 0.0,
-            shadow_color: [0.0; 4],
-            shadow_offset: [0.0; 2],
-            transform_style: [0.0; 4],
-            ..QuadInstance::new()
-        });
+        all_quads.push(
+            QuadInstance::new()
+                .at(10.0, 10.0)
+                .size(320.0, hud_height)
+                .color(0.0, 0.0, 0.0, 0.7)
+                .corner_radius(8.0)
+                .border(1.0, 0.3, 0.3, 0.4, 0.8)
+        );
 
         // Capture values for text rendering before borrowing glyph_atlas
         let cached_fps = self.cached_fps;

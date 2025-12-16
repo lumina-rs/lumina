@@ -215,19 +215,14 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let hue = ((i as f32 / 50.0) + time * 0.1) % 1.0;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.9, 0.6);
 
-        instances.push(QuadInstance {
-            position: [x, y],
-            size: [120.0, 80.0],
-            color: [r, g, b, 1.0],
-            radii: [16.0, 16.0, 16.0, 16.0],
-            border_width: 0.0,
-            border_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_softness: 8.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.4],
-            shadow_offset: [4.0, 4.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0],
-            ..QuadInstance::new()
-        });
+        instances.push(
+            QuadInstance::new()
+                .at(x, y)
+                .size(120.0, 80.0)
+                .color(r, g, b, 1.0)
+                .corner_radii([16.0, 16.0, 16.0, 16.0])
+                .shadow(8.0, [0.0, 0.0, 0.0, 0.4], [4.0, 4.0]),
+        );
     }
 
     // Add some larger shapes orbiting the center
@@ -237,19 +232,15 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let x = width / 2.0 + angle.cos() * radius - 75.0;
         let y = height / 2.0 + angle.sin() * radius - 50.0;
 
-        instances.push(QuadInstance {
-            position: [x, y],
-            size: [150.0, 100.0],
-            color: [0.2, 0.5, 0.9, 0.9],
-            radii: [20.0, 20.0, 20.0, 20.0],
-            border_width: 2.0,
-            border_color: [0.4, 0.7, 1.0, 1.0],
-            shadow_softness: 12.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.5],
-            shadow_offset: [6.0, 6.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0],
-            ..QuadInstance::new()
-        });
+        instances.push(
+            QuadInstance::new()
+                .at(x, y)
+                .size(150.0, 100.0)
+                .color(0.2, 0.5, 0.9, 0.9)
+                .corner_radii([20.0, 20.0, 20.0, 20.0])
+                .border(2.0, 0.4, 0.7, 1.0, 1.0)
+                .shadow(12.0, [0.0, 0.0, 0.0, 0.5], [6.0, 6.0]),
+        );
     }
 
     instances

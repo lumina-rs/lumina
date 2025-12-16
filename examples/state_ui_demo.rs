@@ -252,16 +252,14 @@ impl App {
 
         // === Card 1: Counter ===
         let card1_x = margin;
-        quads.push(QuadInstance {
-            position: [card1_x, card_y],
-            size: [card_width, card_height],
-            color: card_color,
-            radii: [16.0; 4],
-            shadow_softness: 20.0,
-            shadow_color: [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }],
-            shadow_offset: [0.0, 4.0],
-            ..QuadInstance::new()
-        });
+        quads.push(
+            QuadInstance::new()
+                .at(card1_x, card_y)
+                .size(card_width, card_height)
+                .color_rgba(card_color)
+                .corner_radius(16.0)
+                .shadow(20.0, [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }], [0.0, 4.0])
+        );
 
         // Counter label
         let label = self.text_renderer.create_buffer("COUNTER", 11.0, 16.0);
@@ -311,16 +309,14 @@ impl App {
 
         // === Card 2: Temperature ===
         let card2_x = margin + card_width + card_gap;
-        quads.push(QuadInstance {
-            position: [card2_x, card_y],
-            size: [card_width, card_height],
-            color: card_color,
-            radii: [16.0; 4],
-            shadow_softness: 20.0,
-            shadow_color: [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }],
-            shadow_offset: [0.0, 4.0],
-            ..QuadInstance::new()
-        });
+        quads.push(
+            QuadInstance::new()
+                .at(card2_x, card_y)
+                .size(card_width, card_height)
+                .color_rgba(card_color)
+                .corner_radius(16.0)
+                .shadow(20.0, [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }], [0.0, 4.0])
+        );
 
         // Temp label
         let label = self.text_renderer.create_buffer("TEMPERATURE", 11.0, 16.0);
@@ -375,16 +371,14 @@ impl App {
 
         // === Card 3: Theme ===
         let card3_x = margin + (card_width + card_gap) * 2.0;
-        quads.push(QuadInstance {
-            position: [card3_x, card_y],
-            size: [card_width, card_height],
-            color: card_color,
-            radii: [16.0; 4],
-            shadow_softness: 20.0,
-            shadow_color: [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }],
-            shadow_offset: [0.0, 4.0],
-            ..QuadInstance::new()
-        });
+        quads.push(
+            QuadInstance::new()
+                .at(card3_x, card_y)
+                .size(card_width, card_height)
+                .color_rgba(card_color)
+                .corner_radius(16.0)
+                .shadow(20.0, [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }], [0.0, 4.0])
+        );
 
         // Theme label
         let label = self.text_renderer.create_buffer("THEME", 11.0, 16.0);
@@ -400,17 +394,17 @@ impl App {
         let indicator_size = 48.0;
         let indicator_x = card3_x + 24.0;
         let indicator_y = card_y + 60.0;
-        quads.push(QuadInstance {
-            position: [indicator_x, indicator_y],
-            size: [indicator_size, indicator_size],
-            color: if is_dark {
-                [0.2, 0.2, 0.35, 1.0]
-            } else {
-                [1.0, 0.85, 0.3, 1.0]
-            },
-            radii: [24.0; 4],
-            ..QuadInstance::new()
-        });
+        quads.push(
+            QuadInstance::new()
+                .at(indicator_x, indicator_y)
+                .size(indicator_size, indicator_size)
+                .color_rgba(if is_dark {
+                    [0.2, 0.2, 0.35, 1.0]
+                } else {
+                    [1.0, 0.85, 0.3, 1.0]
+                })
+                .corner_radius(24.0)
+        );
 
         // Theme name
         let theme_text = if is_dark { "Dark" } else { "Light" };

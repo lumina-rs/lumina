@@ -86,18 +86,13 @@ impl AnimatedBox {
         let x = self.base_x + offset - (scaled_size - self.size) / 2.0;
         let y = self.base_y + offset - (scaled_size - self.size) / 2.0;
 
-        QuadInstance {
-            position: [x, y],
-            size: [scaled_size, scaled_size],
-            color: self.color,
-            radii: [12.0 * scale; 4],
-            border_width: 2.0,
-            border_color: [1.0, 1.0, 1.0, 0.5],
-            shadow_softness: 12.0 * scale,
-            shadow_color: [0.0, 0.0, 0.0, 0.4],
-            shadow_offset: [4.0 * scale, 6.0 * scale],
-            ..QuadInstance::new()
-        }
+        QuadInstance::new()
+            .at(x, y)
+            .size(scaled_size, scaled_size)
+            .color_rgba(self.color)
+            .corner_radii([12.0 * scale; 4])
+            .border(2.0, 1.0, 1.0, 1.0, 0.5)
+            .shadow(12.0 * scale, [0.0, 0.0, 0.0, 0.4], [4.0 * scale, 6.0 * scale])
     }
 }
 
@@ -332,15 +327,14 @@ impl PhysicsRecorderApp {
         }
 
         // Add HUD background
-        quads.push(QuadInstance {
-            position: [10.0, 10.0],
-            size: [280.0, 130.0],
-            color: [0.0, 0.0, 0.0, 0.8],
-            radii: [8.0; 4],
-            border_width: 1.0,
-            border_color: [0.4, 0.4, 0.5, 0.8],
-            ..QuadInstance::new()
-        });
+        quads.push(
+            QuadInstance::new()
+                .at(10.0, 10.0)
+                .size(280.0, 130.0)
+                .color(0.0, 0.0, 0.0, 0.8)
+                .corner_radius(8.0)
+                .border(1.0, 0.4, 0.4, 0.5, 0.8)
+        );
 
         // Add timeline overlay quads
         quads.extend(self.timeline.render(&self.recorder));

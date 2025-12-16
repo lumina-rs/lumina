@@ -237,33 +237,18 @@ impl ParticlesApp {
 fn create_background(width: f32, height: f32) -> Vec<QuadInstance> {
     vec![
         // Ground line
-        QuadInstance {
-            position: [0.0, height - 60.0],
-            size: [width, 2.0],
-            color: [0.3, 0.3, 0.35, 1.0],
-            radii: [0.0, 0.0, 0.0, 0.0],
-            border_width: 0.0,
-            border_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_softness: 0.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_offset: [0.0, 0.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0],
-            ..QuadInstance::new()
-        },
+        QuadInstance::new()
+            .at(0.0, height - 60.0)
+            .size(width, 2.0)
+            .color(0.3, 0.3, 0.35, 1.0),
         // Emitter base indicator
-        QuadInstance {
-            position: [0.0, 0.0], // Will be updated
-            size: [20.0, 20.0],
-            color: [0.5, 0.5, 0.6, 0.8],
-            radii: [10.0, 10.0, 10.0, 10.0],
-            border_width: 2.0,
-            border_color: [0.7, 0.7, 0.8, 1.0],
-            shadow_softness: 4.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.3],
-            shadow_offset: [2.0, 2.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0],
-            ..QuadInstance::new()
-        },
+        QuadInstance::new()
+            .at(0.0, 0.0) // Will be updated
+            .size(20.0, 20.0)
+            .color(0.5, 0.5, 0.6, 0.8)
+            .corner_radius(10.0)
+            .border(2.0, 0.7, 0.7, 0.8, 1.0)
+            .shadow(4.0, [0.0, 0.0, 0.0, 0.3], [2.0, 2.0]),
     ]
 }
 
@@ -281,27 +266,26 @@ fn create_ui(viewport_height: f32, mode: ParticleMode) -> Vec<QuadInstance> {
 
     for (i, (m, color)) in modes.iter().enumerate() {
         let selected = *m == mode;
-        instances.push(QuadInstance {
-            position: [20.0 + i as f32 * 70.0, viewport_height - 50.0],
-            size: [60.0, 30.0],
-            color: if selected {
-                *color
-            } else {
-                [color[0] * 0.5, color[1] * 0.5, color[2] * 0.5, 0.5]
-            },
-            radii: [6.0, 6.0, 6.0, 6.0],
-            border_width: if selected { 2.0 } else { 1.0 },
-            border_color: if selected {
-                [1.0, 1.0, 1.0, 1.0]
-            } else {
-                [0.5, 0.5, 0.5, 0.5]
-            },
-            shadow_softness: 0.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_offset: [0.0, 0.0],
-            transform_style: [0.0, 0.0, 0.0, 0.0],
-            ..QuadInstance::new()
-        });
+        let display_color = if selected {
+            *color
+        } else {
+            [color[0] * 0.5, color[1] * 0.5, color[2] * 0.5, 0.5]
+        };
+        let border_width = if selected { 2.0 } else { 1.0 };
+        let border_color = if selected {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            [0.5, 0.5, 0.5, 0.5]
+        };
+
+        instances.push(
+            QuadInstance::new()
+                .at(20.0 + i as f32 * 70.0, viewport_height - 50.0)
+                .size(60.0, 30.0)
+                .color_rgba(display_color)
+                .corner_radius(6.0)
+                .border(border_width, border_color[0], border_color[1], border_color[2], border_color[3])
+        );
     }
 
     instances

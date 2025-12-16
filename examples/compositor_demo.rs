@@ -354,44 +354,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut quads = Vec::new();
 
             // Desktop background
-            quads.push(QuadInstance {
-                position: [0.0, 0.0],
-                size: [screen_w, screen_h],
-                color: [0.176, 0.204, 0.212, 1.0], // #2d3436
-                radii: [0.0; 4],
-                border_width: 0.0,
-                border_color: [0.0; 4],
-                shadow_softness: 0.0,
-                shadow_color: [0.0; 4],
-                shadow_offset: [0.0; 2],
-                transform_style: [0.0; 4],
-                texture_params: [0.0, 1.0, 1.0, 0.0],
-                gradient_start: [0.0; 4],
-                gradient_end: [0.0; 4],
-                gradient_params: [0.0; 4],
-            });
+            quads.push(
+                QuadInstance::new()
+                    .at(0.0, 0.0)
+                    .size(screen_w, screen_h)
+                    .color(0.176, 0.204, 0.212, 1.0) // #2d3436
+            );
 
             // Draw windows (in order, so later ones appear on top)
             for win in &self.windows {
                 let total_height = win.height + TITLE_BAR_HEIGHT;
 
                 // Window shadow
-                quads.push(QuadInstance {
-                    position: [win.x - 4.0, win.y - 4.0],
-                    size: [win.width + 8.0, total_height + 8.0],
-                    color: [0.0, 0.0, 0.0, 0.0],
-                    radii: [8.0; 4],
-                    border_width: 0.0,
-                    border_color: [0.0; 4],
-                    shadow_softness: if win.active { 20.0 } else { 12.0 },
-                    shadow_color: [0.0, 0.0, 0.0, if win.active { 0.5 } else { 0.3 }],
-                    shadow_offset: [0.0, 8.0],
-                    transform_style: [0.0; 4],
-                    texture_params: [0.0, 1.0, 1.0, 0.0],
-                    gradient_start: [0.0; 4],
-                    gradient_end: [0.0; 4],
-                    gradient_params: [0.0; 4],
-                });
+                let shadow_alpha = if win.active { 0.5 } else { 0.3 };
+                let shadow_softness = if win.active { 20.0 } else { 12.0 };
+                quads.push(
+                    QuadInstance::new()
+                        .at(win.x - 4.0, win.y - 4.0)
+                        .size(win.width + 8.0, total_height + 8.0)
+                        .color(0.0, 0.0, 0.0, 0.0)
+                        .corner_radius(8.0)
+                        .shadow(shadow_softness, [0.0, 0.0, 0.0, shadow_alpha], [0.0, 8.0])
+                );
 
                 // Title bar
                 let title_color = if win.active {
@@ -408,135 +392,71 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ]
                 };
 
-                quads.push(QuadInstance {
-                    position: [win.x, win.y],
-                    size: [win.width, TITLE_BAR_HEIGHT],
-                    color: title_color,
-                    radii: [8.0, 8.0, 0.0, 0.0],
-                    border_width: 0.0,
-                    border_color: [0.0; 4],
-                    shadow_softness: 0.0,
-                    shadow_color: [0.0; 4],
-                    shadow_offset: [0.0; 2],
-                    transform_style: [0.0; 4],
-                    texture_params: [0.0, 1.0, 1.0, 0.0],
-                    gradient_start: [0.0; 4],
-                    gradient_end: [0.0; 4],
-                    gradient_params: [0.0; 4],
-                });
+                quads.push(
+                    QuadInstance::new()
+                        .at(win.x, win.y)
+                        .size(win.width, TITLE_BAR_HEIGHT)
+                        .color_rgba(title_color)
+                        .corner_radii([8.0, 8.0, 0.0, 0.0])
+                );
 
                 // Window buttons (close, minimize, maximize)
                 let button_y = win.y + 8.0;
                 let button_size = 16.0;
 
                 // Close button (red)
-                quads.push(QuadInstance {
-                    position: [win.x + win.width - 28.0, button_y],
-                    size: [button_size, button_size],
-                    color: [0.91, 0.30, 0.24, 1.0], // #e74c3c
-                    radii: [8.0; 4],
-                    border_width: 0.0,
-                    border_color: [0.0; 4],
-                    shadow_softness: 0.0,
-                    shadow_color: [0.0; 4],
-                    shadow_offset: [0.0; 2],
-                    transform_style: [0.0; 4],
-                    texture_params: [0.0, 1.0, 1.0, 0.0],
-                    gradient_start: [0.0; 4],
-                    gradient_end: [0.0; 4],
-                    gradient_params: [0.0; 4],
-                });
+                quads.push(
+                    QuadInstance::new()
+                        .at(win.x + win.width - 28.0, button_y)
+                        .size(button_size, button_size)
+                        .color(0.91, 0.30, 0.24, 1.0) // #e74c3c
+                        .corner_radius(8.0)
+                );
 
                 // Maximize button (yellow)
-                quads.push(QuadInstance {
-                    position: [win.x + win.width - 52.0, button_y],
-                    size: [button_size, button_size],
-                    color: [0.95, 0.61, 0.07, 1.0], // #f39c12
-                    radii: [8.0; 4],
-                    border_width: 0.0,
-                    border_color: [0.0; 4],
-                    shadow_softness: 0.0,
-                    shadow_color: [0.0; 4],
-                    shadow_offset: [0.0; 2],
-                    transform_style: [0.0; 4],
-                    texture_params: [0.0, 1.0, 1.0, 0.0],
-                    gradient_start: [0.0; 4],
-                    gradient_end: [0.0; 4],
-                    gradient_params: [0.0; 4],
-                });
+                quads.push(
+                    QuadInstance::new()
+                        .at(win.x + win.width - 52.0, button_y)
+                        .size(button_size, button_size)
+                        .color(0.95, 0.61, 0.07, 1.0) // #f39c12
+                        .corner_radius(8.0)
+                );
 
                 // Minimize button (green)
-                quads.push(QuadInstance {
-                    position: [win.x + win.width - 76.0, button_y],
-                    size: [button_size, button_size],
-                    color: [0.15, 0.68, 0.38, 1.0], // #27ae60
-                    radii: [8.0; 4],
-                    border_width: 0.0,
-                    border_color: [0.0; 4],
-                    shadow_softness: 0.0,
-                    shadow_color: [0.0; 4],
-                    shadow_offset: [0.0; 2],
-                    transform_style: [0.0; 4],
-                    texture_params: [0.0, 1.0, 1.0, 0.0],
-                    gradient_start: [0.0; 4],
-                    gradient_end: [0.0; 4],
-                    gradient_params: [0.0; 4],
-                });
+                quads.push(
+                    QuadInstance::new()
+                        .at(win.x + win.width - 76.0, button_y)
+                        .size(button_size, button_size)
+                        .color(0.15, 0.68, 0.38, 1.0) // #27ae60
+                        .corner_radius(8.0)
+                );
 
                 // Content area
-                quads.push(QuadInstance {
-                    position: [win.x, win.y + TITLE_BAR_HEIGHT],
-                    size: [win.width, win.height],
-                    color: win.content_color,
-                    radii: [0.0, 0.0, 8.0, 8.0],
-                    border_width: 0.0,
-                    border_color: [0.0; 4],
-                    shadow_softness: 0.0,
-                    shadow_color: [0.0; 4],
-                    shadow_offset: [0.0; 2],
-                    transform_style: [0.0; 4],
-                    texture_params: [0.0, 1.0, 1.0, 0.0],
-                    gradient_start: [0.0; 4],
-                    gradient_end: [0.0; 4],
-                    gradient_params: [0.0; 4],
-                });
+                quads.push(
+                    QuadInstance::new()
+                        .at(win.x, win.y + TITLE_BAR_HEIGHT)
+                        .size(win.width, win.height)
+                        .color_rgba(win.content_color)
+                        .corner_radii([0.0, 0.0, 8.0, 8.0])
+                );
             }
 
             // Taskbar
-            quads.push(QuadInstance {
-                position: [0.0, screen_h - 48.0],
-                size: [screen_w, 48.0],
-                color: [0.125, 0.125, 0.125, 0.95],
-                radii: [0.0; 4],
-                border_width: 0.0,
-                border_color: [0.0; 4],
-                shadow_softness: 0.0,
-                shadow_color: [0.0; 4],
-                shadow_offset: [0.0; 2],
-                transform_style: [0.0; 4],
-                texture_params: [0.0, 1.0, 1.0, 0.0],
-                gradient_start: [0.0; 4],
-                gradient_end: [0.0; 4],
-                gradient_params: [0.0; 4],
-            });
+            quads.push(
+                QuadInstance::new()
+                    .at(0.0, screen_h - 48.0)
+                    .size(screen_w, 48.0)
+                    .color(0.125, 0.125, 0.125, 0.95)
+            );
 
             // Launcher button
-            quads.push(QuadInstance {
-                position: [8.0, screen_h - 42.0],
-                size: [44.0, 36.0],
-                color: [0.29, 0.62, 1.0, 1.0],
-                radii: [4.0; 4],
-                border_width: 0.0,
-                border_color: [0.0; 4],
-                shadow_softness: 0.0,
-                shadow_color: [0.0; 4],
-                shadow_offset: [0.0; 2],
-                transform_style: [0.0; 4],
-                texture_params: [0.0, 1.0, 1.0, 0.0],
-                gradient_start: [0.0; 4],
-                gradient_end: [0.0; 4],
-                gradient_params: [0.0; 4],
-            });
+            quads.push(
+                QuadInstance::new()
+                    .at(8.0, screen_h - 42.0)
+                    .size(44.0, 36.0)
+                    .color(0.29, 0.62, 1.0, 1.0)
+                    .corner_radius(4.0)
+            );
 
             // Taskbar buttons for each window
             let mut button_x = 60.0;
@@ -546,22 +466,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     [0.25, 0.25, 0.25, 1.0]
                 };
-                quads.push(QuadInstance {
-                    position: [button_x, screen_h - 42.0],
-                    size: [100.0, 36.0],
-                    color: button_color,
-                    radii: [4.0; 4],
-                    border_width: 0.0,
-                    border_color: [0.0; 4],
-                    shadow_softness: 0.0,
-                    shadow_color: [0.0; 4],
-                    shadow_offset: [0.0; 2],
-                    transform_style: [0.0; 4],
-                    texture_params: [0.0, 1.0, 1.0, 0.0],
-                    gradient_start: [0.0; 4],
-                    gradient_end: [0.0; 4],
-                    gradient_params: [0.0; 4],
-                });
+                quads.push(
+                    QuadInstance::new()
+                        .at(button_x, screen_h - 42.0)
+                        .size(100.0, 36.0)
+                        .color_rgba(button_color)
+                        .corner_radius(4.0)
+                );
                 button_x += 108.0;
             }
 
