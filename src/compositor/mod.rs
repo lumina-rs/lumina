@@ -1037,6 +1037,7 @@ impl Compositor {
                 target: blur_a_view,
                 tint: [1.0, 1.0, 1.0, 1.0],
                 clear: true,
+                scissor_rect: None,
             },
         );
 
@@ -1169,6 +1170,7 @@ impl Compositor {
                     target: output_view,
                     tint: self.backdrop_config.tint,
                     clear: true,
+                    scissor_rect: None,
                 },
             );
         }
@@ -1472,6 +1474,7 @@ impl Compositor {
                 target: blur_a_view,
                 tint: [1.0, 1.0, 1.0, 1.0],
                 clear: true,
+                scissor_rect: None,
             },
         );
 
@@ -1628,6 +1631,7 @@ impl Compositor {
                         target: blur_a_view,
                         tint: [1.0, 1.0, 1.0, 1.0],
                         clear: true,
+                        scissor_rect: None,
                     },
                 );
             }

@@ -36,6 +36,9 @@ pub struct BlitCopyParams<'a> {
     pub tint: [f32; 4],
     /// Whether to clear the target before blitting.
     pub clear: bool,
+    /// Optional scissor rect for region-specific blitting (x, y, width, height in physical pixels).
+    /// If None, renders to full target.
+    pub scissor_rect: Option<[u32; 4]>,
 }
 
 /// Pipeline for blitting textures.
@@ -313,6 +316,11 @@ impl BlitPipeline {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
+
+        // Set scissor rect if provided (for region-specific blitting)
+        if let Some(rect) = params.scissor_rect {
+            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+        }
 
         render_pass.set_pipeline(&self.copy_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
