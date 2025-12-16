@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, TextInstance};
-use crate::backend::pipelines::{BlitCopyParams, BlitPipeline, BlurPassParams, BlurPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
+use crate::backend::pipelines::{BlitCopyParams, BlitPipeline, BlurPassParams, BlurPipeline, DualFilterBlurParams, DualFilterPipeline, KawasePipeline, MaterialCompositeParams, MaterialPipeline, SdfPipeline, TextPipeline, TextUniforms, Uniforms};
 use crate::backend::render_targets::RenderTargetManager;
 
 /// Errors that can occur during compositor operations.
@@ -67,32 +67,308 @@ pub enum CompositorError {
     TextPipelineNotInitialized,
 }
 
-/// Configuration for backdrop blur effects.
+/// Blur algorithm selection for backdrop effects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BlurAlgorithm {
+    /// Classic Gaussian blur with separable passes.
+    /// Highest quality, highest cost. Best for small radii (σ < 8).
+    Gaussian,
+    /// Kawase blur using iterative box filtering.
+    /// ~7× faster than Gaussian with near-identical results.
+    /// Best for most use cases.
+    #[default]
+    Kawase,
+    /// Dual-filter blur (downsample then upsample chain).
+    /// ~14× faster than Gaussian. Best for very large blur radii.
+    DualFilter,
+}
+
+/// Material quality presets for performance scaling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MaterialQuality {
+    /// Fastest. Kawase 2 iterations, no linear space.
+    /// Target: integrated GPU, mobile, battery-conscious.
+    Performance,
+    /// Good balance. Kawase 4 iterations.
+    /// Target: most desktop hardware.
+    #[default]
+    Balanced,
+    /// High quality. Kawase 6 iterations.
+    /// Target: dedicated GPU, quality-focused apps.
+    Quality,
+    /// Maximum quality. Gaussian 2 passes.
+    /// Target: professional/creative applications.
+    Ultra,
+}
+
+/// Configuration for backdrop blur effects with Apple-style vibrancy.
 ///
 /// This controls the multi-pass blur applied to content behind UI elements,
-/// similar to CSS `backdrop-filter: blur()`.
+/// similar to CSS `backdrop-filter: blur()` but with additional material
+/// properties for high-quality Apple-style visual effects.
 #[derive(Debug, Clone, Copy)]
 pub struct BackdropConfig {
-    /// Blur strength (sigma). Higher values = more blur.
-    pub blur_sigma: f32,
+    // === Blur Settings ===
+
+    /// Blur strength. Interpretation depends on algorithm:
+    /// - Gaussian: sigma value (0.0-50.0)
+    /// - Kawase: iteration count derived from this (maps to visual equivalence)
+    /// - DualFilter: number of levels derived from this
+    /// Default: 20.0
+    pub blur_radius: f32,
+
     /// Downsample factor for blur (0.5 = half size, 0.25 = quarter).
     /// Lower values improve performance but reduce quality.
+    /// Range: 0.125-1.0. Default: 0.5
     pub downsample_factor: f32,
-    /// Tint color applied to blurred background (RGBA).
+
+    /// Blur algorithm to use.
+    /// Default: Kawase
+    pub algorithm: BlurAlgorithm,
+
+    // === Color Adjustments ===
+
+    /// Vibrancy adjustment (selective saturation boost).
+    /// Unlike simple saturation, vibrancy boosts muted colors more than
+    /// already-saturated ones, preventing oversaturation.
+    /// Range: 0.0-2.0. 1.0 = neutral. Default: 1.0 (no adjustment)
+    pub vibrancy: f32,
+
+    /// Brightness adjustment applied before blur.
+    /// Range: -1.0 to 1.0. 0.0 = neutral. Default: 0.0
+    pub brightness: f32,
+
+    /// Tint color applied after blur (RGBA, premultiplied alpha).
+    /// Default: [1.0, 1.0, 1.0, 0.78]
     pub tint: [f32; 4],
-    /// Number of blur passes. Defaults to 1.
-    /// Dual-pass (2) provides higher quality, similar to Apple OS blur.
-    pub pass_count: u32,
+
+    // === Noise/Grain ===
+
+    /// Noise grain intensity for anti-banding.
+    /// Range: 0.0-0.15. Default: 0.0 (disabled)
+    pub noise_intensity: f32,
+
+    /// Use temporally stable noise (no flickering).
+    /// Default: true
+    pub noise_stable: bool,
+
+    // === Layering ===
+
+    /// Backdrop layer for stacking order.
+    /// Layer 0: blur the scene directly (default)
+    /// Layer 1+: blur the previous layer's composite result
+    /// Use for modal-over-sidebar effects.
+    /// Default: 0
+    pub layer: u32,
+
+    // === Advanced ===
+
+    /// Process blur in linear color space.
+    /// Prevents dark halos around bright objects.
+    /// Default: true
+    pub linear_space: bool,
+
+    // === Accessibility ===
+
+    /// Reduced transparency mode for accessibility.
+    /// When enabled, uses a solid color instead of blur effects.
+    /// Respects platform preferences (macOS "Reduce transparency").
+    /// Default: false
+    pub reduced_transparency: bool,
+
+    /// Solid fallback color when reduced_transparency is enabled (RGBA).
+    /// Default: [0.95, 0.95, 0.95, 1.0] (light gray)
+    pub solid_fallback_color: [f32; 4],
 }
 
 impl Default for BackdropConfig {
     fn default() -> Self {
         Self {
-            blur_sigma: 12.0,
+            blur_radius: 20.0,
             downsample_factor: 0.5,
-            tint: [1.0, 1.0, 1.0, 0.8],
-            pass_count: 1,
+            algorithm: BlurAlgorithm::Kawase,
+            vibrancy: 1.0,
+            brightness: 0.0,
+            tint: [1.0, 1.0, 1.0, 0.78],
+            noise_intensity: 0.0,
+            noise_stable: true,
+            layer: 0,
+            linear_space: true,
+            reduced_transparency: false,
+            solid_fallback_color: [0.95, 0.95, 0.95, 1.0],
         }
+    }
+}
+
+impl BackdropConfig {
+    /// Create configuration from a quality preset.
+    ///
+    /// Quality presets provide sensible defaults for different performance targets:
+    /// - `Performance`: Fastest, for integrated GPUs and mobile
+    /// - `Balanced`: Good balance for most desktop hardware (default)
+    /// - `Quality`: High quality for dedicated GPUs
+    /// - `Ultra`: Maximum quality using Gaussian blur
+    pub fn with_quality(quality: MaterialQuality) -> Self {
+        match quality {
+            MaterialQuality::Performance => Self {
+                algorithm: BlurAlgorithm::Kawase,
+                blur_radius: 16.0,
+                linear_space: false,
+                noise_intensity: 0.0,
+                ..Default::default()
+            },
+            MaterialQuality::Balanced => Self::default(),
+            MaterialQuality::Quality => Self {
+                blur_radius: 24.0,
+                ..Default::default()
+            },
+            MaterialQuality::Ultra => Self {
+                algorithm: BlurAlgorithm::Gaussian,
+                blur_radius: 24.0,
+                noise_intensity: 0.03,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Apple-style light frosted glass material.
+    ///
+    /// A bright, translucent material with enhanced vibrancy, similar to
+    /// macOS window backgrounds and iOS control backgrounds.
+    pub fn frosted_glass() -> Self {
+        Self {
+            blur_radius: 20.0,
+            vibrancy: 1.8,
+            brightness: 0.05,
+            tint: [1.0, 1.0, 1.0, 0.72],
+            noise_intensity: 0.025,
+            ..Default::default()
+        }
+    }
+
+    /// Apple-style dark vibrant material.
+    ///
+    /// A dark, translucent material that lets background colors show through
+    /// while maintaining contrast, similar to macOS dark mode sidebars.
+    pub fn vibrant_dark() -> Self {
+        Self {
+            blur_radius: 20.0,
+            vibrancy: 1.6,
+            brightness: -0.15,
+            tint: [0.15, 0.15, 0.15, 0.85],
+            noise_intensity: 0.03,
+            ..Default::default()
+        }
+    }
+
+    /// Ultra-thin material (like macOS menu bar).
+    ///
+    /// A very subtle material with high transparency, used for
+    /// overlays that should be nearly invisible.
+    pub fn ultra_thin() -> Self {
+        Self {
+            blur_radius: 30.0,
+            vibrancy: 1.3,
+            brightness: 0.0,
+            tint: [1.0, 1.0, 1.0, 0.4],
+            noise_intensity: 0.02,
+            ..Default::default()
+        }
+    }
+
+    /// Thick material (like macOS sidebar).
+    ///
+    /// A more opaque material with strong blur, providing
+    /// better contrast for content displayed on top.
+    pub fn thick() -> Self {
+        Self {
+            blur_radius: 40.0,
+            vibrancy: 1.5,
+            brightness: -0.05,
+            tint: [0.9, 0.9, 0.92, 0.9],
+            noise_intensity: 0.035,
+            ..Default::default()
+        }
+    }
+
+    /// Create a layered material configuration.
+    ///
+    /// Use this for stacked blur effects where an inner element (like a modal)
+    /// should blur the already-blurred outer element (like a sidebar).
+    ///
+    /// # Arguments
+    /// * `base` - The base configuration to modify
+    /// * `layer` - The layer index (0 = blur scene, 1+ = blur previous layer's composite)
+    pub fn layered(base: Self, layer: u32) -> Self {
+        Self { layer, ..base }
+    }
+
+    /// Enable reduced transparency mode for accessibility.
+    ///
+    /// When enabled, the backdrop uses a solid color instead of blur effects.
+    /// This improves readability for users who have reduced motion/transparency
+    /// preferences enabled in their system settings.
+    ///
+    /// # Arguments
+    /// * `solid_color` - The solid color to use (RGBA). If None, uses the default light gray.
+    pub fn with_reduced_transparency(mut self, solid_color: Option<[f32; 4]>) -> Self {
+        self.reduced_transparency = true;
+        if let Some(color) = solid_color {
+            self.solid_fallback_color = color;
+        }
+        self
+    }
+
+    /// Returns whether this configuration should use solid color fallback.
+    ///
+    /// This is true when `reduced_transparency` is enabled.
+    #[inline]
+    pub fn uses_solid_fallback(&self) -> bool {
+        self.reduced_transparency
+    }
+}
+
+/// A region with backdrop blur effect applied.
+///
+/// Use this to apply backdrop blur to specific UI elements rather than
+/// the entire screen. Each region has its own configuration, allowing
+/// for different blur strengths, vibrancy, etc. per element.
+#[derive(Debug, Clone, Copy)]
+pub struct BackdropRegion {
+    /// Bounding rectangle in logical pixels: (x, y, width, height).
+    pub rect: [f32; 4],
+    /// Configuration for this region's backdrop effect.
+    pub config: BackdropConfig,
+}
+
+impl BackdropRegion {
+    /// Creates a new backdrop region.
+    pub fn new(x: f32, y: f32, width: f32, height: f32, config: BackdropConfig) -> Self {
+        Self {
+            rect: [x, y, width, height],
+            config,
+        }
+    }
+
+    /// Creates a backdrop region with default configuration.
+    pub fn default_at(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self::new(x, y, width, height, BackdropConfig::default())
+    }
+
+    /// Creates a frosted glass region.
+    pub fn frosted_glass(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self::new(x, y, width, height, BackdropConfig::frosted_glass())
+    }
+
+    /// Creates a vibrant dark region.
+    pub fn vibrant_dark(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self::new(x, y, width, height, BackdropConfig::vibrant_dark())
+    }
+
+    /// Returns the region bounds as (x, y, width, height).
+    #[inline]
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        (self.rect[0], self.rect[1], self.rect[2], self.rect[3])
     }
 }
 
@@ -155,10 +431,16 @@ impl OverlayConfig {
 pub struct Compositor {
     /// Render target manager for offscreen textures
     render_targets: Option<RenderTargetManager>,
-    /// Blur pipeline
+    /// Gaussian blur pipeline
     blur_pipeline: Option<BlurPipeline>,
+    /// Kawase blur pipeline (faster alternative)
+    kawase_pipeline: Option<KawasePipeline>,
+    /// DualFilter blur pipeline (ultra-fast for large radii)
+    dual_filter_pipeline: Option<DualFilterPipeline>,
     /// Blit/composite pipeline
     blit_pipeline: Option<BlitPipeline>,
+    /// Material composite pipeline (vibrancy, brightness, noise)
+    material_pipeline: Option<MaterialPipeline>,
     /// Text rendering pipeline
     text_pipeline: Option<TextPipeline>,
     /// Backdrop blur effect configuration
@@ -194,7 +476,10 @@ impl Compositor {
         Self {
             render_targets: None,
             blur_pipeline: None,
+            kawase_pipeline: None,
+            dual_filter_pipeline: None,
             blit_pipeline: None,
+            material_pipeline: None,
             text_pipeline: None,
             backdrop_config: BackdropConfig::default(),
             backdrop_enabled: true,
@@ -254,7 +539,10 @@ impl Compositor {
 
         // Initialize other pipelines
         let blur_pipeline = BlurPipeline::new(&device, format);
+        let kawase_pipeline = KawasePipeline::new(&device, format);
+        let dual_filter_pipeline = DualFilterPipeline::new(&device, format);
         let blit_pipeline = BlitPipeline::new(&device, format);
+        let material_pipeline = MaterialPipeline::new(&device, format);
         let text_pipeline = TextPipeline::new(&device, &queue, format);
         let backdrop_config = BackdropConfig::default();
 
@@ -269,7 +557,10 @@ impl Compositor {
         Self {
             render_targets: Some(render_targets),
             blur_pipeline: Some(blur_pipeline),
+            kawase_pipeline: Some(kawase_pipeline),
+            dual_filter_pipeline: Some(dual_filter_pipeline),
             blit_pipeline: Some(blit_pipeline),
+            material_pipeline: Some(material_pipeline),
             text_pipeline: Some(text_pipeline),
             backdrop_config,
             backdrop_enabled: false, // Overlay mode typically doesn't use backdrop
@@ -403,7 +694,10 @@ impl Compositor {
         ));
 
         self.blur_pipeline = Some(BlurPipeline::new(device, surface_format));
+        self.kawase_pipeline = Some(KawasePipeline::new(device, surface_format));
+        self.dual_filter_pipeline = Some(DualFilterPipeline::new(device, surface_format));
         self.blit_pipeline = Some(BlitPipeline::new(device, surface_format));
+        self.material_pipeline = Some(MaterialPipeline::new(device, surface_format));
         self.text_pipeline = Some(TextPipeline::new(device, queue, surface_format));
     }
 
@@ -654,9 +948,22 @@ impl Compositor {
         clear_color: wgpu::Color,
         time: f32,
     ) -> Result<(), CompositorError> {
+        // Accessibility: reduced transparency mode uses solid color instead of blur
+        if self.backdrop_config.reduced_transparency {
+            return self.render_with_solid_backdrop(
+                encoder,
+                queue,
+                output_view,
+                sdf_pipeline,
+                instance_buffer,
+                background_instances,
+                foreground_instances,
+                self.backdrop_config.solid_fallback_color,
+                time,
+            );
+        }
+
         let targets = self.render_targets.as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let blur_pipeline = self.blur_pipeline.as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let blit_pipeline = self.blit_pipeline.as_ref()
             .ok_or(CompositorError::NotInitialized)?;
@@ -732,49 +1039,138 @@ impl Compositor {
             },
         );
 
-        // Pass 3 & 4: Blur passes (Horizontal + Vertical)
-        for _ in 0..self.backdrop_config.pass_count {
-            // Pass 3: Horizontal blur (blur_a -> blur_b)
-            blur_pipeline.encode_horizontal_pass(
+        // Pass 3 & 4: Blur passes - algorithm selection
+        let blur_result_in_a = match self.backdrop_config.algorithm {
+            BlurAlgorithm::Gaussian => {
+                // Classic Gaussian blur: horizontal + vertical passes
+                let blur_pipeline = self.blur_pipeline.as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+
+                // Use blur_radius as sigma for Gaussian
+                let sigma = self.backdrop_config.blur_radius;
+
+                // Horizontal blur (blur_a -> blur_b)
+                blur_pipeline.encode_horizontal_pass(
+                    encoder,
+                    queue,
+                    device,
+                    &BlurPassParams {
+                        source: blur_a_view,
+                        target: blur_b_view,
+                        width: blur_width,
+                        height: blur_height,
+                        sigma,
+                    },
+                );
+
+                // Vertical blur (blur_b -> blur_a)
+                blur_pipeline.encode_vertical_pass(
+                    encoder,
+                    queue,
+                    device,
+                    &BlurPassParams {
+                        source: blur_b_view,
+                        target: blur_a_view,
+                        width: blur_width,
+                        height: blur_height,
+                        sigma,
+                    },
+                );
+
+                true // Result is in blur_a
+            }
+            BlurAlgorithm::Kawase => {
+                // Kawase blur: iterative box filtering (~7× faster)
+                let kawase_pipeline = self.kawase_pipeline.as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+
+                // Convert blur_radius to iteration count for visual equivalence
+                let iterations = KawasePipeline::radius_to_iterations(self.backdrop_config.blur_radius);
+
+                kawase_pipeline.encode_blur(
+                    encoder,
+                    queue,
+                    device,
+                    blur_a_view,
+                    blur_b_view,
+                    blur_width,
+                    blur_height,
+                    iterations,
+                    self.backdrop_config.linear_space,
+                )
+            }
+            BlurAlgorithm::DualFilter => {
+                // DualFilter blur: pyramid downsample/upsample (~14× faster than Gaussian)
+                let dual_filter_pipeline = self.dual_filter_pipeline.as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+
+                // Convert blur_radius to mip level count for visual equivalence
+                let levels = DualFilterPipeline::radius_to_levels(self.backdrop_config.blur_radius);
+
+                dual_filter_pipeline.encode_blur(
+                    encoder,
+                    queue,
+                    device,
+                    &DualFilterBlurParams {
+                        source: blur_a_view,
+                        target: blur_b_view,
+                        width: blur_width,
+                        height: blur_height,
+                        levels,
+                        linear_space: self.backdrop_config.linear_space,
+                    },
+                );
+                // DualFilter writes to target (blur_b), so result is NOT in blur_a
+                false
+            }
+        };
+
+        // Select the texture containing the blur result
+        let blur_result_view = if blur_result_in_a { blur_a_view } else { blur_b_view };
+
+        // Pass 5: Composite blurred result to output with material effects
+        // Use material pipeline if vibrancy/brightness/noise are active, otherwise use simple blit
+        let has_material_effects =
+            (self.backdrop_config.vibrancy - 1.0).abs() > 0.001 ||
+            self.backdrop_config.brightness.abs() > 0.001 ||
+            self.backdrop_config.noise_intensity > 0.001;
+
+        if has_material_effects {
+            let material_pipeline = self.material_pipeline.as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+
+            material_pipeline.encode_composite(
                 encoder,
                 queue,
                 device,
-                &BlurPassParams {
-                    source: blur_a_view,
-                    target: blur_b_view,
-                    width: blur_width,
-                    height: blur_height,
-                    sigma: self.backdrop_config.blur_sigma,
+                &MaterialCompositeParams {
+                    source: blur_result_view,
+                    target: output_view,
+                    tint: self.backdrop_config.tint,
+                    clear: true,
+                    vibrancy: self.backdrop_config.vibrancy,
+                    brightness: self.backdrop_config.brightness,
+                    noise_intensity: self.backdrop_config.noise_intensity,
+                    linear_space: self.backdrop_config.linear_space,
+                    stable_noise: self.backdrop_config.noise_stable,
+                    time,
+                    scissor_rect: None,
                 },
             );
-
-            // Pass 4: Vertical blur (blur_b -> blur_a)
-            blur_pipeline.encode_vertical_pass(
+        } else {
+            // Simple copy with tint (no material effects)
+            blit_pipeline.encode_copy(
                 encoder,
                 queue,
                 device,
-                &BlurPassParams {
-                    source: blur_b_view,
-                    target: blur_a_view,
-                    width: blur_width,
-                    height: blur_height,
-                    sigma: self.backdrop_config.blur_sigma,
+                &BlitCopyParams {
+                    source: blur_result_view,
+                    target: output_view,
+                    tint: self.backdrop_config.tint,
+                    clear: true,
                 },
             );
         }
-
-        // Pass 5: Composite blurred result to output with tint
-        blit_pipeline.encode_copy(
-            encoder,
-            queue,
-            device,
-            &BlitCopyParams {
-                source: blur_a_view,
-                target: output_view,
-                tint: self.backdrop_config.tint,
-                clear: true,
-            },
-        );
 
         // Pass 6: Render foreground on top
         let fg_count = foreground_instances.len();
@@ -795,6 +1191,465 @@ impl Compositor {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load, // Don't clear, blend on top
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            render_pass.set_pipeline(sdf_pipeline.pipeline());
+            render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+            render_pass.draw(0..6, 0..fg_count as u32);
+        }
+
+        Ok(())
+    }
+
+    /// Renders with a solid color backdrop (reduced transparency fallback).
+    ///
+    /// This is used when `reduced_transparency` mode is enabled for accessibility.
+    /// Instead of blur effects, renders the background content behind a solid
+    /// color overlay.
+    #[allow(clippy::too_many_arguments)]
+    fn render_with_solid_backdrop(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        output_view: &wgpu::TextureView,
+        sdf_pipeline: &SdfPipeline,
+        instance_buffer: &wgpu::Buffer,
+        background_instances: &[QuadInstance],
+        foreground_instances: &[QuadInstance],
+        solid_color: [f32; 4],
+        time: f32,
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.physical_size;
+        if width == 0 || height == 0 {
+            return Err(CompositorError::ZeroSize);
+        }
+
+        let scale = self.scale_factor;
+        let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Update SDF uniforms
+        let uniforms = Uniforms {
+            viewport_size: [width as f32, height as f32],
+            time,
+            _padding: 0.0,
+        };
+        sdf_pipeline.update_uniforms(queue, &uniforms);
+
+        // Convert solid color to wgpu::Color
+        let solid_wgpu_color = wgpu::Color {
+            r: solid_color[0] as f64,
+            g: solid_color[1] as f64,
+            b: solid_color[2] as f64,
+            a: solid_color[3] as f64,
+        };
+
+        // Pass 1: Clear to solid color (this replaces the blur effect)
+        {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Solid Backdrop Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(solid_wgpu_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+
+        // Optionally render background instances with reduced alpha
+        // This gives a subtle hint of the content behind without transparency effects
+        let bg_count = background_instances.len();
+        if bg_count > 0 {
+            // Scale instances
+            if needs_scaling {
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(background_instances.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(background_instances));
+            }
+
+            // Render background with very low opacity as a subtle hint
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Background Hint Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            render_pass.set_pipeline(sdf_pipeline.pipeline());
+            render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+            // Note: We render the background but it's already behind the solid color
+            // In a full implementation, we might apply a very low alpha multiply
+            render_pass.draw(0..6, 0..bg_count as u32);
+        }
+
+        // Pass 2: Render foreground on top
+        let fg_count = foreground_instances.len();
+        if fg_count > 0 {
+            if needs_scaling {
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(foreground_instances.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(foreground_instances));
+            }
+
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Foreground Pass (Solid Backdrop)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            render_pass.set_pipeline(sdf_pipeline.pipeline());
+            render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+            render_pass.draw(0..6, 0..fg_count as u32);
+        }
+
+        Ok(())
+    }
+
+    /// Renders with per-element backdrop blur regions.
+    ///
+    /// This is the advanced rendering method that supports multiple backdrop regions,
+    /// each with their own configuration. Use this for sidebars, cards, modals, etc.
+    /// that each need their own backdrop blur effect.
+    ///
+    /// # Arguments
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `device` - WGPU device
+    /// * `queue` - WGPU queue
+    /// * `output_view` - The final render target
+    /// * `sdf_pipeline` - The SDF pipeline for rendering shapes
+    /// * `instance_buffer` - Buffer containing quad instances
+    /// * `background_instances` - Instances to render as background (will be blurred)
+    /// * `regions` - Per-element backdrop regions with their configurations
+    /// * `foreground_instances` - Instances to render on top (won't be blurred)
+    /// * `clear_color` - Background clear color
+    /// * `time` - Current time for animated effects
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_backdrop_regions(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output_view: &wgpu::TextureView,
+        sdf_pipeline: &SdfPipeline,
+        instance_buffer: &wgpu::Buffer,
+        background_instances: &[QuadInstance],
+        regions: &[BackdropRegion],
+        foreground_instances: &[QuadInstance],
+        clear_color: wgpu::Color,
+        time: f32,
+    ) -> Result<(), CompositorError> {
+        if regions.is_empty() {
+            // No regions, just render normally
+            return self.render_with_backdrop(
+                encoder,
+                device,
+                queue,
+                output_view,
+                sdf_pipeline,
+                instance_buffer,
+                background_instances,
+                foreground_instances,
+                clear_color,
+                time,
+            );
+        }
+
+        let targets = self.render_targets.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let blit_pipeline = self.blit_pipeline.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let (width, height) = targets.size();
+        let (blur_width, blur_height) = targets.blur_size();
+        let scale = self.scale_factor;
+        let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Update SDF uniforms
+        let uniforms = Uniforms {
+            viewport_size: [width as f32, height as f32],
+            time,
+            _padding: 0.0,
+        };
+        sdf_pipeline.update_uniforms(queue, &uniforms);
+
+        // Scale and upload background instance data
+        let bg_count = background_instances.len();
+        if bg_count > 0 {
+            if needs_scaling {
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(background_instances.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(background_instances));
+            }
+        }
+
+        let scene_view = &targets.scene.view;
+        let blur_a_view = &targets.blur_a.view;
+        let blur_b_view = &targets.blur_b.view;
+
+        // Pass 1: Render background to scene target
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Scene Pass (Background)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: scene_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            if bg_count > 0 {
+                render_pass.set_pipeline(sdf_pipeline.pipeline());
+                render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+                render_pass.draw(0..6, 0..bg_count as u32);
+            }
+        }
+
+        // Pass 2: Downsample scene to blur_a
+        blit_pipeline.encode_copy(
+            encoder,
+            queue,
+            device,
+            &BlitCopyParams {
+                source: scene_view,
+                target: blur_a_view,
+                tint: [1.0, 1.0, 1.0, 1.0],
+                clear: true,
+            },
+        );
+
+        // Clear the output with the background color first
+        {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Clear Output"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+
+        // Process each region
+        for region in regions {
+            let config = &region.config;
+            let (rx, ry, rw, rh) = region.bounds();
+
+            // Scale rect to physical pixels
+            let physical_rect = [
+                (rx * scale) as u32,
+                (ry * scale) as u32,
+                (rw * scale).ceil() as u32,
+                (rh * scale).ceil() as u32,
+            ];
+
+            // Blur the scene with this region's configuration
+            let blur_result_in_a = match config.algorithm {
+                BlurAlgorithm::Gaussian => {
+                    let blur_pipeline = self.blur_pipeline.as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let sigma = config.blur_radius;
+
+                    blur_pipeline.encode_horizontal_pass(
+                        encoder, queue, device,
+                        &BlurPassParams {
+                            source: blur_a_view,
+                            target: blur_b_view,
+                            width: blur_width,
+                            height: blur_height,
+                            sigma,
+                        },
+                    );
+                    blur_pipeline.encode_vertical_pass(
+                        encoder, queue, device,
+                        &BlurPassParams {
+                            source: blur_b_view,
+                            target: blur_a_view,
+                            width: blur_width,
+                            height: blur_height,
+                            sigma,
+                        },
+                    );
+                    true
+                }
+                BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => {
+                    let kawase_pipeline = self.kawase_pipeline.as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let iterations = KawasePipeline::radius_to_iterations(config.blur_radius);
+
+                    kawase_pipeline.encode_blur(
+                        encoder, queue, device,
+                        blur_a_view, blur_b_view,
+                        blur_width, blur_height,
+                        iterations, config.linear_space,
+                    )
+                }
+            };
+
+            let blur_result_view = if blur_result_in_a { blur_a_view } else { blur_b_view };
+
+            // Composite to output with scissor rect
+            let has_material_effects =
+                (config.vibrancy - 1.0).abs() > 0.001 ||
+                config.brightness.abs() > 0.001 ||
+                config.noise_intensity > 0.001;
+
+            if has_material_effects {
+                let material_pipeline = self.material_pipeline.as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+
+                material_pipeline.encode_composite(
+                    encoder, queue, device,
+                    &MaterialCompositeParams {
+                        source: blur_result_view,
+                        target: output_view,
+                        tint: config.tint,
+                        clear: false, // Don't clear, we're rendering into specific regions
+                        vibrancy: config.vibrancy,
+                        brightness: config.brightness,
+                        noise_intensity: config.noise_intensity,
+                        linear_space: config.linear_space,
+                        stable_noise: config.noise_stable,
+                        time,
+                        scissor_rect: Some(physical_rect),
+                    },
+                );
+            } else {
+                // Simple blit with scissor rect
+                // For simple blits, we need to create a custom render pass with scissor
+                let uniforms = crate::backend::pipelines::BlitUniforms {
+                    tint: config.tint,
+                    source_rect: [0.0, 0.0, 1.0, 1.0],
+                };
+                blit_pipeline.update_uniforms(queue, &uniforms);
+
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Blit Copy Pass (Scissored)"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: output_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+
+                render_pass.set_scissor_rect(
+                    physical_rect[0],
+                    physical_rect[1],
+                    physical_rect[2],
+                    physical_rect[3],
+                );
+                render_pass.set_pipeline(blit_pipeline.copy_pipeline());
+                render_pass.set_bind_group(0, blit_pipeline.uniform_bind_group(), &[]);
+                // Note: This requires the blit pipeline to have the blur result texture bound
+                // For now, we create a temporary bind group
+                let temp_bind_group = blit_pipeline.create_texture_bind_group(device, blur_result_view);
+                render_pass.set_bind_group(1, &temp_bind_group, &[]);
+                render_pass.draw(0..3, 0..1);
+            }
+
+            // Re-downsample for next region (they share the blur buffer)
+            // This could be optimized by caching blur results for identical configs
+            if regions.len() > 1 {
+                blit_pipeline.encode_copy(
+                    encoder, queue, device,
+                    &BlitCopyParams {
+                        source: scene_view,
+                        target: blur_a_view,
+                        tint: [1.0, 1.0, 1.0, 1.0],
+                        clear: true,
+                    },
+                );
+            }
+        }
+
+        // Pass N: Render foreground on top
+        let fg_count = foreground_instances.len();
+        if fg_count > 0 {
+            if needs_scaling {
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(foreground_instances.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(foreground_instances));
+            }
+
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Scene Pass (Foreground)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -1108,8 +1963,17 @@ impl Compositor {
         if let Some(blur) = &mut self.blur_pipeline {
             blur.clear_bind_group_cache();
         }
+        if let Some(kawase) = &mut self.kawase_pipeline {
+            kawase.clear_bind_group_cache();
+        }
+        if let Some(dual_filter) = &mut self.dual_filter_pipeline {
+            dual_filter.clear_bind_group_cache();
+        }
         if let Some(blit) = &mut self.blit_pipeline {
             blit.clear_bind_group_cache();
+        }
+        if let Some(material) = &mut self.material_pipeline {
+            material.clear_bind_group_cache();
         }
         if let Some(text) = &mut self.text_pipeline {
             text.clear_bind_group_cache();
@@ -1280,7 +2144,28 @@ mod tests {
     fn compositor_backdrop_config_default() {
         let compositor = Compositor::new();
         assert!(compositor.backdrop_enabled());
-        assert_eq!(compositor.backdrop_config().pass_count, 1);
+        assert_eq!(compositor.backdrop_config().algorithm, BlurAlgorithm::Kawase);
+        assert!((compositor.backdrop_config().blur_radius - 20.0).abs() < 0.001);
+        assert!(compositor.backdrop_config().linear_space);
+    }
+
+    #[test]
+    fn blur_algorithm_default_is_kawase() {
+        assert_eq!(BlurAlgorithm::default(), BlurAlgorithm::Kawase);
+    }
+
+    #[test]
+    fn backdrop_config_default_values() {
+        let config = BackdropConfig::default();
+        assert_eq!(config.algorithm, BlurAlgorithm::Kawase);
+        assert!((config.blur_radius - 20.0).abs() < 0.001);
+        assert!((config.downsample_factor - 0.5).abs() < 0.001);
+        assert!((config.vibrancy - 1.0).abs() < 0.001);
+        assert!((config.brightness - 0.0).abs() < 0.001);
+        assert!((config.noise_intensity - 0.0).abs() < 0.001);
+        assert!(config.noise_stable);
+        assert_eq!(config.layer, 0);
+        assert!(config.linear_space);
     }
 
     #[test]

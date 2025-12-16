@@ -1,0 +1,439 @@
+//! Material composite pipeline for Apple-style backdrop effects.
+//!
+//! This pipeline handles the final composite pass with material properties:
+//! - Vibrancy: Selective saturation boost (muted colors boosted more)
+//! - Brightness: Pre-blur brightness adjustment
+//! - Noise: Dithering for anti-banding
+//! - Linear space: Proper color blending
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable};
+
+/// Uniform data for material composite operations.
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct MaterialUniforms {
+    /// Tint color multiplied with texture sample
+    pub tint: [f32; 4],
+    /// Source UV rect: (x, y, width, height)
+    pub source_rect: [f32; 4],
+    /// Material properties:
+    /// x: vibrancy (0.0-2.0, 1.0 = neutral)
+    /// y: brightness (-1.0 to 1.0, 0.0 = neutral)
+    /// z: noise_intensity (0.0-0.15)
+    /// w: flags (bit 0 = linear_space, bit 1 = stable_noise)
+    pub material: [f32; 4],
+    /// Screen offset for animated noise
+    pub screen_offset: [f32; 2],
+    /// Padding for alignment
+    pub _padding: [f32; 2],
+}
+
+impl Default for MaterialUniforms {
+    fn default() -> Self {
+        Self {
+            tint: [1.0, 1.0, 1.0, 1.0],
+            source_rect: [0.0, 0.0, 1.0, 1.0],
+            material: [1.0, 0.0, 0.0, 3.0], // vibrancy=1, brightness=0, noise=0, flags=3 (linear+stable)
+            screen_offset: [0.0, 0.0],
+            _padding: [0.0, 0.0],
+        }
+    }
+}
+
+impl MaterialUniforms {
+    /// Creates uniforms from material configuration.
+    pub fn from_config(
+        tint: [f32; 4],
+        vibrancy: f32,
+        brightness: f32,
+        noise_intensity: f32,
+        linear_space: bool,
+        stable_noise: bool,
+        time: f32,
+    ) -> Self {
+        let mut flags = 0.0f32;
+        if linear_space {
+            flags += 1.0;
+        }
+        if stable_noise {
+            flags += 2.0;
+        }
+
+        Self {
+            tint,
+            source_rect: [0.0, 0.0, 1.0, 1.0],
+            material: [vibrancy, brightness, noise_intensity, flags],
+            screen_offset: [time.sin() * 0.5 + 0.5, time.cos() * 0.5 + 0.5],
+            _padding: [0.0, 0.0],
+        }
+    }
+}
+
+/// Parameters for a material composite operation.
+pub struct MaterialCompositeParams<'a> {
+    /// Source texture view to read from.
+    pub source: &'a wgpu::TextureView,
+    /// Target texture view to write to.
+    pub target: &'a wgpu::TextureView,
+    /// Tint color multiplied with source texture.
+    pub tint: [f32; 4],
+    /// Whether to clear the target before compositing.
+    pub clear: bool,
+    /// Vibrancy adjustment (0.0-2.0, 1.0 = neutral).
+    pub vibrancy: f32,
+    /// Brightness adjustment (-1.0 to 1.0, 0.0 = neutral).
+    pub brightness: f32,
+    /// Noise intensity for anti-banding (0.0-0.15).
+    pub noise_intensity: f32,
+    /// Process in linear color space.
+    pub linear_space: bool,
+    /// Use temporally stable noise.
+    pub stable_noise: bool,
+    /// Current time for animated noise.
+    pub time: f32,
+    /// Optional scissor rect for per-element rendering (x, y, width, height in physical pixels).
+    /// If None, renders to full target.
+    pub scissor_rect: Option<[u32; 4]>,
+}
+
+/// Pipeline for material compositing.
+///
+/// # Performance: Bind Group Caching
+///
+/// This pipeline caches bind groups keyed by texture view pointer address.
+/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
+/// render targets are resized/recreated.
+pub struct MaterialPipeline {
+    material_pipeline: wgpu::RenderPipeline,
+    copy_pipeline: wgpu::RenderPipeline,
+    uniform_buffer: wgpu::Buffer,
+    uniform_bind_group: wgpu::BindGroup,
+    texture_bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// Cached bind groups keyed by texture view pointer address.
+    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
+}
+
+impl MaterialPipeline {
+    /// Creates a new material pipeline.
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Material Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/material.wgsl").into()),
+        });
+
+        // Create uniform bind group layout (group 0)
+        let uniform_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Material Uniform Bind Group Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+        // Create texture bind group layout (group 1)
+        let texture_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Material Texture Bind Group Layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Material Pipeline Layout"),
+            bind_group_layouts: &[&uniform_bind_group_layout, &texture_bind_group_layout],
+            push_constant_ranges: &[],
+        });
+
+        // Material composite pipeline (with vibrancy, brightness, noise)
+        let material_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Material Composite Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_material"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // Simple copy pipeline (for performance when no material effects needed)
+        let copy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Material Copy Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_copy"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // Create uniform buffer
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Material Uniform Buffer"),
+            size: std::mem::size_of::<MaterialUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Create uniform bind group
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material Uniform Bind Group"),
+            layout: &uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        // Create sampler
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Material Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        Self {
+            material_pipeline,
+            copy_pipeline,
+            uniform_buffer,
+            uniform_bind_group,
+            texture_bind_group_layout,
+            sampler,
+            cached_bind_groups: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Ensures a bind group for the texture view is cached, creating one if needed.
+    fn ensure_bind_group_cached(
+        &self,
+        device: &wgpu::Device,
+        texture_view: &wgpu::TextureView,
+    ) -> usize {
+        let key = texture_view as *const _ as usize;
+        let mut cache = self.cached_bind_groups.borrow_mut();
+        cache.entry(key).or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Material Texture Bind Group (Cached)"),
+                layout: &self.texture_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(texture_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            })
+        });
+        key
+    }
+
+    /// Clears the bind group cache.
+    pub fn clear_bind_group_cache(&self) {
+        self.cached_bind_groups.borrow_mut().clear();
+    }
+
+    /// Returns the number of cached bind groups.
+    pub fn cached_bind_group_count(&self) -> usize {
+        self.cached_bind_groups.borrow().len()
+    }
+
+    /// Updates the uniform buffer.
+    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &MaterialUniforms) {
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+    }
+
+    /// Checks if material effects are needed based on parameters.
+    fn needs_material_effects(params: &MaterialCompositeParams<'_>) -> bool {
+        // Use simple copy if no material effects are active
+        let vibrancy_active = (params.vibrancy - 1.0).abs() > 0.001;
+        let brightness_active = params.brightness.abs() > 0.001;
+        let noise_active = params.noise_intensity > 0.001;
+
+        vibrancy_active || brightness_active || noise_active
+    }
+
+    /// Encodes a material composite pass.
+    ///
+    /// Automatically selects between the full material pipeline and a simple
+    /// copy based on whether material effects are needed.
+    pub fn encode_composite(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &MaterialCompositeParams<'_>,
+    ) {
+        let uniforms = MaterialUniforms::from_config(
+            params.tint,
+            params.vibrancy,
+            params.brightness,
+            params.noise_intensity,
+            params.linear_space,
+            params.stable_noise,
+            params.time,
+        );
+        self.update_uniforms(queue, &uniforms);
+
+        let cache_key = self.ensure_bind_group_cached(device, params.source);
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Material Composite Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        // Set scissor rect if provided (for per-element backdrop rendering)
+        if let Some(rect) = params.scissor_rect {
+            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+        }
+
+        // Select pipeline based on whether effects are needed
+        let pipeline = if Self::needs_material_effects(params) {
+            &self.material_pipeline
+        } else {
+            &self.copy_pipeline
+        };
+
+        render_pass.set_pipeline(pipeline);
+        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+        let cache = self.cached_bind_groups.borrow();
+        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn material_uniforms_default() {
+        let uniforms = MaterialUniforms::default();
+        assert_eq!(uniforms.tint, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(uniforms.source_rect, [0.0, 0.0, 1.0, 1.0]);
+        // vibrancy=1, brightness=0, noise=0, flags=3
+        assert!((uniforms.material[0] - 1.0).abs() < 0.001);
+        assert!((uniforms.material[1] - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn material_uniforms_size() {
+        // Verify uniform struct is 64 bytes (16 x f32)
+        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 64);
+    }
+
+    #[test]
+    fn material_uniforms_from_config() {
+        let uniforms = MaterialUniforms::from_config(
+            [1.0, 0.5, 0.0, 0.8],
+            1.4,
+            -0.1,
+            0.025,
+            true,
+            true,
+            0.5,
+        );
+        assert_eq!(uniforms.tint, [1.0, 0.5, 0.0, 0.8]);
+        assert!((uniforms.material[0] - 1.4).abs() < 0.001); // vibrancy
+        assert!((uniforms.material[1] - -0.1).abs() < 0.001); // brightness
+        assert!((uniforms.material[2] - 0.025).abs() < 0.001); // noise
+        assert!((uniforms.material[3] - 3.0).abs() < 0.001); // flags (linear + stable)
+    }
+}

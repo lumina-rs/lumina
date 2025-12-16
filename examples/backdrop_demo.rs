@@ -153,7 +153,7 @@ struct BackdropApp {
     start_time: Instant,
     frame_times: VecDeque<f64>,
     frame_count: u64,
-    blur_sigma: f32,
+    blur_radius: f32,
     /// ViewTree is the single source of truth for foreground panel layout.
     /// This is used both for rendering (via generate_quads()) and for inspector hit-testing.
     view_tree: Option<ViewTree>,
@@ -167,10 +167,10 @@ impl BackdropApp {
     fn new() -> Self {
         let mut compositor = Compositor::new();
         compositor.set_backdrop_config(BackdropConfig {
-            blur_sigma: 16.0,
+            blur_radius: 16.0,
             downsample_factor: 0.5,
             tint: [1.0, 1.0, 1.0, 0.9],
-            pass_count: 1,
+            ..Default::default()
         });
 
         Self {
@@ -180,7 +180,7 @@ impl BackdropApp {
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
-            blur_sigma: 16.0,
+            blur_radius: 16.0,
             view_tree: None,
             #[cfg(feature = "dev-tools")]
             inspector: Inspector::new(),
@@ -424,7 +424,7 @@ impl ApplicationHandler for BackdropApp {
         }
         println!("  Q/Escape: Quit");
         println!();
-        println!("Blur sigma: {:.1}", self.blur_sigma);
+        println!("Blur radius: {:.1}", self.blur_radius);
         #[cfg(feature = "dev-tools")]
         println!("Inspector: DISABLED (press F12 to enable)");
     }
@@ -474,18 +474,18 @@ impl ApplicationHandler for BackdropApp {
                             );
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            self.blur_sigma = (self.blur_sigma + 2.0).min(50.0);
+                            self.blur_radius = (self.blur_radius + 2.0).min(50.0);
                             let mut config = *self.compositor.backdrop_config();
-                            config.blur_sigma = self.blur_sigma;
+                            config.blur_radius = self.blur_radius;
                             self.compositor.set_backdrop_config(config);
-                            println!("Blur sigma: {:.1}", self.blur_sigma);
+                            println!("Blur radius: {:.1}", self.blur_radius);
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            self.blur_sigma = (self.blur_sigma - 2.0).max(1.0);
+                            self.blur_radius = (self.blur_radius - 2.0).max(1.0);
                             let mut config = *self.compositor.backdrop_config();
-                            config.blur_sigma = self.blur_sigma;
+                            config.blur_radius = self.blur_radius;
                             self.compositor.set_backdrop_config(config);
-                            println!("Blur sigma: {:.1}", self.blur_sigma);
+                            println!("Blur radius: {:.1}", self.blur_radius);
                         }
                         _ => {}
                     }
