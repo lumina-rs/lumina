@@ -1,0 +1,1173 @@
+//! Text rendering context with cosmic-text integration.
+
+use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
+
+use crate::backend::buffers::{StyledTextInstance, TextInstance};
+use crate::layout::TextMeasurer;
+
+use super::{GlyphAtlas, TextStyle, TextTransform};
+
+#[cfg(feature = "text-sdf")]
+use super::{SdfAtlas, SdfCacheKey, SdfGenerator, SdfGlyphMetrics};
+
+#[cfg(feature = "text-sdf")]
+use crate::backend::buffers::SdfTextInstance;
+
+/// Text rendering context.
+///
+/// Handles text shaping, glyph rasterization, and atlas management. Supports
+/// HiDPI displays by internally scaling font metrics for crisp rendering while
+/// keeping all API coordinates in logical pixels.
+pub struct TextRenderer {
+    font_system: FontSystem,
+    swash_cache: SwashCache,
+    /// Display scale factor (1.0 = standard, 2.0 = Retina)
+    scale_factor: f32,
+}
+
+impl TextRenderer {
+    /// Creates a new text renderer with system fonts.
+    pub fn new() -> Self {
+        Self {
+            font_system: FontSystem::new(),
+            swash_cache: SwashCache::new(),
+            scale_factor: 1.0,
+        }
+    }
+
+    /// Sets the display scale factor for HiDPI rendering.
+    ///
+    /// On HiDPI/Retina displays, this is typically 2.0. Get this value from
+    /// `window.scale_factor()`.
+    ///
+    /// Once set, font sizes will be internally scaled for crisp rendering,
+    /// while all API coordinates remain in logical pixels.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let scale = window.scale_factor() as f32;
+    /// text_renderer.set_scale_factor(scale);
+    /// ```
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        self.scale_factor = scale.max(0.001);
+    }
+
+    /// Returns the current display scale factor.
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// Creates a new text buffer for rendering.
+    ///
+    /// Font size and line height are in **logical pixels**. They will be
+    /// internally scaled for crisp rendering on HiDPI displays.
+    ///
+    /// # Arguments
+    /// * `text` - The text content to render
+    /// * `font_size` - Font size in logical pixels (e.g., 16.0 for body text)
+    /// * `line_height` - Line height in logical pixels
+    ///
+    /// # Font Size Caching Behavior
+    ///
+    /// **Important:** Each unique font size creates separate glyph cache entries in
+    /// the atlas. This means:
+    ///
+    /// - `create_buffer("Hello", 16.0, 20.0)` caches glyphs at size 16
+    /// - `create_buffer("Hello", 16.5, 20.0)` caches **different** glyphs at size 16.5
+    /// - `create_buffer("Hello", 17.0, 20.0)` caches **different** glyphs at size 17
+    ///
+    /// **Avoid animating font sizes directly** (e.g., `font_size * spring_value`),
+    /// as this will rapidly exhaust the glyph atlas with hundreds of cached sizes.
+    ///
+    /// ## Recommended Pattern for Animated Text
+    ///
+    /// Use a fixed font size and apply [`TextTransform::scaled()`] for animation:
+    ///
+    /// ```ignore
+    /// // WRONG - exhausts atlas with unique sizes each frame
+    /// let animated_size = 24.0 * spring.position().x;
+    /// let buffer = text_renderer.create_buffer("Menu", animated_size, animated_size * 1.2);
+    ///
+    /// // CORRECT - single cached size, GPU-scaled animation
+    /// let buffer = text_renderer.create_buffer("Menu", 24.0, 28.8);
+    /// let scale = spring.position().x;
+    /// let instances = text_renderer.prepare_buffer_with_transform(
+    ///     &buffer, atlas, queue, pos, color,
+    ///     TextTransform::scaled(scale, scale),
+    /// );
+    /// ```
+    pub fn create_buffer(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
+        // Scale font metrics for HiDPI (internal physical resolution)
+        let scale = self.scale_factor;
+        let metrics = Metrics::new(font_size * scale, line_height * scale);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+
+        buffer.set_text(
+            &mut self.font_system,
+            text,
+            &Attrs::new(),
+            Shaping::Advanced,
+            None, // Use default alignment
+        );
+
+        buffer
+    }
+
+    /// Creates a text buffer with specified width for wrapping.
+    ///
+    /// All dimensions are in **logical pixels**.
+    ///
+    /// # Arguments
+    /// * `text` - The text content to render
+    /// * `font_size` - Font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    /// * `width` - Maximum width for text wrapping, in logical pixels
+    pub fn create_buffer_with_width(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        width: f32,
+    ) -> Buffer {
+        // Scale font metrics for HiDPI (internal physical resolution)
+        let scale = self.scale_factor;
+        let metrics = Metrics::new(font_size * scale, line_height * scale);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+
+        // Scale width to physical pixels for proper wrapping
+        buffer.set_size(&mut self.font_system, Some(width * scale), None);
+        buffer.set_text(
+            &mut self.font_system,
+            text,
+            &Attrs::new(),
+            Shaping::Advanced,
+            None,
+        );
+
+        buffer
+    }
+
+    /// Prepares text for rendering by rasterizing glyphs and uploading to the atlas.
+    ///
+    /// Returns a list of TextInstance quads ready for GPU rendering. All coordinates
+    /// in the returned instances are in **logical pixels**, matching the position
+    /// parameter. The compositor will handle scaling to physical pixels.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `atlas` - The glyph atlas to upload glyphs to
+    /// * `queue` - The GPU command queue for texture uploads
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `color` - Text color [r, g, b, a]
+    ///
+    /// # Atlas Exhaustion
+    ///
+    /// If the glyph atlas is full, glyphs that cannot be cached will be silently
+    /// skipped, causing text to appear incomplete. The atlas will log a warning
+    /// to stderr when this occurs. To prevent this:
+    ///
+    /// - Use fixed font sizes (see [`create_buffer`](Self::create_buffer) documentation)
+    /// - Monitor atlas usage via [`GlyphAtlas::fill_percentage()`]
+    /// - Use [`TextTransform::scaled()`] for size animation instead of changing font size
+    pub fn prepare_buffer(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+    ) -> Vec<TextInstance> {
+        let mut instances = Vec::new();
+        let scale = self.scale_factor;
+        let inv_scale = 1.0 / scale;
+
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                // Get physical glyph with subpixel positioning
+                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let cache_key = physical_glyph.cache_key;
+
+                // Rasterize and cache glyph if needed
+                let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
+                    Some(img) => img,
+                    None => continue,
+                };
+
+                let placement = &image.placement;
+                let width = placement.width;
+                let height = placement.height;
+
+                // Skip empty glyphs (spaces, etc.)
+                if width == 0 || height == 0 {
+                    continue;
+                }
+
+                // Get or insert glyph into atlas
+                let uv = if let Some(uv) = atlas.get_uv(&cache_key) {
+                    uv
+                } else {
+                    // Convert to grayscale if needed
+                    let data: Vec<u8> = match image.content {
+                        cosmic_text::SwashContent::Mask => image.data.clone(),
+                        cosmic_text::SwashContent::Color => {
+                            // Use alpha channel from RGBA
+                            image.data.chunks(4).map(|rgba| rgba[3]).collect()
+                        }
+                        cosmic_text::SwashContent::SubpixelMask => {
+                            // Average RGB channels
+                            image.data.chunks(3).map(|rgb| {
+                                ((rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3) as u8
+                            }).collect()
+                        }
+                    };
+
+                    match atlas.insert(queue, cache_key, width, height, &data) {
+                        Some(uv) => uv,
+                        None => continue, // Atlas full
+                    }
+                };
+
+                // Calculate glyph position in physical pixels (internal calculation)
+                // - run.line_y is in physical pixels (from scaled font metrics)
+                // - physical_glyph.x/y are subpixel offsets in physical pixels
+                // - placement.left/top are in physical pixels
+                let phys_glyph_x = physical_glyph.x as f32 + placement.left as f32;
+                let phys_glyph_y = run.line_y + physical_glyph.y as f32 - placement.top as f32;
+
+                // Convert to logical coordinates for output
+                // position is already in logical coords, glyph offsets need conversion
+                let glyph_x = position[0] + phys_glyph_x * inv_scale;
+                let glyph_y = position[1] + phys_glyph_y * inv_scale;
+
+                // Glyph size also converted to logical for consistent scaling
+                let glyph_w = width as f32 * inv_scale;
+                let glyph_h = height as f32 * inv_scale;
+
+                instances.push(TextInstance::new(
+                    [glyph_x, glyph_y],
+                    [glyph_w, glyph_h],
+                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                    color,
+                ));
+            }
+        }
+
+        instances
+    }
+
+    /// Prepares text for rendering with affine transforms.
+    ///
+    /// Similar to [`prepare_buffer`](Self::prepare_buffer), but applies skew,
+    /// rotation, and/or scale transforms to each glyph for stylized effects.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `atlas` - The glyph atlas to upload glyphs to
+    /// * `queue` - The GPU command queue for texture uploads
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `color` - Text color [r, g, b, a]
+    /// * `transform` - Transform parameters (skew, rotation, scale)
+    ///
+    /// # Example
+    /// ```ignore
+    /// let transform = TextTransform::italic(-0.3);
+    /// let instances = text_renderer.prepare_buffer_with_transform(
+    ///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], transform,
+    /// );
+    /// ```
+    pub fn prepare_buffer_with_transform(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+        transform: TextTransform,
+    ) -> Vec<TextInstance> {
+        let mut instances = Vec::new();
+        let scale = self.scale_factor;
+        let inv_scale = 1.0 / scale;
+
+        // Get line height for baseline-relative origin
+        let line_height = buffer.metrics().line_height * inv_scale;
+
+        // Extract transform scale - we apply this CPU-side to both positions AND sizes
+        // This ensures proper kerning when scaling text
+        let (scale_x, scale_y) = transform.scale;
+
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let cache_key = physical_glyph.cache_key;
+
+                let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
+                    Some(img) => img,
+                    None => continue,
+                };
+
+                let placement = &image.placement;
+                let width = placement.width;
+                let height = placement.height;
+
+                if width == 0 || height == 0 {
+                    continue;
+                }
+
+                let uv = if let Some(uv) = atlas.get_uv(&cache_key) {
+                    uv
+                } else {
+                    let data: Vec<u8> = match image.content {
+                        cosmic_text::SwashContent::Mask => image.data.clone(),
+                        cosmic_text::SwashContent::Color => {
+                            image.data.chunks(4).map(|rgba| rgba[3]).collect()
+                        }
+                        cosmic_text::SwashContent::SubpixelMask => {
+                            image.data.chunks(3).map(|rgb| {
+                                ((rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3) as u8
+                            }).collect()
+                        }
+                    };
+
+                    match atlas.insert(queue, cache_key, width, height, &data) {
+                        Some(uv) => uv,
+                        None => continue,
+                    }
+                };
+
+                // Calculate base offsets from text origin (in logical coords)
+                let offset_x = (physical_glyph.x as f32 + placement.left as f32) * inv_scale;
+                let offset_y = (run.line_y + physical_glyph.y as f32 - placement.top as f32) * inv_scale;
+
+                // Apply scale to BOTH positions and sizes (CPU-side for proper kerning)
+                let glyph_x = position[0] + offset_x * scale_x;
+                let glyph_y = position[1] + offset_y * scale_y;
+                let glyph_w = width as f32 * inv_scale * scale_x;
+                let glyph_h = height as f32 * inv_scale * scale_y;
+
+                // Calculate origin for skew/rotation (scale it too)
+                let origin = if transform.origin == (0.0, 0.0) {
+                    // Default: transform around bottom-left (near baseline)
+                    [0.0, line_height * scale_y]
+                } else {
+                    [transform.origin.0 * scale_x, transform.origin.1 * scale_y]
+                };
+
+                // Pass skew/rotation to shader, but scale is already applied (use 1.0)
+                instances.push(TextInstance::with_transform(
+                    [glyph_x, glyph_y],
+                    [glyph_w, glyph_h],
+                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                    color,
+                    [transform.skew, transform.rotation, 1.0, 1.0], // Scale already applied
+                    origin,
+                ));
+            }
+        }
+
+        instances
+    }
+
+    /// Convenience method: prepare buffer with italic skew.
+    ///
+    /// This is a shorthand for `prepare_buffer_with_transform` with just a skew value.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `atlas` - The glyph atlas to upload glyphs to
+    /// * `queue` - The GPU command queue for texture uploads
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `color` - Text color [r, g, b, a]
+    /// * `skew` - Skew factor (negative = italic left, e.g., -0.3)
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Render italic text
+    /// let instances = text_renderer.prepare_buffer_italic(
+    ///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], -0.35,
+    /// );
+    /// ```
+    pub fn prepare_buffer_italic(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+        skew: f32,
+    ) -> Vec<TextInstance> {
+        self.prepare_buffer_with_transform(
+            buffer,
+            atlas,
+            queue,
+            position,
+            color,
+            TextTransform::italic(skew),
+        )
+    }
+
+    /// Prepares styled text with outline and shadow effects.
+    ///
+    /// Returns [`StyledTextInstance`] quads for rendering with the
+    /// [`StyledTextPipeline`]. Use this for titles, menu text, and
+    /// other stylized text that needs outlines or shadows.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `atlas` - The glyph atlas to upload glyphs to
+    /// * `queue` - The GPU command queue for texture uploads
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `style` - Text styling (fill, outline, shadow, transform)
+    ///
+    /// # Example
+    /// ```ignore
+    /// let style = TextStyle::new()
+    ///     .fill([1.0, 1.0, 1.0, 1.0])
+    ///     .outline([0.1, 0.1, 0.3, 1.0], 2.0)
+    ///     .shadow([0.0, 0.0, 0.0, 0.6], [2.0, 2.0])
+    ///     .italic(-0.2);
+    ///
+    /// let instances = text_renderer.prepare_buffer_styled(
+    ///     &buffer, atlas, queue, [100.0, 200.0], style,
+    /// );
+    /// ```
+    pub fn prepare_buffer_styled(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        style: TextStyle,
+    ) -> Vec<StyledTextInstance> {
+        let mut instances = Vec::new();
+        let scale = self.scale_factor;
+        let inv_scale = 1.0 / scale;
+
+        let line_height = buffer.metrics().line_height * inv_scale;
+        let transform = style.transform;
+        let (scale_x, scale_y) = transform.scale;
+
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let cache_key = physical_glyph.cache_key;
+
+                let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
+                    Some(img) => img,
+                    None => continue,
+                };
+
+                let placement = &image.placement;
+                let width = placement.width;
+                let height = placement.height;
+
+                if width == 0 || height == 0 {
+                    continue;
+                }
+
+                let uv = if let Some(uv) = atlas.get_uv(&cache_key) {
+                    uv
+                } else {
+                    let data: Vec<u8> = match image.content {
+                        cosmic_text::SwashContent::Mask => image.data.clone(),
+                        cosmic_text::SwashContent::Color => {
+                            image.data.chunks(4).map(|rgba| rgba[3]).collect()
+                        }
+                        cosmic_text::SwashContent::SubpixelMask => {
+                            image.data.chunks(3).map(|rgb| {
+                                ((rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3) as u8
+                            }).collect()
+                        }
+                    };
+
+                    match atlas.insert(queue, cache_key, width, height, &data) {
+                        Some(uv) => uv,
+                        None => continue,
+                    }
+                };
+
+                // Calculate positions with scale applied
+                let offset_x = (physical_glyph.x as f32 + placement.left as f32) * inv_scale;
+                let offset_y = (run.line_y + physical_glyph.y as f32 - placement.top as f32) * inv_scale;
+
+                let glyph_x = position[0] + offset_x * scale_x;
+                let glyph_y = position[1] + offset_y * scale_y;
+                let glyph_w = width as f32 * inv_scale * scale_x;
+                let glyph_h = height as f32 * inv_scale * scale_y;
+
+                // Calculate padding needed for outline and shadow
+                // The quad needs to be expanded to have room for effects outside the glyph
+                let outline_pad = style.outline_width;
+                let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur;
+                let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur;
+                let pad_x = outline_pad.max(shadow_pad_x);
+                let pad_y = outline_pad.max(shadow_pad_y);
+
+                // Expanded quad position and size
+                let expanded_x = glyph_x - pad_x;
+                let expanded_y = glyph_y - pad_y;
+                let expanded_w = glyph_w + pad_x * 2.0;
+                let expanded_h = glyph_h + pad_y * 2.0;
+
+                // Calculate expanded UV coordinates
+                // UV per pixel for the original glyph
+                let uv_per_px_x = (uv.u1 - uv.u0) / glyph_w;
+                let uv_per_px_y = (uv.v1 - uv.v0) / glyph_h;
+
+                // Expand UV range (these may go "outside" the glyph, which is fine -
+                // the shader will return 0 when sampling outside glyph_uv_bounds)
+                let expanded_u0 = uv.u0 - pad_x * uv_per_px_x;
+                let expanded_v0 = uv.v0 - pad_y * uv_per_px_y;
+                let expanded_u1 = uv.u1 + pad_x * uv_per_px_x;
+                let expanded_v1 = uv.v1 + pad_y * uv_per_px_y;
+
+                let origin = if transform.origin == (0.0, 0.0) {
+                    // Adjust origin to account for padding
+                    [pad_x, line_height * scale_y + pad_y]
+                } else {
+                    [transform.origin.0 * scale_x + pad_x, transform.origin.1 * scale_y + pad_y]
+                };
+
+                let mut instance = StyledTextInstance::with_style(
+                    [expanded_x, expanded_y],
+                    [expanded_w, expanded_h],
+                    [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
+                    style.fill,
+                    [transform.skew, transform.rotation, 1.0, 1.0],
+                    origin,
+                    style.outline_color,
+                    style.outline_width,
+                    style.shadow_color,
+                    style.shadow_offset,
+                    style.shadow_blur,
+                );
+                // Set the original glyph UV bounds for sampling bounds checking
+                instance.glyph_uv_bounds = [uv.u0, uv.v0, uv.u1, uv.v1];
+                instances.push(instance);
+            }
+        }
+
+        instances
+    }
+
+    /// Prepares text with per-character instances for animation.
+    ///
+    /// Returns a vector of instances in character order. The index in the
+    /// returned vector corresponds to the character index, enabling staggered
+    /// animations (e.g., wave effects, typewriter reveals).
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `atlas` - The glyph atlas to upload glyphs to
+    /// * `queue` - The GPU command queue for texture uploads
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `color` - Text color [r, g, b, a]
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Prepare once
+    /// let char_instances = text_renderer.prepare_buffer_per_char(
+    ///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0],
+    /// );
+    ///
+    /// // Each frame - animate by character index
+    /// for (i, inst) in char_instances.iter_mut().enumerate() {
+    ///     let delay = i as f32 * 0.05;
+    ///     let t = (time - delay).max(0.0).min(1.0);
+    ///     // Apply wave effect
+    ///     inst.position[1] += (t * std::f32::consts::PI).sin() * 5.0;
+    /// }
+    /// ```
+    pub fn prepare_buffer_per_char(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+    ) -> Vec<TextInstance> {
+        // This is the same as prepare_buffer, but guaranteed to be in character order
+        // (which prepare_buffer already does, but this method makes the contract explicit)
+        self.prepare_buffer(buffer, atlas, queue, position, color)
+    }
+
+    /// Prepares styled text with per-character instances for animation.
+    ///
+    /// Combines styled rendering (outlines, shadows) with per-character
+    /// access for animated reveals and effects.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let style = TextStyle::new()
+    ///     .fill([1.0, 1.0, 1.0, 1.0])
+    ///     .outline([0.0, 0.0, 0.0, 1.0], 1.5);
+    ///
+    /// let char_instances = text_renderer.prepare_buffer_styled_per_char(
+    ///     &buffer, atlas, queue, [100.0, 200.0], style,
+    /// );
+    ///
+    /// // Animate each character
+    /// for (i, inst) in char_instances.iter_mut().enumerate() {
+    ///     let t = calculate_reveal_progress(i, time);
+    ///     inst.color[3] *= t; // Fade in
+    ///     inst.outline_color[3] *= t;
+    /// }
+    /// ```
+    pub fn prepare_buffer_styled_per_char(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        style: TextStyle,
+    ) -> Vec<StyledTextInstance> {
+        // Same as prepare_buffer_styled - instances are already in character order
+        self.prepare_buffer_styled(buffer, atlas, queue, position, style)
+    }
+
+    /// Measures the size of text without rendering.
+    ///
+    /// Returns (width, height) in **logical pixels**.
+    pub fn measure(&mut self, buffer: &Buffer) -> (f32, f32) {
+        let mut width: f32 = 0.0;
+        let mut height: f32 = 0.0;
+        let inv_scale = 1.0 / self.scale_factor;
+
+        for run in buffer.layout_runs() {
+            let run_width = run.line_w;
+            width = width.max(run_width);
+            height = height.max(run.line_top + run.line_height);
+        }
+
+        // Convert from physical to logical
+        (width * inv_scale, height * inv_scale)
+    }
+
+    /// Returns a mutable reference to the font system.
+    pub fn font_system_mut(&mut self) -> &mut FontSystem {
+        &mut self.font_system
+    }
+
+    /// Returns a mutable reference to the swash cache.
+    pub fn swash_cache_mut(&mut self) -> &mut SwashCache {
+        &mut self.swash_cache
+    }
+
+    /// Returns a reference to the font system.
+    pub fn font_system(&self) -> &FontSystem {
+        &self.font_system
+    }
+}
+
+// =============================================================================
+// TextMeasurer Implementation
+// =============================================================================
+
+impl TextMeasurer for TextRenderer {
+    /// Measures text dimensions for layout calculation.
+    ///
+    /// This implementation creates a temporary buffer, measures it, and discards it.
+    /// For repeated measurements of the same text, consider caching the buffer.
+    fn measure_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let buffer = match max_width {
+            Some(width) => self.create_buffer_with_width(text, font_size, line_height, width),
+            None => self.create_buffer(text, font_size, line_height),
+        };
+        self.measure(&buffer)
+    }
+}
+
+// =============================================================================
+// SDF Text Methods (feature: text-sdf)
+// =============================================================================
+
+#[cfg(feature = "text-sdf")]
+impl TextRenderer {
+    /// Prepares text for SDF rendering.
+    ///
+    /// Unlike raster rendering, SDF text is resolution-independent. The `target_size`
+    /// determines the display size, while the actual SDF is generated at a fixed
+    /// atlas size for quality.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer (from `create_buffer`)
+    /// * `sdf_atlas` - The SDF glyph atlas
+    /// * `sdf_generator` - The SDF generator
+    /// * `queue` - GPU command queue
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `color` - Text color [r, g, b, a]
+    /// * `target_size` - Desired display font size in logical pixels
+    ///
+    /// # Returns
+    /// Vector of SDF text instances ready for rendering, or empty if generation fails.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Create buffer at layout size (e.g., 24px for metric calculation)
+    /// let buffer = text_renderer.create_buffer("Hello", 24.0, 28.8);
+    ///
+    /// // Render at dynamic size (e.g., animated 48px)
+    /// let instances = text_renderer.prepare_buffer_sdf(
+    ///     &buffer, &mut sdf_atlas, &sdf_generator, &queue,
+    ///     [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], 48.0,
+    /// );
+    /// ```
+    #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
+    pub fn prepare_buffer_sdf(
+        &mut self,
+        buffer: &Buffer,
+        sdf_atlas: &mut SdfAtlas,
+        sdf_generator: &SdfGenerator,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+        target_size: f32,
+    ) -> Vec<SdfTextInstance> {
+        let mut instances = Vec::new();
+        let scale = self.scale_factor;
+        let inv_scale = 1.0 / scale;
+
+        // Get the layout font size from buffer metrics
+        let layout_size = buffer.metrics().font_size * inv_scale;
+
+        // Scale factor from layout to target size
+        let size_scale = target_size / layout_size;
+
+        // SDF parameters for anti-aliasing
+        let sdf_size = sdf_generator.glyph_size() as f32;
+        let sdf_range = sdf_generator.range();
+        // Multiply by 2.0 because SDF range covers [-range, +range] (total span 2*range)
+        let screen_px_range = (target_size / sdf_size) * sdf_range * 2.0;
+
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let cache_key = physical_glyph.cache_key;
+
+                // Create SDF cache key (font_id + glyph_id, size-independent)
+                let sdf_key = SdfCacheKey::new(cache_key.font_id, cache_key.glyph_id);
+
+                // Try to get from SDF atlas or generate
+                let (uv, metrics) = match sdf_atlas.get_uv_and_metrics(&sdf_key) {
+                    Some(result) => result,
+                    None => {
+                        // Need to generate - get font data
+                        let font_data = match self.get_font_data(cache_key.font_id) {
+                            Some(data) => data,
+                            None => continue,
+                        };
+
+                        // Generate MTSDF with plane_bounds for positioning
+                        let generated = match sdf_generator.generate_glyph(
+                            &font_data,
+                            0, // font index
+                            cache_key.glyph_id,
+                        ) {
+                            Some(g) => g,
+                            None => continue, // No outline (e.g., space)
+                        };
+
+                        // Insert into atlas with plane_bounds metadata
+                        let metrics = SdfGlyphMetrics {
+                            width: generated.width,
+                            height: generated.height,
+                            sdf_size,
+                            range: sdf_range,
+                            plane_bounds: generated.plane_bounds,
+                        };
+
+                        match sdf_atlas.insert(
+                            queue,
+                            sdf_key,
+                            generated.width,
+                            generated.height,
+                            &generated.data,
+                            metrics,
+                        ) {
+                            Some(result) => result,
+                            None => continue, // Atlas full
+                        }
+                    }
+                };
+
+                // Calculate glyph position using plane_bounds.
+                //
+                // plane_bounds is in em units (0-1 = 1em) relative to the typographic origin:
+                // - left/right: horizontal offset from pen position
+                // - bottom/top: vertical offset from baseline (Y-up in font coords)
+                //
+                // For Y-down screen coordinates, we flip the Y:
+                //   glyph_y = baseline_y - plane_bounds.top * target_size
+
+                // Pen position from text shaping (scaled to target size)
+                let pen_x = physical_glyph.x as f32 * inv_scale * size_scale;
+                let baseline_y = run.line_y * inv_scale * size_scale;
+
+                // Position using plane_bounds (em units * target_size = pixels)
+                let pb = &metrics.plane_bounds;
+                let glyph_x = position[0] + pen_x + pb.left * target_size;
+                let glyph_y = position[1] + baseline_y - pb.top * target_size;
+                let glyph_w = pb.width() * target_size;
+                let glyph_h = pb.height() * target_size;
+
+                instances.push(SdfTextInstance::new(
+                    [glyph_x, glyph_y],
+                    [glyph_w, glyph_h],
+                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                    color,
+                    screen_px_range,
+                ));
+            }
+        }
+
+        instances
+    }
+
+    /// Prepares styled SDF text with outline and shadow effects.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `sdf_atlas` - The SDF glyph atlas
+    /// * `sdf_generator` - The SDF generator
+    /// * `queue` - GPU command queue
+    /// * `position` - Base position [x, y] in logical pixels
+    /// * `style` - Text styling (fill, outline, shadow, transform)
+    /// * `target_size` - Desired display font size in logical pixels
+    #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
+    pub fn prepare_buffer_sdf_styled(
+        &mut self,
+        buffer: &Buffer,
+        sdf_atlas: &mut SdfAtlas,
+        sdf_generator: &SdfGenerator,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        style: TextStyle,
+        target_size: f32,
+    ) -> Vec<SdfTextInstance> {
+        let mut instances = Vec::new();
+        let scale = self.scale_factor;
+        let inv_scale = 1.0 / scale;
+
+        let layout_size = buffer.metrics().font_size * inv_scale;
+        let size_scale = target_size / layout_size;
+
+        let sdf_size = sdf_generator.glyph_size() as f32;
+        let sdf_range = sdf_generator.range();
+        // Multiply by 2.0 because SDF range covers [-range, +range] (total span 2*range)
+        let screen_px_range = (target_size / sdf_size) * sdf_range * 2.0;
+
+        let transform = style.transform;
+        let (scale_x, scale_y) = transform.scale;
+        let line_height = buffer.metrics().line_height * inv_scale * size_scale;
+
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let cache_key = physical_glyph.cache_key;
+                let sdf_key = SdfCacheKey::new(cache_key.font_id, cache_key.glyph_id);
+
+                let (uv, metrics) = match sdf_atlas.get_uv_and_metrics(&sdf_key) {
+                    Some(result) => result,
+                    None => {
+                        let font_data = match self.get_font_data(cache_key.font_id) {
+                            Some(data) => data,
+                            None => continue,
+                        };
+
+                        let generated = match sdf_generator.generate_glyph(
+                            &font_data,
+                            0,
+                            cache_key.glyph_id,
+                        ) {
+                            Some(g) => g,
+                            None => continue,
+                        };
+
+                        let metrics = SdfGlyphMetrics {
+                            width: generated.width,
+                            height: generated.height,
+                            sdf_size,
+                            range: sdf_range,
+                            plane_bounds: generated.plane_bounds,
+                        };
+
+                        match sdf_atlas.insert(
+                            queue,
+                            sdf_key,
+                            generated.width,
+                            generated.height,
+                            &generated.data,
+                            metrics,
+                        ) {
+                            Some(result) => result,
+                            None => continue,
+                        }
+                    }
+                };
+
+                // Calculate glyph position using plane_bounds.
+                // See prepare_buffer_sdf for detailed explanation.
+
+                // Pen position from text shaping (scaled to target size)
+                let pen_x = physical_glyph.x as f32 * inv_scale * size_scale;
+                let baseline_y = run.line_y * inv_scale * size_scale;
+
+                // Position using plane_bounds (em units * target_size = pixels)
+                let pb = &metrics.plane_bounds;
+                let base_x = pen_x + pb.left * target_size;
+                let base_y = baseline_y - pb.top * target_size;
+                let base_w = pb.width() * target_size;
+                let base_h = pb.height() * target_size;
+
+                // Apply transform scale
+                let glyph_x = position[0] + base_x * scale_x;
+                let glyph_y = position[1] + base_y * scale_y;
+                let glyph_w = base_w * scale_x;
+                let glyph_h = base_h * scale_y;
+
+                // Calculate padding needed for outline and shadow
+                // The quad needs to be expanded to have room for effects outside the glyph
+
+                let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur + 2.0;
+                let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur + 2.0;
+                // Pad enough for outline too (though outline is usually small)
+                // Use max of outline and shadow padding?
+                let pad_x = shadow_pad_x.max(style.outline_width + 2.0);
+                let pad_y = shadow_pad_y.max(style.outline_width + 2.0);
+
+                // Expanded quad position and size
+                let expanded_x = glyph_x - pad_x;
+                let expanded_y = glyph_y - pad_y;
+                let expanded_w = glyph_w + pad_x * 2.0;
+                let expanded_h = glyph_h + pad_y * 2.0;
+
+                // Calculate expanded UV coordinates
+                // UV per pixel for the original glyph
+                let uv_per_px_x = (uv.u1 - uv.u0) / glyph_w;
+                let uv_per_px_y = (uv.v1 - uv.v0) / glyph_h;
+
+                let expanded_u0 = uv.u0 - pad_x * uv_per_px_x;
+                let expanded_v0 = uv.v0 - pad_y * uv_per_px_y;
+                let expanded_u1 = uv.u1 + pad_x * uv_per_px_x;
+                let expanded_v1 = uv.v1 + pad_y * uv_per_px_y;
+
+                // Convert shadow offset to UV units
+                let shadow_uv_offset_x = style.shadow_offset[0] * uv_per_px_x;
+                let shadow_uv_offset_y = style.shadow_offset[1] * uv_per_px_y;
+
+                let origin = if transform.origin == (0.0, 0.0) {
+                    [pad_x, line_height * scale_y + pad_y]
+                } else {
+                    [transform.origin.0 * scale_x + pad_x, transform.origin.1 * scale_y + pad_y]
+                };
+
+                let mut instance = SdfTextInstance::with_style(
+                    [expanded_x, expanded_y],
+                    [expanded_w, expanded_h],
+                    [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
+                    style.fill,
+                    screen_px_range,
+                    [transform.skew, transform.rotation, 1.0, 1.0], // Scale applied above
+                    origin,
+                    style.outline_color,
+                    style.outline_width,
+                    style.shadow_color,
+                    [shadow_uv_offset_x, shadow_uv_offset_y],
+                );
+                // Set the original glyph UV bounds for sampling bounds checking
+                instance.glyph_uv_bounds = [uv.u0, uv.v0, uv.u1, uv.v1];
+                instances.push(instance);
+            }
+        }
+
+        instances
+    }
+
+    /// Gets font data bytes for a font ID.
+    ///
+    /// This extracts the raw font file bytes from fontdb, which is needed
+    /// for SDF generation via swash.
+    fn get_font_data(&self, font_id: fontdb::ID) -> Option<Vec<u8>> {
+        let db = self.font_system.db();
+
+        // Get the face info to find the source
+        let face = db.face(font_id)?;
+
+        // Get the font source
+        match &face.source {
+            fontdb::Source::Binary(data) => Some(data.as_ref().as_ref().to_vec()),
+            fontdb::Source::File(path) => std::fs::read(path).ok(),
+            fontdb::Source::SharedFile(_path, data) => Some(data.as_ref().as_ref().to_vec()),
+        }
+    }
+}
+
+impl Default for TextRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_instance_size() {
+        // TextInstance should be exactly 80 bytes for GPU alignment
+        assert_eq!(std::mem::size_of::<TextInstance>(), 80);
+    }
+
+    #[test]
+    fn text_instance_new_defaults() {
+        let inst = TextInstance::new([10.0, 20.0], [100.0, 50.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(inst.position, [10.0, 20.0]);
+        assert_eq!(inst.size, [100.0, 50.0]);
+        assert_eq!(inst.uv, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(inst.color, [1.0, 1.0, 1.0, 1.0]);
+        // Default transform: no skew, no rotation, scale 1:1
+        assert_eq!(inst.transform, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(inst.origin, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn text_instance_with_transform() {
+        let inst = TextInstance::with_transform(
+            [10.0, 20.0],
+            [100.0, 50.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [-0.3, 0.5, 1.2, 1.0],
+            [5.0, 10.0],
+        );
+        assert_eq!(inst.transform, [-0.3, 0.5, 1.2, 1.0]);
+        assert_eq!(inst.origin, [5.0, 10.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn text_instance_builder_methods() {
+        let inst = TextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0])
+            .skew(-0.25)
+            .rotation(0.1)
+            .scale(1.5, 2.0)
+            .transform_origin(8.0, 16.0);
+
+        assert_eq!(inst.transform[0], -0.25); // skew
+        assert!((inst.transform[1] - 0.1).abs() < 0.001); // rotation
+        assert_eq!(inst.transform[2], 1.5); // scale_x
+        assert_eq!(inst.transform[3], 2.0); // scale_y
+        assert_eq!(inst.origin[0], 8.0);
+        assert_eq!(inst.origin[1], 16.0);
+    }
+
+    #[test]
+    fn text_instance_scaled_preserves_transform() {
+        let inst = TextInstance::new([100.0, 200.0], [50.0, 25.0], [0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 0.0, 1.0])
+            .skew(-0.3)
+            .rotation(0.5)
+            .transform_origin(10.0, 20.0);
+
+        let scaled = inst.scaled(2.0);
+
+        // Position and size should be scaled
+        assert_eq!(scaled.position, [200.0, 400.0]);
+        assert_eq!(scaled.size, [100.0, 50.0]);
+        // UV and color preserved
+        assert_eq!(scaled.uv, inst.uv);
+        assert_eq!(scaled.color, inst.color);
+        // Transform angles/factors preserved (not scaled)
+        assert_eq!(scaled.transform, inst.transform);
+        // Origin offset is scaled (it's a dimensional value)
+        assert_eq!(scaled.origin[0], 20.0);
+        assert_eq!(scaled.origin[1], 40.0);
+    }
+
+    // =========================================================================
+    // Text Measurement Tests
+    // =========================================================================
+
+    #[test]
+    fn measure_single_line_height_equals_line_height() {
+        // Single-line text height should equal the line_height, not line_y + line_height.
+        // This test catches the bug where line_y (baseline) was incorrectly added.
+        let mut renderer = TextRenderer::new();
+        let font_size = 14.0;
+        let line_height = 16.8;
+
+        let buffer = renderer.create_buffer("Hello", font_size, line_height);
+        let (_, measured_height) = renderer.measure(&buffer);
+
+        // Height should be approximately line_height (within floating point tolerance)
+        // If this fails with a value ~11px higher, the bug has regressed
+        assert!(
+            (measured_height - line_height).abs() < 1.0,
+            "Single-line text height {measured_height} should be close to line_height {line_height}, \
+             not inflated by baseline offset"
+        );
+    }
+
+    #[test]
+    fn measure_height_not_inflated_by_baseline() {
+        // The original bug added line_y (baseline position, ~11px for 14px font) to the height.
+        // For 14px font with 16.8 line_height, this caused 27.8px instead of 16.8px.
+        let mut renderer = TextRenderer::new();
+        let font_size = 14.0;
+        let line_height = 16.8;
+
+        let buffer = renderer.create_buffer("Test", font_size, line_height);
+        let (_, measured_height) = renderer.measure(&buffer);
+
+        // Height must not exceed 2x the line_height (catches double-counting)
+        assert!(
+            measured_height < line_height * 1.5,
+            "Height {measured_height} appears inflated - possibly adding baseline to line_height"
+        );
+    }
+
+    #[test]
+    fn measure_multiline_text_height() {
+        let mut renderer = TextRenderer::new();
+        let font_size = 14.0;
+        let line_height = 20.0;
+
+        // Create a buffer with wrapping to force multiple lines
+        let buffer = renderer.create_buffer_with_width("Line one\nLine two\nLine three", font_size, line_height, 200.0);
+        let (_, measured_height) = renderer.measure(&buffer);
+
+        // Three lines should be approximately 3 * line_height
+        let expected_height = line_height * 3.0;
+        assert!(
+            (measured_height - expected_height).abs() < line_height,
+            "Multi-line height {measured_height} should be close to {expected_height} (3 lines)"
+        );
+    }
+
+    #[test]
+    fn measure_width_reasonable() {
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("Hello World", 14.0, 16.8);
+        let (width, _) = renderer.measure(&buffer);
+
+        // Width should be positive and reasonable for 11 characters
+        assert!(width > 0.0, "Width should be positive");
+        assert!(width < 500.0, "Width should be reasonable for short text");
+    }
+
+    #[test]
+    fn measure_empty_text() {
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("", 14.0, 16.8);
+        let (width, height) = renderer.measure(&buffer);
+
+        // Empty text should have zero width (no glyphs to render)
+        assert!(width < 1.0, "Empty text width should be near zero, got {width}");
+        // Note: cosmic-text may still return line_height for empty text (one empty line)
+        // The important thing is that height is not inflated beyond line_height
+        assert!(height <= 16.8 + 1.0, "Empty text height {height} should not exceed line_height");
+    }
+}

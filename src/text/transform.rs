@@ -1,0 +1,183 @@
+//! Text transform options for stylized rendering.
+
+/// Text transform options for stylized rendering.
+///
+/// Use this to apply affine transforms (skew, rotation, scale) to text
+/// for effects like synthetic italics, rotated labels, or stretched text.
+#[derive(Debug, Clone, Copy)]
+pub struct TextTransform {
+    /// Horizontal skew/shear factor (e.g., -0.3 for italic)
+    pub skew: f32,
+    /// Rotation in radians
+    pub rotation: f32,
+    /// Scale factors (1.0 = normal)
+    pub scale: (f32, f32),
+    /// Transform origin offset from glyph position
+    pub origin: (f32, f32),
+}
+
+impl Default for TextTransform {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TextTransform {
+    /// Creates a new transform with default values (identity - no transformation).
+    pub const fn new() -> Self {
+        Self {
+            skew: 0.0,
+            rotation: 0.0,
+            scale: (1.0, 1.0),
+            origin: (0.0, 0.0),
+        }
+    }
+
+    /// Creates an italic/skewed transform.
+    ///
+    /// # Arguments
+    /// * `skew` - Skew factor. Negative values skew left (standard italic),
+    ///   positive values skew right. Typical values: -0.2 to -0.4 for italic.
+    pub const fn italic(skew: f32) -> Self {
+        Self {
+            skew,
+            rotation: 0.0,
+            scale: (1.0, 1.0),
+            origin: (0.0, 0.0),
+        }
+    }
+
+    /// Creates a rotated transform.
+    ///
+    /// # Arguments
+    /// * `radians` - Rotation angle in radians (positive = counter-clockwise)
+    pub const fn rotated(radians: f32) -> Self {
+        Self {
+            skew: 0.0,
+            rotation: radians,
+            scale: (1.0, 1.0),
+            origin: (0.0, 0.0),
+        }
+    }
+
+    /// Creates a scaled transform.
+    ///
+    /// Use this for animating text size without exhausting the glyph atlas.
+    /// Unlike changing font size (which creates new cache entries), scaling
+    /// reuses existing cached glyphs and transforms them on the GPU.
+    ///
+    /// # Arguments
+    /// * `scale_x` - Horizontal scale (1.0 = normal)
+    /// * `scale_y` - Vertical scale (1.0 = normal)
+    ///
+    /// # Example: Animated Menu Item
+    ///
+    /// ```ignore
+    /// // Create buffer once at base size
+    /// let buffer = text_renderer.create_buffer("Start Game", 24.0, 28.8);
+    ///
+    /// // In render loop, animate with transform (spring value 0.8 to 1.2)
+    /// let scale = spring.position().x;
+    /// let instances = text_renderer.prepare_buffer_with_transform(
+    ///     &buffer, atlas, queue, position, color,
+    ///     TextTransform::scaled(scale, scale),
+    /// );
+    /// ```
+    ///
+    /// # Trade-offs
+    ///
+    /// - **Pro:** No atlas exhaustion, smooth animation
+    /// - **Con:** Slight blur at non-1.0 scales (GPU bilinear filtering)
+    /// - **Tip:** For best quality at rest, return to scale 1.0
+    pub const fn scaled(scale_x: f32, scale_y: f32) -> Self {
+        Self {
+            skew: 0.0,
+            rotation: 0.0,
+            scale: (scale_x, scale_y),
+            origin: (0.0, 0.0),
+        }
+    }
+
+    /// Sets the skew factor.
+    #[inline]
+    pub const fn with_skew(mut self, skew: f32) -> Self {
+        self.skew = skew;
+        self
+    }
+
+    /// Sets the rotation in radians.
+    #[inline]
+    pub const fn with_rotation(mut self, radians: f32) -> Self {
+        self.rotation = radians;
+        self
+    }
+
+    /// Sets the scale factors.
+    #[inline]
+    pub const fn with_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.scale = (scale_x, scale_y);
+        self
+    }
+
+    /// Sets the transform origin offset.
+    ///
+    /// The origin is relative to each glyph's position. Use this to transform
+    /// around the text baseline or center instead of the top-left corner.
+    #[inline]
+    pub const fn with_origin(mut self, x: f32, y: f32) -> Self {
+        self.origin = (x, y);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_transform_default() {
+        let t = TextTransform::new();
+        assert_eq!(t.skew, 0.0);
+        assert_eq!(t.rotation, 0.0);
+        assert_eq!(t.scale, (1.0, 1.0));
+        assert_eq!(t.origin, (0.0, 0.0));
+    }
+
+    #[test]
+    fn text_transform_italic() {
+        let t = TextTransform::italic(-0.3);
+        assert_eq!(t.skew, -0.3);
+        assert_eq!(t.rotation, 0.0);
+        assert_eq!(t.scale, (1.0, 1.0));
+    }
+
+    #[test]
+    fn text_transform_rotated() {
+        let t = TextTransform::rotated(std::f32::consts::FRAC_PI_4);
+        assert_eq!(t.skew, 0.0);
+        assert!((t.rotation - std::f32::consts::FRAC_PI_4).abs() < 0.001);
+        assert_eq!(t.scale, (1.0, 1.0));
+    }
+
+    #[test]
+    fn text_transform_scaled() {
+        let t = TextTransform::scaled(1.5, 2.0);
+        assert_eq!(t.skew, 0.0);
+        assert_eq!(t.rotation, 0.0);
+        assert_eq!(t.scale, (1.5, 2.0));
+    }
+
+    #[test]
+    fn text_transform_builder_chain() {
+        let t = TextTransform::new()
+            .with_skew(-0.2)
+            .with_rotation(0.1)
+            .with_scale(1.2, 0.8)
+            .with_origin(10.0, 20.0);
+
+        assert_eq!(t.skew, -0.2);
+        assert!((t.rotation - 0.1).abs() < 0.001);
+        assert_eq!(t.scale, (1.2, 0.8));
+        assert_eq!(t.origin, (10.0, 20.0));
+    }
+}
