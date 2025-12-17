@@ -223,8 +223,8 @@ impl PhysicsRecorderApp {
 
         // Register springs for tracking (6 boxes * 2 springs each)
         for i in 0..6 {
-            recorder.register_1d(&format!("box{}_scale", i), 180.0, 0.8);
-            recorder.register_1d(&format!("box{}_offset", i), 200.0, 1.0);
+            recorder.register_1d(format!("box{}_scale", i), 180.0, 0.8);
+            recorder.register_1d(format!("box{}_offset", i), 200.0, 1.0);
         }
 
         Self {
