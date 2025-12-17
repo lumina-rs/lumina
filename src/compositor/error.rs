@@ -1,0 +1,63 @@
+//! Compositor error types.
+
+/// Errors that can occur during compositor operations.
+#[derive(Debug, thiserror::Error)]
+pub enum CompositorError {
+    /// The compositor has not been initialized.
+    ///
+    /// Call [`Compositor::initialize`] before attempting to render.
+    #[error("Compositor not initialized - call initialize(device, queue, width, height, format) first")]
+    NotInitialized,
+
+    /// The compositor has zero physical size.
+    ///
+    /// This typically means [`Compositor::initialize`] was not called, or
+    /// the window has been minimized to zero size.
+    #[error("Compositor has zero size - call initialize() or check window is not minimized")]
+    ZeroSize,
+
+    /// The text pipeline is not available.
+    ///
+    /// Call [`Compositor::initialize`] to set up the text pipeline.
+    #[error("Text pipeline not initialized - call initialize() first")]
+    TextPipelineNotInitialized,
+
+    /// Too many backdrop regions requested.
+    ///
+    /// Call [`Compositor::set_max_backdrop_regions`] to increase capacity,
+    /// or reduce the number of regions in your render call.
+    #[error("Too many backdrop regions: requested {requested}, capacity {capacity}. Call set_max_backdrop_regions() to increase capacity")]
+    TooManyBackdropRegions {
+        /// Number of regions requested
+        requested: usize,
+        /// Current pool capacity
+        capacity: usize,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compositor_error_not_initialized_display() {
+        let error = CompositorError::NotInitialized;
+        let msg = format!("{}", error);
+        assert!(msg.contains("not initialized"));
+        assert!(msg.contains("initialize"));
+    }
+
+    #[test]
+    fn compositor_error_zero_size_display() {
+        let error = CompositorError::ZeroSize;
+        let msg = format!("{}", error);
+        assert!(msg.contains("zero size"));
+    }
+
+    #[test]
+    fn compositor_error_text_pipeline_display() {
+        let error = CompositorError::TextPipelineNotInitialized;
+        let msg = format!("{}", error);
+        assert!(msg.contains("Text pipeline"));
+    }
+}

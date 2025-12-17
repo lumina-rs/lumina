@@ -1,0 +1,336 @@
+//! Configuration types for compositor effects.
+
+/// Blur algorithm selection for backdrop effects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BlurAlgorithm {
+    /// Classic Gaussian blur with separable passes.
+    /// Highest quality, highest cost. Best for small radii (σ < 8).
+    Gaussian,
+    /// Kawase blur using iterative box filtering.
+    /// ~7× faster than Gaussian with near-identical results.
+    /// Best for most use cases.
+    #[default]
+    Kawase,
+    /// Dual-filter blur (downsample then upsample chain).
+    /// ~14× faster than Gaussian. Best for very large blur radii.
+    DualFilter,
+}
+
+/// Material quality presets for performance scaling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MaterialQuality {
+    /// Fastest. Kawase 2 iterations, no linear space.
+    /// Target: integrated GPU, mobile, battery-conscious.
+    Performance,
+    /// Good balance. Kawase 4 iterations.
+    /// Target: most desktop hardware.
+    #[default]
+    Balanced,
+    /// High quality. Kawase 6 iterations.
+    /// Target: dedicated GPU, quality-focused apps.
+    Quality,
+    /// Maximum quality. Gaussian 2 passes.
+    /// Target: professional/creative applications.
+    Ultra,
+}
+
+/// Configuration for backdrop blur effects with Apple-style vibrancy.
+///
+/// This controls the multi-pass blur applied to content behind UI elements,
+/// similar to CSS `backdrop-filter: blur()` but with additional material
+/// properties for high-quality Apple-style visual effects.
+#[derive(Debug, Clone, Copy)]
+pub struct BackdropConfig {
+    // === Blur Settings ===
+
+    /// Blur strength. Interpretation depends on algorithm:
+    /// - Gaussian: sigma value (0.0-50.0)
+    /// - Kawase: iteration count derived from this (maps to visual equivalence)
+    /// - DualFilter: number of levels derived from this
+    ///
+    /// Default: 20.0
+    pub blur_radius: f32,
+
+    /// Downsample factor for blur (0.5 = half size, 0.25 = quarter).
+    /// Lower values improve performance but reduce quality.
+    /// Range: 0.125-1.0. Default: 0.5
+    pub downsample_factor: f32,
+
+    /// Blur algorithm to use.
+    /// Default: Kawase
+    pub algorithm: BlurAlgorithm,
+
+    // === Color Adjustments ===
+
+    /// Vibrancy adjustment (selective saturation boost).
+    /// Unlike simple saturation, vibrancy boosts muted colors more than
+    /// already-saturated ones, preventing oversaturation.
+    /// Range: 0.0-2.0. 1.0 = neutral. Default: 1.0 (no adjustment)
+    pub vibrancy: f32,
+
+    /// Brightness adjustment applied before blur.
+    /// Range: -1.0 to 1.0. 0.0 = neutral. Default: 0.0
+    pub brightness: f32,
+
+    /// Tint color applied after blur (RGBA, premultiplied alpha).
+    /// Default: [1.0, 1.0, 1.0, 0.78]
+    pub tint: [f32; 4],
+
+    // === Noise/Grain ===
+
+    /// Noise grain intensity for anti-banding.
+    /// Range: 0.0-0.15. Default: 0.0 (disabled)
+    pub noise_intensity: f32,
+
+    /// Use temporally stable noise (no flickering).
+    /// Default: true
+    pub noise_stable: bool,
+
+    // === Layering ===
+
+    /// Backdrop layer for stacking order.
+    /// Layer 0: blur the scene directly (default)
+    /// Layer 1+: blur the previous layer's composite result
+    /// Use for modal-over-sidebar effects.
+    /// Default: 0
+    pub layer: u32,
+
+    // === Advanced ===
+
+    /// Process blur in linear color space.
+    /// Prevents dark halos around bright objects.
+    /// Default: true
+    pub linear_space: bool,
+
+    // === Accessibility ===
+
+    /// Reduced transparency mode for accessibility.
+    /// When enabled, uses a solid color instead of blur effects.
+    /// Respects platform preferences (macOS "Reduce transparency").
+    /// Default: false
+    pub reduced_transparency: bool,
+
+    /// Solid fallback color when reduced_transparency is enabled (RGBA).
+    /// Default: [0.95, 0.95, 0.95, 1.0] (light gray)
+    pub solid_fallback_color: [f32; 4],
+}
+
+impl Default for BackdropConfig {
+    fn default() -> Self {
+        Self {
+            blur_radius: 20.0,
+            downsample_factor: 0.5,
+            algorithm: BlurAlgorithm::Kawase,
+            vibrancy: 1.0,
+            brightness: 0.0,
+            tint: [1.0, 1.0, 1.0, 0.78],
+            noise_intensity: 0.0,
+            noise_stable: true,
+            layer: 0,
+            linear_space: true,
+            reduced_transparency: false,
+            solid_fallback_color: [0.95, 0.95, 0.95, 1.0],
+        }
+    }
+}
+
+impl BackdropConfig {
+    /// Create configuration from a quality preset.
+    ///
+    /// Quality presets provide sensible defaults for different performance targets:
+    /// - `Performance`: Fastest, for integrated GPUs and mobile
+    /// - `Balanced`: Good balance for most desktop hardware (default)
+    /// - `Quality`: High quality for dedicated GPUs
+    /// - `Ultra`: Maximum quality using Gaussian blur
+    pub fn with_quality(quality: MaterialQuality) -> Self {
+        match quality {
+            MaterialQuality::Performance => Self {
+                algorithm: BlurAlgorithm::Kawase,
+                blur_radius: 16.0,
+                linear_space: false,
+                noise_intensity: 0.0,
+                ..Default::default()
+            },
+            MaterialQuality::Balanced => Self::default(),
+            MaterialQuality::Quality => Self {
+                blur_radius: 24.0,
+                ..Default::default()
+            },
+            MaterialQuality::Ultra => Self {
+                algorithm: BlurAlgorithm::Gaussian,
+                blur_radius: 24.0,
+                noise_intensity: 0.03,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Apple-style light frosted glass material.
+    ///
+    /// A bright, translucent material with enhanced vibrancy, similar to
+    /// macOS window backgrounds and iOS control backgrounds.
+    pub fn frosted_glass() -> Self {
+        Self {
+            blur_radius: 20.0,
+            vibrancy: 1.8,
+            brightness: 0.05,
+            tint: [1.0, 1.0, 1.0, 0.72],
+            noise_intensity: 0.025,
+            ..Default::default()
+        }
+    }
+
+    /// Apple-style dark vibrant material.
+    ///
+    /// A dark, translucent material that lets background colors show through
+    /// while maintaining contrast, similar to macOS dark mode sidebars.
+    pub fn vibrant_dark() -> Self {
+        Self {
+            blur_radius: 20.0,
+            vibrancy: 1.6,
+            brightness: -0.15,
+            tint: [0.15, 0.15, 0.15, 0.85],
+            noise_intensity: 0.03,
+            ..Default::default()
+        }
+    }
+
+    /// Ultra-thin material (like macOS menu bar).
+    ///
+    /// A very subtle material with high transparency, used for
+    /// overlays that should be nearly invisible.
+    pub fn ultra_thin() -> Self {
+        Self {
+            blur_radius: 30.0,
+            vibrancy: 1.3,
+            brightness: 0.0,
+            tint: [1.0, 1.0, 1.0, 0.4],
+            noise_intensity: 0.02,
+            ..Default::default()
+        }
+    }
+
+    /// Thick material (like macOS sidebar).
+    ///
+    /// A more opaque material with strong blur, providing
+    /// better contrast for content displayed on top.
+    pub fn thick() -> Self {
+        Self {
+            blur_radius: 40.0,
+            vibrancy: 1.5,
+            brightness: -0.05,
+            tint: [0.9, 0.9, 0.92, 0.9],
+            noise_intensity: 0.035,
+            ..Default::default()
+        }
+    }
+
+    /// Create a layered material configuration.
+    ///
+    /// Use this for stacked blur effects where an inner element (like a modal)
+    /// should blur the already-blurred outer element (like a sidebar).
+    ///
+    /// # Arguments
+    /// * `base` - The base configuration to modify
+    /// * `layer` - The layer index (0 = blur scene, 1+ = blur previous layer's composite)
+    pub fn layered(base: Self, layer: u32) -> Self {
+        Self { layer, ..base }
+    }
+
+    /// Enable reduced transparency mode for accessibility.
+    ///
+    /// When enabled, the backdrop uses a solid color instead of blur effects.
+    /// This improves readability for users who have reduced motion/transparency
+    /// preferences enabled in their system settings.
+    ///
+    /// # Arguments
+    /// * `solid_color` - The solid color to use (RGBA). If None, uses the default light gray.
+    pub fn with_reduced_transparency(mut self, solid_color: Option<[f32; 4]>) -> Self {
+        self.reduced_transparency = true;
+        if let Some(color) = solid_color {
+            self.solid_fallback_color = color;
+        }
+        self
+    }
+
+    /// Returns whether this configuration should use solid color fallback.
+    ///
+    /// This is true when `reduced_transparency` is enabled.
+    #[inline]
+    pub fn uses_solid_fallback(&self) -> bool {
+        self.reduced_transparency
+    }
+}
+
+/// Configuration for overlay/game UI mode.
+///
+/// Use this when integrating Lumina with a game engine to render UI
+/// as an overlay texture that can be composited over the game scene.
+#[derive(Debug, Clone)]
+pub struct OverlayConfig {
+    /// Texture format to use (must match game's format).
+    pub format: wgpu::TextureFormat,
+    /// Whether to use premultiplied alpha.
+    pub premultiplied_alpha: bool,
+    /// Enable backdrop blur effects (requires background texture access).
+    pub backdrop_enabled: bool,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            premultiplied_alpha: true,
+            backdrop_enabled: false,
+        }
+    }
+}
+
+impl OverlayConfig {
+    /// Creates a new overlay configuration with the specified texture format.
+    pub fn with_format(format: wgpu::TextureFormat) -> Self {
+        Self {
+            format,
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_algorithm_default_is_kawase() {
+        assert_eq!(BlurAlgorithm::default(), BlurAlgorithm::Kawase);
+    }
+
+    #[test]
+    fn backdrop_config_default_values() {
+        let config = BackdropConfig::default();
+        assert_eq!(config.algorithm, BlurAlgorithm::Kawase);
+        assert!((config.blur_radius - 20.0).abs() < 0.001);
+        assert!((config.downsample_factor - 0.5).abs() < 0.001);
+        assert!((config.vibrancy - 1.0).abs() < 0.001);
+        assert!((config.brightness - 0.0).abs() < 0.001);
+        assert!((config.noise_intensity - 0.0).abs() < 0.001);
+        assert!(config.noise_stable);
+        assert_eq!(config.layer, 0);
+        assert!(config.linear_space);
+    }
+
+    #[test]
+    fn overlay_config_default_values() {
+        let config = OverlayConfig::default();
+        assert_eq!(config.format, wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert!(config.premultiplied_alpha);
+        assert!(!config.backdrop_enabled);
+    }
+
+    #[test]
+    fn overlay_config_with_format() {
+        let config = OverlayConfig::with_format(wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(config.format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert!(config.premultiplied_alpha); // Defaults preserved
+    }
+}
