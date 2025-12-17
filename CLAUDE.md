@@ -113,6 +113,71 @@ For implementation details, see:
 
 ## Development Guidelines
 
+### File Operations
+
+**Always search before reading user-provided file paths.** When the user asks you to read a file by name (e.g., "read PERFORMANCE_OPTIMIZATION_PLAN.md"), do NOT assume it's in the project root. Instead:
+
+1. Use `Glob` to search for the file: `**/*PERFORMANCE*.md` or similar
+2. Then read the file at the correct path
+
+This avoids the "file not found → search → found in docs/" cycle that wastes time every session.
+
+### Rust Code Organization
+
+**Keep modules focused and reasonably sized.** Monolithic files are hard to navigate, slow to compile incrementally, and make it harder to understand code structure.
+
+#### File Size Guidelines
+
+| Size | Action |
+|------|--------|
+| < 500 lines | Fine as-is |
+| 500-800 lines | Consider splitting if natural boundaries exist |
+| 800-1500 lines | Should split unless there's a strong reason not to |
+| > 1500 lines | Must split - this is too large |
+
+#### When to Split a Module
+
+Split when you see natural boundaries:
+- **By type**: Error types → `error.rs`, config types → `config.rs`
+- **By responsibility**: Core logic vs helpers vs tests
+- **By independence**: Code that could be tested/used independently
+
+#### How to Split
+
+1. Create new files in the same directory (e.g., `compositor/config.rs`)
+2. Move types/impls to the new file
+3. Update `mod.rs` to declare and re-export:
+   ```rust
+   mod config;
+   pub use config::{BackdropConfig, BlurAlgorithm, MaterialQuality};
+   ```
+4. Keep `mod.rs` as a thin coordination layer (re-exports, module declarations)
+5. Run `cargo test` to verify nothing broke
+
+#### What NOT to Do
+
+- Don't let files grow past 1500 lines "because it's working"
+- Don't put all code in `mod.rs` - use named files for substantial implementations
+- Don't create files with just one small struct - group related small types
+- Don't split prematurely - wait for natural boundaries to emerge
+
+#### Proactive Checks
+
+When working on a module, check its size: `wc -l src/module/file.rs`
+
+If you're adding significant code to a file already near the threshold, split first, then add. Don't wait until the file is 3000+ lines.
+
+#### Example: Good Module Structure
+
+```
+compositor/
+  mod.rs          # ~50 lines - re-exports only
+  compositor.rs   # ~800 lines - main Compositor struct + impls
+  config.rs       # ~300 lines - BackdropConfig, BlurAlgorithm, etc.
+  error.rs        # ~60 lines - CompositorError
+  overlay.rs      # ~200 lines - OverlayCompositor
+```
+
 ### Code Standards
 
 1. **No unsafe in public API** - `#![deny(unsafe_code)]`
@@ -121,6 +186,7 @@ For implementation details, see:
 4. **Document public items** - `#![warn(missing_docs)]`
 5. **No unused code** - Never leave unused fields/variables/functions
 6. **No shortcuts** - If something feels hacky, it probably is
+7. **Keep modules focused** - Follow the file size guidelines above
 
 ### API Design Standards
 
@@ -228,6 +294,15 @@ Do you agree?
 2. Update exports in `src/lib.rs`
 3. Update this CLAUDE.md if significant
 4. Update README.md examples if affected
+
+### Splitting an oversized module
+When a module exceeds ~1000 lines, split it:
+1. Identify natural boundaries (types, responsibilities, independence)
+2. Create new files in the module directory
+3. Move code to new files, keeping imports working
+4. Update `mod.rs` to declare submodules and re-export public items
+5. Run `cargo test` to verify nothing broke
+6. Commit message: "Refactor: Split X module into focused submodules"
 
 ## Documentation Sync Checklist
 
