@@ -114,7 +114,10 @@ fn text_pipeline_bind_group_caching() {
     assert_eq!(cache_key, cache_key2);
 
     // Should be able to retrieve the cached bind group
-    let _bind_group = pipeline.get_cached_atlas_bind_group(cache_key);
+    {
+        let _bind_group = pipeline.get_cached_atlas_bind_group(cache_key);
+        // Borrow is dropped at end of block
+    }
 
     // Clear should empty the cache
     pipeline.clear_bind_group_cache();
