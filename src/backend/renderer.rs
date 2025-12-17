@@ -612,43 +612,43 @@ impl<'r, 'window> Frame<'r, 'window> {
             });
 
             // Draw quads first
-            if let Some(quads) = self.quads {
-                if !quads.is_empty() {
-                    render_pass.set_pipeline(self.renderer.sdf_pipeline.pipeline());
-                    render_pass.set_bind_group(
-                        0,
-                        self.renderer.sdf_pipeline.uniform_bind_group(),
-                        &[],
-                    );
-                    render_pass.set_bind_group(
-                        1,
-                        self.renderer.sdf_pipeline.dummy_texture_bind_group(),
-                        &[],
-                    );
-                    render_pass
-                        .set_vertex_buffer(0, self.renderer.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, self.renderer.instance_buffer.slice(..));
-                    render_pass.draw(0..6, 0..quads.len() as u32);
-                }
+            if let Some(quads) = self.quads
+                && !quads.is_empty()
+            {
+                render_pass.set_pipeline(self.renderer.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(
+                    0,
+                    self.renderer.sdf_pipeline.uniform_bind_group(),
+                    &[],
+                );
+                render_pass.set_bind_group(
+                    1,
+                    self.renderer.sdf_pipeline.dummy_texture_bind_group(),
+                    &[],
+                );
+                render_pass
+                    .set_vertex_buffer(0, self.renderer.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, self.renderer.instance_buffer.slice(..));
+                render_pass.draw(0..6, 0..quads.len() as u32);
             }
 
             // Draw text on top
             #[cfg(feature = "text")]
-            if let (Some((text, _)), Some(cache_key)) = (self.text, atlas_bind_group_key) {
-                if !text.is_empty() {
-                    let bind_group = self.renderer.text_pipeline.get_cached_atlas_bind_group(cache_key);
-                    render_pass.set_pipeline(self.renderer.text_pipeline.pipeline());
-                    render_pass.set_bind_group(
-                        0,
-                        self.renderer.text_pipeline.uniform_bind_group(),
-                        &[],
-                    );
-                    render_pass.set_bind_group(1, &*bind_group, &[]);
-                    render_pass
-                        .set_vertex_buffer(0, self.renderer.text_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, self.renderer.text_instance_buffer.slice(..));
-                    render_pass.draw(0..6, 0..text.len() as u32);
-                }
+            if let (Some((text, _)), Some(cache_key)) = (self.text, atlas_bind_group_key)
+                && !text.is_empty()
+            {
+                let bind_group = self.renderer.text_pipeline.get_cached_atlas_bind_group(cache_key);
+                render_pass.set_pipeline(self.renderer.text_pipeline.pipeline());
+                render_pass.set_bind_group(
+                    0,
+                    self.renderer.text_pipeline.uniform_bind_group(),
+                    &[],
+                );
+                render_pass.set_bind_group(1, &*bind_group, &[]);
+                render_pass
+                    .set_vertex_buffer(0, self.renderer.text_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, self.renderer.text_instance_buffer.slice(..));
+                render_pass.draw(0..6, 0..text.len() as u32);
             }
         }
 

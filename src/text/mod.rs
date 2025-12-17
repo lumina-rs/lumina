@@ -940,7 +940,7 @@ impl TextRenderer {
         for run in buffer.layout_runs() {
             let run_width = run.line_w;
             width = width.max(run_width);
-            height = height.max(run.line_y + buffer.metrics().line_height);
+            height = height.max(run.line_top + run.line_height);
         }
 
         // Convert from physical to logical
@@ -1442,5 +1442,89 @@ mod tests {
         // Origin offset is scaled (it's a dimensional value)
         assert_eq!(scaled.origin[0], 20.0);
         assert_eq!(scaled.origin[1], 40.0);
+    }
+
+    // =========================================================================
+    // Text Measurement Tests
+    // =========================================================================
+
+    #[test]
+    fn measure_single_line_height_equals_line_height() {
+        // Single-line text height should equal the line_height, not line_y + line_height.
+        // This test catches the bug where line_y (baseline) was incorrectly added.
+        let mut renderer = TextRenderer::new();
+        let font_size = 14.0;
+        let line_height = 16.8;
+
+        let buffer = renderer.create_buffer("Hello", font_size, line_height);
+        let (_, measured_height) = renderer.measure(&buffer);
+
+        // Height should be approximately line_height (within floating point tolerance)
+        // If this fails with a value ~11px higher, the bug has regressed
+        assert!(
+            (measured_height - line_height).abs() < 1.0,
+            "Single-line text height {measured_height} should be close to line_height {line_height}, \
+             not inflated by baseline offset"
+        );
+    }
+
+    #[test]
+    fn measure_height_not_inflated_by_baseline() {
+        // The original bug added line_y (baseline position, ~11px for 14px font) to the height.
+        // For 14px font with 16.8 line_height, this caused 27.8px instead of 16.8px.
+        let mut renderer = TextRenderer::new();
+        let font_size = 14.0;
+        let line_height = 16.8;
+
+        let buffer = renderer.create_buffer("Test", font_size, line_height);
+        let (_, measured_height) = renderer.measure(&buffer);
+
+        // Height must not exceed 2x the line_height (catches double-counting)
+        assert!(
+            measured_height < line_height * 1.5,
+            "Height {measured_height} appears inflated - possibly adding baseline to line_height"
+        );
+    }
+
+    #[test]
+    fn measure_multiline_text_height() {
+        let mut renderer = TextRenderer::new();
+        let font_size = 14.0;
+        let line_height = 20.0;
+
+        // Create a buffer with wrapping to force multiple lines
+        let buffer = renderer.create_buffer_with_width("Line one\nLine two\nLine three", font_size, line_height, 200.0);
+        let (_, measured_height) = renderer.measure(&buffer);
+
+        // Three lines should be approximately 3 * line_height
+        let expected_height = line_height * 3.0;
+        assert!(
+            (measured_height - expected_height).abs() < line_height,
+            "Multi-line height {measured_height} should be close to {expected_height} (3 lines)"
+        );
+    }
+
+    #[test]
+    fn measure_width_reasonable() {
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("Hello World", 14.0, 16.8);
+        let (width, _) = renderer.measure(&buffer);
+
+        // Width should be positive and reasonable for 11 characters
+        assert!(width > 0.0, "Width should be positive");
+        assert!(width < 500.0, "Width should be reasonable for short text");
+    }
+
+    #[test]
+    fn measure_empty_text() {
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("", 14.0, 16.8);
+        let (width, height) = renderer.measure(&buffer);
+
+        // Empty text should have zero width (no glyphs to render)
+        assert!(width < 1.0, "Empty text width should be near zero, got {width}");
+        // Note: cosmic-text may still return line_height for empty text (one empty line)
+        // The important thing is that height is not inflated beyond line_height
+        assert!(height <= 16.8 + 1.0, "Empty text height {height} should not exceed line_height");
     }
 }

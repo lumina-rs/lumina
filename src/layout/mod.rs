@@ -654,42 +654,42 @@ impl ViewTree {
         let content_width = view_width - padding[1] - padding[3]; // width - left - right
         let content_height = view_height - padding[0] - padding[2]; // height - top - bottom
 
-        if let Some(tc) = &view.text_content {
-            if !tc.text.is_empty() {
-                // Get measured text dimensions
-                let (text_width, text_height) = self
-                    .text_measurements
-                    .get(&view.id())
-                    .copied()
-                    .unwrap_or((0.0, tc.line_height));
+        if let Some(tc) = &view.text_content
+            && !tc.text.is_empty()
+        {
+            // Get measured text dimensions
+            let (text_width, text_height) = self
+                .text_measurements
+                .get(&view.id())
+                .copied()
+                .unwrap_or((0.0, tc.line_height));
 
-                // Calculate text position based on alignment
-                let text_x = match tc.align {
-                    TextAlign::Start => content_x,
-                    TextAlign::Center => content_x + (content_width - text_width) / 2.0,
-                    TextAlign::End => content_x + content_width - text_width,
-                };
+            // Calculate text position based on alignment
+            let text_x = match tc.align {
+                TextAlign::Start => content_x,
+                TextAlign::Center => content_x + (content_width - text_width) / 2.0,
+                TextAlign::End => content_x + content_width - text_width,
+            };
 
-                let text_y = match tc.valign {
-                    TextValign::Top => content_y,
-                    TextValign::Center => content_y + (content_height - text_height) / 2.0,
-                    TextValign::Bottom => content_y + content_height - text_height,
-                };
+            let text_y = match tc.valign {
+                TextValign::Top => content_y,
+                TextValign::Center => content_y + (content_height - text_height) / 2.0,
+                TextValign::Bottom => content_y + content_height - text_height,
+            };
 
-                text_items.push(PositionedText {
-                    view_id: view.id(),
-                    text: tc.text.clone(),
-                    x: text_x,
-                    y: text_y,
-                    width: text_width.min(content_width), // Clip to content area
-                    height: text_height.min(content_height),
-                    font_size: tc.font_size,
-                    line_height: tc.line_height,
-                    color: [tc.color.r, tc.color.g, tc.color.b, tc.color.a],
-                    overflow: tc.overflow,
-                    clip_bounds: Some([content_x, content_y, content_width, content_height]),
-                });
-            }
+            text_items.push(PositionedText {
+                view_id: view.id(),
+                text: tc.text.clone(),
+                x: text_x,
+                y: text_y,
+                width: text_width.min(content_width), // Clip to content area
+                height: text_height.min(content_height),
+                font_size: tc.font_size,
+                line_height: tc.line_height,
+                color: [tc.color.r, tc.color.g, tc.color.b, tc.color.a],
+                overflow: tc.overflow,
+                clip_bounds: Some([content_x, content_y, content_width, content_height]),
+            });
         }
 
         // Recurse into children
@@ -1555,16 +1555,16 @@ fn build_node_with_text_recursive(
 fn collect_text_info_recursive(view: &View) -> Vec<(ViewId, String, f32, f32, Option<f32>)> {
     let mut result = Vec::new();
 
-    if let Some(tc) = &view.text_content {
-        if !tc.text.is_empty() {
-            // Determine max_width based on overflow mode
-            let max_width = match tc.overflow {
-                TextOverflow::Wrap { .. } => None, // Will be determined during layout
-                _ => None, // Single line for Clip/Ellipsis
-            };
+    if let Some(tc) = &view.text_content
+        && !tc.text.is_empty()
+    {
+        // Determine max_width based on overflow mode
+        let max_width = match tc.overflow {
+            TextOverflow::Wrap { .. } => None, // Will be determined during layout
+            _ => None, // Single line for Clip/Ellipsis
+        };
 
-            result.push((view.id(), tc.text.clone(), tc.font_size, tc.line_height, max_width));
-        }
+        result.push((view.id(), tc.text.clone(), tc.font_size, tc.line_height, max_width));
     }
 
     // Recurse into children
