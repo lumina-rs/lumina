@@ -102,7 +102,7 @@ impl InterpolatedQuad {
         let state = self.interpolate(alpha);
         instance.position = state.position;
         instance.size = state.size;
-        instance.color[3] *= state.opacity;
+        instance.color.a *= state.opacity;
         instance.transform_style[1] = state.rotation;
     }
 }

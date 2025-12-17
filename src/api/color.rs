@@ -77,6 +77,25 @@ impl Default for Color {
     }
 }
 
+impl From<[f32; 4]> for Color {
+    #[inline]
+    fn from(rgba: [f32; 4]) -> Self {
+        Self {
+            r: rgba[0],
+            g: rgba[1],
+            b: rgba[2],
+            a: rgba[3],
+        }
+    }
+}
+
+impl From<Color> for [f32; 4] {
+    #[inline]
+    fn from(color: Color) -> Self {
+        [color.r, color.g, color.b, color.a]
+    }
+}
+
 /// Converts a single sRGB component to linear space.
 #[inline]
 fn srgb_to_linear(srgb: f32) -> f32 {

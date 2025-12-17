@@ -188,6 +188,22 @@ pub enum Dimension {
     Percent(f32),
 }
 
+impl From<f32> for Dimension {
+    /// Converts a float to a pixel dimension.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use lumina::style::Dimension;
+    ///
+    /// let dim: Dimension = 16.0.into();
+    /// assert_eq!(dim, Dimension::Px(16.0));
+    /// ```
+    fn from(px: f32) -> Self {
+        Self::Px(px)
+    }
+}
+
 /// Position mode for layout.
 ///
 /// Controls how an element is positioned within its parent container.
@@ -584,6 +600,21 @@ impl Style {
         self
     }
 
+    /// Sets margin using vertical and horizontal values.
+    ///
+    /// This is a shorthand similar to CSS's two-value margin syntax:
+    /// `margin_vh(8.0, 16.0)` is equivalent to `margin_edges(8.0, 16.0, 8.0, 16.0)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `vertical` - Top and bottom margin in pixels
+    /// * `horizontal` - Left and right margin in pixels
+    #[inline]
+    pub const fn margin_vh(mut self, vertical: f32, horizontal: f32) -> Self {
+        self.margin = [vertical, horizontal, vertical, horizontal];
+        self
+    }
+
     // === Position Builders ===
 
     /// Sets the position mode.
@@ -711,6 +742,21 @@ impl Style {
     #[inline]
     pub const fn padding_edges(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
         self.padding = [top, right, bottom, left];
+        self
+    }
+
+    /// Sets padding using vertical and horizontal values.
+    ///
+    /// This is a shorthand similar to CSS's two-value padding syntax:
+    /// `padding_vh(8.0, 16.0)` is equivalent to `padding_edges(8.0, 16.0, 8.0, 16.0)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `vertical` - Top and bottom padding in pixels
+    /// * `horizontal` - Left and right padding in pixels
+    #[inline]
+    pub const fn padding_vh(mut self, vertical: f32, horizontal: f32) -> Self {
+        self.padding = [vertical, horizontal, vertical, horizontal];
         self
     }
 

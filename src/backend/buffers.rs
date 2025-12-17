@@ -2,7 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::api::TextureId;
+use crate::api::{Color, TextureId};
 
 /// Instance data for a single text glyph quad.
 ///
@@ -485,18 +485,18 @@ pub struct QuadInstance {
     pub position: [f32; 2],
     /// Size [width, height] in pixels
     pub size: [f32; 2],
-    /// Background color [r, g, b, a]
-    pub color: [f32; 4],
+    /// Background color
+    pub color: Color,
     /// Corner radii [top-left, top-right, bottom-right, bottom-left]
     pub radii: [f32; 4],
     /// Border and shadow sizes packed as [border_width, shadow_softness]
     /// - border_width: Border thickness in pixels
     /// - shadow_softness: Shadow blur radius in pixels
     pub border_shadow_sizes: [f32; 2],
-    /// Border color [r, g, b, a]
-    pub border_color: [f32; 4],
-    /// Shadow color [r, g, b, a]
-    pub shadow_color: [f32; 4],
+    /// Border color
+    pub border_color: Color,
+    /// Shadow color
+    pub shadow_color: Color,
     /// Shadow offset [x, y]
     pub shadow_offset: [f32; 2],
     /// Transform style parameters packed as [skew_x, rotation, texture_mix, distortion_strength]
@@ -508,10 +508,10 @@ pub struct QuadInstance {
     /// Texture layer index and parameters [texture_id, tile_scale_x, tile_scale_y, _reserved]
     /// texture_id: Index into texture array (0 = no texture)
     pub texture_params: [f32; 4],
-    /// Gradient start color [r, g, b, a]
-    pub gradient_start: [f32; 4],
-    /// Gradient end color [r, g, b, a]
-    pub gradient_end: [f32; 4],
+    /// Gradient start color
+    pub gradient_start: Color,
+    /// Gradient end color
+    pub gradient_end: Color,
     /// Gradient parameters [angle_radians, enabled, _, _]
     /// - angle: Direction in radians (0 = left-to-right, PI/2 = top-to-bottom)
     /// - enabled: 1.0 = use gradient, 0.0 = use solid color
@@ -631,16 +631,16 @@ impl QuadInstance {
     pub const DEFAULT: Self = Self {
         position: [0.0, 0.0],
         size: [100.0, 100.0],
-        color: [1.0, 1.0, 1.0, 1.0],
+        color: Color::WHITE,
         radii: [0.0; 4],
         border_shadow_sizes: [0.0, 0.0], // [border_width, shadow_softness]
-        border_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_color: [0.0, 0.0, 0.0, 0.0],
+        border_color: Color::TRANSPARENT,
+        shadow_color: Color::TRANSPARENT,
         shadow_offset: [0.0, 0.0],
         transform_style: [0.0, 0.0, 0.0, 0.0],
         texture_params: [0.0, 1.0, 1.0, 0.0],
-        gradient_start: [0.0, 0.0, 0.0, 0.0],
-        gradient_end: [0.0, 0.0, 0.0, 0.0],
+        gradient_start: Color::TRANSPARENT,
+        gradient_end: Color::TRANSPARENT,
         gradient_params: [0.0, 0.0, 0.0, 0.0],
         transform_origin: [0.5, 0.5], // Center by default
     };
@@ -668,17 +668,10 @@ impl QuadInstance {
         self
     }
 
-    /// Sets the background color as RGBA components (0.0-1.0).
+    /// Sets the background color.
     #[inline]
-    pub const fn color(mut self, r: f32, g: f32, b: f32, a: f32) -> Self {
-        self.color = [r, g, b, a];
-        self
-    }
-
-    /// Sets the background color from an RGBA array.
-    #[inline]
-    pub const fn color_rgba(mut self, rgba: [f32; 4]) -> Self {
-        self.color = rgba;
+    pub const fn color(mut self, color: Color) -> Self {
+        self.color = color;
         self
     }
 
@@ -698,23 +691,15 @@ impl QuadInstance {
 
     /// Sets the border width and color.
     #[inline]
-    pub const fn border(mut self, width: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
+    pub const fn border(mut self, width: f32, color: Color) -> Self {
         self.border_shadow_sizes[0] = width;
-        self.border_color = [r, g, b, a];
-        self
-    }
-
-    /// Sets the border width and color from an RGBA array.
-    #[inline]
-    pub const fn border_rgba(mut self, width: f32, rgba: [f32; 4]) -> Self {
-        self.border_shadow_sizes[0] = width;
-        self.border_color = rgba;
+        self.border_color = color;
         self
     }
 
     /// Sets the drop shadow properties.
     #[inline]
-    pub const fn shadow(mut self, softness: f32, color: [f32; 4], offset: [f32; 2]) -> Self {
+    pub const fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
         self.border_shadow_sizes[1] = softness;
         self.shadow_color = color;
         self.shadow_offset = offset;
@@ -824,17 +809,17 @@ impl QuadInstance {
     /// direction is controlled by the angle parameter.
     ///
     /// # Arguments
-    /// * `start` - Start color [r, g, b, a]
-    /// * `end` - End color [r, g, b, a]
+    /// * `start` - Gradient start color
+    /// * `end` - Gradient end color
     ///
     /// # Example
     /// ```ignore
     /// let quad = QuadInstance::new()
-    ///     .gradient([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0])  // Red to blue
+    ///     .gradient(Color::from_hex(0xFF0000), Color::from_hex(0x0000FF))  // Red to blue
     ///     .gradient_angle(std::f32::consts::FRAC_PI_4);  // 45 degrees
     /// ```
     #[inline]
-    pub const fn gradient(mut self, start: [f32; 4], end: [f32; 4]) -> Self {
+    pub const fn gradient(mut self, start: Color, end: Color) -> Self {
         self.gradient_start = start;
         self.gradient_end = end;
         self.gradient_params[1] = 1.0; // enabled

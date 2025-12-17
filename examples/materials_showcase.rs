@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
@@ -142,7 +143,7 @@ impl GpuState {
 struct MaterialsApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
+    compositor: Compositor,
     damage_tracker: DamageTracker,
     start_time: Instant,
     frame_times: VecDeque<f64>,
@@ -160,7 +161,7 @@ impl MaterialsApp {
         Self {
             window: None,
             gpu: None,
-            compositor: None,
+            compositor: Compositor::new(WINDOW_WIDTH, WINDOW_HEIGHT, 1.0),
             damage_tracker: DamageTracker::new(WINDOW_WIDTH, WINDOW_HEIGHT),
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
@@ -222,7 +223,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(0.0, i as f32 * strip_height)
                 .size(width, strip_height + 1.0)
-                .color(r, g, b, 1.0),
+                .color(Color::new(r, g, b, 1.0)),
         );
     }
 
@@ -240,9 +241,9 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(x, y)
                 .size(160.0, 160.0)
-                .color(r, g, b, 0.95)
+                .color(Color::new(r, g, b, 0.95))
                 .corner_radii([80.0, 80.0, 80.0, 80.0])
-                .shadow(16.0, [0.0, 0.0, 0.0, 0.4], [4.0, 4.0]),
+                .shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.4), [4.0, 4.0]),
         );
     }
 
@@ -261,7 +262,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(x, y)
                 .size(70.0, 50.0)
-                .color(r, g, b, 0.9)
+                .color(Color::new(r, g, b, 0.9))
                 .corner_radii([10.0, 10.0, 10.0, 10.0]),
         );
     }
@@ -276,9 +277,9 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(x, y)
                 .size(100.0, 60.0)
-                .color(brightness, brightness, brightness, 1.0)
+                .color(Color::new(brightness, brightness, brightness, 1.0))
                 .corner_radii([12.0, 12.0, 12.0, 12.0])
-                .border(2.0, 0.5, 0.5, 0.5, 0.8),
+                .border(2.0, Color::new(0.5, 0.5, 0.5, 0.8)),
         );
     }
 
@@ -315,10 +316,10 @@ fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(pos.0, pos.1)
                 .size(panel_w, panel_h)
-                .color(tint[0], tint[1], tint[2], tint[3])
+                .color(Color::new(tint[0], tint[1], tint[2], tint[3]))
                 .corner_radii([*corner, *corner, *corner, *corner])
-                .border(1.0, 1.0, 1.0, 1.0, 0.35)
-                .shadow(20.0, [0.0, 0.0, 0.0, 0.4], [0.0, 10.0]),
+                .border(1.0, Color::new(1.0, 1.0, 1.0, 0.35))
+                .shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 10.0]),
         );
 
         // Inner content bars
@@ -334,7 +335,7 @@ fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
                 QuadInstance::new()
                     .at(pos.0 + 25.0, bar_y)
                     .size(panel_w - 50.0, 45.0)
-                    .color(inner_color[0], inner_color[1], inner_color[2], inner_color[3])
+                    .color(Color::new(inner_color[0], inner_color[1], inner_color[2], inner_color[3]))
                     .corner_radii([10.0, 10.0, 10.0, 10.0]),
             );
         }
@@ -350,10 +351,10 @@ fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(center_x, center_y)
             .size(center_w, center_h)
-            .color(0.98, 0.98, 1.0, 0.88)
+            .color(Color::new(0.98, 0.98, 1.0, 0.88))
             .corner_radii([20.0, 20.0, 20.0, 20.0])
-            .border(2.0, 1.0, 1.0, 1.0, 0.5)
-            .shadow(30.0, [0.0, 0.0, 0.0, 0.5], [0.0, 15.0]),
+            .border(2.0, Color::new(1.0, 1.0, 1.0, 0.5))
+            .shadow(30.0, Color::new(0.0, 0.0, 0.0, 0.5), [0.0, 15.0]),
     );
 
     // Decorative inner elements in center panel
@@ -362,7 +363,7 @@ fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(center_x + 20.0, center_y + 60.0 + j as f32 * 50.0)
                 .size(center_w - 40.0, 40.0)
-                .color(0.0, 0.0, 0.0, 0.05)
+                .color(Color::new(0.0, 0.0, 0.0, 0.05))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
     }

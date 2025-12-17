@@ -657,13 +657,13 @@ impl Default for Inspector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{Color, Dimension, View};
+    use crate::api::{Color, View};
 
     fn create_test_tree() -> ViewTree {
         let child = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
-            s.width = Dimension::Px(50.0);
-            s.height = Dimension::Px(50.0);
+            s.width = 50.0.into();
+            s.height = 50.0.into();
             s.padding = [5.0, 5.0, 5.0, 5.0];
             s.margin = [2.0, 2.0, 2.0, 2.0];
             s
@@ -672,8 +672,8 @@ mod tests {
         let parent = View::new()
             .with_style(|mut s| {
                 s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-                s.width = Dimension::Px(200.0);
-                s.height = Dimension::Px(200.0);
+                s.width = 200.0.into();
+                s.height = 200.0.into();
                 s.padding = [10.0, 10.0, 10.0, 10.0];
                 s
             })

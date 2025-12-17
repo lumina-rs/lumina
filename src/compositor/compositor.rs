@@ -1037,7 +1037,7 @@ impl Compositor {
                 &MaterialCompositeParams {
                     source: blur_result_view,
                     target: output_view,
-                    tint: self.backdrop_config.tint,
+                    tint: self.backdrop_config.tint.into(),
                     clear: true,
                     vibrancy: self.backdrop_config.vibrancy,
                     brightness: self.backdrop_config.brightness,
@@ -1058,7 +1058,7 @@ impl Compositor {
                 &BlitCopyParams {
                     source: blur_result_view,
                     target: output_view,
-                    tint: self.backdrop_config.tint,
+                    tint: self.backdrop_config.tint.into(),
                     clear: true,
                     scissor_rect: None,
                     source_rect: None,
@@ -1137,7 +1137,7 @@ impl Compositor {
         instance_buffer: &wgpu::Buffer,
         background_instances: &[QuadInstance],
         foreground_instances: &[QuadInstance],
-        solid_color: [f32; 4],
+        solid_color: Color,
         time: f32,
     ) -> Result<(), CompositorError> {
         let (width, height) = self.physical_size;
@@ -1158,10 +1158,10 @@ impl Compositor {
 
         // Convert solid color to wgpu::Color
         let solid_wgpu_color = wgpu::Color {
-            r: solid_color[0] as f64,
-            g: solid_color[1] as f64,
-            b: solid_color[2] as f64,
-            a: solid_color[3] as f64,
+            r: solid_color.r as f64,
+            g: solid_color.g as f64,
+            b: solid_color.b as f64,
+            a: solid_color.a as f64,
         };
 
         // Pass 1: Clear to solid color (this replaces the blur effect)
@@ -1610,7 +1610,7 @@ impl Compositor {
                     &MaterialCompositeParams {
                         source: blur_result_view,
                         target: output_view,
-                        tint: config.tint,
+                        tint: config.tint.into(),
                         clear: false,
                         vibrancy: config.vibrancy,
                         brightness: config.brightness,
@@ -1634,7 +1634,7 @@ impl Compositor {
                     &BlitCopyParams {
                         source: blur_result_view,
                         target: output_view,
-                        tint: config.tint,
+                        tint: config.tint.into(),
                         clear: false,
                         scissor_rect: Some(physical_rect),
                         source_rect: Some(adjusted_source_rect),

@@ -22,6 +22,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
@@ -182,7 +183,7 @@ impl MaterialPreset {
 struct VibrancyApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
+    compositor: Compositor,
     start_time: Instant,
     frame_times: VecDeque<f64>,
     frame_count: u64,
@@ -207,7 +208,7 @@ impl VibrancyApp {
         Self {
             window: None,
             gpu: None,
-            compositor: None,
+            compositor: Compositor::new(WINDOW_WIDTH, WINDOW_HEIGHT, 1.0),
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
@@ -290,7 +291,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             QuadInstance::new()
                 .at(0.0, i as f32 * strip_height)
                 .size(width, strip_height + 1.0)
-                .color(r, g, b, 1.0),
+                .color(Color::new(r, g, b, 1.0)),
         );
     }
 
@@ -308,9 +309,9 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             QuadInstance::new()
                 .at(x, y)
                 .size(200.0, 200.0)
-                .color(r, g, b, 0.9)
+                .color(Color::new(r, g, b, 0.9))
                 .corner_radii([100.0, 100.0, 100.0, 100.0])
-                .shadow(20.0, [0.0, 0.0, 0.0, 0.5], [8.0, 8.0]),
+                .shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), [8.0, 8.0]),
         );
     }
 
@@ -329,7 +330,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             QuadInstance::new()
                 .at(x, y)
                 .size(80.0, 60.0)
-                .color(r, g, b, 0.85)
+                .color(Color::new(r, g, b, 0.85))
                 .corner_radii([12.0, 12.0, 12.0, 12.0]),
         );
     }
@@ -346,9 +347,9 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             QuadInstance::new()
                 .at(x, y)
                 .size(120.0, 80.0)
-                .color(brightness, brightness, brightness, 1.0)
+                .color(Color::new(brightness, brightness, brightness, 1.0))
                 .corner_radii([16.0, 16.0, 16.0, 16.0])
-                .border(2.0, 0.5, 0.5, 0.5, 1.0),
+                .border(2.0, Color::new(0.5, 0.5, 0.5, 1.0)),
         );
     }
 
@@ -364,7 +365,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             QuadInstance::new()
                 .at(100.0 + i as f32 * step_width, gradient_y)
                 .size(step_width + 1.0, 40.0)
-                .color(gray, gray, gray + 0.02, 1.0),
+                .color(Color::new(gray, gray, gray + 0.02, 1.0)),
         );
     }
 
@@ -402,10 +403,10 @@ fn create_foreground_panels(
             QuadInstance::new()
                 .at(*x, *y)
                 .size(panel_width, panel_height)
-                .color(tint[0], tint[1], tint[2], tint[3])
+                .color(tint)
                 .corner_radii([24.0, 24.0, 24.0, 24.0])
-                .border(1.0, 1.0, 1.0, 1.0, 0.3)
-                .shadow(16.0, [0.0, 0.0, 0.0, 0.4], [0.0, 8.0]),
+                .border(1.0, Color::new(1.0, 1.0, 1.0, 0.3))
+                .shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 8.0]),
         );
 
         // Inner content areas to show layered effect
@@ -416,7 +417,7 @@ fn create_foreground_panels(
                 QuadInstance::new()
                     .at(*x + inner_margin, inner_y)
                     .size(panel_width - inner_margin * 2.0, 50.0)
-                    .color(1.0, 1.0, 1.0, 0.08)
+                    .color(Color::new(1.0, 1.0, 1.0, 0.08))
                     .corner_radii([12.0, 12.0, 12.0, 12.0]),
             );
         }
@@ -434,10 +435,10 @@ fn create_foreground_panels(
         QuadInstance::new()
             .at(info_x, info_y)
             .size(info_width, info_height)
-            .color(info_tint[0], info_tint[1], info_tint[2], info_tint[3] * 0.95)
+            .color(Color::new(info_tint.r, info_tint.g, info_tint.b, info_tint.a * 0.95))
             .corner_radii([20.0, 20.0, 20.0, 20.0])
-            .border(2.0, 1.0, 1.0, 1.0, 0.4)
-            .shadow(24.0, [0.0, 0.0, 0.0, 0.5], [0.0, 12.0]),
+            .border(2.0, Color::new(1.0, 1.0, 1.0, 0.4))
+            .shadow(24.0, Color::new(0.0, 0.0, 0.0, 0.5), [0.0, 12.0]),
     );
 
     instances

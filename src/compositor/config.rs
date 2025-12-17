@@ -1,5 +1,7 @@
 //! Configuration types for compositor effects.
 
+use crate::api::Color;
+
 /// Blur algorithm selection for backdrop effects.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BlurAlgorithm {
@@ -72,9 +74,9 @@ pub struct BackdropConfig {
     /// Range: -1.0 to 1.0. 0.0 = neutral. Default: 0.0
     pub brightness: f32,
 
-    /// Tint color applied after blur (RGBA, premultiplied alpha).
-    /// Default: [1.0, 1.0, 1.0, 0.78]
-    pub tint: [f32; 4],
+    /// Tint color applied after blur (premultiplied alpha).
+    /// Default: white at 78% opacity
+    pub tint: Color,
 
     // === Noise/Grain ===
 
@@ -110,9 +112,9 @@ pub struct BackdropConfig {
     /// Default: false
     pub reduced_transparency: bool,
 
-    /// Solid fallback color when reduced_transparency is enabled (RGBA).
-    /// Default: [0.95, 0.95, 0.95, 1.0] (light gray)
-    pub solid_fallback_color: [f32; 4],
+    /// Solid fallback color when reduced_transparency is enabled.
+    /// Default: light gray (95% white, opaque)
+    pub solid_fallback_color: Color,
 }
 
 impl Default for BackdropConfig {
@@ -123,13 +125,13 @@ impl Default for BackdropConfig {
             algorithm: BlurAlgorithm::Kawase,
             vibrancy: 1.0,
             brightness: 0.0,
-            tint: [1.0, 1.0, 1.0, 0.78],
+            tint: Color::new(1.0, 1.0, 1.0, 0.78),
             noise_intensity: 0.0,
             noise_stable: true,
             layer: 0,
             linear_space: true,
             reduced_transparency: false,
-            solid_fallback_color: [0.95, 0.95, 0.95, 1.0],
+            solid_fallback_color: Color::new(0.95, 0.95, 0.95, 1.0),
         }
     }
 }
@@ -174,7 +176,7 @@ impl BackdropConfig {
             blur_radius: 20.0,
             vibrancy: 1.8,
             brightness: 0.05,
-            tint: [1.0, 1.0, 1.0, 0.72],
+            tint: Color::new(1.0, 1.0, 1.0, 0.72),
             noise_intensity: 0.025,
             ..Default::default()
         }
@@ -189,7 +191,7 @@ impl BackdropConfig {
             blur_radius: 20.0,
             vibrancy: 1.6,
             brightness: -0.15,
-            tint: [0.15, 0.15, 0.15, 0.85],
+            tint: Color::new(0.15, 0.15, 0.15, 0.85),
             noise_intensity: 0.03,
             ..Default::default()
         }
@@ -204,7 +206,7 @@ impl BackdropConfig {
             blur_radius: 30.0,
             vibrancy: 1.3,
             brightness: 0.0,
-            tint: [1.0, 1.0, 1.0, 0.4],
+            tint: Color::new(1.0, 1.0, 1.0, 0.4),
             noise_intensity: 0.02,
             ..Default::default()
         }
@@ -219,7 +221,7 @@ impl BackdropConfig {
             blur_radius: 40.0,
             vibrancy: 1.5,
             brightness: -0.05,
-            tint: [0.9, 0.9, 0.92, 0.9],
+            tint: Color::new(0.9, 0.9, 0.92, 0.9),
             noise_intensity: 0.035,
             ..Default::default()
         }
@@ -244,8 +246,8 @@ impl BackdropConfig {
     /// preferences enabled in their system settings.
     ///
     /// # Arguments
-    /// * `solid_color` - The solid color to use (RGBA). If None, uses the default light gray.
-    pub fn with_reduced_transparency(mut self, solid_color: Option<[f32; 4]>) -> Self {
+    /// * `solid_color` - The solid color to use. If None, uses the default light gray.
+    pub fn with_reduced_transparency(mut self, solid_color: Option<Color>) -> Self {
         self.reduced_transparency = true;
         if let Some(color) = solid_color {
             self.solid_fallback_color = color;

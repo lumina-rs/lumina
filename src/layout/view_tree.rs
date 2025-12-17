@@ -254,21 +254,11 @@ impl ViewTree {
                 QuadInstance {
                     position: [x, y],
                     size: [width, height],
-                    color: [style.background.r, style.background.g, style.background.b, style.background.a],
+                    color: style.background,
                     radii: style.corner_radii,
                     border_shadow_sizes: [style.border_width, style.shadow_softness],
-                    border_color: [
-                        style.border_color.r,
-                        style.border_color.g,
-                        style.border_color.b,
-                        style.border_color.a,
-                    ],
-                    shadow_color: [
-                        style.shadow_color.r,
-                        style.shadow_color.g,
-                        style.shadow_color.b,
-                        style.shadow_color.a,
-                    ],
+                    border_color: style.border_color,
+                    shadow_color: style.shadow_color,
                     shadow_offset: style.shadow_offset,
                     transform_style: [style.skew_x, style.rotation, style.texture_mix, style.distortion],
                     texture_params: [
@@ -277,18 +267,8 @@ impl ViewTree {
                         style.texture_scale[1],
                         0.0,
                     ],
-                    gradient_start: [
-                        style.gradient_start.r,
-                        style.gradient_start.g,
-                        style.gradient_start.b,
-                        style.gradient_start.a,
-                    ],
-                    gradient_end: [
-                        style.gradient_end.r,
-                        style.gradient_end.g,
-                        style.gradient_end.b,
-                        style.gradient_end.a,
-                    ],
+                    gradient_start: style.gradient_start,
+                    gradient_end: style.gradient_end,
                     gradient_params: [
                         style.gradient_angle,
                         if style.gradient_enabled { 1.0 } else { 0.0 },
@@ -359,21 +339,11 @@ impl ViewTree {
             let quad = QuadInstance {
                 position: [x, y],
                 size: [width, height],
-                color: [style.background.r, style.background.g, style.background.b, style.background.a],
+                color: style.background,
                 radii: style.corner_radii,
                 border_shadow_sizes: [style.border_width, style.shadow_softness],
-                border_color: [
-                    style.border_color.r,
-                    style.border_color.g,
-                    style.border_color.b,
-                    style.border_color.a,
-                ],
-                shadow_color: [
-                    style.shadow_color.r,
-                    style.shadow_color.g,
-                    style.shadow_color.b,
-                    style.shadow_color.a,
-                ],
+                border_color: style.border_color,
+                shadow_color: style.shadow_color,
                 shadow_offset: style.shadow_offset,
                 transform_style: [style.skew_x, style.rotation, style.texture_mix, style.distortion],
                 texture_params: [
@@ -382,18 +352,8 @@ impl ViewTree {
                     style.texture_scale[1],
                     0.0,
                 ],
-                gradient_start: [
-                    style.gradient_start.r,
-                    style.gradient_start.g,
-                    style.gradient_start.b,
-                    style.gradient_start.a,
-                ],
-                gradient_end: [
-                    style.gradient_end.r,
-                    style.gradient_end.g,
-                    style.gradient_end.b,
-                    style.gradient_end.a,
-                ],
+                gradient_start: style.gradient_start,
+                gradient_end: style.gradient_end,
                 gradient_params: [
                     style.gradient_angle,
                     if style.gradient_enabled { 1.0 } else { 0.0 },

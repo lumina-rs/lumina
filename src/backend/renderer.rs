@@ -8,9 +8,13 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{SdfPipeline, Uniforms};
 
 #[cfg(feature = "text")]
+use crate::api::Color;
+#[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
 #[cfg(feature = "text")]
 use crate::backend::pipelines::{TextPipeline, TextUniforms};
+#[cfg(feature = "text")]
+use crate::text::{GlyphAtlas, TextRenderer};
 
 /// Errors that can occur during rendering.
 #[derive(Debug, Error)]
@@ -118,6 +122,27 @@ pub struct Renderer<'window> {
     /// Current capacity of the text instance buffer.
     #[cfg(feature = "text")]
     text_instance_capacity: usize,
+    /// Text renderer for shaping and glyph rasterization.
+    #[cfg(feature = "text")]
+    text_renderer: TextRenderer,
+    /// Glyph atlas for texture caching.
+    #[cfg(feature = "text")]
+    glyph_atlas: GlyphAtlas,
+    /// Queued text to render in the next frame.
+    #[cfg(feature = "text")]
+    queued_text: Vec<QueuedText>,
+}
+
+/// Text queued for rendering via the simple `text()` API.
+#[cfg(feature = "text")]
+#[derive(Clone)]
+struct QueuedText {
+    content: String,
+    position: [f32; 2],
+    font_size: f32,
+    line_height: f32,
+    color: Color,
+    max_width: Option<f32>,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -231,6 +256,13 @@ impl<'window> Renderer<'window> {
             mapped_at_creation: false,
         });
 
+        // Create text renderer and glyph atlas (requires text feature)
+        #[cfg(feature = "text")]
+        let text_renderer = TextRenderer::new();
+
+        #[cfg(feature = "text")]
+        let glyph_atlas = GlyphAtlas::with_default_size(&device);
+
         Ok(Self {
             instance,
             adapter,
@@ -250,6 +282,12 @@ impl<'window> Renderer<'window> {
             text_instance_buffer,
             #[cfg(feature = "text")]
             text_instance_capacity: INITIAL_INSTANCE_CAPACITY,
+            #[cfg(feature = "text")]
+            text_renderer,
+            #[cfg(feature = "text")]
+            glyph_atlas,
+            #[cfg(feature = "text")]
+            queued_text: Vec::new(),
         })
     }
 
@@ -346,9 +384,13 @@ impl<'window> Renderer<'window> {
     /// All rendering coordinates are in logical pixels. The renderer
     /// automatically scales to physical pixels for crisp rendering.
     ///
-    /// Call this when the window's scale factor changes.
+    /// Call this when the window's scale factor changes. This automatically
+    /// syncs the scale factor to the internal TextRenderer (if the `text`
+    /// feature is enabled).
     pub fn set_scale_factor(&mut self, scale: f32) {
         self.scale_factor = scale;
+        #[cfg(feature = "text")]
+        self.text_renderer.set_scale_factor(scale);
     }
 
     /// Returns a reference to the text pipeline.
@@ -358,6 +400,42 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn text_pipeline(&self) -> &TextPipeline {
         &self.text_pipeline
+    }
+
+    /// Returns a mutable reference to the internal TextRenderer.
+    ///
+    /// Use this for advanced text operations like creating text buffers
+    /// or preparing text instances directly.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    #[inline]
+    pub fn text_renderer(&mut self) -> &mut TextRenderer {
+        &mut self.text_renderer
+    }
+
+    /// Returns a mutable reference to the internal GlyphAtlas.
+    ///
+    /// Use this for advanced operations like checking atlas usage
+    /// or clearing the cache.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    #[inline]
+    pub fn glyph_atlas(&mut self) -> &mut GlyphAtlas {
+        &mut self.glyph_atlas
+    }
+
+    /// Returns the glyph atlas texture view for advanced usage.
+    ///
+    /// This is needed when rendering text through the low-level
+    /// `frame().text()` API.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    #[inline]
+    pub fn glyph_atlas_view(&self) -> &wgpu::TextureView {
+        self.glyph_atlas.texture_view()
     }
 
     /// Begins a new frame for rendering.
@@ -428,6 +506,143 @@ impl<'window> Renderer<'window> {
         })
     }
 
+    /// Queues text for rendering in the next frame.
+    ///
+    /// Returns a [`TextBuilder`] for configuring the text. Call `.queue()` to
+    /// add the text to the render queue, which will be automatically rendered
+    /// when `frame().present()` is called.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::api::Color;
+    ///
+    /// renderer.text("Hello, World!")
+    ///     .at(100.0, 50.0)
+    ///     .size(24.0)
+    ///     .color(Color::WHITE)
+    ///     .queue();
+    ///
+    /// renderer.frame(wgpu::Color::BLACK, 0.0)?
+    ///     .quads(&quads)
+    ///     .present()?;  // Queued text is automatically rendered
+    /// ```
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn text(&mut self, content: &str) -> TextBuilder<'_, 'window> {
+        TextBuilder {
+            renderer: self,
+            content: content.to_string(),
+            position: [0.0, 0.0],
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+        }
+    }
+
+    /// Clears all queued text.
+    ///
+    /// This is called automatically after `frame().present()`, but can be
+    /// called manually if you want to discard queued text without rendering.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn clear_text_queue(&mut self) {
+        self.queued_text.clear();
+    }
+}
+
+/// Builder for configuring text to be queued for rendering.
+///
+/// Created by [`Renderer::text()`]. Call `.queue()` to add the text to the
+/// render queue.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::api::Color;
+///
+/// renderer.text("Score: 100")
+///     .at(10.0, 10.0)
+///     .size(32.0)
+///     .color(Color::from_rgb(1.0, 0.8, 0.0))
+///     .queue();
+/// ```
+#[cfg(feature = "text")]
+pub struct TextBuilder<'r, 'w> {
+    renderer: &'r mut Renderer<'w>,
+    content: String,
+    position: [f32; 2],
+    font_size: f32,
+    line_height: f32,
+    color: Color,
+    max_width: Option<f32>,
+}
+
+#[cfg(feature = "text")]
+impl<'r, 'w> TextBuilder<'r, 'w> {
+    /// Sets the position for the text (top-left corner).
+    ///
+    /// Coordinates are in logical pixels.
+    #[inline]
+    pub fn at(mut self, x: f32, y: f32) -> Self {
+        self.position = [x, y];
+        self
+    }
+
+    /// Sets the font size in logical pixels.
+    ///
+    /// Default is 16.0.
+    #[inline]
+    pub fn size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        // Update line height to match if not explicitly set
+        self.line_height = font_size * 1.25;
+        self
+    }
+
+    /// Sets the line height in logical pixels.
+    ///
+    /// Default is 1.25x the font size.
+    #[inline]
+    pub fn line_height(mut self, height: f32) -> Self {
+        self.line_height = height;
+        self
+    }
+
+    /// Sets the text color.
+    ///
+    /// Default is white.
+    #[inline]
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Sets maximum width for text wrapping.
+    ///
+    /// If not set, text will not wrap.
+    #[inline]
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    /// Queues this text for rendering.
+    ///
+    /// The text will be rendered when `frame().present()` is called.
+    pub fn queue(self) {
+        self.renderer.queued_text.push(QueuedText {
+            content: self.content,
+            position: self.position,
+            font_size: self.font_size,
+            line_height: self.line_height,
+            color: self.color,
+            max_width: self.max_width,
+        });
+    }
 }
 
 /// Creates a renderer from an Arc<Window> (convenience for common use case).
@@ -507,6 +722,44 @@ impl<'r, 'window> Frame<'r, 'window> {
     pub fn present(self) -> Result<(), RenderError> {
         let scale = self.renderer.scale_factor;
 
+        // Process queued text from renderer.text() API
+        #[cfg(feature = "text")]
+        let queued_text_instances: Vec<TextInstance> = {
+            // Take queued text and prepare instances
+            let queued = std::mem::take(&mut self.renderer.queued_text);
+            let mut all_instances = Vec::new();
+
+            for text in queued {
+                // Create buffer for this text
+                let buffer = if let Some(width) = text.max_width {
+                    self.renderer.text_renderer.create_buffer_with_width(
+                        &text.content,
+                        text.font_size,
+                        text.line_height,
+                        width,
+                    )
+                } else {
+                    self.renderer.text_renderer.create_buffer(
+                        &text.content,
+                        text.font_size,
+                        text.line_height,
+                    )
+                };
+
+                // Prepare instances
+                let instances = self.renderer.text_renderer.prepare_buffer(
+                    &buffer,
+                    &mut self.renderer.glyph_atlas,
+                    &self.renderer.queue,
+                    text.position,
+                    text.color.into(),
+                );
+                all_instances.extend(instances);
+            }
+
+            all_instances
+        };
+
         // Grow quad instance buffer if needed and upload data
         if let Some(quads) = self.quads {
             if quads.len() > self.renderer.instance_capacity {
@@ -541,48 +794,68 @@ impl<'r, 'window> Frame<'r, 'window> {
             }
         }
 
-        // Grow text instance buffer if needed and upload data
+        // Combine queued text with explicit text and upload to buffer
         #[cfg(feature = "text")]
-        let atlas_bind_group_key = if let Some((text, atlas_view)) = self.text {
-            if text.len() > self.renderer.text_instance_capacity {
-                let new_capacity = text.len().next_power_of_two();
-                self.renderer.text_instance_buffer =
-                    self.renderer
-                        .device
-                        .create_buffer(&wgpu::BufferDescriptor {
-                            label: Some("Text Instance Buffer"),
-                            size: (new_capacity * std::mem::size_of::<TextInstance>()) as u64,
-                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        });
-                self.renderer.text_instance_capacity = new_capacity;
-            }
+        let (text_instance_count, atlas_bind_group_key) = {
+            // Determine total text instances and which atlas to use
+            let explicit_text = self.text.map(|(t, _)| t).unwrap_or(&[]);
+            let total_count = queued_text_instances.len() + explicit_text.len();
 
-            if !text.is_empty() {
-                if scale != 1.0 {
-                    let scaled: Vec<_> = text.iter().map(|t| t.scaled(scale)).collect();
-                    self.renderer.queue.write_buffer(
-                        &self.renderer.text_instance_buffer,
-                        0,
-                        bytemuck::cast_slice(&scaled),
-                    );
-                } else {
-                    self.renderer.queue.write_buffer(
-                        &self.renderer.text_instance_buffer,
-                        0,
-                        bytemuck::cast_slice(text),
-                    );
+            if total_count == 0 {
+                (0, None)
+            } else {
+                // Grow buffer if needed
+                if total_count > self.renderer.text_instance_capacity {
+                    let new_capacity = total_count.next_power_of_two();
+                    self.renderer.text_instance_buffer =
+                        self.renderer
+                            .device
+                            .create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("Text Instance Buffer"),
+                                size: (new_capacity * std::mem::size_of::<TextInstance>()) as u64,
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                    self.renderer.text_instance_capacity = new_capacity;
                 }
-            }
 
-            // Use cached bind group for the atlas
-            Some(
-                self.renderer
-                    .text_pipeline
-                    .ensure_atlas_bind_group_cached(&self.renderer.device, atlas_view),
-            )
-        } else {
-            None
+                // Combine all text instances (queued first, then explicit)
+                let combined: Vec<TextInstance> = if scale != 1.0 {
+                    queued_text_instances
+                        .iter()
+                        .chain(explicit_text.iter())
+                        .map(|t| t.scaled(scale))
+                        .collect()
+                } else {
+                    queued_text_instances
+                        .iter()
+                        .chain(explicit_text.iter())
+                        .copied()
+                        .collect()
+                };
+
+                self.renderer.queue.write_buffer(
+                    &self.renderer.text_instance_buffer,
+                    0,
+                    bytemuck::cast_slice(&combined),
+                );
+
+                // Determine which atlas to use:
+                // - If explicit text was provided, use that atlas
+                // - Otherwise use the internal glyph atlas
+                let atlas_view = if let Some((_, explicit_atlas)) = self.text {
+                    explicit_atlas
+                } else {
+                    self.renderer.glyph_atlas.texture_view()
+                };
+
+                let key = self.renderer.text_pipeline.ensure_atlas_bind_group_cached(
+                    &self.renderer.device,
+                    atlas_view,
+                );
+
+                (total_count, Some(key))
+            }
         };
 
         // Create command encoder
@@ -632,23 +905,23 @@ impl<'r, 'window> Frame<'r, 'window> {
                 render_pass.draw(0..6, 0..quads.len() as u32);
             }
 
-            // Draw text on top
+            // Draw text on top (both queued and explicit)
             #[cfg(feature = "text")]
-            if let (Some((text, _)), Some(cache_key)) = (self.text, atlas_bind_group_key)
-                && !text.is_empty()
-            {
-                let bind_group = self.renderer.text_pipeline.get_cached_atlas_bind_group(cache_key);
-                render_pass.set_pipeline(self.renderer.text_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    self.renderer.text_pipeline.uniform_bind_group(),
-                    &[],
-                );
-                render_pass.set_bind_group(1, &*bind_group, &[]);
-                render_pass
-                    .set_vertex_buffer(0, self.renderer.text_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, self.renderer.text_instance_buffer.slice(..));
-                render_pass.draw(0..6, 0..text.len() as u32);
+            if text_instance_count > 0 {
+                if let Some(cache_key) = atlas_bind_group_key {
+                    let bind_group = self.renderer.text_pipeline.get_cached_atlas_bind_group(cache_key);
+                    render_pass.set_pipeline(self.renderer.text_pipeline.pipeline());
+                    render_pass.set_bind_group(
+                        0,
+                        self.renderer.text_pipeline.uniform_bind_group(),
+                        &[],
+                    );
+                    render_pass.set_bind_group(1, &*bind_group, &[]);
+                    render_pass
+                        .set_vertex_buffer(0, self.renderer.text_pipeline.vertex_buffer().slice(..));
+                    render_pass.set_vertex_buffer(1, self.renderer.text_instance_buffer.slice(..));
+                    render_pass.draw(0..6, 0..text_instance_count as u32);
+                }
             }
         }
 

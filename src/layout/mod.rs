@@ -49,7 +49,7 @@ pub use view_tree::ViewTree;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{Color, Dimension, Overflow, View};
+    use crate::api::{Color, Overflow, View};
 
     // ==========================================================================
     // ViewTree Tests
@@ -76,8 +76,8 @@ mod tests {
     fn view_tree_generate_quads_with_background() {
         let view = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(50.0);
+            s.width = 100.0.into();
+            s.height = 50.0.into();
             s
         });
         let mut tree = ViewTree::new(view);
@@ -90,8 +90,8 @@ mod tests {
     #[test]
     fn view_tree_node_at_returns_none_outside_bounds() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s
         });
         let mut tree = ViewTree::new(view);
@@ -104,8 +104,8 @@ mod tests {
     #[test]
     fn view_tree_node_at_returns_view_inside_bounds() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s
         });
         let view_id = view.id();
@@ -118,16 +118,16 @@ mod tests {
     #[test]
     fn view_tree_node_at_returns_deepest_child() {
         let child = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(50.0);
-            s.height = Dimension::Px(50.0);
+            s.width = 50.0.into();
+            s.height = 50.0.into();
             s
         });
         let child_id = child.id();
 
         let parent = View::new()
             .with_style(|mut s| {
-                s.width = Dimension::Px(100.0);
-                s.height = Dimension::Px(100.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
                 s
             })
             .children([child]);
@@ -141,8 +141,8 @@ mod tests {
     #[test]
     fn view_tree_get_bounds_returns_correct_rect() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(50.0);
+            s.width = 100.0.into();
+            s.height = 50.0.into();
             s
         });
         let view_id = view.id();
@@ -199,8 +199,8 @@ mod tests {
         use glam::Vec2;
 
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s
         });
         let view_id = view.id();
@@ -215,8 +215,8 @@ mod tests {
         use glam::Vec2;
 
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s
         });
         let mut tree = ViewTree::new(view);
@@ -230,8 +230,8 @@ mod tests {
         use glam::Vec2;
 
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s
         });
         let mut tree = ViewTree::new(view);
@@ -245,8 +245,8 @@ mod tests {
         use glam::Vec2;
 
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s
         });
         let mut tree = ViewTree::new(view);
@@ -278,16 +278,16 @@ mod tests {
     fn generate_clipped_quads_no_overflow_hidden() {
         let child = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.width = Dimension::Px(50.0);
-            s.height = Dimension::Px(50.0);
+            s.width = 50.0.into();
+            s.height = 50.0.into();
             s
         });
 
         let parent = View::new()
             .with_style(|mut s| {
                 s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
-                s.width = Dimension::Px(100.0);
-                s.height = Dimension::Px(100.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
                 s
             })
             .children([child]);
@@ -305,16 +305,16 @@ mod tests {
     fn generate_clipped_quads_with_overflow_hidden() {
         let child = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.width = Dimension::Px(50.0);
-            s.height = Dimension::Px(50.0);
+            s.width = 50.0.into();
+            s.height = 50.0.into();
             s
         });
 
         let parent = View::new()
             .with_style(|mut s| {
                 s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
-                s.width = Dimension::Px(100.0);
-                s.height = Dimension::Px(100.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
                 s.overflow = Overflow::Hidden;
                 s
             })
@@ -366,24 +366,24 @@ mod tests {
     fn generate_quads_sorts_by_z_index() {
         let back = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.z_index = 0.0;
             s
         });
 
         let front = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
-            s.width = Dimension::Px(50.0);
-            s.height = Dimension::Px(50.0);
+            s.width = 50.0.into();
+            s.height = 50.0.into();
             s.z_index = 1.0;
             s
         });
 
         let container = View::new()
             .with_style(|mut s| {
-                s.width = Dimension::Px(200.0);
-                s.height = Dimension::Px(200.0);
+                s.width = 200.0.into();
+                s.height = 200.0.into();
                 s
             })
             .children([front, back]);
@@ -401,32 +401,32 @@ mod tests {
     fn generate_quads_stable_sort_preserves_tree_order() {
         let first = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.z_index = 0.0;
             s
         });
 
         let second = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
-            s.width = Dimension::Px(80.0);
-            s.height = Dimension::Px(80.0);
+            s.width = 80.0.into();
+            s.height = 80.0.into();
             s.z_index = 0.0;
             s
         });
 
         let third = View::new().with_style(|mut s| {
             s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
-            s.width = Dimension::Px(60.0);
-            s.height = Dimension::Px(60.0);
+            s.width = 60.0.into();
+            s.height = 60.0.into();
             s.z_index = 0.0;
             s
         });
 
         let container = View::new()
             .with_style(|mut s| {
-                s.width = Dimension::Px(200.0);
-                s.height = Dimension::Px(300.0);
+                s.width = 200.0.into();
+                s.height = 300.0.into();
                 s.flex_direction = crate::api::FlexDirection::Column;
                 s
             })
@@ -449,8 +449,8 @@ mod tests {
     #[test]
     fn transform_origin_default_is_center() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s
         });
@@ -465,8 +465,8 @@ mod tests {
     #[test]
     fn transform_origin_custom_value() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s.transform_origin = [0.0, 0.0];
             s
@@ -481,8 +481,8 @@ mod tests {
     #[test]
     fn transform_origin_with_builder() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s.transform_origin = [0.25, 0.75];
             s
@@ -502,8 +502,8 @@ mod tests {
     #[test]
     fn gradient_disabled_by_default() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s
         });
@@ -517,8 +517,8 @@ mod tests {
     #[test]
     fn gradient_enabled_with_colors() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s.gradient_enabled = true;
             s.gradient_start = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
@@ -530,15 +530,15 @@ mod tests {
 
         let quads = tree.generate_quads();
         assert_eq!(quads[0].gradient_params[1], 1.0);
-        assert_eq!(quads[0].gradient_start, [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(quads[0].gradient_end, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(quads[0].gradient_start, Color::from_rgba(1.0, 0.0, 0.0, 1.0));
+        assert_eq!(quads[0].gradient_end, Color::from_rgba(0.0, 0.0, 1.0, 1.0));
     }
 
     #[test]
     fn gradient_with_angle() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s.gradient_enabled = true;
             s.gradient_angle = 45.0;
@@ -554,8 +554,8 @@ mod tests {
     #[test]
     fn gradient_builder_method() {
         let view = View::new().with_style(|mut s| {
-            s.width = Dimension::Px(100.0);
-            s.height = Dimension::Px(100.0);
+            s.width = 100.0.into();
+            s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s.gradient_enabled = true;
             s.gradient_start = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
