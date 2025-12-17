@@ -19,15 +19,16 @@ use crate::api::ViewId;
 ///
 /// ```rust
 /// use lumina::layout::FocusState;
-/// use lumina::ViewId;
+/// use lumina::View;
 ///
 /// let mut focus = FocusState::new();
 ///
 /// // No element focused initially
 /// assert!(focus.focused().is_none());
 ///
-/// // Focus an element (ViewId is typically from your UI tree)
-/// let button_id = ViewId(1);
+/// // Focus an element (ViewId comes from a View)
+/// let button = View::new();
+/// let button_id = button.id();
 /// focus.set_focus(Some(button_id));
 /// assert!(focus.has_focus(button_id));
 /// ```
