@@ -68,6 +68,37 @@ Lumina targets Linux/Vulkan as its *primary* platform:
 - **DRM/KMS planned** for embedded and kiosk deployments (Phase 9)
 - **Tested on real Linux hardware**, not just CI containers
 
+### Consistent Visual Effects Everywhere
+
+macOS has beautiful materials—frosted glass, vibrancy, layered translucency that adapts to content. Why don't Windows and Linux have the same thing?
+
+It's not patents. The techniques are well-understood. It's not capability—modern GPUs can handle it easily. The challenge is structural:
+
+**Apple controls everything.** Hardware, OS, compositor, frameworks, and most apps. When they shipped vibrancy in 2014, they could mandate Metal-capable GPUs, optimize for specific hardware, and update every first-party app simultaneously. They treat visual polish as a product differentiator worth significant GPU budget.
+
+**Windows has improved** (Acrylic, Mica), but APIs have changed across Vista → 7 → 10 → 11. Apps need version-specific code paths, so many just don't bother.
+
+**Linux has no standard.** Wayland deliberately doesn't specify visual effects. KWin, Mutter, Sway, and every wlroots-based compositor each do their own thing—or nothing at all. There's no `NSVisualEffectView` equivalent that "just works" across the ecosystem.
+
+This isn't anyone's fault. It's the natural result of open, decentralized systems optimizing for different goals: compatibility, flexibility, battery life, running on everything from Raspberry Pis to supercomputers.
+
+**But it doesn't have to stay this way.**
+
+Lumina takes a different approach: we don't ask the compositor for effects. We do them ourselves.
+
+| Layer | What Lumina Uses |
+|-------|------------------|
+| Windowing | **winit** — abstracts Wayland, X11, Win32, Cocoa |
+| Rendering | **wgpu** — Vulkan on Linux, Metal on macOS, DX12 on Windows |
+| Effects | **Our own compositor** — blur, backdrop, shadows, materials |
+| Direct mode | **DRM/KMS** — bypass the compositor entirely for kiosks/embedded |
+
+The result: your app gets the same sophisticated visual effects whether the user runs KWin, Mutter, Sway, Windows 10, Windows 11, or macOS. No compositor cooperation required. No platform-specific code paths. No "works on my machine."
+
+Traditional apps can't blur content *outside* their window without compositor support—that's still true. But for everything *inside* your app—frosted sidebars, blurred modals, material surfaces, layered glass effects—Lumina handles it all, everywhere.
+
+This is the foundation. **[lumina-ui](https://github.com/example/lumina-ui)** builds on top with widgets that use these effects to create native-feeling interfaces across all platforms.
+
 ### Developer Ergonomics
 
 ```rust
