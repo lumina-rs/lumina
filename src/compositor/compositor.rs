@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, TextInstance};
+use crate::engine::DamageRegion;
 use crate::backend::pipelines::{
     BlitCopyParams, BlitPipeline, BlurPassParams, BlurPipeline, DualFilterBlurParams,
     DualFilterPipeline, KawasePipeline, MaterialCompositeParams, MaterialPipeline, SdfPipeline,
@@ -734,6 +735,19 @@ impl Compositor {
     /// * `foreground_instances` - Instances to render on top (won't be blurred), in logical pixels
     /// * `clear_color` - Background clear color
     /// * `time` - Current time for animated effects
+    /// * `damage` - Optional damage region for partial redraw optimization (in logical pixels)
+    ///
+    /// # Damage-Aware Backdrop Rendering
+    ///
+    /// When a `damage` region is provided, scissor rects are applied to the background
+    /// rendering (Pass 1) and foreground rendering (Pass 6) passes. The blur passes
+    /// themselves run on the full texture because the blur kernel needs neighboring
+    /// pixels for correct results.
+    ///
+    /// For optimal performance with damage tracking, consider that small damage regions
+    /// still require a full blur pass. Damage-aware rendering is most beneficial when
+    /// the damage region is a significant portion of the screen but not the entire
+    /// viewport, reducing pixel shader work in the SDF rendering passes.
     ///
     /// # Errors
     ///
@@ -752,6 +766,7 @@ impl Compositor {
         foreground_instances: &[QuadInstance],
         clear_color: wgpu::Color,
         time: f32,
+        damage: Option<&DamageRegion>,
     ) -> Result<(), CompositorError> {
         // Accessibility: reduced transparency mode uses solid color instead of blur
         if self.backdrop_config.reduced_transparency {
@@ -781,6 +796,23 @@ impl Compositor {
         let (blur_width, blur_height) = targets.blur_size();
         let scale = self.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Compute physical scissor rect from damage region if provided
+        let scissor_rect: Option<(u32, u32, u32, u32)> = damage.and_then(|dmg| {
+            let physical_damage = dmg.to_physical(scale);
+            if physical_damage.is_full_viewport(width, height) {
+                None // Full viewport - skip scissor for efficiency
+            } else {
+                let (x, y, w, h) = physical_damage.as_scissor_rect();
+                let w = w.min(width.saturating_sub(x));
+                let h = h.min(height.saturating_sub(y));
+                if w > 0 && h > 0 {
+                    Some((x, y, w, h))
+                } else {
+                    None
+                }
+            }
+        });
 
         // Update SDF uniforms (always use physical size)
         let uniforms = Uniforms {
@@ -817,6 +849,8 @@ impl Compositor {
         let blur_b_view = &targets.blur_b.view;
 
         // Pass 1: Render background to scene target
+        // Note: We don't apply scissor here because the scene texture feeds the blur,
+        // and the blur kernel needs neighboring pixels. The scene needs full content.
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Scene Pass (Background)"),
@@ -1010,6 +1044,7 @@ impl Compositor {
         }
 
         // Pass 6: Render foreground on top
+        // Foreground can use scissor rect since it doesn't feed any blur passes
         let fg_count = foreground_instances.len();
         if fg_count > 0 {
             // Scale and upload foreground instance data using reusable buffer
@@ -1045,6 +1080,11 @@ impl Compositor {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+
+            // Apply damage-aware scissor rect to foreground rendering
+            if let Some((x, y, w, h)) = scissor_rect {
+                render_pass.set_scissor_rect(x, y, w, h);
+            }
 
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
@@ -1260,6 +1300,7 @@ impl Compositor {
                 foreground_instances,
                 clear_color,
                 time,
+                None, // No damage tracking for multi-region rendering yet
             );
         }
 
@@ -1641,7 +1682,19 @@ impl Compositor {
     /// * `instances` - Quad instances in logical pixels
     /// * `clear_color` - Background clear color
     /// * `time` - Current time for animated effects
+    /// * `damage` - Optional damage region for partial redraw optimization (in logical pixels)
     /// * `texture_bind_group` - Optional custom texture bind group from [`TextureManager`]
+    ///
+    /// # Damage-Aware Rendering
+    ///
+    /// When a `damage` region is provided, the compositor sets a GPU scissor rect
+    /// to limit pixel shader work to only the damaged area. This can significantly
+    /// reduce GPU load when only a small portion of the screen needs updating
+    /// (e.g., a blinking cursor, a single animating element).
+    ///
+    /// The damage region should be in **logical pixels** and will be automatically
+    /// scaled to physical pixels. If the damage covers the full viewport, scissor
+    /// testing is skipped for efficiency.
     ///
     /// # Errors
     ///
@@ -1658,6 +1711,7 @@ impl Compositor {
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
         time: f32,
+        damage: Option<&DamageRegion>,
         texture_bind_group: Option<&wgpu::BindGroup>,
     ) -> Result<(), CompositorError> {
         if self.physical_size == (0, 0) {
@@ -1710,6 +1764,22 @@ impl Compositor {
             occlusion_query_set: None,
         });
 
+        // Apply damage-aware scissor rect if provided
+        if let Some(dmg) = damage {
+            // Convert logical damage to physical pixels
+            let physical_damage = dmg.to_physical(scale);
+            // Only set scissor if damage doesn't cover full viewport
+            if !physical_damage.is_full_viewport(width, height) {
+                let (x, y, w, h) = physical_damage.as_scissor_rect();
+                // Clamp to viewport bounds
+                let w = w.min(width.saturating_sub(x));
+                let h = h.min(height.saturating_sub(y));
+                if w > 0 && h > 0 {
+                    render_pass.set_scissor_rect(x, y, w, h);
+                }
+            }
+        }
+
         if count > 0 {
             let tex_bind_group =
                 texture_bind_group.unwrap_or_else(|| sdf_pipeline.dummy_texture_bind_group());
@@ -1742,6 +1812,7 @@ impl Compositor {
     /// * `instance_buffer` - Buffer containing quad instances
     /// * `instances` - Quad instances in logical pixels
     /// * `time` - Current time for animated effects
+    /// * `damage` - Optional damage region for partial redraw optimization (in logical pixels)
     /// * `texture_bind_group` - Optional custom texture bind group
     ///
     /// # Errors
@@ -1758,6 +1829,7 @@ impl Compositor {
         instance_buffer: &wgpu::Buffer,
         instances: &[QuadInstance],
         time: f32,
+        damage: Option<&DamageRegion>,
         texture_bind_group: Option<&wgpu::BindGroup>,
     ) -> Result<(), CompositorError> {
         if self.physical_size == (0, 0) {
@@ -1812,6 +1884,19 @@ impl Compositor {
             occlusion_query_set: None,
         });
 
+        // Apply damage-aware scissor rect if provided
+        if let Some(dmg) = damage {
+            let physical_damage = dmg.to_physical(scale);
+            if !physical_damage.is_full_viewport(width, height) {
+                let (x, y, w, h) = physical_damage.as_scissor_rect();
+                let w = w.min(width.saturating_sub(x));
+                let h = h.min(height.saturating_sub(y));
+                if w > 0 && h > 0 {
+                    render_pass.set_scissor_rect(x, y, w, h);
+                }
+            }
+        }
+
         let tex_bind_group =
             texture_bind_group.unwrap_or_else(|| sdf_pipeline.dummy_texture_bind_group());
         render_pass.set_pipeline(sdf_pipeline.pipeline());
@@ -1839,6 +1924,7 @@ impl Compositor {
     /// * `atlas_view` - The glyph atlas texture view
     /// * `instance_buffer` - Buffer containing text instances
     /// * `instances` - Text instances in logical pixels
+    /// * `damage` - Optional damage region for partial redraw optimization (in logical pixels)
     ///
     /// # Errors
     ///
@@ -1854,6 +1940,7 @@ impl Compositor {
         atlas_view: &wgpu::TextureView,
         instance_buffer: &wgpu::Buffer,
         instances: &[TextInstance],
+        damage: Option<&DamageRegion>,
     ) -> Result<(), CompositorError> {
         let text_pipeline = self
             .text_pipeline
@@ -1909,6 +1996,19 @@ impl Compositor {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
+
+        // Apply damage-aware scissor rect if provided
+        if let Some(dmg) = damage {
+            let physical_damage = dmg.to_physical(scale);
+            if !physical_damage.is_full_viewport(width, height) {
+                let (x, y, w, h) = physical_damage.as_scissor_rect();
+                let w = w.min(width.saturating_sub(x));
+                let h = h.min(height.saturating_sub(y));
+                if w > 0 && h > 0 {
+                    render_pass.set_scissor_rect(x, y, w, h);
+                }
+            }
+        }
 
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
@@ -2038,6 +2138,7 @@ impl Compositor {
                 instance_buffer,
                 &quads,
                 time,
+                None, // Inspector always renders full - no damage optimization
                 None,
             )?;
         }

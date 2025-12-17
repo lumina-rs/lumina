@@ -491,6 +491,7 @@ impl App {
             &bg_instances,
             wgpu::Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 },
             time,
+            None, // damage
             None,
         ).expect("render failed");
 
@@ -504,6 +505,7 @@ impl App {
             atlas.texture_view(),
             &gpu.text_instance_buffer,
             &all_text_instances,
+            None, // damage
         ).expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));

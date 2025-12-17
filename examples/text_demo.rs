@@ -294,6 +294,7 @@ impl App {
                 a: 1.0,
             },
             time,
+            None, // damage
             None,
         ).expect("render failed");
 
@@ -307,6 +308,7 @@ impl App {
             atlas.texture_view(),
             &gpu.text_instance_buffer,
             &all_text_instances,
+            None, // damage
         ).expect("render_text failed");
 
         // Submit and present

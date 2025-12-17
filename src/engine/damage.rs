@@ -132,6 +132,41 @@ impl DamageRegion {
     pub fn as_scissor_rect(&self) -> (u32, u32, u32, u32) {
         (self.x, self.y, self.width, self.height)
     }
+
+    /// Converts from logical pixels to physical pixels.
+    ///
+    /// Use this when passing damage regions to the GPU, which operates
+    /// in physical pixel coordinates.
+    pub fn to_physical(&self, scale: f32) -> Self {
+        Self {
+            x: (self.x as f32 * scale) as u32,
+            y: (self.y as f32 * scale) as u32,
+            width: (self.width as f32 * scale).ceil() as u32,
+            height: (self.height as f32 * scale).ceil() as u32,
+        }
+    }
+
+    /// Converts from physical pixels to logical pixels.
+    ///
+    /// Use this when receiving damage regions from the windowing system,
+    /// which may report in physical pixels.
+    pub fn to_logical(&self, scale: f32) -> Self {
+        Self {
+            x: (self.x as f32 / scale) as u32,
+            y: (self.y as f32 / scale) as u32,
+            width: (self.width as f32 / scale).ceil() as u32,
+            height: (self.height as f32 / scale).ceil() as u32,
+        }
+    }
+
+    /// Returns true if this region covers the entire viewport.
+    ///
+    /// When the damage region equals the full viewport, scissor testing
+    /// can be skipped entirely for better performance.
+    #[inline]
+    pub fn is_full_viewport(&self, vp_width: u32, vp_height: u32) -> bool {
+        self.x == 0 && self.y == 0 && self.width >= vp_width && self.height >= vp_height
+    }
 }
 
 /// Tracks damaged (dirty) regions that need redrawing.
@@ -370,5 +405,46 @@ mod tests {
         assert_eq!(expanded.y, 5);
         assert_eq!(expanded.width, 30);
         assert_eq!(expanded.height, 30);
+    }
+
+    #[test]
+    fn test_damage_region_to_physical() {
+        let region = DamageRegion::new(10, 20, 100, 50);
+        let physical = region.to_physical(2.0);
+
+        assert_eq!(physical.x, 20);
+        assert_eq!(physical.y, 40);
+        assert_eq!(physical.width, 200);
+        assert_eq!(physical.height, 100);
+    }
+
+    #[test]
+    fn test_damage_region_to_logical() {
+        let region = DamageRegion::new(20, 40, 200, 100);
+        let logical = region.to_logical(2.0);
+
+        assert_eq!(logical.x, 10);
+        assert_eq!(logical.y, 20);
+        assert_eq!(logical.width, 100);
+        assert_eq!(logical.height, 50);
+    }
+
+    #[test]
+    fn test_damage_region_is_full_viewport() {
+        // Exact match
+        let region = DamageRegion::new(0, 0, 800, 600);
+        assert!(region.is_full_viewport(800, 600));
+
+        // Larger than viewport (still considered full)
+        let larger = DamageRegion::new(0, 0, 1000, 800);
+        assert!(larger.is_full_viewport(800, 600));
+
+        // Not at origin
+        let offset = DamageRegion::new(10, 0, 800, 600);
+        assert!(!offset.is_full_viewport(800, 600));
+
+        // Smaller than viewport
+        let smaller = DamageRegion::new(0, 0, 400, 300);
+        assert!(!smaller.is_full_viewport(800, 600));
     }
 }

@@ -270,7 +270,8 @@ impl App {
                 &quads,
                 clear_color,
                 time,
-                None,
+                None, // damage
+                None, // texture_bind_group
             )
             .expect("render failed");
 

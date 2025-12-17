@@ -653,7 +653,8 @@ impl App {
                     a: 1.0,
                 },
                 time,
-                None,
+                None, // damage
+                None, // texture_bind_group
             )
             .expect("render failed");
 
@@ -667,6 +668,7 @@ impl App {
                 atlas.texture_view(),
                 &gpu.text_buffer,
                 &text,
+                None, // damage
             )
             .expect("render_text failed");
 

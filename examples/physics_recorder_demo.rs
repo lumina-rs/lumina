@@ -466,6 +466,7 @@ impl PhysicsRecorderApp {
                 a: 1.0,
             },
             0.0,
+            None, // damage
             None,
         ).expect("render failed");
 
@@ -477,6 +478,7 @@ impl PhysicsRecorderApp {
             glyph_atlas.texture_view(),
             &gpu.text_instance_buffer,
             &text_instances,
+            None, // damage
         ).expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));

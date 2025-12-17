@@ -417,6 +417,7 @@ impl App {
                     a: 1.0,
                 },
                 time,
+                None, // damage
                 None,
             )
             .expect("render failed");

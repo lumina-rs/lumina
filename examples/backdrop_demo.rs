@@ -616,6 +616,7 @@ impl ApplicationHandler for BackdropApp {
                             &foreground,
                             clear_color,
                             time,
+                            None, // damage
                         )
                         .expect("render_with_backdrop failed");
                 } else {
@@ -634,6 +635,7 @@ impl ApplicationHandler for BackdropApp {
                             &all_instances,
                             clear_color,
                             time,
+                            None, // damage
                             None,
                         )
                         .expect("render failed");

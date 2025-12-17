@@ -566,6 +566,7 @@ impl ApplicationHandler for MaterialsApp {
                         &foreground,
                         clear_color,
                         time,
+                        None, // damage
                     )
                     .expect("render failed");
 

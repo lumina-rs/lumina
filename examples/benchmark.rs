@@ -334,6 +334,7 @@ impl BenchmarkApp {
                 &instances,
                 clear_color,
                 time,
+                None, // damage
                 None,
             )
             .expect("render failed");
