@@ -349,6 +349,11 @@ pub struct Style {
 
     // === Transform Properties ===
 
+    /// Z-index for depth ordering. Higher values render on top.
+    /// Used by painter's algorithm to sort quads before rendering.
+    /// Default is 0.0. Siblings with equal z_index maintain tree order.
+    pub z_index: f32,
+
     /// Horizontal skew/shear factor for slanted geometry.
     /// Positive values slant right, negative slant left.
     pub skew_x: f32,
@@ -424,6 +429,7 @@ impl Style {
             backdrop: false,
             backdrop_blur: 0.0,
             // Transform defaults
+            z_index: 0.0,
             skew_x: 0.0,
             rotation: 0.0,
             transform_origin: [0.5, 0.5], // Center by default
@@ -744,6 +750,30 @@ impl Style {
     }
 
     // === Transform Builders ===
+
+    /// Sets the z-index for depth ordering.
+    ///
+    /// Higher z-index values render on top of lower values. Elements with
+    /// equal z-index maintain their tree order (later siblings on top).
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Popup overlay that renders above other content
+    /// Style::new()
+    ///     .z_index(100.0)
+    ///     .background(Color::WHITE);
+    ///
+    /// // Background element
+    /// Style::new()
+    ///     .z_index(-1.0)
+    ///     .background(Color::GRAY);
+    /// ```
+    #[inline]
+    pub const fn z_index(mut self, z: f32) -> Self {
+        self.z_index = z;
+        self
+    }
 
     /// Sets horizontal skew/shear for slanted geometry.
     ///

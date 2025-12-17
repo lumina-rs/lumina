@@ -447,11 +447,16 @@ impl ViewTree {
     ///
     /// Returns a vector of QuadInstances positioned according to the computed layout.
     pub fn generate_quads(&self) -> Vec<QuadInstance> {
-        let mut quads = Vec::new();
+        let mut quads_with_z: Vec<(f32, QuadInstance)> = Vec::new();
         if self.root_node.is_some() {
-            self.generate_quads_recursive(&self.root, 0.0, 0.0, &mut quads);
+            self.generate_quads_recursive(&self.root, 0.0, 0.0, &mut quads_with_z);
         }
-        quads
+        // Sort by z_index using stable sort to maintain tree order for equal z values
+        quads_with_z.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        // Strip z_index and return just the quads
+        quads_with_z.into_iter().map(|(_, quad)| quad).collect()
     }
 
     /// Recursively generates quads for a view and its children.
@@ -460,7 +465,7 @@ impl ViewTree {
         view: &View,
         parent_x: f32,
         parent_y: f32,
-        quads: &mut Vec<QuadInstance>,
+        quads: &mut Vec<(f32, QuadInstance)>,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -477,52 +482,55 @@ impl ViewTree {
         // Only generate a quad if the view has a visible background
         let style = &view.style;
         if style.background.a > 0.0 || style.border_width > 0.0 || style.shadow_softness > 0.0 {
-            quads.push(QuadInstance {
-                position: [x, y],
-                size: [width, height],
-                color: [style.background.r, style.background.g, style.background.b, style.background.a],
-                radii: style.corner_radii,
-                border_shadow_sizes: [style.border_width, style.shadow_softness],
-                border_color: [
-                    style.border_color.r,
-                    style.border_color.g,
-                    style.border_color.b,
-                    style.border_color.a,
-                ],
-                shadow_color: [
-                    style.shadow_color.r,
-                    style.shadow_color.g,
-                    style.shadow_color.b,
-                    style.shadow_color.a,
-                ],
-                shadow_offset: style.shadow_offset,
-                transform_style: [style.skew_x, style.rotation, style.texture_mix, style.distortion],
-                texture_params: [
-                    style.texture.0 as f32,
-                    style.texture_scale[0],
-                    style.texture_scale[1],
-                    0.0,
-                ],
-                gradient_start: [
-                    style.gradient_start.r,
-                    style.gradient_start.g,
-                    style.gradient_start.b,
-                    style.gradient_start.a,
-                ],
-                gradient_end: [
-                    style.gradient_end.r,
-                    style.gradient_end.g,
-                    style.gradient_end.b,
-                    style.gradient_end.a,
-                ],
-                gradient_params: [
-                    style.gradient_angle,
-                    if style.gradient_enabled { 1.0 } else { 0.0 },
-                    0.0,
-                    0.0,
-                ],
-                transform_origin: style.transform_origin,
-            });
+            quads.push((
+                style.z_index,
+                QuadInstance {
+                    position: [x, y],
+                    size: [width, height],
+                    color: [style.background.r, style.background.g, style.background.b, style.background.a],
+                    radii: style.corner_radii,
+                    border_shadow_sizes: [style.border_width, style.shadow_softness],
+                    border_color: [
+                        style.border_color.r,
+                        style.border_color.g,
+                        style.border_color.b,
+                        style.border_color.a,
+                    ],
+                    shadow_color: [
+                        style.shadow_color.r,
+                        style.shadow_color.g,
+                        style.shadow_color.b,
+                        style.shadow_color.a,
+                    ],
+                    shadow_offset: style.shadow_offset,
+                    transform_style: [style.skew_x, style.rotation, style.texture_mix, style.distortion],
+                    texture_params: [
+                        style.texture.0 as f32,
+                        style.texture_scale[0],
+                        style.texture_scale[1],
+                        0.0,
+                    ],
+                    gradient_start: [
+                        style.gradient_start.r,
+                        style.gradient_start.g,
+                        style.gradient_start.b,
+                        style.gradient_start.a,
+                    ],
+                    gradient_end: [
+                        style.gradient_end.r,
+                        style.gradient_end.g,
+                        style.gradient_end.b,
+                        style.gradient_end.a,
+                    ],
+                    gradient_params: [
+                        style.gradient_angle,
+                        if style.gradient_enabled { 1.0 } else { 0.0 },
+                        0.0,
+                        0.0,
+                    ],
+                    transform_origin: style.transform_origin,
+                },
+            ));
         }
 
         // Recurse into children
@@ -549,13 +557,25 @@ impl ViewTree {
     /// }
     /// ```
     pub fn generate_clipped_quads(&self) -> Vec<ClippedQuadGroup> {
-        let mut groups: Vec<ClippedQuadGroup> = Vec::new();
+        // Collect quads with z_index and clip_rect: (z_index, clip_rect, quad)
+        let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, QuadInstance)> = Vec::new();
 
         if self.root_node.is_some() {
-            self.generate_clipped_quads_recursive(&self.root, 0.0, 0.0, None, &mut groups);
+            self.generate_clipped_quads_recursive(&self.root, 0.0, 0.0, None, &mut quads_with_z);
         }
 
-        // Merge groups with the same clip_rect for efficiency
+        // Sort by z_index (stable sort maintains tree order for equal z values)
+        quads_with_z.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        // Group by clip_rect (maintaining z-sorted order within each group)
+        let mut groups: Vec<ClippedQuadGroup> = Vec::new();
+        for (_, clip_rect, quad) in quads_with_z {
+            Self::add_quad_to_group(&mut groups, clip_rect, quad);
+        }
+
+        // Merge groups with the same clip_rect
         Self::merge_clip_groups(groups)
     }
 
@@ -566,7 +586,7 @@ impl ViewTree {
         parent_x: f32,
         parent_y: f32,
         current_clip: Option<[f32; 4]>,
-        groups: &mut Vec<ClippedQuadGroup>,
+        quads: &mut Vec<(f32, Option<[f32; 4]>, QuadInstance)>,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -630,8 +650,8 @@ impl ViewTree {
                 transform_origin: style.transform_origin,
             };
 
-            // Find or create a group for this clip rect
-            Self::add_quad_to_groups(groups, current_clip, quad);
+            // Collect quad with z_index and clip_rect
+            quads.push((style.z_index, current_clip, quad));
         }
 
         // Determine clip rect for children
@@ -646,12 +666,12 @@ impl ViewTree {
 
         // Recurse into children with potentially new clip rect
         for child in &view.children {
-            self.generate_clipped_quads_recursive(child, x, y, child_clip, groups);
+            self.generate_clipped_quads_recursive(child, x, y, child_clip, quads);
         }
     }
 
     /// Adds a quad to the appropriate group based on clip rect.
-    fn add_quad_to_groups(
+    fn add_quad_to_group(
         groups: &mut Vec<ClippedQuadGroup>,
         clip_rect: Option<[f32; 4]>,
         quad: QuadInstance,
@@ -3271,5 +3291,184 @@ mod tests {
 
         // At least one clipped group should exist
         assert!(!deepest_clipped.is_empty());
+    }
+
+    // === Z-Index Tests ===
+
+    #[test]
+    fn z_index_default_is_zero() {
+        use crate::api::Style as ApiStyle;
+        let style = ApiStyle::new();
+        assert_eq!(style.z_index, 0.0);
+    }
+
+    #[test]
+    fn z_index_builder_method() {
+        use crate::api::Style as ApiStyle;
+        let style = ApiStyle::new().z_index(10.0);
+        assert_eq!(style.z_index, 10.0);
+    }
+
+    #[test]
+    fn z_index_negative_values() {
+        use crate::api::Style as ApiStyle;
+        let style = ApiStyle::new().z_index(-5.0);
+        assert_eq!(style.z_index, -5.0);
+    }
+
+    #[test]
+    fn generate_quads_sorts_by_z_index() {
+        use crate::api::Color;
+
+        // Create three views with different z-indices: 2.0, 0.0 (default), 1.0
+        // Tree order: [high_z, default_z, mid_z]
+        // Expected render order (sorted by z): [default_z (0.0), mid_z (1.0), high_z (2.0)]
+        let high_z = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0); // Red
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.z_index = 2.0;
+            s
+        });
+        let default_z = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0); // Green
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            // z_index defaults to 0.0
+            s
+        });
+        let mid_z = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0); // Blue
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.z_index = 1.0;
+            s
+        });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(100.0);
+                s.flex_direction = FlexDirection::Row;
+                s
+            })
+            .child(high_z)
+            .child(default_z)
+            .child(mid_z);
+
+        let mut tree = ViewTree::new(root);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let quads = tree.generate_quads();
+
+        // Should have 3 quads (one for each colored view)
+        assert_eq!(quads.len(), 3);
+
+        // Verify order by color: green (z=0), blue (z=1), red (z=2)
+        // Green = [0, 1, 0, 1]
+        assert_eq!(quads[0].color[1], 1.0); // Green component
+        assert_eq!(quads[0].color[0], 0.0); // Not red
+
+        // Blue = [0, 0, 1, 1]
+        assert_eq!(quads[1].color[2], 1.0); // Blue component
+        assert_eq!(quads[1].color[0], 0.0); // Not red
+
+        // Red = [1, 0, 0, 1]
+        assert_eq!(quads[2].color[0], 1.0); // Red component
+        assert_eq!(quads[2].color[1], 0.0); // Not green
+    }
+
+    #[test]
+    fn generate_quads_stable_sort_preserves_tree_order() {
+        use crate::api::Color;
+
+        // Create views with same z-index - tree order should be preserved
+        let first = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0); // Red
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.z_index = 1.0;
+            s
+        });
+        let second = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0); // Green
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.z_index = 1.0;
+            s
+        });
+        let third = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0); // Blue
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.z_index = 1.0;
+            s
+        });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(100.0);
+                s.flex_direction = FlexDirection::Row;
+                s
+            })
+            .child(first)
+            .child(second)
+            .child(third);
+
+        let mut tree = ViewTree::new(root);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let quads = tree.generate_quads();
+
+        // Same z-index means tree order preserved: red, green, blue
+        assert_eq!(quads.len(), 3);
+        assert_eq!(quads[0].color[0], 1.0); // Red
+        assert_eq!(quads[1].color[1], 1.0); // Green
+        assert_eq!(quads[2].color[2], 1.0); // Blue
+    }
+
+    #[test]
+    fn generate_clipped_quads_sorts_by_z_index() {
+        use crate::api::Color;
+
+        // Similar test but for clipped quads
+        let high_z = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0); // Red
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.z_index = 2.0;
+            s
+        });
+        let low_z = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0); // Blue
+            s.width = Dimension::Px(50.0);
+            s.height = Dimension::Px(50.0);
+            s.z_index = 0.0;
+            s
+        });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = Dimension::Px(200.0);
+                s.height = Dimension::Px(100.0);
+                s.flex_direction = FlexDirection::Row;
+                s
+            })
+            .child(high_z)
+            .child(low_z);
+
+        let mut tree = ViewTree::new(root);
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let groups = tree.generate_clipped_quads();
+
+        // All quads should be in the unclipped group (None clip rect)
+        let unclipped = groups.iter().find(|g| g.clip_rect.is_none()).unwrap();
+
+        // Should have 2 quads sorted by z: blue (z=0) first, red (z=2) second
+        assert_eq!(unclipped.quads.len(), 2);
+        assert_eq!(unclipped.quads[0].color[2], 1.0); // Blue
+        assert_eq!(unclipped.quads[1].color[0], 1.0); // Red
     }
 }
