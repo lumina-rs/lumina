@@ -1,0 +1,56 @@
+//! Text measurement trait for layout integration.
+//!
+//! This module provides the [`TextMeasurer`] trait that allows the layout system
+//! to measure text dimensions during layout computation.
+
+/// Trait for measuring text dimensions during layout.
+///
+/// Implement this trait to provide text measurement for [`ViewTree::compute_layout_with_text`](super::ViewTree::compute_layout_with_text).
+/// The [`TextRenderer`](crate::text::TextRenderer) type implements this trait when the `text`
+/// feature is enabled.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::layout::TextMeasurer;
+///
+/// struct MockMeasurer;
+///
+/// impl TextMeasurer for MockMeasurer {
+///     fn measure_text(
+///         &mut self,
+///         text: &str,
+///         font_size: f32,
+///         line_height: f32,
+///         max_width: Option<f32>,
+///     ) -> (f32, f32) {
+///         // Simple mock: width = chars * font_size * 0.6, height = line_height
+///         let width = text.len() as f32 * font_size * 0.6;
+///         (width, line_height)
+///     }
+/// }
+/// ```
+pub trait TextMeasurer {
+    /// Measures text dimensions.
+    ///
+    /// Returns `(width, height)` in logical pixels for the given text
+    /// at the specified font size and line height.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The text string to measure
+    /// * `font_size` - Font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    /// * `max_width` - If provided, text wraps to this width
+    ///
+    /// # Returns
+    ///
+    /// A tuple of `(width, height)` in logical pixels.
+    fn measure_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+    ) -> (f32, f32);
+}
