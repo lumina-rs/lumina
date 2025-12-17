@@ -143,6 +143,44 @@ All new features must pass the API Review Checklist before merging.
 - Don't create helpers or abstractions for one-time operations
 - Don't design for hypothetical future requirements
 
+### Providing Recommendations
+
+When analyzing plans, reviewing designs, or answering questions with multiple approaches:
+
+1. **Always provide a recommendation** - Don't present options without stating which you recommend and why. The user can always choose differently, but presenting options without guidance wastes time.
+
+2. **Examine reference implementations first** - Before recommending a structure or pattern, check how Apple (CALayer, SwiftUI), CSS, or the dominant framework in the domain solves the same problem. If they all use a flat structure, that's a strong signal.
+
+3. **Consider user workflows and future goals** - Ask "what does this block?" and "what will users want to combine?" A recommendation that creates artificial constraints is wrong even if it's technically elegant.
+
+4. **State your confidence level** - If you're confident in a recommendation, say so. If you're uncertain, explain what would change your mind.
+
+5. **Don't hedge to avoid being wrong** - A clear recommendation that gets rejected is more valuable than a list of options that leads to extended back-and-forth discussion.
+
+**Example of what NOT to do:**
+```
+Here are three options:
+- Option A: Enum with variants
+- Option B: Flat struct
+- Option C: Composition
+
+Each has tradeoffs. Which would you prefer?
+```
+
+**Example of what TO do:**
+```
+Recommendation: Option B (flat struct)
+
+Rationale: Apple's CALayer uses flat properties for effects because they need
+to be freely combinable. An enum would block texture + backdrop combinations
+that users will want.
+
+Option A would work if these were truly mutually exclusive, but they aren't.
+Option C seems DRY but creates ambiguous semantics.
+
+Do you agree?
+```
+
 ### Testing Strategy
 
 - **Unit tests**: Pure logic in `math/` module
