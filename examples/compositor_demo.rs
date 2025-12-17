@@ -588,7 +588,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 b: 0.212,
                                 a: 1.0,
                             };
-                            if let Err(e) = renderer.render(&quads, clear_color, 0.0) {
+                            if let Err(e) = renderer
+                                .frame(clear_color, 0.0)
+                                .and_then(|frame| frame.quads(&quads).present())
+                            {
                                 eprintln!("Render error: {:?}", e);
                             }
                         }

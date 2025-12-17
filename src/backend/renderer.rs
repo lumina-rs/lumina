@@ -7,6 +7,11 @@ use thiserror::Error;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{SdfPipeline, Uniforms};
 
+#[cfg(feature = "text")]
+use crate::backend::buffers::TextInstance;
+#[cfg(feature = "text")]
+use crate::backend::pipelines::{TextPipeline, TextUniforms};
+
 /// Errors that can occur during rendering.
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -102,6 +107,17 @@ pub struct Renderer<'window> {
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
     presentation_mode: PresentationMode,
+    /// HiDPI scale factor for logical to physical coordinate conversion.
+    scale_factor: f32,
+    /// Text rendering pipeline (requires `text` feature).
+    #[cfg(feature = "text")]
+    text_pipeline: TextPipeline,
+    /// Text instance buffer for batched glyph rendering.
+    #[cfg(feature = "text")]
+    text_instance_buffer: wgpu::Buffer,
+    /// Current capacity of the text instance buffer.
+    #[cfg(feature = "text")]
+    text_instance_capacity: usize,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -203,6 +219,18 @@ impl<'window> Renderer<'window> {
             mapped_at_creation: false,
         });
 
+        // Create text pipeline and buffer (requires text feature)
+        #[cfg(feature = "text")]
+        let text_pipeline = TextPipeline::new(&device, &queue, surface_format);
+
+        #[cfg(feature = "text")]
+        let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Text Instance Buffer"),
+            size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<TextInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Ok(Self {
             instance,
             adapter,
@@ -215,6 +243,13 @@ impl<'window> Renderer<'window> {
             instance_buffer,
             instance_capacity: INITIAL_INSTANCE_CAPACITY,
             presentation_mode,
+            scale_factor: 1.0,
+            #[cfg(feature = "text")]
+            text_pipeline,
+            #[cfg(feature = "text")]
+            text_instance_buffer,
+            #[cfg(feature = "text")]
+            text_instance_capacity: INITIAL_INSTANCE_CAPACITY,
         })
     }
 
@@ -300,22 +335,65 @@ impl<'window> Renderer<'window> {
         &self.adapter
     }
 
-    /// Renders a frame with the given quad instances.
+    /// Returns the current HiDPI scale factor.
+    #[inline]
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// Sets the HiDPI scale factor.
+    ///
+    /// All rendering coordinates are in logical pixels. The renderer
+    /// automatically scales to physical pixels for crisp rendering.
+    ///
+    /// Call this when the window's scale factor changes.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        self.scale_factor = scale;
+    }
+
+    /// Returns a reference to the text pipeline.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    #[inline]
+    pub fn text_pipeline(&self) -> &TextPipeline {
+        &self.text_pipeline
+    }
+
+    /// Begins a new frame for rendering.
+    ///
+    /// Returns a [`Frame`] builder that collects draw commands. Call `.present()`
+    /// on the frame to execute all commands and display the result.
     ///
     /// # Arguments
-    /// * `instances` - The quad instances to render
-    /// * `clear_color` - The background color to clear with
+    /// * `clear_color` - Background color to clear with
     /// * `time` - Current time in seconds for animated effects
     ///
     /// # Errors
     /// Returns an error if the surface texture cannot be acquired.
-    pub fn render(
+    ///
+    /// # Example
+    /// ```no_run
+    /// # use lumina::Renderer;
+    /// # fn example(renderer: &mut Renderer, quads: &[lumina::QuadInstance]) -> Result<(), lumina::backend::RenderError> {
+    /// renderer.frame(wgpu::Color::BLACK, 0.0)?
+    ///     .quads(quads)
+    ///     .present()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn frame(
         &mut self,
-        instances: &[QuadInstance],
         clear_color: wgpu::Color,
         time: f32,
-    ) -> Result<(), RenderError> {
-        // Update uniforms
+    ) -> Result<Frame<'_, 'window>, RenderError> {
+        // Acquire surface texture upfront
+        let output = self.surface.get_current_texture()?;
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Update SDF uniforms
         let uniforms = Uniforms {
             viewport_size: [
                 self.surface_config.width as f32,
@@ -326,71 +404,30 @@ impl<'window> Renderer<'window> {
         };
         self.sdf_pipeline.update_uniforms(&self.queue, &uniforms);
 
-        // Grow instance buffer if needed
-        if instances.len() > self.instance_capacity {
-            let new_capacity = instances.len().next_power_of_two();
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("SDF Instance Buffer"),
-                size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.instance_capacity = new_capacity;
-        }
-
-        // Upload instance data
-        if !instances.is_empty() {
-            self.queue
-                .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
-        }
-
-        // Get the surface texture
-        let output = self.surface.get_current_texture()?;
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-
-        // Create command encoder
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
-
-        // Render pass
+        // Update text uniforms
+        #[cfg(feature = "text")]
         {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("SDF Render Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-
-            if !instances.is_empty() {
-                render_pass.set_pipeline(self.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, self.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                render_pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                render_pass.draw(0..6, 0..instances.len() as u32);
-            }
+            let text_uniforms = TextUniforms {
+                viewport_size: [
+                    self.surface_config.width as f32,
+                    self.surface_config.height as f32,
+                ],
+                _padding: [0.0, 0.0],
+            };
+            self.text_pipeline.update_uniforms(&self.queue, &text_uniforms);
         }
 
-        // Submit commands and present
-        self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
-
-        Ok(())
+        Ok(Frame {
+            renderer: self,
+            output,
+            view,
+            clear_color,
+            quads: None,
+            #[cfg(feature = "text")]
+            text: None,
+        })
     }
+
 }
 
 /// Creates a renderer from an Arc<Window> (convenience for common use case).
@@ -407,5 +444,250 @@ impl Renderer<'static> {
         height: u32,
     ) -> Result<Self, RenderError> {
         Self::new(window, width, height).await
+    }
+}
+
+/// A frame being built for rendering.
+///
+/// Collects draw commands via builder methods, then executes them
+/// all in a single render pass when [`present()`](Self::present) is called.
+///
+/// # Example
+/// ```no_run
+/// # use lumina::Renderer;
+/// # fn example(renderer: &mut Renderer, quads: &[lumina::QuadInstance]) -> Result<(), lumina::backend::RenderError> {
+/// renderer.frame(wgpu::Color::BLACK, 0.0)?
+///     .quads(quads)
+///     .present()?;
+/// # Ok(())
+/// # }
+/// ```
+pub struct Frame<'r, 'window> {
+    renderer: &'r mut Renderer<'window>,
+    output: wgpu::SurfaceTexture,
+    view: wgpu::TextureView,
+    clear_color: wgpu::Color,
+    quads: Option<&'r [QuadInstance]>,
+    #[cfg(feature = "text")]
+    text: Option<(&'r [TextInstance], &'r wgpu::TextureView)>,
+}
+
+impl<'r, 'window> Frame<'r, 'window> {
+    /// Adds quad instances to render.
+    ///
+    /// Quads are rendered first (back to front), before text.
+    /// Coordinates are in logical pixels; HiDPI scaling is automatic.
+    #[inline]
+    pub fn quads(mut self, instances: &'r [QuadInstance]) -> Self {
+        self.quads = Some(instances);
+        self
+    }
+
+    /// Adds text instances to render.
+    ///
+    /// Text is rendered on top of quads with alpha blending.
+    /// Coordinates are in logical pixels; HiDPI scaling is automatic.
+    ///
+    /// # Arguments
+    /// * `instances` - Text glyph instances from `TextRenderer::prepare_buffer()`
+    /// * `atlas_view` - The glyph atlas texture view
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    #[inline]
+    pub fn text(mut self, instances: &'r [TextInstance], atlas_view: &'r wgpu::TextureView) -> Self {
+        self.text = Some((instances, atlas_view));
+        self
+    }
+
+    /// Executes all draw commands and presents the frame.
+    ///
+    /// # Errors
+    /// Returns an error if rendering fails.
+    pub fn present(self) -> Result<(), RenderError> {
+        let scale = self.renderer.scale_factor;
+
+        // Grow quad instance buffer if needed and upload data
+        if let Some(quads) = self.quads {
+            if quads.len() > self.renderer.instance_capacity {
+                let new_capacity = quads.len().next_power_of_two();
+                self.renderer.instance_buffer =
+                    self.renderer
+                        .device
+                        .create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("SDF Instance Buffer"),
+                            size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
+                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        });
+                self.renderer.instance_capacity = new_capacity;
+            }
+
+            if !quads.is_empty() {
+                if scale != 1.0 {
+                    let scaled: Vec<_> = quads.iter().map(|q| q.scaled(scale)).collect();
+                    self.renderer.queue.write_buffer(
+                        &self.renderer.instance_buffer,
+                        0,
+                        bytemuck::cast_slice(&scaled),
+                    );
+                } else {
+                    self.renderer.queue.write_buffer(
+                        &self.renderer.instance_buffer,
+                        0,
+                        bytemuck::cast_slice(quads),
+                    );
+                }
+            }
+        }
+
+        // Grow text instance buffer if needed and upload data
+        #[cfg(feature = "text")]
+        let atlas_bind_group_key = if let Some((text, atlas_view)) = self.text {
+            if text.len() > self.renderer.text_instance_capacity {
+                let new_capacity = text.len().next_power_of_two();
+                self.renderer.text_instance_buffer =
+                    self.renderer
+                        .device
+                        .create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("Text Instance Buffer"),
+                            size: (new_capacity * std::mem::size_of::<TextInstance>()) as u64,
+                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        });
+                self.renderer.text_instance_capacity = new_capacity;
+            }
+
+            if !text.is_empty() {
+                if scale != 1.0 {
+                    let scaled: Vec<_> = text.iter().map(|t| t.scaled(scale)).collect();
+                    self.renderer.queue.write_buffer(
+                        &self.renderer.text_instance_buffer,
+                        0,
+                        bytemuck::cast_slice(&scaled),
+                    );
+                } else {
+                    self.renderer.queue.write_buffer(
+                        &self.renderer.text_instance_buffer,
+                        0,
+                        bytemuck::cast_slice(text),
+                    );
+                }
+            }
+
+            // Use cached bind group for the atlas
+            Some(
+                self.renderer
+                    .text_pipeline
+                    .ensure_atlas_bind_group_cached(&self.renderer.device, atlas_view),
+            )
+        } else {
+            None
+        };
+
+        // Create command encoder
+        let mut encoder = self
+            .renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Frame Encoder"),
+            });
+
+        // Single render pass for all content
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Main Render Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(self.clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            // Draw quads first
+            if let Some(quads) = self.quads {
+                if !quads.is_empty() {
+                    render_pass.set_pipeline(self.renderer.sdf_pipeline.pipeline());
+                    render_pass.set_bind_group(
+                        0,
+                        self.renderer.sdf_pipeline.uniform_bind_group(),
+                        &[],
+                    );
+                    render_pass.set_bind_group(
+                        1,
+                        self.renderer.sdf_pipeline.dummy_texture_bind_group(),
+                        &[],
+                    );
+                    render_pass
+                        .set_vertex_buffer(0, self.renderer.sdf_pipeline.vertex_buffer().slice(..));
+                    render_pass.set_vertex_buffer(1, self.renderer.instance_buffer.slice(..));
+                    render_pass.draw(0..6, 0..quads.len() as u32);
+                }
+            }
+
+            // Draw text on top
+            #[cfg(feature = "text")]
+            if let (Some((text, _)), Some(cache_key)) = (self.text, atlas_bind_group_key) {
+                if !text.is_empty() {
+                    let bind_group = self.renderer.text_pipeline.get_cached_atlas_bind_group(cache_key);
+                    render_pass.set_pipeline(self.renderer.text_pipeline.pipeline());
+                    render_pass.set_bind_group(
+                        0,
+                        self.renderer.text_pipeline.uniform_bind_group(),
+                        &[],
+                    );
+                    render_pass.set_bind_group(1, &*bind_group, &[]);
+                    render_pass
+                        .set_vertex_buffer(0, self.renderer.text_pipeline.vertex_buffer().slice(..));
+                    render_pass.set_vertex_buffer(1, self.renderer.text_instance_buffer.slice(..));
+                    render_pass.draw(0..6, 0..text.len() as u32);
+                }
+            }
+        }
+
+        // Submit and present
+        self.renderer
+            .queue
+            .submit(std::iter::once(encoder.finish()));
+        self.output.present();
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentation_mode_to_wgpu() {
+        assert_eq!(
+            PresentationMode::Vsync.to_wgpu(),
+            wgpu::PresentMode::AutoVsync
+        );
+        assert_eq!(
+            PresentationMode::Mailbox.to_wgpu(),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            PresentationMode::Immediate.to_wgpu(),
+            wgpu::PresentMode::Immediate
+        );
+        assert_eq!(
+            PresentationMode::FifoRelaxed.to_wgpu(),
+            wgpu::PresentMode::FifoRelaxed
+        );
+    }
+
+    #[test]
+    fn presentation_mode_default_is_vsync() {
+        assert_eq!(PresentationMode::default(), PresentationMode::Vsync);
     }
 }
