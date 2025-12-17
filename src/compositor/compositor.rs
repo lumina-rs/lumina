@@ -1272,6 +1272,7 @@ impl Compositor {
     /// * `foreground_instances` - Instances to render on top (won't be blurred)
     /// * `clear_color` - Background clear color
     /// * `time` - Current time for animated effects
+    /// * `damage` - Optional damage region for partial redraw optimization
     #[allow(clippy::too_many_arguments)]
     pub fn render_with_backdrop_regions(
         &mut self,
@@ -1286,6 +1287,7 @@ impl Compositor {
         foreground_instances: &[QuadInstance],
         clear_color: wgpu::Color,
         time: f32,
+        damage: Option<&DamageRegion>,
     ) -> Result<(), CompositorError> {
         if regions.is_empty() {
             // No regions, just render normally
@@ -1300,7 +1302,7 @@ impl Compositor {
                 foreground_instances,
                 clear_color,
                 time,
-                None, // No damage tracking for multi-region rendering yet
+                damage,
             );
         }
 
@@ -1649,6 +1651,19 @@ impl Compositor {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+
+            // Apply damage-aware scissor rect if provided
+            if let Some(dmg) = damage {
+                let physical_damage = dmg.to_physical(scale);
+                if !physical_damage.is_full_viewport(width, height) {
+                    let (x, y, w, h) = physical_damage.as_scissor_rect();
+                    let w = w.min(width.saturating_sub(x));
+                    let h = h.min(height.saturating_sub(y));
+                    if w > 0 && h > 0 {
+                        render_pass.set_scissor_rect(x, y, w, h);
+                    }
+                }
+            }
 
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);

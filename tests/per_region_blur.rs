@@ -462,6 +462,7 @@ fn golden_per_region_blur_headless() {
         &foreground,
         clear_color,
         0.0,
+        None, // damage
     ).expect("render_with_backdrop_regions failed");
 
     queue.submit(std::iter::once(encoder.finish()));
@@ -570,7 +571,7 @@ fn per_region_blur_all_quadrants_visible() {
 
     compositor.render_with_backdrop_regions(
         &mut encoder, device, queue, &render_target.view, &sdf_pipeline, &instance_buffer,
-        &background, &regions, &[], wgpu::Color::BLACK, 0.0,
+        &background, &regions, &[], wgpu::Color::BLACK, 0.0, None, // damage
     ).expect("render failed");
 
     queue.submit(std::iter::once(encoder.finish()));

@@ -380,13 +380,18 @@ impl HighRefreshApp {
         // Build all quad instances
         let mut all_quads: Vec<QuadInstance> = ball_instances.to_vec();
 
+        // Mark HUD panel as damaged (it updates every frame)
+        self.damage_tracker.mark_quad_damaged(10.0, 10.0, 320.0, 140.0, 2.0);
+
+        // Compute damage region before we use it for visualization
+        let damage = self.damage_tracker.compute_scissor_region();
+
         // Add damage visualization if enabled
         if self.show_damage && !self.damage_tracker.needs_full_redraw() {
-            let scissor = self.damage_tracker.compute_scissor_region();
             all_quads.push(
                 QuadInstance::new()
-                    .at(scissor.x as f32, scissor.y as f32)
-                    .size(scissor.width as f32, scissor.height as f32)
+                    .at(damage.x as f32, damage.y as f32)
+                    .size(damage.width as f32, damage.height as f32)
                     .color(1.0, 0.0, 0.0, 0.1)
                     .border(2.0, 1.0, 0.0, 0.0, 0.5)
             );
@@ -523,7 +528,7 @@ impl HighRefreshApp {
                 label: Some("Render Encoder"),
             });
 
-        // Render quads (balls + HUD background)
+        // Render quads (balls + HUD background) with damage-aware scissoring
         self.compositor.render(
             &mut encoder,
             &gpu.queue,
@@ -538,11 +543,11 @@ impl HighRefreshApp {
                 a: 1.0,
             },
             0.0,
-            None, // damage
+            Some(&damage),
             None,
         ).expect("render failed");
 
-        // Render text on top
+        // Render text on top with damage-aware scissoring
         self.compositor.render_text(
             &mut encoder,
             &gpu.device,
@@ -551,7 +556,7 @@ impl HighRefreshApp {
             glyph_atlas.texture_view(),
             &gpu.text_instance_buffer,
             &text_instances,
-            None, // damage
+            Some(&damage),
         ).expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));

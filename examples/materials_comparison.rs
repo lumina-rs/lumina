@@ -24,6 +24,7 @@ use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
 use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm, Compositor};
+use lumina::engine::DamageTracker;
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -173,6 +174,7 @@ struct ComparisonApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Compositor,
+    damage_tracker: DamageTracker,
     start_time: Instant,
     frame_times: VecDeque<f64>,
     frame_count: u64,
@@ -187,6 +189,7 @@ impl ComparisonApp {
             window: None,
             gpu: None,
             compositor: Compositor::new(),
+            damage_tracker: DamageTracker::new(WINDOW_WIDTH, WINDOW_HEIGHT),
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
@@ -499,6 +502,7 @@ impl ApplicationHandler for ComparisonApp {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                     self.compositor.resize(&gpu.device, size.width, size.height);
+                    self.damage_tracker.resize(size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -513,6 +517,15 @@ impl ApplicationHandler for ComparisonApp {
                 };
 
                 let (width, height) = self.compositor.logical_size();
+
+                // Damage tracking: when animation is running, everything changes
+                // so request full redraw. When paused, nothing changes.
+                self.damage_tracker.clear();
+                if !self.paused {
+                    // Animation running - full viewport is damaged
+                    self.damage_tracker.request_full_redraw();
+                }
+                let damage = self.damage_tracker.compute_scissor_region();
 
                 let background = create_background(width, height, time);
                 let regions = self.create_regions(width, height);
@@ -557,6 +570,7 @@ impl ApplicationHandler for ComparisonApp {
                         &foreground,
                         clear_color,
                         time,
+                        Some(&damage),
                     )
                     .expect("render failed");
 
