@@ -13,6 +13,19 @@
 //! - Efficient GPU memory management
 //!
 //! Each layer in the array corresponds to one region's blur workspace.
+//!
+//! # Texture Array Pooling
+//!
+//! The [`TextureArrayPool`] enables efficient texture array reuse across window
+//! resizes. Dimensions are bucketed to 64-pixel boundaries, and capacity is
+//! bucketed to common sizes (4, 8, 16). This prevents allocation stutter during
+//! window dragging while bounding memory usage with LRU eviction.
+
+use std::collections::VecDeque;
+
+// ============================================================================
+// Constants
+// ============================================================================
 
 /// Default maximum number of backdrop regions.
 /// Matches Apple's typical maximum (menu bar, dock, sidebar, windows, popovers, etc.)
@@ -21,10 +34,277 @@ pub const DEFAULT_MAX_REGIONS: usize = 8;
 /// Absolute maximum regions supported (for validation).
 pub const MAX_REGIONS_LIMIT: usize = 16;
 
+/// Bucket size for texture dimension rounding (64 pixels).
+const BUCKET_SIZE: u32 = 64;
+
+/// Default number of size buckets to keep in the pool.
+const DEFAULT_MAX_BUCKETS: usize = 4;
+
+// ============================================================================
+// Texture Array Pooling
+// ============================================================================
+
+/// Rounds a dimension up to the nearest 64-pixel bucket boundary.
+#[inline]
+fn round_to_bucket(size: u32) -> u32 {
+    ((size.saturating_sub(1) / BUCKET_SIZE) + 1) * BUCKET_SIZE
+}
+
+/// Rounds capacity up to the nearest bucket (4, 8, or 16).
+#[inline]
+fn round_capacity_to_bucket(capacity: usize) -> usize {
+    if capacity <= 4 {
+        4
+    } else if capacity <= 8 {
+        8
+    } else {
+        16
+    }
+}
+
+/// A pooled texture array pair (blur_a and blur_b arrays with their views).
+#[allow(dead_code)] // format is stored for potential future validation
+struct PooledTextureArrayPair {
+    blur_a_array: wgpu::Texture,
+    blur_b_array: wgpu::Texture,
+    blur_a_views: Vec<wgpu::TextureView>,
+    blur_b_views: Vec<wgpu::TextureView>,
+    width: u32,
+    height: u32,
+    capacity: usize,
+    format: wgpu::TextureFormat,
+}
+
+/// Key for texture array pool: (bucket_width, bucket_height, format, bucket_capacity).
+type ArrayPoolKey = (u32, u32, wgpu::TextureFormat, usize);
+
+/// A pool of texture array pairs for reuse across window resizes.
+///
+/// Uses 64-pixel dimension bucketing and capacity bucketing (4/8/16) to increase
+/// cache hits. Implements LRU eviction to bound memory usage.
+pub struct TextureArrayPool {
+    /// Available texture array pairs organized by size/capacity bucket.
+    available: Vec<(ArrayPoolKey, Vec<PooledTextureArrayPair>)>,
+    /// LRU order of bucket keys (most recently used at front).
+    lru_order: VecDeque<ArrayPoolKey>,
+    /// Maximum number of different buckets to retain.
+    max_buckets: usize,
+}
+
+impl TextureArrayPool {
+    /// Creates a new texture array pool with the specified maximum bucket count.
+    pub fn new(max_buckets: usize) -> Self {
+        Self {
+            available: Vec::new(),
+            lru_order: VecDeque::new(),
+            max_buckets: max_buckets.max(1),
+        }
+    }
+
+    /// Creates a pool with the default bucket limit (4).
+    pub fn with_default_capacity() -> Self {
+        Self::new(DEFAULT_MAX_BUCKETS)
+    }
+
+    /// Acquires a texture array pair from the pool or creates a new one.
+    ///
+    /// Returns (blur_a_array, blur_b_array, blur_a_views, blur_b_views, actual_width, actual_height, actual_capacity).
+    #[allow(clippy::type_complexity)]
+    pub fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        capacity: usize,
+        format: wgpu::TextureFormat,
+    ) -> (
+        wgpu::Texture,
+        wgpu::Texture,
+        Vec<wgpu::TextureView>,
+        Vec<wgpu::TextureView>,
+        u32,
+        u32,
+        usize,
+    ) {
+        let bucket_w = round_to_bucket(width);
+        let bucket_h = round_to_bucket(height);
+        let bucket_cap = round_capacity_to_bucket(capacity);
+        let key: ArrayPoolKey = (bucket_w, bucket_h, format, bucket_cap);
+
+        // Update LRU order
+        self.touch_bucket(key);
+
+        // Try to get from pool
+        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key) {
+            if let Some(pooled) = self.available[idx].1.pop() {
+                // Remove bucket entry if now empty
+                if self.available[idx].1.is_empty() {
+                    self.available.remove(idx);
+                }
+                return (
+                    pooled.blur_a_array,
+                    pooled.blur_b_array,
+                    pooled.blur_a_views,
+                    pooled.blur_b_views,
+                    pooled.width,
+                    pooled.height,
+                    pooled.capacity,
+                );
+            }
+        }
+
+        // Create new texture arrays at bucket sizes
+        let (blur_a_array, blur_a_views) =
+            create_texture_array(device, bucket_w, bucket_h, bucket_cap, format, "Region Blur A");
+        let (blur_b_array, blur_b_views) =
+            create_texture_array(device, bucket_w, bucket_h, bucket_cap, format, "Region Blur B");
+
+        (
+            blur_a_array,
+            blur_b_array,
+            blur_a_views,
+            blur_b_views,
+            bucket_w,
+            bucket_h,
+            bucket_cap,
+        )
+    }
+
+    /// Returns a texture array pair to the pool for future reuse.
+    pub fn release(
+        &mut self,
+        blur_a_array: wgpu::Texture,
+        blur_b_array: wgpu::Texture,
+        blur_a_views: Vec<wgpu::TextureView>,
+        blur_b_views: Vec<wgpu::TextureView>,
+        width: u32,
+        height: u32,
+        capacity: usize,
+        format: wgpu::TextureFormat,
+    ) {
+        let key: ArrayPoolKey = (width, height, format, capacity);
+
+        let pooled = PooledTextureArrayPair {
+            blur_a_array,
+            blur_b_array,
+            blur_a_views,
+            blur_b_views,
+            width,
+            height,
+            capacity,
+            format,
+        };
+
+        // Find or create bucket
+        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key) {
+            self.available[idx].1.push(pooled);
+        } else {
+            self.available.push((key, vec![pooled]));
+        }
+    }
+
+    /// Marks a bucket as recently used and evicts old buckets if needed.
+    fn touch_bucket(&mut self, key: ArrayPoolKey) {
+        // Remove from current position if present
+        if let Some(pos) = self.lru_order.iter().position(|k| *k == key) {
+            self.lru_order.remove(pos);
+        }
+
+        // Add to front (most recent)
+        self.lru_order.push_front(key);
+
+        // Evict oldest buckets if over capacity
+        while self.lru_order.len() > self.max_buckets {
+            if let Some(old_key) = self.lru_order.pop_back() {
+                self.available.retain(|(k, _)| *k != old_key);
+            }
+        }
+    }
+
+    /// Returns the number of texture array pairs currently in the pool.
+    pub fn pair_count(&self) -> usize {
+        self.available.iter().map(|(_, v)| v.len()).sum()
+    }
+
+    /// Returns the number of size buckets currently in the pool.
+    pub fn bucket_count(&self) -> usize {
+        self.available.len()
+    }
+
+    /// Clears all pooled texture arrays, freeing GPU memory.
+    pub fn clear(&mut self) {
+        self.available.clear();
+        self.lru_order.clear();
+    }
+}
+
+impl Default for TextureArrayPool {
+    fn default() -> Self {
+        Self::with_default_capacity()
+    }
+}
+
+/// Creates a texture array with per-layer views.
+fn create_texture_array(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    layers: usize,
+    format: wgpu::TextureFormat,
+    label: &str,
+) -> (wgpu::Texture, Vec<wgpu::TextureView>) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: layers as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+
+    // Create per-layer views (each as a standard 2D view for compatibility with existing pipelines)
+    let views: Vec<wgpu::TextureView> = (0..layers)
+        .map(|i| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some(&format!("{} Layer {}", label, i)),
+                format: Some(format),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                usage: None,
+                aspect: wgpu::TextureAspect::All,
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                base_array_layer: i as u32,
+                array_layer_count: Some(1),
+            })
+        })
+        .collect();
+
+    (texture, views)
+}
+
+// ============================================================================
+// RegionBlurPool
+// ============================================================================
+
 /// A pool of blur texture pairs for per-region backdrop rendering.
 ///
 /// Uses texture arrays for efficient memory management. Each region gets
 /// a dedicated layer in two ping-pong texture arrays (blur_a and blur_b).
+///
+/// # Texture Array Pooling
+///
+/// Uses an internal [`TextureArrayPool`] to reuse texture arrays across window
+/// resizes. This eliminates allocation stutter during window dragging while
+/// bounding memory usage with LRU eviction.
 pub struct RegionBlurPool {
     /// Texture array for blur pass A (all regions)
     blur_a_array: wgpu::Texture,
@@ -34,14 +314,22 @@ pub struct RegionBlurPool {
     blur_a_views: Vec<wgpu::TextureView>,
     /// Per-layer views for blur_b (one per region)
     blur_b_views: Vec<wgpu::TextureView>,
-    /// Maximum number of regions (array layer count)
+    /// Maximum number of regions (array layer count, may be bucket-rounded)
     capacity: usize,
-    /// Width of each blur target (at downsample resolution)
+    /// Requested capacity before bucket rounding
+    requested_capacity: usize,
+    /// Width of each blur target (bucket-rounded)
     width: u32,
-    /// Height of each blur target (at downsample resolution)
+    /// Height of each blur target (bucket-rounded)
     height: u32,
+    /// Requested width before bucket rounding
+    requested_width: u32,
+    /// Requested height before bucket rounding
+    requested_height: u32,
     /// Texture format
     format: wgpu::TextureFormat,
+    /// Texture array pool for reuse across resizes
+    pool: TextureArrayPool,
 }
 
 impl RegionBlurPool {
@@ -70,78 +358,35 @@ impl RegionBlurPool {
             MAX_REGIONS_LIMIT
         );
 
-        let capacity = max_regions.max(1);
+        let requested_capacity = max_regions.max(1);
+        let mut pool = TextureArrayPool::with_default_capacity();
 
-        let (blur_a_array, blur_a_views) =
-            Self::create_texture_array(device, width, height, capacity, format, "Region Blur A");
-        let (blur_b_array, blur_b_views) =
-            Self::create_texture_array(device, width, height, capacity, format, "Region Blur B");
+        let (blur_a_array, blur_b_array, blur_a_views, blur_b_views, actual_w, actual_h, actual_cap) =
+            pool.acquire(device, width, height, requested_capacity, format);
 
         Self {
             blur_a_array,
             blur_b_array,
             blur_a_views,
             blur_b_views,
-            capacity,
-            width,
-            height,
+            capacity: actual_cap,
+            requested_capacity,
+            width: actual_w,
+            height: actual_h,
+            requested_width: width,
+            requested_height: height,
             format,
+            pool,
         }
-    }
-
-    /// Creates a texture array with per-layer views.
-    fn create_texture_array(
-        device: &wgpu::Device,
-        width: u32,
-        height: u32,
-        layers: usize,
-        format: wgpu::TextureFormat,
-        label: &str,
-    ) -> (wgpu::Texture, Vec<wgpu::TextureView>) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: layers as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-
-        // Create per-layer views (each as a standard 2D view for compatibility with existing pipelines)
-        let views: Vec<wgpu::TextureView> = (0..layers)
-            .map(|i| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some(&format!("{} Layer {}", label, i)),
-                    format: Some(format),
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    usage: None,
-                    aspect: wgpu::TextureAspect::All,
-                    base_mip_level: 0,
-                    mip_level_count: Some(1),
-                    base_array_layer: i as u32,
-                    array_layer_count: Some(1),
-                })
-            })
-            .collect();
-
-        (texture, views)
     }
 
     /// Resizes all blur targets.
     ///
-    /// Call this when the window is resized. Recreates all texture arrays
-    /// at the new dimensions.
+    /// Call this when the window is resized. Old texture arrays are returned to
+    /// an internal pool for potential reuse. If the new size maps to the same
+    /// bucket as the current size (within 64 pixels), this is a no-op.
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        if width == self.width && height == self.height {
+        if width == self.requested_width && height == self.requested_height {
             return;
         }
 
@@ -149,30 +394,84 @@ impl RegionBlurPool {
             return;
         }
 
-        self.width = width;
-        self.height = height;
-
-        let (blur_a_array, blur_a_views) = Self::create_texture_array(
-            device,
-            width,
-            height,
-            self.capacity,
-            self.format,
-            "Region Blur A",
+        // Check if new size maps to same bucket (optimization: avoid swap if same bucket)
+        let new_bucket = (
+            round_to_bucket(width),
+            round_to_bucket(height),
+            round_capacity_to_bucket(self.requested_capacity),
         );
-        let (blur_b_array, blur_b_views) = Self::create_texture_array(
-            device,
-            width,
-            height,
-            self.capacity,
-            self.format,
-            "Region Blur B",
-        );
+        let old_bucket = (self.width, self.height, self.capacity);
 
-        self.blur_a_array = blur_a_array;
-        self.blur_b_array = blur_b_array;
-        self.blur_a_views = blur_a_views;
-        self.blur_b_views = blur_b_views;
+        self.requested_width = width;
+        self.requested_height = height;
+
+        // Only swap if bucket changed
+        if new_bucket != old_bucket {
+            // Return old arrays to pool
+            let old_blur_a = std::mem::replace(
+                &mut self.blur_a_array,
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("placeholder"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                }),
+            );
+            let old_blur_b = std::mem::replace(
+                &mut self.blur_b_array,
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("placeholder"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                }),
+            );
+            let old_blur_a_views = std::mem::take(&mut self.blur_a_views);
+            let old_blur_b_views = std::mem::take(&mut self.blur_b_views);
+            let old_w = self.width;
+            let old_h = self.height;
+            let old_cap = self.capacity;
+
+            self.pool.release(
+                old_blur_a,
+                old_blur_b,
+                old_blur_a_views,
+                old_blur_b_views,
+                old_w,
+                old_h,
+                old_cap,
+                self.format,
+            );
+
+            // Acquire new arrays from pool
+            let (blur_a, blur_b, views_a, views_b, actual_w, actual_h, actual_cap) = self
+                .pool
+                .acquire(device, width, height, self.requested_capacity, self.format);
+
+            self.blur_a_array = blur_a;
+            self.blur_b_array = blur_b;
+            self.blur_a_views = views_a;
+            self.blur_b_views = views_b;
+            self.width = actual_w;
+            self.height = actual_h;
+            self.capacity = actual_cap;
+        }
     }
 
     /// Returns the blur_a view for a specific region index.
@@ -215,6 +514,34 @@ impl RegionBlurPool {
     #[inline]
     pub fn has_capacity_for(&self, region_count: usize) -> bool {
         region_count <= self.capacity
+    }
+
+    /// Returns the number of texture array pairs currently in the internal pool.
+    ///
+    /// This is useful for debugging and monitoring pool efficiency.
+    #[inline]
+    pub fn pooled_pair_count(&self) -> usize {
+        self.pool.pair_count()
+    }
+
+    /// Returns the number of size buckets currently in the internal pool.
+    #[inline]
+    pub fn pooled_bucket_count(&self) -> usize {
+        self.pool.bucket_count()
+    }
+
+    /// Clears the internal texture array pool, freeing GPU memory.
+    ///
+    /// Call this when memory pressure is high or the pool will remain
+    /// at a fixed size for a long time.
+    pub fn clear_pool(&mut self) {
+        self.pool.clear();
+    }
+
+    /// Returns the requested (pre-bucketing) dimensions.
+    #[inline]
+    pub fn requested_size(&self) -> (u32, u32) {
+        (self.requested_width, self.requested_height)
     }
 }
 
@@ -595,5 +922,100 @@ mod tests {
             "HiDPI BR x: {} != {}", out_uv_br.0, composite[0] + composite[2]);
         assert!((out_uv_br.1 - (composite[1] + composite[3])).abs() < 0.001,
             "HiDPI BR y: {} != {}", out_uv_br.1, composite[1] + composite[3]);
+    }
+
+    // ========================================================================
+    // Texture Array Pool Tests
+    // ========================================================================
+
+    #[test]
+    fn round_to_bucket_basic() {
+        assert_eq!(round_to_bucket(64), 64);
+        assert_eq!(round_to_bucket(128), 128);
+        assert_eq!(round_to_bucket(1), 64);
+        assert_eq!(round_to_bucket(65), 128);
+        assert_eq!(round_to_bucket(100), 128);
+    }
+
+    #[test]
+    fn round_to_bucket_zero() {
+        // Zero rounds to minimum bucket (64)
+        assert_eq!(round_to_bucket(0), 64);
+    }
+
+    #[test]
+    fn round_capacity_to_bucket_values() {
+        // 1-4 -> 4
+        assert_eq!(round_capacity_to_bucket(1), 4);
+        assert_eq!(round_capacity_to_bucket(3), 4);
+        assert_eq!(round_capacity_to_bucket(4), 4);
+
+        // 5-8 -> 8
+        assert_eq!(round_capacity_to_bucket(5), 8);
+        assert_eq!(round_capacity_to_bucket(7), 8);
+        assert_eq!(round_capacity_to_bucket(8), 8);
+
+        // 9-16 -> 16
+        assert_eq!(round_capacity_to_bucket(9), 16);
+        assert_eq!(round_capacity_to_bucket(12), 16);
+        assert_eq!(round_capacity_to_bucket(16), 16);
+
+        // Beyond 16 still returns 16 (capped at MAX_REGIONS_LIMIT)
+        assert_eq!(round_capacity_to_bucket(20), 16);
+    }
+
+    #[test]
+    fn texture_array_pool_empty_initially() {
+        let pool = TextureArrayPool::new(4);
+        assert_eq!(pool.pair_count(), 0);
+        assert_eq!(pool.bucket_count(), 0);
+    }
+
+    #[test]
+    fn texture_array_pool_default_capacity() {
+        let pool = TextureArrayPool::with_default_capacity();
+        assert_eq!(pool.max_buckets, DEFAULT_MAX_BUCKETS);
+    }
+
+    #[test]
+    fn texture_array_pool_lru_eviction() {
+        let mut pool = TextureArrayPool::new(2);
+
+        let key1: ArrayPoolKey = (64, 64, wgpu::TextureFormat::Bgra8Unorm, 4);
+        let key2: ArrayPoolKey = (128, 128, wgpu::TextureFormat::Bgra8Unorm, 4);
+        let key3: ArrayPoolKey = (192, 192, wgpu::TextureFormat::Bgra8Unorm, 4);
+
+        pool.touch_bucket(key1);
+        pool.touch_bucket(key2);
+        assert_eq!(pool.lru_order.len(), 2);
+
+        // Adding third should evict oldest (key1)
+        pool.touch_bucket(key3);
+        assert_eq!(pool.lru_order.len(), 2);
+        assert!(!pool.lru_order.contains(&key1));
+        assert!(pool.lru_order.contains(&key2));
+        assert!(pool.lru_order.contains(&key3));
+    }
+
+    #[test]
+    fn texture_array_pool_clear() {
+        let mut pool = TextureArrayPool::new(4);
+
+        pool.touch_bucket((64, 64, wgpu::TextureFormat::Bgra8Unorm, 4));
+        pool.touch_bucket((128, 128, wgpu::TextureFormat::Bgra8Unorm, 8));
+        assert_eq!(pool.lru_order.len(), 2);
+
+        pool.clear();
+        assert_eq!(pool.pair_count(), 0);
+        assert_eq!(pool.bucket_count(), 0);
+        assert_eq!(pool.lru_order.len(), 0);
+    }
+
+    #[test]
+    fn constants_match_expected() {
+        assert_eq!(BUCKET_SIZE, 64);
+        assert_eq!(DEFAULT_MAX_BUCKETS, 4);
+        assert_eq!(DEFAULT_MAX_REGIONS, 8);
+        assert_eq!(MAX_REGIONS_LIMIT, 16);
     }
 }

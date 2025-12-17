@@ -2,6 +2,203 @@
 //!
 //! This module provides a system to manage offscreen textures used for
 //! multi-pass rendering effects like blur and compositing.
+//!
+//! # Texture Pooling
+//!
+//! The [`TexturePool`] enables efficient texture reuse across window resizes.
+//! Instead of destroying and recreating textures on every resize, textures are
+//! returned to a pool and can be reused when a matching size is needed again.
+//!
+//! Dimensions are rounded up to 64-pixel boundaries ("bucketing") to increase
+//! cache hit rates - a 1000x800 window and a 1020x810 window will both use
+//! 1024x832 textures from the same pool bucket.
+
+use std::collections::VecDeque;
+
+// ============================================================================
+// Texture Pooling
+// ============================================================================
+
+/// Bucket size for texture dimension rounding (64 pixels).
+const BUCKET_SIZE: u32 = 64;
+
+/// Default number of size buckets to keep in the pool.
+const DEFAULT_MAX_BUCKETS: usize = 4;
+
+/// Rounds a dimension up to the nearest bucket boundary.
+#[inline]
+fn round_to_bucket(size: u32) -> u32 {
+    ((size.saturating_sub(1) / BUCKET_SIZE) + 1) * BUCKET_SIZE
+}
+
+/// A pooled texture entry with its associated view.
+struct PooledTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// Bucket width (rounded up from actual requested width)
+    width: u32,
+    /// Bucket height (rounded up from actual requested height)
+    height: u32,
+    format: wgpu::TextureFormat,
+}
+
+/// Key for texture pool lookups: (bucket_width, bucket_height, format).
+type PoolKey = (u32, u32, wgpu::TextureFormat);
+
+/// A pool of textures for reuse across window resizes.
+///
+/// Uses 64-pixel dimension bucketing to increase cache hits - textures with
+/// similar sizes share the same bucket. Implements LRU eviction to bound
+/// memory usage.
+///
+/// # Example
+///
+/// ```ignore
+/// let mut pool = TexturePool::new(4); // Keep up to 4 size buckets
+///
+/// // Acquire a texture (creates new or reuses from pool)
+/// let target = pool.acquire(&device, 1920, 1080, format, Some("Scene"));
+///
+/// // Later, return it to the pool for reuse
+/// pool.release(target);
+///
+/// // Next acquire of similar size reuses the pooled texture
+/// let target2 = pool.acquire(&device, 1920, 1080, format, Some("Scene"));
+/// ```
+pub struct TexturePool {
+    /// Available textures organized by size bucket.
+    /// Each bucket can hold multiple textures (e.g., scene + blur_a + blur_b).
+    available: Vec<(PoolKey, Vec<PooledTexture>)>,
+    /// LRU order of bucket keys (most recently used at front).
+    lru_order: VecDeque<PoolKey>,
+    /// Maximum number of different size buckets to retain.
+    max_buckets: usize,
+}
+
+impl TexturePool {
+    /// Creates a new texture pool with the specified maximum bucket count.
+    ///
+    /// The pool will keep textures for up to `max_buckets` different size
+    /// combinations. When this limit is exceeded, the least recently used
+    /// bucket is evicted.
+    pub fn new(max_buckets: usize) -> Self {
+        Self {
+            available: Vec::new(),
+            lru_order: VecDeque::new(),
+            max_buckets: max_buckets.max(1),
+        }
+    }
+
+    /// Creates a pool with the default bucket limit (4).
+    pub fn with_default_capacity() -> Self {
+        Self::new(DEFAULT_MAX_BUCKETS)
+    }
+
+    /// Acquires a render target from the pool or creates a new one.
+    ///
+    /// The returned target may have dimensions larger than requested due to
+    /// bucketing (rounded up to 64-pixel boundaries).
+    pub fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        label: Option<&str>,
+    ) -> RenderTarget {
+        let bucket_w = round_to_bucket(width);
+        let bucket_h = round_to_bucket(height);
+        let key: PoolKey = (bucket_w, bucket_h, format);
+
+        // Update LRU order
+        self.touch_bucket(key);
+
+        // Try to get from pool
+        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key) {
+            if let Some(pooled) = self.available[idx].1.pop() {
+                // Remove bucket entry if now empty
+                if self.available[idx].1.is_empty() {
+                    self.available.remove(idx);
+                }
+                return RenderTarget {
+                    texture: pooled.texture,
+                    view: pooled.view,
+                    format: pooled.format,
+                    width: pooled.width,
+                    height: pooled.height,
+                };
+            }
+        }
+
+        // Create new texture at bucket size
+        RenderTarget::new(device, bucket_w, bucket_h, format, label)
+    }
+
+    /// Returns a render target to the pool for future reuse.
+    pub fn release(&mut self, target: RenderTarget) {
+        let key: PoolKey = (target.width, target.height, target.format);
+
+        let pooled = PooledTexture {
+            texture: target.texture,
+            view: target.view,
+            width: target.width,
+            height: target.height,
+            format: target.format,
+        };
+
+        // Find or create bucket
+        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key) {
+            self.available[idx].1.push(pooled);
+        } else {
+            self.available.push((key, vec![pooled]));
+        }
+    }
+
+    /// Marks a bucket as recently used and evicts old buckets if needed.
+    fn touch_bucket(&mut self, key: PoolKey) {
+        // Remove from current position if present
+        if let Some(pos) = self.lru_order.iter().position(|k| *k == key) {
+            self.lru_order.remove(pos);
+        }
+
+        // Add to front (most recent)
+        self.lru_order.push_front(key);
+
+        // Evict oldest buckets if over capacity
+        while self.lru_order.len() > self.max_buckets {
+            if let Some(old_key) = self.lru_order.pop_back() {
+                // Remove all textures in this bucket (they'll be dropped)
+                self.available.retain(|(k, _)| *k != old_key);
+            }
+        }
+    }
+
+    /// Returns the number of textures currently in the pool.
+    pub fn texture_count(&self) -> usize {
+        self.available.iter().map(|(_, v)| v.len()).sum()
+    }
+
+    /// Returns the number of size buckets currently in the pool.
+    pub fn bucket_count(&self) -> usize {
+        self.available.len()
+    }
+
+    /// Clears all pooled textures, freeing GPU memory.
+    pub fn clear(&mut self) {
+        self.available.clear();
+        self.lru_order.clear();
+    }
+}
+
+impl Default for TexturePool {
+    fn default() -> Self {
+        Self::with_default_capacity()
+    }
+}
+
+// ============================================================================
+// Render Targets
+// ============================================================================
 
 /// A render target with its associated texture and view.
 pub struct RenderTarget {
@@ -73,7 +270,16 @@ impl RenderTarget {
 /// Manages render targets for multi-pass rendering.
 ///
 /// The manager maintains a set of render targets that automatically
-/// resize when the window dimensions change.
+/// resize when the window dimensions change. Uses a [`TexturePool`] to
+/// reuse textures across resizes, eliminating allocation stutter during
+/// window dragging.
+///
+/// # Texture Pooling
+///
+/// On resize, old textures are returned to an internal pool and can be
+/// reused when the window returns to a similar size. Dimensions are rounded
+/// up to 64-pixel boundaries, so the actual texture may be slightly larger
+/// than the requested size.
 pub struct RenderTargetManager {
     /// Full-resolution scene target (for capturing the scene before blur)
     pub scene: RenderTarget,
@@ -83,12 +289,14 @@ pub struct RenderTargetManager {
     pub blur_b: RenderTarget,
     /// The downsample factor (0.5 = half size, 0.25 = quarter size)
     downsample_factor: f32,
-    /// Current full resolution width
+    /// Current requested width (not bucket-rounded)
     width: u32,
-    /// Current full resolution height
+    /// Current requested height (not bucket-rounded)
     height: u32,
     /// Texture format for all targets
     format: wgpu::TextureFormat,
+    /// Texture pool for reusing textures across resizes
+    pool: TexturePool,
 }
 
 impl RenderTargetManager {
@@ -107,25 +315,15 @@ impl RenderTargetManager {
         format: wgpu::TextureFormat,
         downsample_factor: f32,
     ) -> Self {
-        let scene = RenderTarget::new(device, width, height, format, Some("Scene Target"));
+        let mut pool = TexturePool::with_default_capacity();
 
-        let blur_a = RenderTarget::new_scaled(
-            device,
-            width,
-            height,
-            downsample_factor,
-            format,
-            Some("Blur Target A"),
-        );
+        let scene = pool.acquire(device, width, height, format, Some("Scene Target"));
 
-        let blur_b = RenderTarget::new_scaled(
-            device,
-            width,
-            height,
-            downsample_factor,
-            format,
-            Some("Blur Target B"),
-        );
+        let blur_width = ((width as f32 * downsample_factor).ceil() as u32).max(1);
+        let blur_height = ((height as f32 * downsample_factor).ceil() as u32).max(1);
+
+        let blur_a = pool.acquire(device, blur_width, blur_height, format, Some("Blur Target A"));
+        let blur_b = pool.acquire(device, blur_width, blur_height, format, Some("Blur Target B"));
 
         Self {
             scene,
@@ -135,12 +333,15 @@ impl RenderTargetManager {
             width,
             height,
             format,
+            pool,
         }
     }
 
     /// Resizes all render targets to match new dimensions.
     ///
-    /// This should be called whenever the window is resized.
+    /// This should be called whenever the window is resized. Old textures are
+    /// returned to the internal pool for potential reuse. If the new size maps
+    /// to the same bucket as the current size (within 64 pixels), this is a no-op.
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         if width == self.width && height == self.height {
             return;
@@ -150,28 +351,53 @@ impl RenderTargetManager {
             return;
         }
 
+        // Check if new size maps to same buckets (optimization: avoid swap if same bucket)
+        let new_scene_bucket = (round_to_bucket(width), round_to_bucket(height));
+        let old_scene_bucket = (self.scene.width, self.scene.height);
+
+        let blur_width = ((width as f32 * self.downsample_factor).ceil() as u32).max(1);
+        let blur_height = ((height as f32 * self.downsample_factor).ceil() as u32).max(1);
+        let new_blur_bucket = (round_to_bucket(blur_width), round_to_bucket(blur_height));
+        let old_blur_bucket = (self.blur_a.width, self.blur_a.height);
+
         self.width = width;
         self.height = height;
 
-        self.scene = RenderTarget::new(device, width, height, self.format, Some("Scene Target"));
+        // Only swap scene if bucket changed
+        if new_scene_bucket != old_scene_bucket {
+            let old_scene = std::mem::replace(
+                &mut self.scene,
+                self.pool
+                    .acquire(device, width, height, self.format, Some("Scene Target")),
+            );
+            self.pool.release(old_scene);
+        }
 
-        self.blur_a = RenderTarget::new_scaled(
-            device,
-            width,
-            height,
-            self.downsample_factor,
-            self.format,
-            Some("Blur Target A"),
-        );
-
-        self.blur_b = RenderTarget::new_scaled(
-            device,
-            width,
-            height,
-            self.downsample_factor,
-            self.format,
-            Some("Blur Target B"),
-        );
+        // Only swap blur targets if bucket changed
+        if new_blur_bucket != old_blur_bucket {
+            let old_blur_a = std::mem::replace(
+                &mut self.blur_a,
+                self.pool.acquire(
+                    device,
+                    blur_width,
+                    blur_height,
+                    self.format,
+                    Some("Blur Target A"),
+                ),
+            );
+            let old_blur_b = std::mem::replace(
+                &mut self.blur_b,
+                self.pool.acquire(
+                    device,
+                    blur_width,
+                    blur_height,
+                    self.format,
+                    Some("Blur Target B"),
+                ),
+            );
+            self.pool.release(old_blur_a);
+            self.pool.release(old_blur_b);
+        }
     }
 
     /// Returns the current full resolution dimensions.
@@ -191,10 +417,34 @@ impl RenderTargetManager {
     pub fn downsample_factor(&self) -> f32 {
         self.downsample_factor
     }
+
+    /// Returns the number of textures currently in the pool.
+    ///
+    /// This is useful for debugging and monitoring pool efficiency.
+    #[inline]
+    pub fn pooled_texture_count(&self) -> usize {
+        self.pool.texture_count()
+    }
+
+    /// Returns the number of size buckets currently in the pool.
+    #[inline]
+    pub fn pooled_bucket_count(&self) -> usize {
+        self.pool.bucket_count()
+    }
+
+    /// Clears the texture pool, freeing GPU memory.
+    ///
+    /// Call this when memory pressure is high or the window will remain
+    /// at a fixed size for a long time.
+    pub fn clear_pool(&mut self) {
+        self.pool.clear();
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     // Note: GPU tests require a test harness with wgpu software backend.
     // These tests verify the logic without requiring GPU access.
 
@@ -224,5 +474,123 @@ mod tests {
 
         assert_eq!(scaled_width, 1);
         assert_eq!(scaled_height, 1);
+    }
+
+    // ========================================================================
+    // Texture Pool Tests
+    // ========================================================================
+
+    #[test]
+    fn round_to_bucket_basic() {
+        // Exact multiple stays the same
+        assert_eq!(round_to_bucket(64), 64);
+        assert_eq!(round_to_bucket(128), 128);
+        assert_eq!(round_to_bucket(1024), 1024);
+    }
+
+    #[test]
+    fn round_to_bucket_rounds_up() {
+        // Values round up to next 64-pixel boundary
+        assert_eq!(round_to_bucket(1), 64);
+        assert_eq!(round_to_bucket(63), 64);
+        assert_eq!(round_to_bucket(65), 128);
+        assert_eq!(round_to_bucket(100), 128);
+        assert_eq!(round_to_bucket(1000), 1024);
+        assert_eq!(round_to_bucket(1920), 1920); // Exact multiple of 64
+        assert_eq!(round_to_bucket(1080), 1088); // 1080 -> 1088 (17*64)
+    }
+
+    #[test]
+    fn round_to_bucket_zero() {
+        // Zero rounds to 64 (minimum bucket size)
+        assert_eq!(round_to_bucket(0), 64);
+    }
+
+    #[test]
+    fn texture_pool_empty_initially() {
+        let pool = TexturePool::new(4);
+        assert_eq!(pool.texture_count(), 0);
+        assert_eq!(pool.bucket_count(), 0);
+    }
+
+    #[test]
+    fn texture_pool_default_capacity() {
+        let pool = TexturePool::with_default_capacity();
+        assert_eq!(pool.max_buckets, DEFAULT_MAX_BUCKETS);
+    }
+
+    #[test]
+    fn texture_pool_lru_eviction_order() {
+        let mut pool = TexturePool::new(2);
+
+        // Simulate touching buckets (without actual GPU textures)
+        let key1: PoolKey = (64, 64, wgpu::TextureFormat::Bgra8Unorm);
+        let key2: PoolKey = (128, 128, wgpu::TextureFormat::Bgra8Unorm);
+        let key3: PoolKey = (192, 192, wgpu::TextureFormat::Bgra8Unorm);
+
+        pool.touch_bucket(key1);
+        assert_eq!(pool.lru_order.len(), 1);
+
+        pool.touch_bucket(key2);
+        assert_eq!(pool.lru_order.len(), 2);
+
+        // Adding a third bucket should evict the oldest (key1)
+        pool.touch_bucket(key3);
+        assert_eq!(pool.lru_order.len(), 2);
+        assert!(!pool.lru_order.contains(&key1));
+        assert!(pool.lru_order.contains(&key2));
+        assert!(pool.lru_order.contains(&key3));
+    }
+
+    #[test]
+    fn texture_pool_lru_touch_refreshes() {
+        let mut pool = TexturePool::new(2);
+
+        let key1: PoolKey = (64, 64, wgpu::TextureFormat::Bgra8Unorm);
+        let key2: PoolKey = (128, 128, wgpu::TextureFormat::Bgra8Unorm);
+        let key3: PoolKey = (192, 192, wgpu::TextureFormat::Bgra8Unorm);
+
+        pool.touch_bucket(key1);
+        pool.touch_bucket(key2);
+
+        // Touch key1 again to refresh it
+        pool.touch_bucket(key1);
+
+        // Now adding key3 should evict key2 (the oldest untouched)
+        pool.touch_bucket(key3);
+        assert!(pool.lru_order.contains(&key1));
+        assert!(!pool.lru_order.contains(&key2));
+        assert!(pool.lru_order.contains(&key3));
+    }
+
+    #[test]
+    fn texture_pool_clear() {
+        let mut pool = TexturePool::new(4);
+
+        pool.touch_bucket((64, 64, wgpu::TextureFormat::Bgra8Unorm));
+        pool.touch_bucket((128, 128, wgpu::TextureFormat::Bgra8Unorm));
+        assert_eq!(pool.lru_order.len(), 2);
+
+        pool.clear();
+        assert_eq!(pool.texture_count(), 0);
+        assert_eq!(pool.bucket_count(), 0);
+        assert_eq!(pool.lru_order.len(), 0);
+    }
+
+    #[test]
+    fn texture_pool_min_buckets() {
+        // Pool with 0 max_buckets should still allow at least 1
+        let pool = TexturePool::new(0);
+        assert_eq!(pool.max_buckets, 1);
+    }
+
+    #[test]
+    fn bucket_size_constant() {
+        assert_eq!(BUCKET_SIZE, 64);
+    }
+
+    #[test]
+    fn default_max_buckets_constant() {
+        assert_eq!(DEFAULT_MAX_BUCKETS, 4);
     }
 }
