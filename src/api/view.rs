@@ -3,6 +3,7 @@
 #[cfg(feature = "a11y")]
 use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
+use crate::api::text_content::{TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::{Color, Style, TextureId};
 
 /// Type alias for pointer event handlers.
@@ -132,6 +133,8 @@ pub struct View {
     pub(crate) style: Style,
     /// Child views
     pub(crate) children: Vec<View>,
+    /// Text content for this view (used for layout intrinsic sizing and rendering)
+    pub(crate) text_content: Option<TextContent>,
     /// Accessibility attributes for screen readers (requires `a11y` feature)
     #[cfg(feature = "a11y")]
     pub(crate) a11y: AccessibilityAttrs,
@@ -151,6 +154,7 @@ impl View {
             id: ViewId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
             style: Style::new(),
             children: Vec::new(),
+            text_content: None,
             #[cfg(feature = "a11y")]
             a11y: AccessibilityAttrs::default(),
             handlers: None,
@@ -239,6 +243,164 @@ impl View {
     #[inline]
     pub fn id(&self) -> ViewId {
         self.id
+    }
+
+    // === Text Content Methods ===
+
+    /// Sets text content for this View.
+    ///
+    /// The View's intrinsic size will be computed based on text
+    /// dimensions during layout when using [`ViewTree::compute_layout_with_text`].
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Click me")
+    ///     .font_size(16.0)
+    ///     .text_color(Color::WHITE)
+    /// ```
+    #[inline]
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text_content = Some(TextContent::new(text));
+        self
+    }
+
+    /// Sets the font size in logical pixels.
+    ///
+    /// Also updates line height proportionally (font_size × 1.2).
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Large text")
+    ///     .font_size(24.0)
+    /// ```
+    #[inline]
+    pub fn font_size(mut self, size: f32) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.font_size = size;
+        tc.line_height = size * DEFAULT_LINE_HEIGHT_RATIO;
+        self
+    }
+
+    /// Sets the line height in logical pixels.
+    ///
+    /// Use this to override the automatic line height calculation.
+    /// If no text content exists, creates one with an empty string.
+    #[inline]
+    pub fn line_height(mut self, height: f32) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.line_height = height;
+        self
+    }
+
+    /// Sets the text color.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Warning!")
+    ///     .text_color(Color::from_rgb(1.0, 0.0, 0.0))
+    /// ```
+    #[inline]
+    pub fn text_color(mut self, color: Color) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.color = color;
+        self
+    }
+
+    /// Sets horizontal text alignment within the View.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    #[inline]
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.align = align;
+        self
+    }
+
+    /// Sets vertical text alignment within the View.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    #[inline]
+    pub fn text_valign(mut self, valign: TextValign) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.valign = valign;
+        self
+    }
+
+    /// Centers text horizontally and vertically within the View.
+    ///
+    /// Shorthand for `.text_align(TextAlign::Center).text_valign(TextValign::Center)`.
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Centered")
+    ///     .text_centered()
+    /// ```
+    #[inline]
+    pub fn text_centered(mut self) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.align = TextAlign::Center;
+        tc.valign = TextValign::Center;
+        self
+    }
+
+    /// Sets the text overflow behavior.
+    ///
+    /// Controls what happens when text is wider than the View's bounds.
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("This text might be truncated...")
+    ///     .text_overflow(TextOverflow::Ellipsis)
+    /// ```
+    #[inline]
+    pub fn text_overflow(mut self, overflow: TextOverflow) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.overflow = overflow;
+        self
+    }
+
+    /// Enables text wrapping with an optional line limit.
+    ///
+    /// Shorthand for `.text_overflow(TextOverflow::Wrap { max_lines })`.
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Arguments
+    ///
+    /// * `max_lines` - Maximum number of lines, or `None` for unlimited.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("This is a long paragraph that will wrap to multiple lines...")
+    ///     .text_wrap(Some(3))  // Max 3 lines, truncate with ellipsis
+    /// ```
+    #[inline]
+    pub fn text_wrap(mut self, max_lines: Option<u32>) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.overflow = TextOverflow::Wrap { max_lines };
+        self
+    }
+
+    /// Returns a reference to the text content, if any.
+    #[inline]
+    pub fn text_content(&self) -> Option<&TextContent> {
+        self.text_content.as_ref()
     }
 
     // === Accessibility Methods (requires `a11y` feature) ===

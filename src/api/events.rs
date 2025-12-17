@@ -112,7 +112,8 @@ pub enum PointerType {
 /// Result of handling an event.
 ///
 /// Event handlers return `EventResult` to control propagation and pointer capture.
-/// This follows Phase 7's guidance of using a simple enum rather than a struct with booleans.
+/// This follows the API design standards (see `docs/API_DESIGN_STANDARDS.md`) of using
+/// a simple enum rather than a struct with booleans.
 ///
 /// # Example
 ///

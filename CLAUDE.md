@@ -106,7 +106,6 @@ For implementation details, see:
 - `docs/PHASE_*_.md` - Detailed phase documentation
 
 ### In Progress / Planned
-- Phase 7: API Ergonomics (iterative, ongoing)
 - Phase 8.5: IME & International Text Input
 - Phase 11: Developer Tooling (hot-reload, inspector)
 - Phase 12: Game Engine Integration (Bevy)
@@ -122,6 +121,19 @@ For implementation details, see:
 4. **Document public items** - `#![warn(missing_docs)]`
 5. **No unused code** - Never leave unused fields/variables/functions
 6. **No shortcuts** - If something feels hacky, it probably is
+
+### API Design Standards
+
+**Reference `docs/API_DESIGN_STANDARDS.md` when designing any new public API.**
+
+This document defines required patterns for:
+- Error handling (Result types, actionable messages)
+- Builder patterns for complex types
+- Re-exports from crate root
+- Naming conventions
+- Documentation requirements
+
+All new features must pass the API Review Checklist before merging.
 
 ### Avoid Over-Engineering
 

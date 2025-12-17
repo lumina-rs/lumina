@@ -5,6 +5,7 @@
 //! - [`Style`]: Declarative styling for views
 //! - [`Color`]: Color representation with HDR support
 //! - [`TextureId`]: Reference to textures in the material system
+//! - [`TextContent`], [`TextAlign`], [`TextOverflow`]: Text content for views
 //! - [`Signal`], [`Effect`], [`Computed`]: Reactive state management
 //! - [`DisplayConfig`]: HiDPI display configuration and coordinate conversion
 //! - [`Shortcut`], [`ShortcutRegistry`]: Platform-aware keyboard shortcuts
@@ -19,6 +20,7 @@ pub mod events;
 pub mod shortcuts;
 mod state;
 mod style;
+pub mod text_content;
 mod view;
 
 pub use color::Color;
@@ -29,5 +31,8 @@ pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
 pub use style::{
     AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Position, Style, TextureId,
+};
+pub use text_content::{
+    TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
 };
 pub use view::{EventHandlers, FocusHandler, KeyHandler, PointerHandler, ScrollHandler, View, ViewId};

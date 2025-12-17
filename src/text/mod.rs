@@ -964,6 +964,32 @@ impl TextRenderer {
 }
 
 // =============================================================================
+// TextMeasurer Implementation
+// =============================================================================
+
+use crate::layout::TextMeasurer;
+
+impl TextMeasurer for TextRenderer {
+    /// Measures text dimensions for layout calculation.
+    ///
+    /// This implementation creates a temporary buffer, measures it, and discards it.
+    /// For repeated measurements of the same text, consider caching the buffer.
+    fn measure_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let buffer = match max_width {
+            Some(width) => self.create_buffer_with_width(text, font_size, line_height, width),
+            None => self.create_buffer(text, font_size, line_height),
+        };
+        self.measure(&buffer)
+    }
+}
+
+// =============================================================================
 // SDF Text Methods (feature: text-sdf)
 // =============================================================================
 
