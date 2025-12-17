@@ -164,8 +164,9 @@ impl LuminaApp {
         });
 
         // Create and initialize compositor
-        let mut compositor = Compositor::new();
         let (width, height) = context.physical_size();
+        let scale_factor = context.device_pixel_ratio() as f32;
+        let mut compositor = Compositor::new(width, height, scale_factor);
         compositor.initialize(
             context.device(),
             context.queue(),
@@ -173,9 +174,6 @@ impl LuminaApp {
             height,
             context.surface_format(),
         );
-
-        // Set scale factor for HiDPI
-        compositor.set_scale_factor(context.device_pixel_ratio() as f32);
 
         Ok(Self {
             context,

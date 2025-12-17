@@ -442,7 +442,7 @@ impl GpuState {
 struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     text_renderer: TextRenderer,
     glyph_atlas: Option<GlyphAtlas>,
     menu_state: MenuState,
@@ -456,7 +456,7 @@ impl App {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(),
+            compositor: None,
             text_renderer: TextRenderer::new(),
             glyph_atlas: None,
             menu_state: MenuState::new(),

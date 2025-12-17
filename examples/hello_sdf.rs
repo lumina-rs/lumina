@@ -215,7 +215,7 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
 struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     start_time: Instant,
 }
 
@@ -224,7 +224,7 @@ impl App {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(),
+            compositor: None,
             start_time: Instant::now(),
         }
     }
@@ -233,9 +233,12 @@ impl App {
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
+        let Some(ref mut compositor) = self.compositor else {
+            return Ok(());
+        };
 
         // Use compositor's logical size for layout (handles HiDPI automatically)
-        let (w, h) = self.compositor.logical_size();
+        let (w, h) = compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Create demo shapes in logical coordinates
@@ -260,7 +263,7 @@ impl App {
             a: 1.0,
         };
 
-        self.compositor
+        compositor
             .render(
                 &mut encoder,
                 &gpu.queue,
@@ -300,17 +303,18 @@ impl ApplicationHandler for App {
             .expect("Failed to create GPU state");
 
         // Initialize compositor with HiDPI support
-        self.compositor.initialize(
+        let mut compositor = Compositor::new(size.width, size.height, scale_factor);
+        compositor.initialize(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
         );
-        self.compositor.set_scale_factor(scale_factor);
 
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
         self.start_time = Instant::now();
 
         println!("Lumina v{}", lumina::VERSION);
@@ -338,9 +342,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(ref mut gpu) = self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {

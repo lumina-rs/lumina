@@ -4,7 +4,10 @@
 //! - Decoupled simulation and render loops
 //! - State interpolation for smooth animations
 //! - Damage tracking for efficient partial redraws
+//! - Late-latching cursor input for low-latency rendering
+//! - HiDPI scale factor management for coordinate conversion
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 mod damage;
@@ -13,7 +16,39 @@ mod interpolation;
 pub use damage::{DamageRegion, DamageTracker};
 pub use interpolation::{InterpolatedQuad, InterpolatedState, QuadState};
 
+// Re-export cursor types for convenience
+pub use crate::backend::cursors::{CursorPosition, LateUniforms};
+
 /// The main engine that drives the simulation and render loops.
+///
+/// The Engine provides:
+/// - Simulation timing with configurable tick rate (default 240Hz)
+/// - Interpolation between simulation ticks for smooth rendering
+/// - Late-latching cursor input for minimal input-to-display latency
+/// - HiDPI scale factor management for automatic coordinate conversion
+///
+/// # Cursor Coordinate Handling
+///
+/// The Engine manages HiDPI scale factor for cursor coordinate conversion.
+/// Use [`update_cursor_physical`](Self::update_cursor_physical) to pass raw
+/// physical pixel coordinates from window events - the Engine will automatically
+/// convert them to logical coordinates.
+///
+/// ```no_run
+/// use lumina::Engine;
+///
+/// let mut engine = Engine::new(240);
+///
+/// // Set scale factor once after window creation
+/// engine.set_scale_factor(2.0); // For a 2x Retina display
+///
+/// // In CursorMoved event handler, pass physical coordinates directly
+/// // (from winit: position.x, position.y are physical pixels)
+/// engine.update_cursor_physical(200.0, 400.0);
+///
+/// // Read logical coordinates (100.0, 200.0)
+/// let (x, y) = engine.cursor().read();
+/// ```
 pub struct Engine {
     /// Last simulation tick time
     last_tick: Instant,
@@ -21,15 +56,24 @@ pub struct Engine {
     tick_rate: Duration,
     /// Accumulated time since last tick
     accumulator: Duration,
+    /// Late-latching cursor position (thread-safe)
+    cursor: CursorPosition,
+    /// HiDPI scale factor for coordinate conversion (stored as f32 bits)
+    scale_factor: AtomicU32,
 }
 
 impl Engine {
     /// Creates a new engine with the specified tick rate.
+    ///
+    /// The engine starts with a scale factor of 1.0. Call [`set_scale_factor`](Self::set_scale_factor)
+    /// after window creation to set the correct HiDPI scale.
     pub fn new(tick_rate_hz: u32) -> Self {
         Self {
             last_tick: Instant::now(),
             tick_rate: Duration::from_secs_f64(1.0 / tick_rate_hz as f64),
             accumulator: Duration::ZERO,
+            cursor: CursorPosition::new(),
+            scale_factor: AtomicU32::new(1.0_f32.to_bits()),
         }
     }
 
@@ -63,6 +107,7 @@ impl Engine {
 }
 
 impl Default for Engine {
+    /// Creates an engine with 240Hz tick rate and 1.0 scale factor.
     fn default() -> Self {
         Self::new(240) // 240Hz default tick rate
     }
@@ -136,6 +181,113 @@ impl Engine {
         self.last_tick = Instant::now();
         self.accumulator = Duration::ZERO;
     }
+
+    // ========================================================================
+    // HiDPI Scale Factor
+    // ========================================================================
+
+    /// Sets the HiDPI scale factor for cursor coordinate conversion.
+    ///
+    /// Call this once after window creation and whenever receiving
+    /// `WindowEvent::ScaleFactorChanged` events.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use lumina::Engine;
+    ///
+    /// let mut engine = Engine::new(240);
+    ///
+    /// // After window creation
+    /// // engine.set_scale_factor(window.scale_factor() as f32);
+    ///
+    /// // On scale factor change event
+    /// // engine.set_scale_factor(new_scale_factor as f32);
+    /// ```
+    #[inline]
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        self.scale_factor.store(scale.to_bits(), Ordering::Release);
+    }
+
+    /// Returns the current HiDPI scale factor.
+    ///
+    /// This is used internally by [`update_cursor_physical`](Self::update_cursor_physical)
+    /// to convert physical pixel coordinates to logical coordinates.
+    #[inline]
+    pub fn scale_factor(&self) -> f32 {
+        f32::from_bits(self.scale_factor.load(Ordering::Acquire))
+    }
+
+    // ========================================================================
+    // Late-Latching Cursor Input
+    // ========================================================================
+
+    /// Returns a reference to the cursor position for late-latching.
+    ///
+    /// Clone this to pass to a render thread for lock-free cursor updates.
+    #[inline]
+    pub fn cursor(&self) -> &CursorPosition {
+        &self.cursor
+    }
+
+    /// Returns a clone of the cursor position (thread-safe handle).
+    ///
+    /// Use this to get a handle that can be shared across threads.
+    #[inline]
+    pub fn cursor_handle(&self) -> CursorPosition {
+        self.cursor.clone()
+    }
+
+    /// Updates the cursor position from physical pixel coordinates.
+    ///
+    /// Automatically converts to logical coordinates using the stored scale factor.
+    /// Call this from `WindowEvent::CursorMoved` handlers with the raw position values.
+    ///
+    /// This is the recommended way to update cursor position from window events.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use lumina::Engine;
+    ///
+    /// let engine = Engine::new(240);
+    ///
+    /// // In WindowEvent::CursorMoved handler:
+    /// // engine.update_cursor_physical(position.x as f32, position.y as f32);
+    /// ```
+    #[inline]
+    pub fn update_cursor_physical(&self, physical_x: f32, physical_y: f32) {
+        let scale = self.scale_factor();
+        self.cursor.update(physical_x / scale, physical_y / scale);
+    }
+
+    /// Updates the cursor position from logical coordinates directly.
+    ///
+    /// Use this if you've already converted coordinates or are working
+    /// in logical coordinate space.
+    ///
+    /// For raw window event coordinates, prefer [`update_cursor_physical`](Self::update_cursor_physical).
+    #[inline]
+    pub fn update_cursor(&self, logical_x: f32, logical_y: f32) {
+        self.cursor.update(logical_x, logical_y);
+    }
+
+    /// Updates the cursor position with pressure (for stylus/touch).
+    ///
+    /// Coordinates should be in logical pixels. For physical coordinates,
+    /// divide by scale factor first.
+    #[inline]
+    pub fn update_cursor_with_pressure(&self, logical_x: f32, logical_y: f32, pressure: f32) {
+        self.cursor.update_with_pressure(logical_x, logical_y, pressure);
+    }
+
+    /// Creates late uniforms from the current cursor position.
+    ///
+    /// Call this just before GPU submission for minimal input latency.
+    #[inline]
+    pub fn late_uniforms(&self) -> LateUniforms {
+        LateUniforms::from_cursor(&self.cursor)
+    }
 }
 
 #[cfg(test)]
@@ -176,5 +328,60 @@ mod tests {
         thread::sleep(Duration::from_millis(10));
         engine.reset();
         assert!(engine.accumulator == Duration::ZERO);
+    }
+
+    #[test]
+    fn test_engine_scale_factor_default() {
+        let engine = Engine::new(240);
+        assert_eq!(engine.scale_factor(), 1.0);
+    }
+
+    #[test]
+    fn test_engine_set_scale_factor() {
+        let mut engine = Engine::new(240);
+        engine.set_scale_factor(2.0);
+        assert_eq!(engine.scale_factor(), 2.0);
+
+        engine.set_scale_factor(1.5);
+        assert_eq!(engine.scale_factor(), 1.5);
+    }
+
+    #[test]
+    fn test_engine_update_cursor_physical() {
+        let mut engine = Engine::new(240);
+        engine.set_scale_factor(2.0);
+
+        // Physical coordinates (200, 400) should become logical (100, 200)
+        engine.update_cursor_physical(200.0, 400.0);
+        let (x, y) = engine.cursor().read();
+
+        assert_eq!(x, 100.0);
+        assert_eq!(y, 200.0);
+    }
+
+    #[test]
+    fn test_engine_update_cursor_physical_scale_1() {
+        let engine = Engine::new(240);
+        // Default scale factor is 1.0
+
+        // Physical and logical should be the same
+        engine.update_cursor_physical(150.0, 250.0);
+        let (x, y) = engine.cursor().read();
+
+        assert_eq!(x, 150.0);
+        assert_eq!(y, 250.0);
+    }
+
+    #[test]
+    fn test_engine_update_cursor_logical() {
+        let mut engine = Engine::new(240);
+        engine.set_scale_factor(2.0);
+
+        // Logical coordinates bypass scale factor conversion
+        engine.update_cursor(100.0, 200.0);
+        let (x, y) = engine.cursor().read();
+
+        assert_eq!(x, 100.0);
+        assert_eq!(y, 200.0);
     }
 }

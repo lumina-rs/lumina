@@ -149,7 +149,7 @@ impl GpuState {
 struct BackdropApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     start_time: Instant,
     frame_times: VecDeque<f64>,
     frame_count: u64,
@@ -165,18 +165,10 @@ struct BackdropApp {
 
 impl BackdropApp {
     fn new() -> Self {
-        let mut compositor = Compositor::new();
-        compositor.set_backdrop_config(BackdropConfig {
-            blur_radius: 16.0,
-            downsample_factor: 0.5,
-            tint: [1.0, 1.0, 1.0, 0.9],
-            ..Default::default()
-        });
-
         Self {
             window: None,
             gpu: None,
-            compositor,
+            compositor: None,
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
@@ -186,6 +178,17 @@ impl BackdropApp {
             inspector: Inspector::new(),
             mouse_pos: (0.0, 0.0),
         }
+    }
+
+    fn create_compositor(width: u32, height: u32, scale_factor: f32) -> Compositor {
+        let mut compositor = Compositor::new(width, height, scale_factor);
+        compositor.set_backdrop_config(BackdropConfig {
+            blur_radius: 16.0,
+            downsample_factor: 0.5,
+            tint: [1.0, 1.0, 1.0, 0.9],
+            ..Default::default()
+        });
+        compositor
     }
 
     fn avg_fps(&self) -> f64 {
@@ -389,15 +392,15 @@ impl ApplicationHandler for BackdropApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor with GPU resources and set scale factor for HiDPI
-        self.compositor.initialize(
+        // Initialize compositor with GPU resources
+        let mut compositor = Self::create_compositor(size.width, size.height, scale_factor);
+        compositor.initialize(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
         );
-        self.compositor.set_scale_factor(scale_factor);
 
         // Initialize ViewTree - this is the single source of truth for foreground panels.
         // Used for both rendering (via generate_quads()) and inspector hit-testing.
@@ -409,6 +412,7 @@ impl ApplicationHandler for BackdropApp {
 
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
         self.start_time = Instant::now();
 
         println!("Lumina Backdrop Blur Demo");
@@ -466,26 +470,32 @@ impl ApplicationHandler for BackdropApp {
                             event_loop.exit();
                         }
                         PhysicalKey::Code(KeyCode::Space) => {
-                            let enabled = !self.compositor.backdrop_enabled();
-                            self.compositor.set_backdrop_enabled(enabled);
-                            println!(
-                                "Backdrop blur: {}",
-                                if enabled { "ENABLED" } else { "DISABLED" }
-                            );
+                            if let Some(compositor) = &mut self.compositor {
+                                let enabled = !compositor.backdrop_enabled();
+                                compositor.set_backdrop_enabled(enabled);
+                                println!(
+                                    "Backdrop blur: {}",
+                                    if enabled { "ENABLED" } else { "DISABLED" }
+                                );
+                            }
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            self.blur_radius = (self.blur_radius + 2.0).min(50.0);
-                            let mut config = *self.compositor.backdrop_config();
-                            config.blur_radius = self.blur_radius;
-                            self.compositor.set_backdrop_config(config);
-                            println!("Blur radius: {:.1}", self.blur_radius);
+                            if let Some(compositor) = &mut self.compositor {
+                                self.blur_radius = (self.blur_radius + 2.0).min(50.0);
+                                let mut config = *compositor.backdrop_config();
+                                config.blur_radius = self.blur_radius;
+                                compositor.set_backdrop_config(config);
+                                println!("Blur radius: {:.1}", self.blur_radius);
+                            }
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            self.blur_radius = (self.blur_radius - 2.0).max(1.0);
-                            let mut config = *self.compositor.backdrop_config();
-                            config.blur_radius = self.blur_radius;
-                            self.compositor.set_backdrop_config(config);
-                            println!("Blur radius: {:.1}", self.blur_radius);
+                            if let Some(compositor) = &mut self.compositor {
+                                self.blur_radius = (self.blur_radius - 2.0).max(1.0);
+                                let mut config = *compositor.backdrop_config();
+                                config.blur_radius = self.blur_radius;
+                                compositor.set_backdrop_config(config);
+                                println!("Blur radius: {:.1}", self.blur_radius);
+                            }
                         }
                         _ => {}
                     }
@@ -493,13 +503,15 @@ impl ApplicationHandler for BackdropApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 // Convert to logical coordinates
-                let (x, y) = self.compositor.to_logical(position.x as f32, position.y as f32);
-                self.mouse_pos = (x, y);
+                if let Some(compositor) = &self.compositor {
+                    let (x, y) = compositor.to_logical(position.x as f32, position.y as f32);
+                    self.mouse_pos = (x, y);
 
-                // Update inspector hover
-                #[cfg(feature = "dev-tools")]
-                if let Some(view_tree) = &self.view_tree {
-                    self.inspector.update_hover(x, y, view_tree);
+                    // Update inspector hover
+                    #[cfg(feature = "dev-tools")]
+                    if let Some(view_tree) = &self.view_tree {
+                        self.inspector.update_hover(x, y, view_tree);
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -530,12 +542,12 @@ impl ApplicationHandler for BackdropApp {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(gpu) = &mut self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
 
                     // Rebuild ViewTree on resize - it's the source of truth for panel layout
-                    let (w, h) = self.compositor.logical_size();
+                    let (w, h) = compositor.logical_size();
                     self.view_tree = Some(create_panel_view_tree(w, h));
                 }
             }
@@ -545,10 +557,13 @@ impl ApplicationHandler for BackdropApp {
                 let Some(gpu) = &mut self.gpu else {
                     return;
                 };
+                let Some(compositor) = &mut self.compositor else {
+                    return;
+                };
 
                 let time = self.start_time.elapsed().as_secs_f32();
                 // Use logical size for layout - compositor will scale to physical
-                let (width, height) = self.compositor.logical_size();
+                let (width, height) = compositor.logical_size();
 
                 // Background: Procedural animated content (manual QuadInstance creation)
                 // This is the appropriate pattern for animated/procedural content.
@@ -602,9 +617,9 @@ impl ApplicationHandler for BackdropApp {
                     a: 1.0,
                 };
 
-                if self.compositor.backdrop_enabled() && self.compositor.is_initialized() {
+                if compositor.backdrop_enabled() && compositor.is_initialized() {
                     // Multi-pass rendering with blur
-                    self.compositor
+                    compositor
                         .render_with_backdrop(
                             &mut encoder,
                             &gpu.device,
@@ -625,7 +640,7 @@ impl ApplicationHandler for BackdropApp {
                         .into_iter()
                         .chain(foreground.into_iter())
                         .collect();
-                    self.compositor
+                    compositor
                         .render(
                             &mut encoder,
                             &gpu.queue,
@@ -646,8 +661,7 @@ impl ApplicationHandler for BackdropApp {
                 if let Some(view_tree) = &self.view_tree {
                     // Ensure buffer has capacity for inspector quads
                     gpu.ensure_capacity(64);
-                    let rendered = self
-                        .compositor
+                    let rendered = compositor
                         .render_inspector_overlay(
                             &mut encoder,
                             &gpu.queue,
@@ -683,10 +697,11 @@ impl ApplicationHandler for BackdropApp {
 
                 // Print stats every 120 frames
                 if self.frame_count % 120 == 0 {
+                    let backdrop_enabled = compositor.backdrop_enabled();
                     println!(
                         "FPS: {:.1} | Backdrop blur: {}",
                         self.avg_fps(),
-                        self.compositor.backdrop_enabled()
+                        backdrop_enabled
                     );
                 }
 

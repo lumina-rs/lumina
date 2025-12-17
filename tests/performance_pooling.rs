@@ -178,7 +178,7 @@ fn compositor_clears_caches_on_resize() {
     let ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create HeadlessContext");
 
-    let mut compositor = Compositor::new();
+    let mut compositor = Compositor::new(800, 600, 1.0);
 
     // Resize should work without panic (implicitly clears caches)
     compositor.resize(ctx.device(), 400, 400);

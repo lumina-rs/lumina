@@ -116,7 +116,10 @@ pub use web::{
 pub use compositor::{BackdropConfig, Compositor, CompositorError, OverlayCompositor, OverlayConfig};
 
 // Engine re-exports (always available)
-pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
+pub use engine::{
+    CursorPosition, DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState,
+    LateUniforms, QuadState,
+};
 
 // Layout re-exports (always available)
 pub use layout::{ClippedQuadGroup, FocusState, Layout, LayoutError, PositionedText, Rect, TextMeasurer, ViewTree};

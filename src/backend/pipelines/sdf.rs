@@ -1,10 +1,21 @@
 //! SDF (Signed Distance Field) rendering pipeline.
+//!
+//! This pipeline supports a two-tier uniform system for late-latching input:
+//! - **Early uniforms** (group 0): Viewport size, time - updated once per frame
+//! - **Late uniforms** (group 2): Cursor position - updated just before GPU submission
+//!
+//! The late uniforms allow cursor position to be sampled as late as possible,
+//! reducing input-to-display latency from ~16ms to ~1-2ms.
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::backend::buffers::{QuadInstance, QuadVertex};
+use crate::backend::cursors::LateUniforms;
 
-/// Uniform data passed to the SDF shader.
+/// Early uniform data passed to the SDF shader.
+///
+/// These uniforms are stable throughout the frame and updated once
+/// during frame preparation.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Uniforms {
@@ -29,11 +40,16 @@ impl Default for Uniforms {
 /// Pipeline for rendering SDF-based shapes.
 ///
 /// Uses instance batching to render many shapes in a single draw call.
+/// Supports late-latching input via separate early and late uniform buffers.
 pub struct SdfPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
+    /// Early uniforms (viewport, time) - updated once per frame
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    /// Late uniforms (cursor position) - updated just before GPU submission
+    late_uniform_buffer: wgpu::Buffer,
+    late_uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Dummy texture bind group used when no texture is provided
     dummy_texture_bind_group: wgpu::BindGroup,
@@ -87,9 +103,29 @@ impl SdfPipeline {
                 ],
             });
 
+        // Create late uniform bind group layout (group 2) - for late-latching cursor input
+        let late_uniform_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("SDF Late Uniform Bind Group Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Pipeline Layout"),
-            bind_group_layouts: &[&uniform_bind_group_layout, &texture_bind_group_layout],
+            bind_group_layouts: &[
+                &uniform_bind_group_layout,
+                &texture_bind_group_layout,
+                &late_uniform_bind_group_layout,
+            ],
             push_constant_ranges: &[],
         });
 
@@ -151,6 +187,32 @@ impl SdfPipeline {
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        // Create late uniform buffer (for cursor position - updated just before GPU submission)
+        let late_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF Late Uniform Buffer"),
+            size: std::mem::size_of::<LateUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Initialize late uniform buffer with default values (cursor at 0,0, pressure 1.0)
+        let default_late_uniforms = LateUniforms::default();
+        queue.write_buffer(
+            &late_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&default_late_uniforms),
+        );
+
+        // Create late uniform bind group
+        let late_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SDF Late Uniform Bind Group"),
+            layout: &late_uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: late_uniform_buffer.as_entire_binding(),
             }],
         });
 
@@ -219,6 +281,8 @@ impl SdfPipeline {
             vertex_buffer,
             uniform_buffer,
             uniform_bind_group,
+            late_uniform_buffer,
+            late_uniform_bind_group,
             texture_bind_group_layout,
             dummy_texture_bind_group,
         }
@@ -260,8 +324,39 @@ impl SdfPipeline {
         &self.dummy_texture_bind_group
     }
 
-    /// Updates the uniform buffer with new values.
+    /// Updates the early uniform buffer with new values.
+    ///
+    /// Call this once per frame during frame preparation.
     pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+    }
+
+    /// Returns a reference to the late uniform buffer.
+    #[inline]
+    pub fn late_uniform_buffer(&self) -> &wgpu::Buffer {
+        &self.late_uniform_buffer
+    }
+
+    /// Returns a reference to the late uniform bind group.
+    #[inline]
+    pub fn late_uniform_bind_group(&self) -> &wgpu::BindGroup {
+        &self.late_uniform_bind_group
+    }
+
+    /// Updates the late uniform buffer with cursor position.
+    ///
+    /// Call this just before GPU submission for minimal input latency.
+    /// This should be the last uniform update before the render pass.
+    pub fn update_late_uniforms(&self, queue: &wgpu::Queue, late_uniforms: &LateUniforms) {
+        queue.write_buffer(&self.late_uniform_buffer, 0, bytemuck::bytes_of(late_uniforms));
+    }
+
+    /// Updates the late uniform buffer from a cursor position.
+    ///
+    /// Convenience method that reads from a [`CursorPosition`] and updates
+    /// the late uniform buffer in one call.
+    pub fn update_cursor(&self, queue: &wgpu::Queue, cursor: &crate::backend::cursors::CursorPosition) {
+        let late_uniforms = LateUniforms::from_cursor(cursor);
+        self.update_late_uniforms(queue, &late_uniforms);
     }
 }

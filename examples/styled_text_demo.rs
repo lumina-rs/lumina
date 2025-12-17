@@ -165,7 +165,7 @@ impl GpuState {
 struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     text_renderer: TextRenderer,
     glyph_atlas: Option<GlyphAtlas>,
     atlas_bind_group: Option<wgpu::BindGroup>,
@@ -184,7 +184,7 @@ impl App {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(),
+            compositor: None,
             text_renderer: TextRenderer::new(),
             glyph_atlas: None,
             atlas_bind_group: None,

@@ -9,7 +9,7 @@ use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm, Composit
 /// Test that compositor can be configured with max backdrop regions
 #[test]
 fn compositor_max_regions_configuration() {
-    let compositor = Compositor::new();
+    let compositor = Compositor::new(800, 600, 1.0);
 
     // Before initialization, max_backdrop_regions should be None
     assert!(compositor.max_backdrop_regions().is_none());
@@ -394,7 +394,7 @@ fn golden_per_region_blur_headless() {
     let format = ctx.format();
 
     // Initialize compositor
-    let mut compositor = Compositor::new();
+    let mut compositor = Compositor::new(800, 600, 1.0);
     compositor.initialize(device, queue, WIDTH, HEIGHT, format);
 
     // Create pipelines
@@ -519,7 +519,7 @@ fn per_region_blur_all_quadrants_visible() {
     let format = ctx.format();
 
     // Initialize compositor
-    let mut compositor = Compositor::new();
+    let mut compositor = Compositor::new(800, 600, 1.0);
     compositor.initialize(device, queue, WIDTH, HEIGHT, format);
 
     // Create pipelines

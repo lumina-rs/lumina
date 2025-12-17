@@ -182,7 +182,7 @@ impl MaterialPreset {
 struct VibrancyApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     start_time: Instant,
     frame_times: VecDeque<f64>,
     frame_count: u64,
@@ -207,7 +207,7 @@ impl VibrancyApp {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(),
+            compositor: None,
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,

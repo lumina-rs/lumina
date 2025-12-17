@@ -123,7 +123,7 @@ impl GpuState {
 struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     text_renderer: TextRenderer,
     glyph_atlas: Option<GlyphAtlas>,
     start_time: Instant,
@@ -134,7 +134,7 @@ impl App {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(),
+            compositor: None,
             text_renderer: TextRenderer::new(),
             glyph_atlas: None,
             start_time: Instant::now(),

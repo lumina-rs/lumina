@@ -57,9 +57,18 @@ struct VertexOutput {
     @location(13) gradient_params: vec4<f32>,
 }
 
+// Early uniforms - updated once per frame during frame preparation
 struct Uniforms {
     viewport_size: vec2<f32>,
     time: f32,        // For animated distortion
+    _padding: f32,
+}
+
+// Late uniforms - updated just before GPU submission for minimal input latency
+struct LateUniforms {
+    cursor_x: f32,      // Cursor X position in logical pixels
+    cursor_y: f32,      // Cursor Y position in logical pixels
+    cursor_pressure: f32, // Cursor pressure (0.0-1.0) for stylus/touch
     _padding: f32,
 }
 
@@ -71,6 +80,10 @@ var<uniform> uniforms: Uniforms;
 var texture_atlas: texture_2d<f32>;
 @group(1) @binding(1)
 var texture_sampler: sampler;
+
+// Late-latching cursor input - bound at group 2 for independent update
+@group(2) @binding(0)
+var<uniform> late_uniforms: LateUniforms;
 
 // ============================================================================
 // Vertex Shader

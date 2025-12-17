@@ -6,6 +6,7 @@
 //! - Buffer and texture handling
 //! - Render target management for multi-pass effects
 //! - Headless rendering for testing
+//! - Late-latching cursor input for low-latency rendering
 //!
 //! # Platform Support
 //!
@@ -14,6 +15,7 @@
 //! - **Custom platforms**: Implement [`PlatformBackend`] trait (requires `platform-trait` feature)
 
 pub mod buffers;
+pub mod cursors;
 pub mod headless;
 pub mod pipelines;
 pub mod readback;
@@ -30,6 +32,7 @@ pub mod platform_trait;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+pub use cursors::{CursorPosition, LateUniforms};
 pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 #[cfg(feature = "text")]
 pub use headless::HeadlessTextRenderer;

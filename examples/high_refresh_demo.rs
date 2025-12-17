@@ -182,7 +182,7 @@ fn select_present_mode(
 struct HighRefreshApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     text_renderer: TextRenderer,
     glyph_atlas: Option<GlyphAtlas>,
 
@@ -213,7 +213,7 @@ impl HighRefreshApp {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(),
+            compositor: None,
             text_renderer: TextRenderer::new(),
             glyph_atlas: None,
             engine: Engine::new(240), // 240Hz physics simulation

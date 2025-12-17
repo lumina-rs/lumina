@@ -173,7 +173,7 @@ impl GpuState {
 struct ComparisonApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     damage_tracker: DamageTracker,
     start_time: Instant,
     frame_times: VecDeque<f64>,
@@ -188,7 +188,7 @@ impl ComparisonApp {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(),
+            compositor: None,
             damage_tracker: DamageTracker::new(WINDOW_WIDTH, WINDOW_HEIGHT),
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),

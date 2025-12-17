@@ -90,8 +90,29 @@ pub struct Compositor {
 const INITIAL_INSTANCE_CAPACITY: usize = 1024;
 
 impl Compositor {
-    /// Creates a new compositor.
-    pub fn new() -> Self {
+    /// Creates a new compositor with the given viewport dimensions and scale factor.
+    ///
+    /// # Parameters
+    ///
+    /// - `width`, `height`: **Physical** pixel dimensions (from `window.inner_size()`)
+    /// - `scale_factor`: HiDPI scale factor (from `window.scale_factor()`)
+    ///
+    /// Call [`resize`](Self::resize) when the window size changes, and
+    /// [`set_scale_factor`](Self::set_scale_factor) if the window moves to a
+    /// display with different DPI.
+    ///
+    /// This creates a compositor suitable for simple rendering via [`render`](Self::render).
+    /// For backdrop blur effects, call [`initialize`](Self::initialize) after construction,
+    /// or use [`from_device`](Self::from_device) for full initialization.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let size = window.inner_size();
+    /// let scale = window.scale_factor() as f32;
+    /// let compositor = Compositor::new(size.width, size.height, scale);
+    /// ```
+    pub fn new(width: u32, height: u32, scale_factor: f32) -> Self {
         Self {
             render_targets: None,
             blur_pipeline: None,
@@ -103,8 +124,8 @@ impl Compositor {
             backdrop_config: BackdropConfig::default(),
             backdrop_enabled: true,
             surface_format: None,
-            physical_size: (0, 0),
-            scale_factor: 1.0,
+            physical_size: (width, height),
+            scale_factor: scale_factor.max(0.001), // Clamp to positive
             scaled_quad_buffer: Vec::new(),
             scaled_text_buffer: Vec::new(),
             stored_device: None,
@@ -537,6 +558,7 @@ impl Compositor {
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);
@@ -667,6 +689,7 @@ impl Compositor {
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);
@@ -872,6 +895,7 @@ impl Compositor {
                 render_pass.set_pipeline(sdf_pipeline.pipeline());
                 render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
                 render_pass.draw(0..6, 0..bg_count as u32);
@@ -1089,6 +1113,7 @@ impl Compositor {
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..fg_count as u32);
@@ -1200,6 +1225,7 @@ impl Compositor {
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             // Note: We render the background but it's already behind the solid color
@@ -1246,6 +1272,7 @@ impl Compositor {
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..fg_count as u32);
@@ -1373,6 +1400,7 @@ impl Compositor {
                 render_pass.set_pipeline(sdf_pipeline.pipeline());
                 render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
                 render_pass.draw(0..6, 0..bg_count as u32);
@@ -1668,6 +1696,7 @@ impl Compositor {
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..fg_count as u32);
@@ -1801,6 +1830,7 @@ impl Compositor {
             render_pass.set_pipeline(sdf_pipeline.pipeline());
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, tex_bind_group, &[]);
+            render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);
@@ -1917,6 +1947,7 @@ impl Compositor {
         render_pass.set_pipeline(sdf_pipeline.pipeline());
         render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
         render_pass.set_bind_group(1, tex_bind_group, &[]);
+        render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
         render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
         render_pass.draw(0..6, 0..count as u32);
@@ -2063,11 +2094,6 @@ impl Compositor {
     }
 }
 
-impl Default for Compositor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 // === Inspector Integration (dev-tools feature) ===
 
@@ -2169,33 +2195,33 @@ mod tests {
 
     #[test]
     fn compositor_new_is_not_initialized() {
-        let compositor = Compositor::new();
+        let compositor = Compositor::new(800, 600, 1.0);
         assert!(!compositor.is_initialized());
     }
 
     #[test]
-    fn compositor_new_has_zero_size() {
-        let compositor = Compositor::new();
-        assert_eq!(compositor.physical_size(), (0, 0));
-        assert_eq!(compositor.logical_size(), (0.0, 0.0));
+    fn compositor_new_has_correct_size() {
+        let compositor = Compositor::new(1920, 1080, 1.0);
+        assert_eq!(compositor.physical_size(), (1920, 1080));
+        assert_eq!(compositor.logical_size(), (1920.0, 1080.0));
     }
 
     #[test]
     fn compositor_default_scale_factor() {
-        let compositor = Compositor::new();
+        let compositor = Compositor::new(800, 600, 1.0);
         assert!((compositor.scale_factor() - 1.0).abs() < 0.001);
     }
 
     #[test]
     fn compositor_set_scale_factor() {
-        let mut compositor = Compositor::new();
+        let mut compositor = Compositor::new(800, 600, 1.0);
         compositor.set_scale_factor(2.0);
         assert!((compositor.scale_factor() - 2.0).abs() < 0.001);
     }
 
     #[test]
     fn compositor_scale_factor_clamps_to_positive() {
-        let mut compositor = Compositor::new();
+        let mut compositor = Compositor::new(800, 600, 1.0);
         compositor.set_scale_factor(0.0);
         assert!(compositor.scale_factor() > 0.0);
         compositor.set_scale_factor(-1.0);
@@ -2204,7 +2230,7 @@ mod tests {
 
     #[test]
     fn compositor_backdrop_config_default() {
-        let compositor = Compositor::new();
+        let compositor = Compositor::new(800, 600, 1.0);
         assert!(compositor.backdrop_enabled());
         assert_eq!(compositor.backdrop_config().algorithm, BlurAlgorithm::Kawase);
         assert!((compositor.backdrop_config().blur_radius - 20.0).abs() < 0.001);
@@ -2213,7 +2239,7 @@ mod tests {
 
     #[test]
     fn compositor_toggle_backdrop() {
-        let mut compositor = Compositor::new();
+        let mut compositor = Compositor::new(800, 600, 1.0);
         compositor.set_backdrop_enabled(false);
         assert!(!compositor.backdrop_enabled());
         compositor.set_backdrop_enabled(true);
@@ -2222,9 +2248,33 @@ mod tests {
 
     #[test]
     fn compositor_device_queue_none_without_from_device() {
-        let compositor = Compositor::new();
+        let compositor = Compositor::new(800, 600, 1.0);
         assert!(compositor.device().is_none());
         assert!(compositor.queue().is_none());
         assert!(!compositor.sdf_pipeline_ready());
+    }
+
+    #[test]
+    fn compositor_logical_size_with_scale_factor() {
+        // Scale factor passed at construction
+        let compositor = Compositor::new(1920, 1080, 2.0);
+        // Logical size should be physical / scale
+        assert_eq!(compositor.logical_size(), (960.0, 540.0));
+    }
+
+    #[test]
+    fn compositor_scale_factor_at_construction() {
+        let compositor = Compositor::new(800, 600, 2.5);
+        assert!((compositor.scale_factor() - 2.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn compositor_scale_factor_clamped_at_construction() {
+        // Negative and zero scale factors should be clamped
+        let compositor = Compositor::new(800, 600, -1.0);
+        assert!(compositor.scale_factor() > 0.0);
+
+        let compositor = Compositor::new(800, 600, 0.0);
+        assert!(compositor.scale_factor() > 0.0);
     }
 }

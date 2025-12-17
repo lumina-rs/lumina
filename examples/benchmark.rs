@@ -210,7 +210,7 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 struct BenchmarkApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     start_time: Instant,
     frame_times: VecDeque<f64>,
     last_frame: Instant,
@@ -224,7 +224,7 @@ impl BenchmarkApp {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(),
+            compositor: None,
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             last_frame: Instant::now(),
@@ -295,6 +295,9 @@ impl BenchmarkApp {
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
+        let Some(ref mut compositor) = self.compositor else {
+            return Ok(());
+        };
 
         let time = if self.paused {
             0.0
@@ -303,7 +306,7 @@ impl BenchmarkApp {
         };
 
         // Use compositor's logical size for layout (handles HiDPI automatically)
-        let (width, height) = self.compositor.logical_size();
+        let (width, height) = compositor.logical_size();
         let instances = create_benchmark_instances(width, height, time, self.quad_count);
 
         // Get surface texture
@@ -324,7 +327,7 @@ impl BenchmarkApp {
             a: 1.0,
         };
 
-        self.compositor
+        compositor
             .render(
                 &mut encoder,
                 &gpu.queue,
@@ -384,17 +387,18 @@ impl ApplicationHandler for BenchmarkApp {
             .expect("Failed to create GPU state");
 
         // Initialize compositor with HiDPI support
-        self.compositor.initialize(
+        let mut compositor = Compositor::new(size.width, size.height, scale_factor);
+        compositor.initialize(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
         );
-        self.compositor.set_scale_factor(scale_factor);
 
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
         self.start_time = Instant::now();
         self.last_frame = Instant::now();
 
@@ -440,9 +444,9 @@ impl ApplicationHandler for BenchmarkApp {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(ref mut gpu) = self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
