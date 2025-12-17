@@ -69,8 +69,9 @@ pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 pub use api::{
     batch, effect, memo, AlignItems, BlendMode, Color, Computed, Dimension, DisplayConfig,
     DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection, JustifyContent,
-    Key, KeyEvent, Modifier, Modifiers, PointerEvent, PointerEventKind, PointerType, Position,
-    ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, TextureId, View, ViewId,
+    Key, KeyEvent, Modifier, Modifiers, Overflow, PointerEvent, PointerEventKind, PointerType,
+    Position, ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, TextureId, View,
+    ViewId,
     // Text content types
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
 };
@@ -118,7 +119,7 @@ pub use compositor::{BackdropConfig, Compositor, CompositorError, OverlayComposi
 pub use engine::{DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState, QuadState};
 
 // Layout re-exports (always available)
-pub use layout::{FocusState, Layout, LayoutError, PositionedText, Rect, TextMeasurer, ViewTree};
+pub use layout::{ClippedQuadGroup, FocusState, Layout, LayoutError, PositionedText, Rect, TextMeasurer, ViewTree};
 
 // Math re-exports (always available)
 pub use math::{distance_scale, world_to_screen};

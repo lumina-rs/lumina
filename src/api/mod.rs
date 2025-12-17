@@ -30,7 +30,8 @@ pub use events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKin
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
 pub use style::{
-    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Position, Style, TextureId,
+    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, Style,
+    TextureId,
 };
 pub use text_content::{
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,

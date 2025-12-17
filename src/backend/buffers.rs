@@ -489,12 +489,12 @@ pub struct QuadInstance {
     pub color: [f32; 4],
     /// Corner radii [top-left, top-right, bottom-right, bottom-left]
     pub radii: [f32; 4],
-    /// Border width in pixels
-    pub border_width: f32,
+    /// Border and shadow sizes packed as [border_width, shadow_softness]
+    /// - border_width: Border thickness in pixels
+    /// - shadow_softness: Shadow blur radius in pixels
+    pub border_shadow_sizes: [f32; 2],
     /// Border color [r, g, b, a]
     pub border_color: [f32; 4],
-    /// Shadow softness (blur radius)
-    pub shadow_softness: f32,
     /// Shadow color [r, g, b, a]
     pub shadow_color: [f32; 4],
     /// Shadow offset [x, y]
@@ -516,6 +516,10 @@ pub struct QuadInstance {
     /// - angle: Direction in radians (0 = left-to-right, PI/2 = top-to-bottom)
     /// - enabled: 1.0 = use gradient, 0.0 = use solid color
     pub gradient_params: [f32; 4],
+    /// Transform origin as normalized coordinates [x, y] where (0,0) is top-left
+    /// and (1,1) is bottom-right. Default is (0.5, 0.5) for center.
+    /// Transforms (rotation, skew) are applied around this point.
+    pub transform_origin: [f32; 2],
 }
 
 impl Default for QuadInstance {
@@ -526,92 +530,95 @@ impl Default for QuadInstance {
 
 impl QuadInstance {
     /// Vertex buffer layout for instanced rendering.
+    ///
+    /// Uses 14 shader locations (2-15), leaving 0-1 for vertex attributes.
+    /// Total: 16 locations (wgpu limit).
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &[
-            // position
+            // position [x, y]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x2,
                 offset: 0,
                 shader_location: 2,
             },
-            // size
+            // size [width, height]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x2,
                 offset: 8,
                 shader_location: 3,
             },
-            // color
+            // color [r, g, b, a]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 16,
                 shader_location: 4,
             },
-            // radii
+            // radii [tl, tr, br, bl]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 32,
                 shader_location: 5,
             },
-            // border_width
+            // border_shadow_sizes [border_width, shadow_softness]
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32,
+                format: wgpu::VertexFormat::Float32x2,
                 offset: 48,
                 shader_location: 6,
             },
-            // border_color
+            // border_color [r, g, b, a]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
-                offset: 52,
+                offset: 56,
                 shader_location: 7,
             },
-            // shadow_softness
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32,
-                offset: 68,
-                shader_location: 8,
-            },
-            // shadow_color
+            // shadow_color [r, g, b, a]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 72,
-                shader_location: 9,
+                shader_location: 8,
             },
-            // shadow_offset
+            // shadow_offset [x, y]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x2,
                 offset: 88,
-                shader_location: 10,
+                shader_location: 9,
             },
             // transform_style [skew_x, rotation, texture_mix, distortion_strength]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 96,
-                shader_location: 11,
+                shader_location: 10,
             },
             // texture_params [texture_id, tile_scale_x, tile_scale_y, _reserved]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 112,
-                shader_location: 12,
+                shader_location: 11,
             },
-            // gradient_start
+            // gradient_start [r, g, b, a]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 128,
-                shader_location: 13,
+                shader_location: 12,
             },
-            // gradient_end
+            // gradient_end [r, g, b, a]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 144,
-                shader_location: 14,
+                shader_location: 13,
             },
             // gradient_params [angle, enabled, _, _]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 160,
+                shader_location: 14,
+            },
+            // transform_origin [x, y] normalized (0-1)
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 176,
                 shader_location: 15,
             },
         ],
@@ -626,9 +633,8 @@ impl QuadInstance {
         size: [100.0, 100.0],
         color: [1.0, 1.0, 1.0, 1.0],
         radii: [0.0; 4],
-        border_width: 0.0,
+        border_shadow_sizes: [0.0, 0.0], // [border_width, shadow_softness]
         border_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_softness: 0.0,
         shadow_color: [0.0, 0.0, 0.0, 0.0],
         shadow_offset: [0.0, 0.0],
         transform_style: [0.0, 0.0, 0.0, 0.0],
@@ -636,6 +642,7 @@ impl QuadInstance {
         gradient_start: [0.0, 0.0, 0.0, 0.0],
         gradient_end: [0.0, 0.0, 0.0, 0.0],
         gradient_params: [0.0, 0.0, 0.0, 0.0],
+        transform_origin: [0.5, 0.5], // Center by default
     };
 
     /// Creates a new QuadInstance with default values (no transforms, no texture, no gradient).
@@ -692,7 +699,7 @@ impl QuadInstance {
     /// Sets the border width and color.
     #[inline]
     pub const fn border(mut self, width: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
-        self.border_width = width;
+        self.border_shadow_sizes[0] = width;
         self.border_color = [r, g, b, a];
         self
     }
@@ -700,7 +707,7 @@ impl QuadInstance {
     /// Sets the border width and color from an RGBA array.
     #[inline]
     pub const fn border_rgba(mut self, width: f32, rgba: [f32; 4]) -> Self {
-        self.border_width = width;
+        self.border_shadow_sizes[0] = width;
         self.border_color = rgba;
         self
     }
@@ -708,7 +715,7 @@ impl QuadInstance {
     /// Sets the drop shadow properties.
     #[inline]
     pub const fn shadow(mut self, softness: f32, color: [f32; 4], offset: [f32; 2]) -> Self {
-        self.shadow_softness = softness;
+        self.border_shadow_sizes[1] = softness;
         self.shadow_color = color;
         self.shadow_offset = offset;
         self
@@ -853,6 +860,40 @@ impl QuadInstance {
         self
     }
 
+    /// Sets the transform origin as normalized coordinates.
+    ///
+    /// The origin determines the pivot point for rotation and skew transforms.
+    /// Coordinates are normalized where (0,0) is top-left and (1,1) is bottom-right.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - Horizontal position (0.0 = left, 0.5 = center, 1.0 = right)
+    /// * `y` - Vertical position (0.0 = top, 0.5 = center, 1.0 = bottom)
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Rotate around top-left corner (expanding menu effect)
+    /// let quad = QuadInstance::new()
+    ///     .transform_origin(0.0, 0.0)
+    ///     .rotation(0.1);
+    ///
+    /// // Scale from center (default behavior)
+    /// let quad = QuadInstance::new()
+    ///     .transform_origin(0.5, 0.5)
+    ///     .rotation(0.5);
+    ///
+    /// // Rotate around bottom-center (pendulum effect)
+    /// let quad = QuadInstance::new()
+    ///     .transform_origin(0.5, 1.0)
+    ///     .rotation(0.2);
+    /// ```
+    #[inline]
+    pub const fn transform_origin(mut self, x: f32, y: f32) -> Self {
+        self.transform_origin = [x, y];
+        self
+    }
+
     // =========================================================================
     // Utility Methods
     // =========================================================================
@@ -862,14 +903,14 @@ impl QuadInstance {
     /// Used internally by the compositor for HiDPI rendering. Scales:
     /// - position, size
     /// - corner radii
-    /// - border width
-    /// - shadow softness and offset
+    /// - border width, shadow softness, and shadow offset
     ///
     /// Preserved (non-dimensional):
     /// - colors (background, border, shadow, gradient)
     /// - transform_style (rotation/skew angles, texture mix, distortion strength)
     /// - texture_params (texture ID and tiling)
     /// - gradient_params (angle and enabled flag)
+    /// - transform_origin (normalized coordinates, not pixels)
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
@@ -882,9 +923,11 @@ impl QuadInstance {
                 self.radii[2] * scale,
                 self.radii[3] * scale,
             ],
-            border_width: self.border_width * scale,
+            border_shadow_sizes: [
+                self.border_shadow_sizes[0] * scale, // border_width
+                self.border_shadow_sizes[1] * scale, // shadow_softness
+            ],
             border_color: self.border_color,
-            shadow_softness: self.shadow_softness * scale,
             shadow_color: self.shadow_color,
             shadow_offset: [
                 self.shadow_offset[0] * scale,
@@ -895,6 +938,7 @@ impl QuadInstance {
             gradient_start: self.gradient_start,
             gradient_end: self.gradient_end,
             gradient_params: self.gradient_params,
+            transform_origin: self.transform_origin, // Normalized, doesn't scale
         }
     }
 }

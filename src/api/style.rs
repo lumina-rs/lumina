@@ -101,6 +101,35 @@ impl BlendMode {
     }
 }
 
+/// Controls how content that overflows a View's bounds is handled.
+///
+/// This affects how children are rendered when they extend beyond the
+/// parent View's boundaries. Used primarily for scroll containers and
+/// clipped regions.
+///
+/// # Example
+/// ```ignore
+/// // Create a scrollable container that clips overflow
+/// View::new()
+///     .width(200.0)
+///     .height(100.0)
+///     .overflow(Overflow::Hidden)
+///     .children(vec![
+///         // This large child will be clipped to parent bounds
+///         View::new().width(400.0).height(200.0)
+///     ]);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overflow {
+    /// Content that overflows the View bounds is visible (default).
+    /// No clipping is applied.
+    #[default]
+    Visible,
+    /// Content that overflows the View bounds is clipped/hidden.
+    /// Uses scissor rect for rectangular clipping.
+    Hidden,
+}
+
 /// Flex direction for layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FlexDirection {
@@ -307,6 +336,12 @@ pub struct Style {
     /// `[top, right, bottom, left]` in pixels.
     pub padding: [f32; 4],
 
+    /// Controls how content that overflows this View's bounds is handled.
+    ///
+    /// - `Visible` (default): Children extending beyond bounds are fully rendered
+    /// - `Hidden`: Children are clipped to this View's bounds (enables scroll containers)
+    pub overflow: Overflow,
+
     /// Whether to apply backdrop blur effect
     pub backdrop: bool,
     /// Backdrop blur amount
@@ -317,8 +352,23 @@ pub struct Style {
     /// Horizontal skew/shear factor for slanted geometry.
     /// Positive values slant right, negative slant left.
     pub skew_x: f32,
-    /// Rotation angle in radians around the center.
+    /// Rotation angle in radians around the transform origin.
     pub rotation: f32,
+    /// Transform origin as normalized coordinates [x, y] where (0,0) is top-left
+    /// and (1,1) is bottom-right. Default is [0.5, 0.5] (center).
+    /// Transforms (rotation, skew) are applied around this point.
+    pub transform_origin: [f32; 2],
+
+    // === Gradient Properties ===
+
+    /// Gradient start color. When gradient is enabled, this replaces the solid background.
+    pub gradient_start: Color,
+    /// Gradient end color.
+    pub gradient_end: Color,
+    /// Gradient angle in radians. 0 = left-to-right, PI/2 = top-to-bottom.
+    pub gradient_angle: f32,
+    /// Whether gradient is enabled. When false, uses solid background color.
+    pub gradient_enabled: bool,
 
     // === Material Properties ===
 
@@ -370,11 +420,18 @@ impl Style {
             shadow_color: Color::TRANSPARENT,
             shadow_offset: [0.0, 0.0],
             padding: [0.0; 4],
+            overflow: Overflow::Visible,
             backdrop: false,
             backdrop_blur: 0.0,
             // Transform defaults
             skew_x: 0.0,
             rotation: 0.0,
+            transform_origin: [0.5, 0.5], // Center by default
+            // Gradient defaults
+            gradient_start: Color::TRANSPARENT,
+            gradient_end: Color::TRANSPARENT,
+            gradient_angle: 0.0,
+            gradient_enabled: false,
             // Material defaults
             texture: TextureId::NONE,
             texture_mix: 0.0,
@@ -651,6 +708,30 @@ impl Style {
         self
     }
 
+    /// Sets overflow handling for child content.
+    ///
+    /// Controls whether children that extend beyond this View's bounds are visible
+    /// or clipped. Essential for scroll containers and fixed-size panels.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Create a clipped container (for scrollable content)
+    /// Style::new()
+    ///     .width(300.0)
+    ///     .height(200.0)
+    ///     .overflow(Overflow::Hidden);
+    ///
+    /// // Allow content to overflow (default behavior)
+    /// Style::new()
+    ///     .overflow(Overflow::Visible);
+    /// ```
+    #[inline]
+    pub const fn overflow(mut self, overflow: Overflow) -> Self {
+        self.overflow = overflow;
+        self
+    }
+
     /// Enables backdrop blur effect with the specified blur amount.
     ///
     /// This applies a blur to content behind this element, similar to
@@ -693,6 +774,98 @@ impl Style {
     pub const fn transform(mut self, skew_x: f32, rotation: f32) -> Self {
         self.skew_x = skew_x;
         self.rotation = rotation;
+        self
+    }
+
+    /// Sets the transform origin as normalized coordinates.
+    ///
+    /// The origin determines the pivot point for rotation and skew transforms.
+    /// Coordinates are normalized where (0,0) is top-left and (1,1) is bottom-right.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - Horizontal position (0.0 = left, 0.5 = center, 1.0 = right)
+    /// * `y` - Vertical position (0.0 = top, 0.5 = center, 1.0 = bottom)
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Rotate around top-left corner (expanding menu effect)
+    /// Style::new()
+    ///     .transform_origin(0.0, 0.0)
+    ///     .rotate_degrees(15.0);
+    ///
+    /// // Rotate around bottom-center (pendulum effect)
+    /// Style::new()
+    ///     .transform_origin(0.5, 1.0)
+    ///     .rotate_degrees(10.0);
+    /// ```
+    #[inline]
+    pub const fn transform_origin(mut self, x: f32, y: f32) -> Self {
+        self.transform_origin = [x, y];
+        self
+    }
+
+    // === Gradient Builders ===
+
+    /// Sets a linear gradient background.
+    ///
+    /// When enabled, the gradient replaces the solid background color. The gradient
+    /// interpolates linearly between the start and end colors.
+    ///
+    /// # Arguments
+    ///
+    /// * `start` - Starting color of the gradient
+    /// * `end` - Ending color of the gradient
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Red to blue horizontal gradient
+    /// Style::new()
+    ///     .gradient(Color::RED, Color::BLUE);
+    ///
+    /// // Sunset gradient at 45 degrees
+    /// Style::new()
+    ///     .gradient(Color::from_rgb(1.0, 0.6, 0.2), Color::from_rgb(0.8, 0.2, 0.4))
+    ///     .gradient_angle_degrees(45.0);
+    /// ```
+    #[inline]
+    pub const fn gradient(mut self, start: Color, end: Color) -> Self {
+        self.gradient_start = start;
+        self.gradient_end = end;
+        self.gradient_enabled = true;
+        self
+    }
+
+    /// Sets the gradient angle in radians.
+    ///
+    /// - 0.0: Left to right
+    /// - PI/2: Top to bottom
+    /// - PI: Right to left
+    /// - 3*PI/2: Bottom to top
+    #[inline]
+    pub const fn gradient_angle(mut self, radians: f32) -> Self {
+        self.gradient_angle = radians;
+        self
+    }
+
+    /// Sets the gradient angle in degrees.
+    ///
+    /// - 0: Left to right
+    /// - 90: Top to bottom
+    /// - 180: Right to left
+    /// - 270: Bottom to top
+    #[inline]
+    pub fn gradient_angle_degrees(mut self, degrees: f32) -> Self {
+        self.gradient_angle = degrees * std::f32::consts::PI / 180.0;
+        self
+    }
+
+    /// Disables the gradient, reverting to solid background color.
+    #[inline]
+    pub const fn no_gradient(mut self) -> Self {
+        self.gradient_enabled = false;
         self
     }
 

@@ -31,8 +31,21 @@ use taffy::prelude::*;
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 use crate::api::shortcuts::Key;
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, Position, View, ViewId};
+use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, Overflow, Position, View, ViewId};
 use crate::backend::buffers::QuadInstance;
+
+/// A group of quads that share the same clip rect.
+///
+/// Used by [`ViewTree::generate_clipped_quads`] to enable scissor clipping
+/// for views with `overflow: Overflow::Hidden`.
+#[derive(Debug, Clone, Default)]
+pub struct ClippedQuadGroup {
+    /// Optional clip rect in logical pixels [x, y, width, height].
+    /// `None` means no clipping (full viewport).
+    pub clip_rect: Option<[f32; 4]>,
+    /// Quads that should be rendered with this clip rect.
+    pub quads: Vec<QuadInstance>,
+}
 
 /// Trait for measuring text dimensions during layout.
 ///
@@ -469,14 +482,13 @@ impl ViewTree {
                 size: [width, height],
                 color: [style.background.r, style.background.g, style.background.b, style.background.a],
                 radii: style.corner_radii,
-                border_width: style.border_width,
+                border_shadow_sizes: [style.border_width, style.shadow_softness],
                 border_color: [
                     style.border_color.r,
                     style.border_color.g,
                     style.border_color.b,
                     style.border_color.a,
                 ],
-                shadow_softness: style.shadow_softness,
                 shadow_color: [
                     style.shadow_color.r,
                     style.shadow_color.g,
@@ -491,9 +503,25 @@ impl ViewTree {
                     style.texture_scale[1],
                     0.0,
                 ],
-                gradient_start: [0.0, 0.0, 0.0, 0.0],
-                gradient_end: [0.0, 0.0, 0.0, 0.0],
-                gradient_params: [0.0, 0.0, 0.0, 0.0],
+                gradient_start: [
+                    style.gradient_start.r,
+                    style.gradient_start.g,
+                    style.gradient_start.b,
+                    style.gradient_start.a,
+                ],
+                gradient_end: [
+                    style.gradient_end.r,
+                    style.gradient_end.g,
+                    style.gradient_end.b,
+                    style.gradient_end.a,
+                ],
+                gradient_params: [
+                    style.gradient_angle,
+                    if style.gradient_enabled { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
+                transform_origin: style.transform_origin,
             });
         }
 
@@ -501,6 +529,190 @@ impl ViewTree {
         for child in &view.children {
             self.generate_quads_recursive(child, x, y, quads);
         }
+    }
+
+    /// Generates QuadInstances grouped by clip rect for scissor clipping.
+    ///
+    /// This method respects the `overflow` property on views. Views with
+    /// `Overflow::Hidden` will clip their children to their bounds using
+    /// scissor rects during rendering.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let tree = ViewTree::new(root);
+    /// tree.compute_layout(800.0, 600.0)?;
+    ///
+    /// let groups = tree.generate_clipped_quads();
+    /// for group in &groups {
+    ///     compositor.render_with_clip(group.clip_rect, &group.quads)?;
+    /// }
+    /// ```
+    pub fn generate_clipped_quads(&self) -> Vec<ClippedQuadGroup> {
+        let mut groups: Vec<ClippedQuadGroup> = Vec::new();
+
+        if self.root_node.is_some() {
+            self.generate_clipped_quads_recursive(&self.root, 0.0, 0.0, None, &mut groups);
+        }
+
+        // Merge groups with the same clip_rect for efficiency
+        Self::merge_clip_groups(groups)
+    }
+
+    /// Recursively generates quads with clip rect tracking.
+    fn generate_clipped_quads_recursive(
+        &self,
+        view: &View,
+        parent_x: f32,
+        parent_y: f32,
+        current_clip: Option<[f32; 4]>,
+        groups: &mut Vec<ClippedQuadGroup>,
+    ) {
+        let Some(&node) = self.view_to_node.get(&view.id()) else {
+            return;
+        };
+
+        let Ok(layout) = self.layout.get_layout(node) else {
+            return;
+        };
+        let x = parent_x + layout.location.x;
+        let y = parent_y + layout.location.y;
+        let width = layout.size.width;
+        let height = layout.size.height;
+
+        // Generate quad for this view if it has visible content
+        let style = &view.style;
+        if style.background.a > 0.0 || style.border_width > 0.0 || style.shadow_softness > 0.0 {
+            let quad = QuadInstance {
+                position: [x, y],
+                size: [width, height],
+                color: [style.background.r, style.background.g, style.background.b, style.background.a],
+                radii: style.corner_radii,
+                border_shadow_sizes: [style.border_width, style.shadow_softness],
+                border_color: [
+                    style.border_color.r,
+                    style.border_color.g,
+                    style.border_color.b,
+                    style.border_color.a,
+                ],
+                shadow_color: [
+                    style.shadow_color.r,
+                    style.shadow_color.g,
+                    style.shadow_color.b,
+                    style.shadow_color.a,
+                ],
+                shadow_offset: style.shadow_offset,
+                transform_style: [style.skew_x, style.rotation, style.texture_mix, style.distortion],
+                texture_params: [
+                    style.texture.0 as f32,
+                    style.texture_scale[0],
+                    style.texture_scale[1],
+                    0.0,
+                ],
+                gradient_start: [
+                    style.gradient_start.r,
+                    style.gradient_start.g,
+                    style.gradient_start.b,
+                    style.gradient_start.a,
+                ],
+                gradient_end: [
+                    style.gradient_end.r,
+                    style.gradient_end.g,
+                    style.gradient_end.b,
+                    style.gradient_end.a,
+                ],
+                gradient_params: [
+                    style.gradient_angle,
+                    if style.gradient_enabled { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
+                transform_origin: style.transform_origin,
+            };
+
+            // Find or create a group for this clip rect
+            Self::add_quad_to_groups(groups, current_clip, quad);
+        }
+
+        // Determine clip rect for children
+        let child_clip = if style.overflow == Overflow::Hidden {
+            // This view clips its children - intersect with current clip
+            let view_bounds = [x, y, width, height];
+            Some(Self::intersect_clip_rects(current_clip, view_bounds))
+        } else {
+            // Preserve current clip rect
+            current_clip
+        };
+
+        // Recurse into children with potentially new clip rect
+        for child in &view.children {
+            self.generate_clipped_quads_recursive(child, x, y, child_clip, groups);
+        }
+    }
+
+    /// Adds a quad to the appropriate group based on clip rect.
+    fn add_quad_to_groups(
+        groups: &mut Vec<ClippedQuadGroup>,
+        clip_rect: Option<[f32; 4]>,
+        quad: QuadInstance,
+    ) {
+        // Find existing group with matching clip rect
+        for group in groups.iter_mut() {
+            if group.clip_rect == clip_rect {
+                group.quads.push(quad);
+                return;
+            }
+        }
+
+        // Create new group
+        groups.push(ClippedQuadGroup {
+            clip_rect,
+            quads: vec![quad],
+        });
+    }
+
+    /// Intersects two clip rects, returning the overlapping region.
+    fn intersect_clip_rects(current: Option<[f32; 4]>, new_bounds: [f32; 4]) -> [f32; 4] {
+        match current {
+            None => new_bounds,
+            Some([cx, cy, cw, ch]) => {
+                let [nx, ny, nw, nh] = new_bounds;
+
+                // Calculate intersection
+                let left = cx.max(nx);
+                let top = cy.max(ny);
+                let right = (cx + cw).min(nx + nw);
+                let bottom = (cy + ch).min(ny + nh);
+
+                // Return intersection (may be zero-sized if no overlap)
+                let width = (right - left).max(0.0);
+                let height = (bottom - top).max(0.0);
+
+                [left, top, width, height]
+            }
+        }
+    }
+
+    /// Merges groups with identical clip rects for rendering efficiency.
+    fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQuadGroup> {
+        let mut merged: Vec<ClippedQuadGroup> = Vec::new();
+
+        for group in groups.into_iter() {
+            let mut found_idx = None;
+            for (idx, existing) in merged.iter().enumerate() {
+                if existing.clip_rect == group.clip_rect {
+                    found_idx = Some(idx);
+                    break;
+                }
+            }
+            if let Some(idx) = found_idx {
+                merged[idx].quads.extend(group.quads);
+            } else {
+                merged.push(group);
+            }
+        }
+
+        merged
     }
 
     /// Returns a reference to the root view.
@@ -2621,5 +2833,443 @@ mod tests {
         // Clip bounds should account for padding
         assert_eq!(clip[0], 8.0); // x = left padding
         assert_eq!(clip[1], 4.0); // y = top padding
+    }
+
+    // === Transform Origin Tests ===
+
+    #[test]
+    fn transform_origin_default_is_center() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        // Default transform_origin should be center [0.5, 0.5]
+        assert_eq!(quads[0].transform_origin, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn transform_origin_custom_value() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.transform_origin = [0.0, 0.0]; // Top-left
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].transform_origin, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn transform_origin_bottom_right() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.transform_origin = [1.0, 1.0]; // Bottom-right
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].transform_origin, [1.0, 1.0]);
+    }
+
+    #[test]
+    fn transform_origin_with_builder() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|s| {
+            s.background(Color::from_rgba(1.0, 0.0, 0.0, 1.0))
+                .width(100.0)
+                .height(100.0)
+                .transform_origin(0.25, 0.75) // Custom point
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].transform_origin, [0.25, 0.75]);
+    }
+
+    // === Gradient Tests ===
+
+    #[test]
+    fn gradient_disabled_by_default() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        // gradient_params[1] holds enabled flag, should be 0.0
+        // gradient_params layout: [angle, enabled, reserved, reserved]
+        assert_eq!(quads[0].gradient_params[1], 0.0);
+    }
+
+    #[test]
+    fn gradient_enabled_with_colors() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.gradient_enabled = true;
+            s.gradient_start = Color::from_rgba(1.0, 0.0, 0.0, 1.0); // Red
+            s.gradient_end = Color::from_rgba(0.0, 0.0, 1.0, 1.0); // Blue
+            s.gradient_angle = 0.0;
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        // gradient_params layout: [angle, enabled, reserved, reserved]
+        // Gradient enabled flag at index 1
+        assert_eq!(quads[0].gradient_params[1], 1.0);
+        // Start color (red)
+        assert_eq!(quads[0].gradient_start[0], 1.0);
+        assert_eq!(quads[0].gradient_start[1], 0.0);
+        assert_eq!(quads[0].gradient_start[2], 0.0);
+        // End color (blue)
+        assert_eq!(quads[0].gradient_end[0], 0.0);
+        assert_eq!(quads[0].gradient_end[1], 0.0);
+        assert_eq!(quads[0].gradient_end[2], 1.0);
+    }
+
+    #[test]
+    fn gradient_with_angle() {
+        use crate::api::Color;
+
+        let angle = std::f32::consts::PI / 4.0; // 45 degrees
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.gradient_enabled = true;
+            s.gradient_start = Color::WHITE;
+            s.gradient_end = Color::BLACK;
+            s.gradient_angle = angle;
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        // gradient_params layout: [angle, enabled, reserved, reserved]
+        // Angle is at index 0
+        assert!((quads[0].gradient_params[0] - angle).abs() < 0.001);
+        // Enabled flag should be 1.0
+        assert_eq!(quads[0].gradient_params[1], 1.0);
+    }
+
+    #[test]
+    fn gradient_builder_method() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|s| {
+            s.background(Color::from_rgba(1.0, 0.0, 0.0, 1.0))
+                .width(100.0)
+                .height(100.0)
+                .gradient(Color::from_rgba(1.0, 1.0, 0.0, 1.0), Color::from_rgba(0.0, 1.0, 1.0, 1.0))
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        // gradient_params layout: [angle, enabled, reserved, reserved]
+        // Gradient should be enabled (index 1)
+        assert_eq!(quads[0].gradient_params[1], 1.0);
+        // Start color (yellow)
+        assert_eq!(quads[0].gradient_start[0], 1.0);
+        assert_eq!(quads[0].gradient_start[1], 1.0);
+        assert_eq!(quads[0].gradient_start[2], 0.0);
+        // End color (cyan)
+        assert_eq!(quads[0].gradient_end[0], 0.0);
+        assert_eq!(quads[0].gradient_end[1], 1.0);
+        assert_eq!(quads[0].gradient_end[2], 1.0);
+    }
+
+    #[test]
+    fn gradient_angle_degrees_builder() {
+        use crate::api::Color;
+
+        let view = View::new().with_style(|s| {
+            s.background(Color::from_rgba(1.0, 0.0, 0.0, 1.0))
+                .width(100.0)
+                .height(100.0)
+                .gradient(Color::WHITE, Color::BLACK)
+                .gradient_angle_degrees(90.0)
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        // gradient_params layout: [angle, enabled, reserved, reserved]
+        // 90 degrees = PI/2 radians (at index 0)
+        let expected_angle = std::f32::consts::PI / 2.0;
+        assert!((quads[0].gradient_params[0] - expected_angle).abs() < 0.001);
+    }
+
+    #[test]
+    fn gradient_disabled_explicitly() {
+        use crate::api::Color;
+
+        // Test that gradient can be disabled by setting gradient_enabled = false
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = Dimension::Px(100.0);
+            s.height = Dimension::Px(100.0);
+            s.gradient_enabled = true;
+            s.gradient_start = Color::WHITE;
+            s.gradient_end = Color::BLACK;
+            // Now disable it
+            s.gradient_enabled = false;
+            s
+        });
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let quads = tree.generate_quads();
+
+        assert_eq!(quads.len(), 1);
+        // gradient_params layout: [angle, enabled, reserved, reserved]
+        // Gradient should be disabled (index 1)
+        assert_eq!(quads[0].gradient_params[1], 0.0);
+    }
+
+    // === Overflow/Clipping Tests ===
+
+    #[test]
+    fn overflow_visible_by_default() {
+        use crate::api::Color;
+        use crate::api::Overflow;
+        use crate::api::Style as ApiStyle;
+
+        let style = ApiStyle::default()
+            .background(Color::from_rgba(1.0, 0.0, 0.0, 1.0))
+            .width(100.0)
+            .height(100.0);
+
+        assert!(matches!(style.overflow, Overflow::Visible));
+    }
+
+    #[test]
+    fn overflow_hidden_builder() {
+        use crate::api::Color;
+        use crate::api::Overflow;
+        use crate::api::Style as ApiStyle;
+
+        let style = ApiStyle::default()
+            .background(Color::from_rgba(1.0, 0.0, 0.0, 1.0))
+            .width(100.0)
+            .height(100.0)
+            .overflow(Overflow::Hidden);
+
+        assert!(matches!(style.overflow, Overflow::Hidden));
+    }
+
+    #[test]
+    fn generate_clipped_quads_no_overflow_hidden() {
+        use crate::api::Color;
+
+        // No overflow:hidden, so all quads in single group with no clip
+        let view = View::new()
+            .with_style(|s| {
+                s.background(Color::from_rgba(1.0, 0.0, 0.0, 1.0))
+                    .width(200.0)
+                    .height(200.0)
+            })
+            .child(
+                View::new().with_style(|s| {
+                    s.background(Color::from_rgba(0.0, 1.0, 0.0, 1.0))
+                        .width(100.0)
+                        .height(100.0)
+                }),
+            );
+
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let groups = tree.generate_clipped_quads();
+
+        // Should have 1 group with no clip rect
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].clip_rect.is_none());
+        assert_eq!(groups[0].quads.len(), 2); // Parent + child
+    }
+
+    #[test]
+    fn generate_clipped_quads_with_overflow_hidden() {
+        use crate::api::Color;
+        use crate::api::Overflow;
+
+        // Parent has overflow:hidden
+        let view = View::new()
+            .with_style(|s| {
+                s.background(Color::from_rgba(1.0, 0.0, 0.0, 1.0))
+                    .width(200.0)
+                    .height(200.0)
+                    .overflow(Overflow::Hidden)
+            })
+            .child(
+                View::new().with_style(|s| {
+                    s.background(Color::from_rgba(0.0, 1.0, 0.0, 1.0))
+                        .width(100.0)
+                        .height(100.0)
+                }),
+            );
+
+        let mut tree = ViewTree::new(view);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let groups = tree.generate_clipped_quads();
+
+        // Should have 2 groups: parent with no clip, child with clip
+        assert!(groups.len() >= 2);
+
+        // Find the group with clip rect
+        let clipped_groups: Vec<_> = groups.iter().filter(|g| g.clip_rect.is_some()).collect();
+        assert!(!clipped_groups.is_empty(), "Should have at least one clipped group");
+
+        // Verify clip rect matches parent bounds
+        let clip = clipped_groups[0].clip_rect.unwrap();
+        assert_eq!(clip[0], 0.0);  // x
+        assert_eq!(clip[1], 0.0);  // y
+        assert_eq!(clip[2], 200.0); // width
+        assert_eq!(clip[3], 200.0); // height
+    }
+
+    #[test]
+    fn clipped_quad_group_default() {
+        let group = ClippedQuadGroup::default();
+        assert!(group.clip_rect.is_none());
+        assert!(group.quads.is_empty());
+    }
+
+    #[test]
+    fn intersect_clip_rects_no_current_clip() {
+        // When there's no current clip, the new bounds become the clip
+        let new_bounds = [10.0, 20.0, 100.0, 50.0];
+        let result = ViewTree::intersect_clip_rects(None, new_bounds);
+        assert_eq!(result, new_bounds);
+    }
+
+    #[test]
+    fn intersect_clip_rects_overlapping() {
+        let current = [0.0, 0.0, 100.0, 100.0];
+        let new_bounds = [50.0, 50.0, 100.0, 100.0];
+
+        let result = ViewTree::intersect_clip_rects(Some(current), new_bounds);
+
+        // Intersection: x=50, y=50, width=50, height=50
+        assert_eq!(result[0], 50.0); // x
+        assert_eq!(result[1], 50.0); // y
+        assert_eq!(result[2], 50.0); // width
+        assert_eq!(result[3], 50.0); // height
+    }
+
+    #[test]
+    fn intersect_clip_rects_non_overlapping() {
+        let current = [0.0, 0.0, 50.0, 50.0];
+        let new_bounds = [100.0, 100.0, 50.0, 50.0];
+
+        let result = ViewTree::intersect_clip_rects(Some(current), new_bounds);
+
+        // Non-overlapping results in zero-size rect
+        assert!(result[2] <= 0.0 || result[3] <= 0.0);
+    }
+
+    #[test]
+    fn intersect_clip_rects_nested_inside() {
+        // New bounds completely inside current clip
+        let current = [0.0, 0.0, 200.0, 200.0];
+        let new_bounds = [50.0, 50.0, 50.0, 50.0];
+
+        let result = ViewTree::intersect_clip_rects(Some(current), new_bounds);
+
+        // Result should be the new bounds since they're completely inside
+        assert_eq!(result[0], 50.0);
+        assert_eq!(result[1], 50.0);
+        assert_eq!(result[2], 50.0);
+        assert_eq!(result[3], 50.0);
+    }
+
+    #[test]
+    fn nested_overflow_hidden_clips_intersect() {
+        use crate::api::Color;
+        use crate::api::Overflow;
+
+        // Outer container with overflow:hidden
+        let outer = View::new()
+            .with_style(|s| {
+                s.background(Color::from_rgba(1.0, 0.0, 0.0, 1.0))
+                    .width(200.0)
+                    .height(200.0)
+                    .overflow(Overflow::Hidden)
+            })
+            .child(
+                // Inner container with overflow:hidden
+                View::new()
+                    .with_style(|s| {
+                        s.background(Color::from_rgba(0.0, 1.0, 0.0, 1.0))
+                            .width(150.0)
+                            .height(150.0)
+                            .overflow(Overflow::Hidden)
+                    })
+                    .child(
+                        // Deeply nested child
+                        View::new().with_style(|s| {
+                            s.background(Color::from_rgba(0.0, 0.0, 1.0, 1.0))
+                                .width(100.0)
+                                .height(100.0)
+                        }),
+                    ),
+            );
+
+        let mut tree = ViewTree::new(outer);
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let groups = tree.generate_clipped_quads();
+
+        // Should have multiple groups with proper clip intersection
+        assert!(groups.len() >= 1);
+
+        // The deepest child should have a clip that's the intersection of both parents
+        let deepest_clipped: Vec<_> = groups
+            .iter()
+            .filter(|g| g.clip_rect.is_some())
+            .collect();
+
+        // At least one clipped group should exist
+        assert!(!deepest_clipped.is_empty());
     }
 }

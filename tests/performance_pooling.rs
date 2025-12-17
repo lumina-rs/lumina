@@ -290,9 +290,8 @@ fn quad_instance_scaling_correctness() {
         size: [50.0, 30.0],
         color: [1.0, 0.5, 0.25, 0.8],
         radii: [4.0, 8.0, 12.0, 16.0],
-        border_width: 2.0,
+        border_shadow_sizes: [2.0, 10.0], // [border_width, shadow_softness]
         border_color: [0.1, 0.2, 0.3, 1.0],
-        shadow_softness: 10.0,
         shadow_color: [0.0, 0.0, 0.0, 0.5],
         shadow_offset: [5.0, 5.0],
         transform_style: [0.1, 0.2, 0.5, 0.3],
@@ -300,6 +299,7 @@ fn quad_instance_scaling_correctness() {
         gradient_start: [1.0, 0.0, 0.0, 1.0],
         gradient_end: [0.0, 0.0, 1.0, 1.0],
         gradient_params: [0.785, 1.0, 0.0, 0.0], // 45 degrees, enabled
+        transform_origin: [0.5, 0.5], // Center
     };
 
     let scale = 2.0;
@@ -311,8 +311,7 @@ fn quad_instance_scaling_correctness() {
 
     // Radii, border width, shadow softness, and shadow offset should be scaled
     assert_eq!(scaled.radii, [8.0, 16.0, 24.0, 32.0]);
-    assert_eq!(scaled.border_width, 4.0);
-    assert_eq!(scaled.shadow_softness, 20.0);
+    assert_eq!(scaled.border_shadow_sizes, [4.0, 20.0]); // [border_width, shadow_softness] scaled
     assert_eq!(scaled.shadow_offset, [10.0, 10.0]);
 
     // Colors and other properties should be preserved
@@ -324,6 +323,7 @@ fn quad_instance_scaling_correctness() {
     assert_eq!(scaled.gradient_start, original.gradient_start);
     assert_eq!(scaled.gradient_end, original.gradient_end);
     assert_eq!(scaled.gradient_params, original.gradient_params);
+    assert_eq!(scaled.transform_origin, original.transform_origin); // Normalized, shouldn't scale
 }
 
 /// Test TextInstance scaling preserves all fields correctly

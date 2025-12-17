@@ -393,9 +393,8 @@ impl TimelineOverlay {
             size: [rect.width, rect.height],
             color,
             radii: [radius; 4],
-            border_width: 0.0,
+            border_shadow_sizes: [0.0, 0.0], // [border_width, shadow_softness]
             border_color: [0.0; 4],
-            shadow_softness: 0.0,
             shadow_color: [0.0; 4],
             shadow_offset: [0.0; 2],
             transform_style: [0.0; 4],
@@ -403,6 +402,7 @@ impl TimelineOverlay {
             gradient_start: [0.0; 4],
             gradient_end: [0.0; 4],
             gradient_params: [0.0; 4],
+            transform_origin: [0.5, 0.5],
         }
     }
 }

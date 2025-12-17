@@ -19,21 +19,23 @@ struct InstanceInput {
     @location(3) quad_size: vec2<f32>,
     @location(4) color: vec4<f32>,
     @location(5) radii: vec4<f32>,
-    @location(6) border_width: f32,
+    // border_shadow_sizes [border_width, shadow_softness]
+    @location(6) border_shadow_sizes: vec2<f32>,
     @location(7) border_color: vec4<f32>,
-    @location(8) shadow_softness: f32,
-    @location(9) shadow_color: vec4<f32>,
-    @location(10) shadow_offset: vec2<f32>,
+    @location(8) shadow_color: vec4<f32>,
+    @location(9) shadow_offset: vec2<f32>,
     // transform_style [skew_x, rotation, texture_mix, distortion_strength]
-    @location(11) transform_style: vec4<f32>,
+    @location(10) transform_style: vec4<f32>,
     // texture_params [texture_id, tile_scale_x, tile_scale_y, _reserved]
-    @location(12) texture_params: vec4<f32>,
+    @location(11) texture_params: vec4<f32>,
     // gradient_start [r, g, b, a]
-    @location(13) gradient_start: vec4<f32>,
+    @location(12) gradient_start: vec4<f32>,
     // gradient_end [r, g, b, a]
-    @location(14) gradient_end: vec4<f32>,
+    @location(13) gradient_end: vec4<f32>,
     // gradient_params [angle, enabled, _, _]
-    @location(15) gradient_params: vec4<f32>,
+    @location(14) gradient_params: vec4<f32>,
+    // transform_origin [x, y] normalized (0-1), default (0.5, 0.5) = center
+    @location(15) transform_origin: vec2<f32>,
 }
 
 struct VertexOutput {
@@ -42,17 +44,17 @@ struct VertexOutput {
     @location(1) size: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) radii: vec4<f32>,
-    @location(4) border_width: f32,
+    // border_shadow_sizes [border_width, shadow_softness]
+    @location(4) border_shadow_sizes: vec2<f32>,
     @location(5) border_color: vec4<f32>,
-    @location(6) shadow_softness: f32,
-    @location(7) shadow_color: vec4<f32>,
-    @location(8) shadow_offset: vec2<f32>,
-    @location(9) transform_style: vec4<f32>,
-    @location(10) texture_params: vec4<f32>,
-    @location(11) uv: vec2<f32>,
-    @location(12) gradient_start: vec4<f32>,
-    @location(13) gradient_end: vec4<f32>,
-    @location(14) gradient_params: vec4<f32>,
+    @location(6) shadow_color: vec4<f32>,
+    @location(7) shadow_offset: vec2<f32>,
+    @location(8) transform_style: vec4<f32>,
+    @location(9) texture_params: vec4<f32>,
+    @location(10) uv: vec2<f32>,
+    @location(11) gradient_start: vec4<f32>,
+    @location(12) gradient_end: vec4<f32>,
+    @location(13) gradient_params: vec4<f32>,
 }
 
 struct Uniforms {
@@ -102,22 +104,26 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Unpack transform parameters
     let skew_x = instance.transform_style.x;
     let rotation = instance.transform_style.y;
+    let border_width = instance.border_shadow_sizes.x;
+    let shadow_softness = instance.border_shadow_sizes.y;
 
     // Expand quad for shadow rendering
-    let shadow_expand = instance.shadow_softness + length(instance.shadow_offset);
+    let shadow_expand = shadow_softness + length(instance.shadow_offset);
     let expanded_size = instance.quad_size + vec2<f32>(shadow_expand * 2.0);
     let expanded_pos = instance.quad_pos - vec2<f32>(shadow_expand);
 
-    // Calculate vertex position relative to quad center (before transform)
-    let local_vertex = (vertex.position - 0.5) * expanded_size;
+    // Calculate vertex position relative to transform origin (before transform)
+    // transform_origin is in normalized coords (0-1), convert to position within expanded quad
+    let origin = instance.transform_origin;
+    let local_vertex = (vertex.position - origin) * expanded_size;
 
-    // Build and apply affine transform around quad center
+    // Build and apply affine transform around the specified origin
     let transform = build_transform(skew_x, rotation);
     let transformed_vertex = transform * local_vertex;
 
-    // Translate to world position (quad center + transformed offset)
-    let quad_center = expanded_pos + expanded_size * 0.5;
-    let world_pos = quad_center + transformed_vertex;
+    // Translate to world position (origin point in world space + transformed offset)
+    let origin_world = expanded_pos + origin * expanded_size;
+    let world_pos = origin_world + transformed_vertex;
 
     // Convert to NDC
     let ndc = (world_pos / uniforms.viewport_size) * 2.0 - 1.0;
@@ -125,13 +131,12 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Pass local position (pre-transform) for SDF calculation
     // This keeps the SDF math in the original coordinate space
-    out.local_pos = (vertex.position - 0.5) * expanded_size;
+    out.local_pos = (vertex.position - origin) * expanded_size;
     out.size = instance.quad_size;
     out.color = instance.color;
     out.radii = instance.radii;
-    out.border_width = instance.border_width;
+    out.border_shadow_sizes = instance.border_shadow_sizes;
     out.border_color = instance.border_color;
-    out.shadow_softness = instance.shadow_softness;
     out.shadow_color = instance.shadow_color;
     out.shadow_offset = instance.shadow_offset;
     out.transform_style = instance.transform_style;
@@ -259,11 +264,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // ========================================================================
     var color = vec4<f32>(0.0);
 
+    // Unpack border/shadow sizes
+    let border_width = in.border_shadow_sizes.x;
+    let shadow_softness = in.border_shadow_sizes.y;
+
     // Use mix/step pattern to avoid branching
-    let has_shadow = step(0.001, in.shadow_softness) * step(0.001, in.shadow_color.a);
+    let has_shadow = step(0.001, shadow_softness) * step(0.001, in.shadow_color.a);
     let shadow_pos = distorted_local_pos - in.shadow_offset;
     let shadow_dist = sd_rounded_box(shadow_pos, half_size, radii);
-    let shadow_alpha = (1.0 - smoothstep(-in.shadow_softness, in.shadow_softness, shadow_dist)) * has_shadow;
+    let shadow_alpha = (1.0 - smoothstep(-shadow_softness, shadow_softness, shadow_dist)) * has_shadow;
     color = vec4<f32>(in.shadow_color.rgb, in.shadow_color.a * shadow_alpha);
 
     // ========================================================================
@@ -316,11 +325,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // ========================================================================
     // Border Rendering
     // ========================================================================
-    let has_border = step(0.001, in.border_width);
+    let has_border = step(0.001, border_width);
 
     // Calculate inner SDF for border
-    let inner_half_size = half_size - in.border_width;
-    let inner_radii = max(radii - in.border_width, vec4<f32>(0.0));
+    let inner_half_size = half_size - border_width;
+    let inner_radii = max(radii - border_width, vec4<f32>(0.0));
     let inner_dist = sd_rounded_box(distorted_local_pos, inner_half_size, inner_radii);
 
     // Border mask: 1.0 inside border region, 0.0 inside fill region

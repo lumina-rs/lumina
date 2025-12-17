@@ -124,7 +124,7 @@ fn golden_image_shadow() {
         size: [240.0, 180.0],
         color: [1.0, 1.0, 1.0, 1.0], // White
         radii: [8.0, 8.0, 8.0, 8.0],
-        shadow_softness: 20.0,
+        border_shadow_sizes: [0.0, 20.0], // [border_width, shadow_softness]
         shadow_color: [0.0, 0.0, 0.0, 0.5],
         shadow_offset: [8.0, 8.0],
         ..QuadInstance::new()
@@ -154,7 +154,7 @@ fn golden_image_border() {
         size: [300.0, 200.0],
         color: [0.9, 0.9, 0.9, 1.0], // Light gray
         radii: [12.0, 12.0, 12.0, 12.0],
-        border_width: 3.0,
+        border_shadow_sizes: [3.0, 0.0], // [border_width, shadow_softness]
         border_color: [0.2, 0.2, 0.2, 1.0], // Dark gray
         ..QuadInstance::new()
     }];

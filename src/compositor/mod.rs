@@ -979,6 +979,125 @@ impl Compositor {
         Ok(())
     }
 
+    /// Renders clipped quad groups with scissor rect support.
+    ///
+    /// Each [`ClippedQuadGroup`](crate::ClippedQuadGroup) is rendered with its own scissor rect,
+    /// enabling overflow clipping for views with `Overflow::Hidden`.
+    ///
+    /// # Arguments
+    ///
+    /// * `encoder` - Command encoder for GPU commands
+    /// * `target` - Target texture view to render to
+    /// * `groups` - Clipped quad groups from [`ViewTree::generate_clipped_quads`](crate::ViewTree::generate_clipped_quads)
+    /// * `clear_color` - Optional color to clear the target with
+    /// * `time` - Animation time for shader effects
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::NotInitialized`] if the compositor was not created
+    /// with [`from_device`](Self::from_device).
+    pub fn render_clipped_quads(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        groups: &[crate::layout::ClippedQuadGroup],
+        clear_color: Option<Color>,
+        time: f32,
+    ) -> Result<(), CompositorError> {
+        let sdf_pipeline = self.sdf_pipeline.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let instance_buffer = self.instance_buffer.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let queue = self.stored_queue.as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let (width, height) = self.physical_size;
+        let scale = self.scale_factor;
+        let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Update SDF uniforms
+        let uniforms = Uniforms {
+            viewport_size: [width as f32, height as f32],
+            time,
+            _padding: 0.0,
+        };
+        sdf_pipeline.update_uniforms(queue, &uniforms);
+
+        // Create render pass with optional clear
+        let load_op = match clear_color {
+            Some(color) => wgpu::LoadOp::Clear(wgpu::Color {
+                r: color.r as f64,
+                g: color.g as f64,
+                b: color.b as f64,
+                a: color.a as f64,
+            }),
+            None => wgpu::LoadOp::Load,
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Clipped Overlay Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        // Render each group with its scissor rect
+        for group in groups {
+            let quads = &group.quads;
+            let count = quads.len();
+
+            if count == 0 {
+                continue;
+            }
+
+            // Upload instance data
+            if needs_scaling {
+                self.scaled_quad_buffer.clear();
+                self.scaled_quad_buffer.extend(quads.iter().map(|i| i.scaled(scale)));
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
+            } else {
+                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(quads));
+            }
+
+            // Set scissor rect if clipping is enabled
+            if let Some([x, y, w, h]) = group.clip_rect {
+                // Convert from logical to physical pixels
+                let px = (x * scale) as u32;
+                let py = (y * scale) as u32;
+                let pw = (w * scale).ceil() as u32;
+                let ph = (h * scale).ceil() as u32;
+
+                // Clamp to viewport bounds
+                let pw = pw.min(width.saturating_sub(px));
+                let ph = ph.min(height.saturating_sub(py));
+
+                render_pass.set_scissor_rect(px, py, pw, ph);
+            } else {
+                // Reset to full viewport
+                render_pass.set_scissor_rect(0, 0, width, height);
+            }
+
+            // Draw this group
+            render_pass.set_pipeline(sdf_pipeline.pipeline());
+            render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+            render_pass.draw(0..6, 0..count as u32);
+        }
+
+        Ok(())
+    }
+
     /// Renders quads immediately without managing the command encoder.
     ///
     /// Creates an encoder internally and submits immediately. For batched

@@ -531,9 +531,8 @@ impl Inspector {
             size: [width, height],
             color: self.config.help_panel_color,
             radii: [8.0, 8.0, 8.0, 8.0],
-            border_width: 1.0,
+            border_shadow_sizes: [1.0, 8.0], // [border_width, shadow_softness]
             border_color: [1.0, 1.0, 1.0, 0.3],
-            shadow_softness: 8.0,
             shadow_color: [0.0, 0.0, 0.0, 0.5],
             shadow_offset: [2.0, 2.0],
             transform_style: [0.0; 4],
@@ -541,6 +540,7 @@ impl Inspector {
             gradient_start: [0.0; 4],
             gradient_end: [0.0; 4],
             gradient_params: [0.0; 4],
+            transform_origin: [0.5, 0.5],
         })
     }
 
@@ -565,9 +565,8 @@ impl Inspector {
             size: [width, height],
             color: self.config.badge_color,
             radii: [4.0, 4.0, 4.0, 4.0],
-            border_width: 0.0,
+            border_shadow_sizes: [0.0, 4.0], // [border_width, shadow_softness]
             border_color: [0.0; 4],
-            shadow_softness: 4.0,
             shadow_color: [0.0, 0.0, 0.0, 0.4],
             shadow_offset: [1.0, 1.0],
             transform_style: [0.0; 4],
@@ -575,6 +574,7 @@ impl Inspector {
             gradient_start: [0.0; 4],
             gradient_end: [0.0; 4],
             gradient_params: [0.0; 4],
+            transform_origin: [0.5, 0.5],
         })
     }
 
@@ -607,9 +607,8 @@ impl Inspector {
             size: [w, h],
             color,
             radii: [0.0; 4],
-            border_width: 0.0,
+            border_shadow_sizes: [0.0, 0.0], // [border_width, shadow_softness]
             border_color: [0.0; 4],
-            shadow_softness: 0.0,
             shadow_color: [0.0; 4],
             shadow_offset: [0.0; 2],
             transform_style: [0.0; 4],
@@ -617,6 +616,7 @@ impl Inspector {
             gradient_start: [0.0; 4],
             gradient_end: [0.0; 4],
             gradient_params: [0.0; 4],
+            transform_origin: [0.5, 0.5],
         }
     }
 
@@ -634,9 +634,8 @@ impl Inspector {
             size: [w, h],
             color: fill,
             radii: [0.0; 4],
-            border_width: self.config.border_width,
+            border_shadow_sizes: [self.config.border_width, 0.0], // [border_width, shadow_softness]
             border_color: border,
-            shadow_softness: 0.0,
             shadow_color: [0.0; 4],
             shadow_offset: [0.0; 2],
             transform_style: [0.0; 4],
@@ -644,6 +643,7 @@ impl Inspector {
             gradient_start: [0.0; 4],
             gradient_end: [0.0; 4],
             gradient_params: [0.0; 4],
+            transform_origin: [0.5, 0.5],
         }
     }
 }
