@@ -238,3 +238,15 @@ lto = true           # Link-time optimization
 codegen-units = 1    # Better optimization
 strip = true         # Strip symbols
 panic = "abort"      # Smaller panic handling
+
+# === Feature-gated examples ===
+
+[[example]]
+name = "physics_recorder_demo"
+required-features = ["dev-tools"]
+
+# === Feature-gated tests ===
+
+[[test]]
+name = "styled_text_golden"
+required-features = ["testing"]
