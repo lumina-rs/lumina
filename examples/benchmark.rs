@@ -1,14 +1,25 @@
 //! Stress test rendering 10,000+ quads at high framerates.
 //!
-//! This benchmark demonstrates Lumina's instance batching performance.
+//! This benchmark demonstrates Lumina's instance batching performance:
+//!
+//! - **Compositor**: Multi-pass rendering with HiDPI support
+//! - **Instance Batching**: Single draw call for thousands of shapes
+//! - **Performance Stats**: FPS, frame time min/max/avg
+//!
 //! Target: 10,000 animated quads at 60fps (16.6ms frame time).
+//!
+//! Controls:
+//! - Space: Pause/Resume animation
+//! - Up/Down: Adjust quad count
+//! - Q/Escape: Quit
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::QuadInstance;
-use lumina::backend::{RenderError, Renderer};
+use lumina::backend::pipelines::SdfPipeline;
+use lumina::backend::RenderError;
+use lumina::{Compositor, QuadInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -18,58 +29,99 @@ use winit::window::{Window, WindowAttributes, WindowId};
 const QUAD_COUNT: usize = 10_000;
 const FPS_SAMPLE_COUNT: usize = 120;
 
-struct BenchmarkApp {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
-    frame_times: VecDeque<f64>,
-    last_frame: Instant,
-    frame_count: u64,
-    quad_count: usize,
-    paused: bool,
+// ============================================================================
+// GPU State
+// ============================================================================
+
+struct GpuState {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+    sdf_pipeline: SdfPipeline,
+    quad_buffer: wgpu::Buffer,
 }
 
-impl BenchmarkApp {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
-            frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
-            last_frame: Instant::now(),
-            frame_count: 0,
-            quad_count: QUAD_COUNT,
-            paused: false,
-        }
+impl GpuState {
+    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+
+        let surface = instance.create_surface(window)?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .map_err(|_| RenderError::AdapterRequest)?;
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Lumina Device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                trace: wgpu::Trace::Off,
+            })
+            .await?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
+            .unwrap_or(caps.formats[0]);
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &surface_config);
+
+        let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
+
+        // Large buffer for many quads
+        let quad_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Quad Buffer"),
+            size: (100_000 * std::mem::size_of::<QuadInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            surface_config,
+            sdf_pipeline,
+            quad_buffer,
+        })
     }
 
-    fn avg_fps(&self) -> f64 {
-        if self.frame_times.is_empty() {
-            return 0.0;
+    fn resize(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.surface_config.width = width;
+            self.surface_config.height = height;
+            self.surface.configure(&self.device, &self.surface_config);
         }
-        let avg_frame_time: f64 = self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
-        if avg_frame_time > 0.0 {
-            1.0 / avg_frame_time
-        } else {
-            0.0
-        }
-    }
-
-    fn avg_frame_time_ms(&self) -> f64 {
-        if self.frame_times.is_empty() {
-            return 0.0;
-        }
-        (self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64) * 1000.0
-    }
-
-    fn min_frame_time_ms(&self) -> f64 {
-        self.frame_times.iter().copied().fold(f64::INFINITY, f64::min) * 1000.0
-    }
-
-    fn max_frame_time_ms(&self) -> f64 {
-        self.frame_times.iter().copied().fold(0.0, f64::max) * 1000.0
     }
 }
+
+// ============================================================================
+// Benchmark Quad Generation
+// ============================================================================
 
 fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) -> Vec<QuadInstance> {
     let mut instances = Vec::with_capacity(count);
@@ -127,7 +179,7 @@ fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) 
                 .border_rgba(border_width, [1.0, 1.0, 1.0, 0.5])
                 .shadow(shadow_softness, [0.0, 0.0, 0.0, shadow_alpha], [2.0, 3.0])
                 .skew(skew)
-                .rotation(rotation)
+                .rotation(rotation),
         );
     }
 
@@ -151,6 +203,168 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
+// ============================================================================
+// Application
+// ============================================================================
+
+struct BenchmarkApp {
+    window: Option<Arc<Window>>,
+    gpu: Option<GpuState>,
+    compositor: Compositor,
+    start_time: Instant,
+    frame_times: VecDeque<f64>,
+    last_frame: Instant,
+    frame_count: u64,
+    quad_count: usize,
+    paused: bool,
+}
+
+impl BenchmarkApp {
+    fn new() -> Self {
+        Self {
+            window: None,
+            gpu: None,
+            compositor: Compositor::new(),
+            start_time: Instant::now(),
+            frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
+            last_frame: Instant::now(),
+            frame_count: 0,
+            quad_count: QUAD_COUNT,
+            paused: false,
+        }
+    }
+
+    fn avg_fps(&self) -> f64 {
+        if self.frame_times.is_empty() {
+            return 0.0;
+        }
+        let avg_frame_time: f64 =
+            self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
+        if avg_frame_time > 0.0 {
+            1.0 / avg_frame_time
+        } else {
+            0.0
+        }
+    }
+
+    fn avg_frame_time_ms(&self) -> f64 {
+        if self.frame_times.is_empty() {
+            return 0.0;
+        }
+        (self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64) * 1000.0
+    }
+
+    fn min_frame_time_ms(&self) -> f64 {
+        self.frame_times
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min)
+            * 1000.0
+    }
+
+    fn max_frame_time_ms(&self) -> f64 {
+        self.frame_times.iter().copied().fold(0.0, f64::max) * 1000.0
+    }
+
+    fn print_final_stats(&self) {
+        println!();
+        println!("Final Statistics");
+        println!("================");
+        println!("Total frames: {}", self.frame_count);
+        println!("Average FPS: {:.1}", self.avg_fps());
+        println!("Average frame time: {:.2}ms", self.avg_frame_time_ms());
+        println!("Min frame time: {:.2}ms", self.min_frame_time_ms());
+        println!("Max frame time: {:.2}ms", self.max_frame_time_ms());
+        println!("Quad count: {}", self.quad_count);
+
+        let target_met = self.avg_fps() >= 60.0;
+        println!();
+        if target_met {
+            println!("✓ TARGET MET: 60fps with {} quads", self.quad_count);
+        } else {
+            println!(
+                "✗ Target not met (need 60fps, got {:.1}fps)",
+                self.avg_fps()
+            );
+        }
+    }
+
+    fn render(&mut self) -> Result<(), RenderError> {
+        let frame_start = Instant::now();
+
+        let Some(ref gpu) = self.gpu else {
+            return Ok(());
+        };
+
+        let time = if self.paused {
+            0.0
+        } else {
+            self.start_time.elapsed().as_secs_f32()
+        };
+
+        // Use compositor's logical size for layout (handles HiDPI automatically)
+        let (width, height) = self.compositor.logical_size();
+        let instances = create_benchmark_instances(width, height, time, self.quad_count);
+
+        // Get surface texture
+        let output = gpu.surface.get_current_texture()?;
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
+
+        let clear_color = wgpu::Color {
+            r: 0.02,
+            g: 0.02,
+            b: 0.03,
+            a: 1.0,
+        };
+
+        self.compositor
+            .render(
+                &mut encoder,
+                &gpu.queue,
+                &view,
+                &gpu.sdf_pipeline,
+                &gpu.quad_buffer,
+                &instances,
+                clear_color,
+                time,
+                None,
+            )
+            .expect("render failed");
+
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+
+        // Track frame time
+        let frame_time = frame_start.elapsed().as_secs_f64();
+        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(frame_time);
+        self.frame_count += 1;
+
+        // Print stats every 120 frames
+        if self.frame_count % 120 == 0 {
+            println!(
+                "FPS: {:.1} | Frame: {:.2}ms (min: {:.2}ms, max: {:.2}ms) | Quads: {}",
+                self.avg_fps(),
+                self.avg_frame_time_ms(),
+                self.min_frame_time_ms(),
+                self.max_frame_time_ms(),
+                self.quad_count,
+            );
+        }
+
+        Ok(())
+    }
+}
+
 impl ApplicationHandler for BenchmarkApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -163,22 +377,31 @@ impl ApplicationHandler for BenchmarkApp {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
 
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
+        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
+            .expect("Failed to create GPU state");
+
+        // Initialize compositor with HiDPI support
+        self.compositor.initialize(
+            &gpu.device,
+            &gpu.queue,
             size.width,
             size.height,
-        ))
-        .expect("Failed to create renderer");
+            gpu.surface_config.format,
+        );
+        self.compositor.set_scale_factor(scale_factor);
 
         self.window = Some(window);
-        self.renderer = Some(renderer);
+        self.gpu = Some(gpu);
         self.start_time = Instant::now();
         self.last_frame = Instant::now();
 
         println!("Lumina Benchmark Started");
         println!("========================");
+        println!("Scale factor: {:.1}x", scale_factor);
         println!("Quads: {}", self.quad_count);
+        println!();
         println!("Controls:");
         println!("  Space: Pause/Resume animation");
         println!("  Up/Down: Adjust quad count");
@@ -216,43 +439,19 @@ impl ApplicationHandler for BenchmarkApp {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
+                if let Some(ref mut gpu) = self.gpu {
+                    gpu.resize(size.width, size.height);
+                    self.compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
-                let frame_start = Instant::now();
-
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let time = if self.paused {
-                    0.0
-                } else {
-                    self.start_time.elapsed().as_secs_f32()
-                };
-
-                let (width, height) = renderer.size();
-                let instances = create_benchmark_instances(
-                    width as f32,
-                    height as f32,
-                    time,
-                    self.quad_count,
-                );
-
-                let clear_color = wgpu::Color {
-                    r: 0.02,
-                    g: 0.02,
-                    b: 0.03,
-                    a: 1.0,
-                };
-
-                match renderer.render(&instances, clear_color, time) {
+                match self.render() {
                     Ok(()) => {}
                     Err(RenderError::Surface(wgpu::SurfaceError::Lost)) => {
-                        let (w, h) = renderer.size();
-                        renderer.resize(w, h);
+                        if let Some(ref mut gpu) = self.gpu {
+                            let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
+                            gpu.resize(w, h);
+                        }
                     }
                     Err(RenderError::Surface(wgpu::SurfaceError::OutOfMemory)) => {
                         eprintln!("Out of GPU memory!");
@@ -263,26 +462,6 @@ impl ApplicationHandler for BenchmarkApp {
                     }
                 }
 
-                // Track frame time
-                let frame_time = frame_start.elapsed().as_secs_f64();
-                if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-                    self.frame_times.pop_front();
-                }
-                self.frame_times.push_back(frame_time);
-                self.frame_count += 1;
-
-                // Print stats every 120 frames
-                if self.frame_count % 120 == 0 {
-                    println!(
-                        "FPS: {:.1} | Frame: {:.2}ms (min: {:.2}ms, max: {:.2}ms) | Quads: {}",
-                        self.avg_fps(),
-                        self.avg_frame_time_ms(),
-                        self.min_frame_time_ms(),
-                        self.max_frame_time_ms(),
-                        self.quad_count,
-                    );
-                }
-
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
@@ -290,26 +469,10 @@ impl ApplicationHandler for BenchmarkApp {
             _ => {}
         }
     }
-}
 
-impl BenchmarkApp {
-    fn print_final_stats(&self) {
-        println!();
-        println!("Final Statistics");
-        println!("================");
-        println!("Total frames: {}", self.frame_count);
-        println!("Average FPS: {:.1}", self.avg_fps());
-        println!("Average frame time: {:.2}ms", self.avg_frame_time_ms());
-        println!("Min frame time: {:.2}ms", self.min_frame_time_ms());
-        println!("Max frame time: {:.2}ms", self.max_frame_time_ms());
-        println!("Quad count: {}", self.quad_count);
-
-        let target_met = self.avg_fps() >= 60.0;
-        println!();
-        if target_met {
-            println!("✓ TARGET MET: 60fps with {} quads", self.quad_count);
-        } else {
-            println!("✗ Target not met (need 60fps, got {:.1}fps)", self.avg_fps());
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(ref window) = self.window {
+            window.request_redraw();
         }
     }
 }

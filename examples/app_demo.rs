@@ -1,29 +1,37 @@
 //! Complete Application Demo - Task Manager
 //!
-//! This example demonstrates a real application UI using Lumina's features:
+//! This example demonstrates building a real application UI using Lumina:
 //!
-//! - **HiDPI Support**: Automatic scaling via `set_scale_factor()`
-//! - **Logical Coordinates**: All layout uses logical pixels (24.0 = 24px on any display)
-//! - **Text Rendering**: TextRenderer with GlyphAtlas
+//! - **View/Style API**: Declarative UI construction
+//! - **ViewTree**: Automatic layout computation via Taffy (flexbox)
+//! - **Compositor**: Multi-pass rendering with HiDPI support
 //! - **Reactive State**: Signal/Computed for data binding
+//! - **Text Rendering**: TextRenderer with GlyphAtlas
 //! - **Mouse Interaction**: Buttons with hover states
 //!
-//! ## Key API Patterns Demonstrated
+//! ## Architecture Overview
+//!
+//! 1. **State Layer**: Signals hold application data, Computed derives values
+//! 2. **View Layer**: `build_ui()` creates a View tree from current state
+//! 3. **Layout Layer**: ViewTree computes positions using flexbox
+//! 4. **Render Layer**: Compositor renders quads, then text on top
+//!
+//! ## Key API Patterns
 //!
 //! ```ignore
-//! // 1. Setup: Set scale factor once on both compositor and text_renderer
-//! compositor.set_scale_factor(window.scale_factor() as f32);
-//! text_renderer.set_scale_factor(window.scale_factor() as f32);
+//! // 1. Build declarative UI from state
+//! let ui = build_ui(&theme, w, h, &tasks, hovered_id);
 //!
-//! // 2. Layout: Use compositor.logical_size() for viewport
-//! let (w, h) = compositor.logical_size();  // No manual division!
+//! // 2. Compute layout
+//! let mut tree = ViewTree::new(ui);
+//! tree.compute_layout(w, h)?;
 //!
-//! // 3. Mouse: Use compositor.to_logical() for hit testing
-//! let (mx, my) = compositor.to_logical(physical_x, physical_y);
+//! // 3. Generate render data
+//! let quads = tree.generate_quads();
 //!
-//! // 4. Render: Pass logical coordinates - compositor handles scaling
-//! compositor.render(..., &quads, ...);  // quads in logical pixels
-//! compositor.render_text(..., &text_instances, ...);  // auto-scaled
+//! // 4. Render
+//! compositor.render(..., &quads, ...);
+//! compositor.render_text(..., &text, ...);
 //! ```
 //!
 //! Controls:
@@ -36,12 +44,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::{QuadInstance, TextInstance};
+use lumina::backend::buffers::TextInstance;
 use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
-use lumina::compositor::Compositor;
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Computed, Signal};
+use lumina::{Color, Compositor, Computed, QuadInstance, Signal, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -61,7 +68,11 @@ struct Task {
 
 impl Task {
     fn new(id: u32, title: &str) -> Self {
-        Self { id, title: title.to_string(), completed: false }
+        Self {
+            id,
+            title: title.to_string(),
+            completed: false,
+        }
     }
 }
 
@@ -98,7 +109,13 @@ impl AppState {
             move || tasks.get().len()
         });
 
-        Self { tasks, dark_mode, next_id, completed_count, total_count }
+        Self {
+            tasks,
+            dark_mode,
+            next_id,
+            completed_count,
+            total_count,
+        }
     }
 
     fn toggle_task(&self, id: u32) {
@@ -116,7 +133,9 @@ impl AppState {
     }
 
     fn delete_last(&self) {
-        self.tasks.update(|tasks| { tasks.pop(); });
+        self.tasks.update(|tasks| {
+            tasks.pop();
+        });
     }
 
     fn toggle_theme(&self) {
@@ -128,41 +147,55 @@ impl AppState {
 // Theme
 // ============================================================================
 
+#[derive(Clone)]
 struct Theme {
-    bg: [f32; 4],
-    card: [f32; 4],
-    text: [f32; 4],
-    text_dim: [f32; 4],
-    accent: [f32; 4],
-    success: [f32; 4],
-    border: [f32; 4],
+    bg: Color,
+    card: Color,
+    card_hover: Color,
+    text: Color,
+    text_dim: Color,
+    accent: Color,
+    success: Color,
+    border: Color,
 }
 
 impl Theme {
     fn dark() -> Self {
         Self {
-            bg: [0.07, 0.07, 0.10, 1.0],
-            card: [0.12, 0.12, 0.16, 1.0],
-            text: [0.95, 0.95, 0.97, 1.0],
-            text_dim: [0.55, 0.55, 0.62, 1.0],
-            accent: [0.35, 0.55, 0.95, 1.0],
-            success: [0.30, 0.75, 0.45, 1.0],
-            border: [0.25, 0.25, 0.30, 1.0],
+            bg: Color::from_rgba(0.07, 0.07, 0.10, 1.0),
+            card: Color::from_rgba(0.12, 0.12, 0.16, 1.0),
+            card_hover: Color::from_rgba(0.15, 0.15, 0.19, 1.0),
+            text: Color::from_rgba(0.95, 0.95, 0.97, 1.0),
+            text_dim: Color::from_rgba(0.55, 0.55, 0.62, 1.0),
+            accent: Color::from_rgba(0.35, 0.55, 0.95, 1.0),
+            success: Color::from_rgba(0.30, 0.75, 0.45, 1.0),
+            border: Color::from_rgba(0.25, 0.25, 0.30, 1.0),
         }
     }
 
     fn light() -> Self {
         Self {
-            bg: [0.96, 0.96, 0.98, 1.0],
-            card: [1.0, 1.0, 1.0, 1.0],
-            text: [0.10, 0.10, 0.12, 1.0],
-            text_dim: [0.50, 0.50, 0.55, 1.0],
-            accent: [0.25, 0.45, 0.85, 1.0],
-            success: [0.20, 0.65, 0.35, 1.0],
-            border: [0.82, 0.82, 0.85, 1.0],
+            bg: Color::from_rgba(0.96, 0.96, 0.98, 1.0),
+            card: Color::from_rgba(1.0, 1.0, 1.0, 1.0),
+            card_hover: Color::from_rgba(0.97, 0.97, 0.99, 1.0),
+            text: Color::from_rgba(0.10, 0.10, 0.12, 1.0),
+            text_dim: Color::from_rgba(0.50, 0.50, 0.55, 1.0),
+            accent: Color::from_rgba(0.25, 0.45, 0.85, 1.0),
+            success: Color::from_rgba(0.20, 0.65, 0.35, 1.0),
+            border: Color::from_rgba(0.82, 0.82, 0.85, 1.0),
         }
     }
 }
+
+// ============================================================================
+// Layout Constants
+// ============================================================================
+
+const PADDING: f32 = 24.0;
+const HEADER_H: f32 = 60.0;
+const CARD_H: f32 = 64.0;
+const CARD_GAP: f32 = 12.0;
+const CHECKBOX_SIZE: f32 = 20.0;
 
 // ============================================================================
 // Button Hit Area
@@ -180,6 +213,124 @@ impl Button {
     fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
     }
+}
+
+// ============================================================================
+// View Builders
+// ============================================================================
+
+/// Builds the header view with title area and theme button.
+fn build_header(theme: &Theme, w: f32) -> View {
+    View::new()
+        .with_style(|s| {
+            s.width(w)
+                .height(HEADER_H)
+                .background(theme.card)
+                .shadow(4.0, Color::from_rgba(0.0, 0.0, 0.0, 0.15), [0.0, 2.0])
+        })
+        // Theme button (positioned via margin)
+        .child(View::new().with_style(|s| {
+            s.width(70.0)
+                .height(30.0)
+                .background(theme.accent)
+                .corner_radius(6.0)
+                .margin_edges(15.0, 0.0, 0.0, w - PADDING - 180.0)
+        }))
+}
+
+/// Builds a checkbox view.
+fn build_checkbox(theme: &Theme, checked: bool) -> View {
+    let mut checkbox = View::new().with_style(|s| {
+        let style = s
+            .size(CHECKBOX_SIZE, CHECKBOX_SIZE)
+            .corner_radius(5.0)
+            .margin_edges((CARD_H - CHECKBOX_SIZE) / 2.0, 0.0, 0.0, 16.0);
+
+        if checked {
+            style.background(theme.success)
+        } else {
+            style.background(theme.bg).border(2.0, theme.border)
+        }
+    });
+
+    // Checkmark (inner square)
+    if checked {
+        checkbox = checkbox.child(View::new().with_style(|s| {
+            s.size(10.0, 10.0)
+                .background(Color::WHITE)
+                .corner_radius(2.0)
+                .margin(5.0)
+        }));
+    }
+
+    checkbox
+}
+
+/// Builds a task card view.
+fn build_task_card(theme: &Theme, w: f32, is_hovered: bool, is_completed: bool) -> View {
+    let bg = if is_hovered {
+        theme.card_hover
+    } else {
+        theme.card
+    };
+    let shadow_size = if is_hovered { 12.0 } else { 6.0 };
+    let shadow_offset = if is_hovered { 4.0 } else { 2.0 };
+
+    View::new()
+        .with_style(|s| {
+            let mut style = s
+                .width(w - PADDING * 2.0)
+                .height(CARD_H)
+                .background(bg)
+                .corner_radius(10.0)
+                .shadow(
+                    shadow_size,
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.12),
+                    [0.0, shadow_offset],
+                );
+
+            if is_completed {
+                style = style.border(2.0, theme.success);
+            }
+            style
+        })
+        .child(build_checkbox(theme, is_completed))
+}
+
+/// Builds the content area with task cards.
+fn build_content(theme: &Theme, w: f32, tasks: &[Task], hovered_id: Option<u32>) -> View {
+    let mut content = View::new().with_style(|s| {
+        s.width(w)
+            .flex_grow(1.0)
+            .column()
+            .gap(CARD_GAP)
+            .padding_edges(PADDING, PADDING, PADDING, PADDING)
+    });
+
+    for task in tasks {
+        let is_hovered = hovered_id == Some(task.id);
+        content = content.child(build_task_card(theme, w, is_hovered, task.completed));
+    }
+
+    content
+}
+
+/// Builds the footer view.
+fn build_footer(w: f32) -> View {
+    View::new().with_style(|s| {
+        s.width(w - PADDING * 2.0)
+            .height(32.0)
+            .margin_edges(0.0, PADDING, PADDING, PADDING)
+    })
+}
+
+/// Builds the complete UI tree.
+fn build_ui(theme: &Theme, w: f32, h: f32, tasks: &[Task], hovered_id: Option<u32>) -> View {
+    View::new()
+        .with_style(|s| s.width(w).height(h).column().background(theme.bg))
+        .child(build_header(theme, w))
+        .child(build_content(theme, w, tasks, hovered_id))
+        .child(build_footer(w))
 }
 
 // ============================================================================
@@ -225,7 +376,11 @@ impl GpuState {
             .await?;
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps.formats.iter().find(|f| f.is_srgb()).copied()
+        let format = caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
             .unwrap_or(caps.formats[0]);
 
         let surface_config = wgpu::SurfaceConfiguration {
@@ -256,7 +411,15 @@ impl GpuState {
             mapped_at_creation: false,
         });
 
-        Ok(Self { device, queue, surface, surface_config, sdf_pipeline, quad_buffer, text_buffer })
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            surface_config,
+            sdf_pipeline,
+            quad_buffer,
+            text_buffer,
+        })
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -280,7 +443,7 @@ struct App {
     glyph_atlas: Option<GlyphAtlas>,
     state: AppState,
     start_time: Instant,
-    mouse_pos: (f32, f32),  // Logical coordinates
+    mouse_pos: (f32, f32),
     hovered_task: Option<u32>,
     buttons: Vec<Button>,
 }
@@ -303,9 +466,7 @@ impl App {
 
     fn update_hover(&mut self) {
         let (mx, my) = self.mouse_pos;
-        self.hovered_task = self.buttons.iter()
-            .find(|b| b.contains(mx, my))
-            .map(|b| b.id);
+        self.hovered_task = self.buttons.iter().find(|b| b.contains(mx, my)).map(|b| b.id);
     }
 
     fn handle_click(&mut self) {
@@ -315,153 +476,137 @@ impl App {
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
-        let Some(ref gpu) = self.gpu else { return Ok(()); };
-        let Some(ref mut atlas) = self.glyph_atlas else { return Ok(()); };
+        let Some(ref gpu) = self.gpu else {
+            return Ok(());
+        };
+        let Some(ref mut atlas) = self.glyph_atlas else {
+            return Ok(());
+        };
 
-        // =====================================================================
-        // KEY API: Use compositor.logical_size() - no manual division!
-        // =====================================================================
         let (w, h) = self.compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Get reactive state
         let is_dark = self.state.dark_mode.get();
-        let theme = if is_dark { Theme::dark() } else { Theme::light() };
+        let theme = if is_dark {
+            Theme::dark()
+        } else {
+            Theme::light()
+        };
         let tasks = self.state.tasks.get();
         let completed = self.state.completed_count.get();
         let total = self.state.total_count.get();
 
-        let mut quads = Vec::new();
+        // =====================================================================
+        // Build UI with View/Style, compute layout with ViewTree
+        // =====================================================================
+        let ui = build_ui(&theme, w, h, &tasks, self.hovered_task);
+        let mut tree = ViewTree::new(ui);
+        tree.compute_layout(w, h).expect("layout computation failed");
+
+        // =====================================================================
+        // Generate QuadInstances from the view tree
+        // =====================================================================
+        let quads = tree.generate_quads();
+
+        // =====================================================================
+        // Text rendering (ViewTree handles shapes, we add text on top)
+        // =====================================================================
         let mut text = Vec::new();
-        self.buttons.clear();
-
-        // Layout constants - all in logical pixels!
-        let padding = 24.0;
-        let header_h = 60.0;
-        let card_h = 64.0;
-        let card_gap = 12.0;
-
-        // Header background
-        quads.push(
-            QuadInstance::new()
-                .at(0.0, 0.0)
-                .size(w, header_h)
-                .color_rgba(theme.card)
-                .shadow(4.0, [0.0, 0.0, 0.0, 0.15], [0.0, 2.0])
-        );
 
         // Title
         let title_buf = self.text_renderer.create_buffer("Task Manager", 24.0, 32.0);
         text.extend(self.text_renderer.prepare_buffer(
-            &title_buf, atlas, &gpu.queue,
-            [padding, (header_h - 24.0) / 2.0],
-            theme.text,
+            &title_buf,
+            atlas,
+            &gpu.queue,
+            [PADDING, (HEADER_H - 24.0) / 2.0],
+            [theme.text.r, theme.text.g, theme.text.b, theme.text.a],
         ));
 
         // Progress indicator
         let progress_text = format!("{}/{} done", completed, total);
         let progress_buf = self.text_renderer.create_buffer(&progress_text, 14.0, 20.0);
         text.extend(self.text_renderer.prepare_buffer(
-            &progress_buf, atlas, &gpu.queue,
-            [w - padding - 100.0, (header_h - 14.0) / 2.0],
-            theme.text_dim,
+            &progress_buf,
+            atlas,
+            &gpu.queue,
+            [w - PADDING - 100.0, (HEADER_H - 14.0) / 2.0],
+            [
+                theme.text_dim.r,
+                theme.text_dim.g,
+                theme.text_dim.b,
+                theme.text_dim.a,
+            ],
         ));
 
-        // Theme toggle button
-        let theme_btn_w = 70.0;
-        let theme_btn_x = w - padding - 180.0;
-        quads.push(
-            QuadInstance::new()
-                .at(theme_btn_x, 15.0)
-                .size(theme_btn_w, 30.0)
-                .color_rgba(theme.accent)
-                .corner_radius(6.0)
-        );
+        // Theme button label
         let label = if is_dark { "Light" } else { "Dark" };
         let btn_buf = self.text_renderer.create_buffer(label, 12.0, 16.0);
         text.extend(self.text_renderer.prepare_buffer(
-            &btn_buf, atlas, &gpu.queue,
-            [theme_btn_x + 18.0, 22.0],
+            &btn_buf,
+            atlas,
+            &gpu.queue,
+            [w - PADDING - 162.0, 22.0],
             [1.0, 1.0, 1.0, 1.0],
         ));
 
-        // Task cards
-        let content_y = header_h + padding;
+        // Task labels and status - also build button hit areas
+        self.buttons.clear();
+        let content_y = HEADER_H + PADDING;
         for (i, task) in tasks.iter().enumerate() {
-            let card_y = content_y + i as f32 * (card_h + card_gap);
-            if card_y + card_h > h { break; }
-
-            let is_hovered = self.hovered_task == Some(task.id);
-
-            // Card background
-            let mut card_instance = QuadInstance::new()
-                .at(padding, card_y)
-                .size(w - padding * 2.0, card_h)
-                .color_rgba(if is_hovered {
-                    [theme.card[0] + 0.03, theme.card[1] + 0.03, theme.card[2] + 0.03, 1.0]
-                } else {
-                    theme.card
-                })
-                .corner_radius(10.0)
-                .shadow(if is_hovered { 12.0 } else { 6.0 }, [0.0, 0.0, 0.0, 0.12], [0.0, if is_hovered { 4.0 } else { 2.0 }]);
-
-            if task.completed {
-                card_instance = card_instance.border(2.0, theme.success[0], theme.success[1], theme.success[2], theme.success[3]);
+            let card_y = content_y + i as f32 * (CARD_H + CARD_GAP);
+            if card_y + CARD_H > h - PADDING - 32.0 {
+                break;
             }
-
-            quads.push(card_instance);
 
             // Register button for hit testing
             self.buttons.push(Button {
                 id: task.id,
-                x: padding,
+                x: PADDING,
                 y: card_y,
-                w: w - padding * 2.0,
-                h: card_h,
+                w: w - PADDING * 2.0,
+                h: CARD_H,
             });
 
-            // Checkbox
-            let checkbox_x = padding + 16.0;
-            let checkbox_y = card_y + (card_h - 20.0) / 2.0;
-            let mut checkbox_instance = QuadInstance::new()
-                .at(checkbox_x, checkbox_y)
-                .size(20.0, 20.0)
-                .color_rgba(if task.completed { theme.success } else { theme.bg })
-                .corner_radius(5.0);
-
-            if !task.completed {
-                checkbox_instance = checkbox_instance.border(2.0, theme.border[0], theme.border[1], theme.border[2], theme.border[3]);
-            }
-
-            quads.push(checkbox_instance);
-
-            // Checkmark (simple square)
-            if task.completed {
-                quads.push(
-                    QuadInstance::new()
-                        .at(checkbox_x + 5.0, checkbox_y + 5.0)
-                        .size(10.0, 10.0)
-                        .color(1.0, 1.0, 1.0, 1.0)
-                        .corner_radius(2.0)
-                );
-            }
-
             // Task title
-            let title_color = if task.completed { theme.text_dim } else { theme.text };
+            let title_color = if task.completed {
+                [
+                    theme.text_dim.r,
+                    theme.text_dim.g,
+                    theme.text_dim.b,
+                    theme.text_dim.a,
+                ]
+            } else {
+                [theme.text.r, theme.text.g, theme.text.b, theme.text.a]
+            };
             let task_buf = self.text_renderer.create_buffer(&task.title, 16.0, 22.0);
             text.extend(self.text_renderer.prepare_buffer(
-                &task_buf, atlas, &gpu.queue,
-                [checkbox_x + 32.0, card_y + 14.0],
+                &task_buf,
+                atlas,
+                &gpu.queue,
+                [PADDING + 16.0 + CHECKBOX_SIZE + 12.0, card_y + 14.0],
                 title_color,
             ));
 
             // Status
-            let status = if task.completed { "Completed" } else { "Pending" };
+            let status = if task.completed {
+                "Completed"
+            } else {
+                "Pending"
+            };
             let status_buf = self.text_renderer.create_buffer(status, 12.0, 16.0);
             text.extend(self.text_renderer.prepare_buffer(
-                &status_buf, atlas, &gpu.queue,
-                [checkbox_x + 32.0, card_y + 38.0],
-                theme.text_dim,
+                &status_buf,
+                atlas,
+                &gpu.queue,
+                [PADDING + 16.0 + CHECKBOX_SIZE + 12.0, card_y + 38.0],
+                [
+                    theme.text_dim.r,
+                    theme.text_dim.g,
+                    theme.text_dim.b,
+                    theme.text_dim.a,
+                ],
             ));
         }
 
@@ -469,45 +614,61 @@ impl App {
         let footer = "1-4: Toggle | A: Add | D: Delete | T: Theme | Q: Quit";
         let footer_buf = self.text_renderer.create_buffer(footer, 11.0, 16.0);
         text.extend(self.text_renderer.prepare_buffer(
-            &footer_buf, atlas, &gpu.queue,
-            [padding, h - 24.0],
-            theme.text_dim,
+            &footer_buf,
+            atlas,
+            &gpu.queue,
+            [PADDING, h - 24.0],
+            [
+                theme.text_dim.r,
+                theme.text_dim.g,
+                theme.text_dim.b,
+                theme.text_dim.a,
+            ],
         ));
 
         // Render
         let output = gpu.surface.get_current_texture()?;
-        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Render Encoder"),
-        });
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
 
-        // =====================================================================
-        // KEY API: render takes logical coordinates - scaling is automatic
-        // =====================================================================
-        self.compositor.render(
-            &mut encoder,
-            &gpu.queue,
-            &view,
-            &gpu.sdf_pipeline,
-            &gpu.quad_buffer,
-            &quads,
-            wgpu::Color { r: theme.bg[0] as f64, g: theme.bg[1] as f64, b: theme.bg[2] as f64, a: 1.0 },
-            time,
-            None,
-        ).expect("render failed");
+        // Render quads from ViewTree
+        self.compositor
+            .render(
+                &mut encoder,
+                &gpu.queue,
+                &view,
+                &gpu.sdf_pipeline,
+                &gpu.quad_buffer,
+                &quads,
+                wgpu::Color {
+                    r: theme.bg.r as f64,
+                    g: theme.bg.g as f64,
+                    b: theme.bg.b as f64,
+                    a: 1.0,
+                },
+                time,
+                None,
+            )
+            .expect("render failed");
 
-        // =====================================================================
-        // KEY API: render_text also takes logical coordinates
-        // =====================================================================
-        self.compositor.render_text(
-            &mut encoder,
-            &gpu.device,
-            &gpu.queue,
-            &view,
-            atlas.texture_view(),
-            &gpu.text_buffer,
-            &text,
-        ).expect("render_text failed");
+        // Render text on top
+        self.compositor
+            .render_text(
+                &mut encoder,
+                &gpu.device,
+                &gpu.queue,
+                &view,
+                atlas.texture_view(),
+                &gpu.text_buffer,
+                &text,
+            )
+            .expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
@@ -533,9 +694,7 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // =====================================================================
-        // KEY API: Set scale factor once on both compositor and text_renderer
-        // =====================================================================
+        // Initialize compositor and text renderer with scale factor
         self.compositor.initialize(
             &gpu.device,
             &gpu.queue,
@@ -552,25 +711,35 @@ impl ApplicationHandler for App {
         self.start_time = Instant::now();
 
         println!("Lumina App Demo - Task Manager");
+        println!("===============================");
         println!("Scale factor: {:.1}x", scale_factor);
         println!();
-        println!("All coordinates are in logical pixels.");
-        println!("HiDPI scaling is handled automatically.");
+        println!("This demo uses View/Style + ViewTree for declarative layouts.");
+        println!("All coordinates are in logical pixels; HiDPI scaling is automatic.");
+        println!();
+        println!("Controls:");
+        println!("  Click tasks to toggle completion");
+        println!("  1-4: Toggle specific tasks");
+        println!("  A: Add task | D: Delete last");
+        println!("  T: Toggle theme | Q: Quit");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
 
-            // =====================================================================
-            // KEY API: Use compositor.to_logical() to convert mouse coordinates
-            // =====================================================================
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_pos = self.compositor.to_logical(position.x as f32, position.y as f32);
+                self.mouse_pos = self
+                    .compositor
+                    .to_logical(position.x as f32, position.y as f32);
                 self.update_hover();
             }
 
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
                 self.handle_click();
             }
 

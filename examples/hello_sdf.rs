@@ -1,30 +1,118 @@
 //! Basic example demonstrating SDF rendering with rounded rectangles, shadows, and borders.
+//!
+//! This example showcases Lumina's core rendering capabilities:
+//!
+//! - **Compositor**: Multi-pass rendering with HiDPI support
+//! - **QuadInstance**: SDF-based shapes with shadows, borders, transforms
+//! - **Animations**: Bobbing, rotation, skew, distortion effects
+//!
+//! Controls:
+//! - Q/Escape: Quit
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::QuadInstance;
-use lumina::backend::{RenderError, Renderer};
+use lumina::backend::pipelines::SdfPipeline;
+use lumina::backend::RenderError;
+use lumina::{Compositor, QuadInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+// ============================================================================
+// GPU State
+// ============================================================================
+
+struct GpuState {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+    sdf_pipeline: SdfPipeline,
+    quad_buffer: wgpu::Buffer,
 }
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+impl GpuState {
+    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+
+        let surface = instance.create_surface(window)?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .map_err(|_| RenderError::AdapterRequest)?;
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Lumina Device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                trace: wgpu::Trace::Off,
+            })
+            .await?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
+            .unwrap_or(caps.formats[0]);
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &surface_config);
+
+        let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
+
+        let quad_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Quad Buffer"),
+            size: (256 * std::mem::size_of::<QuadInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            surface_config,
+            sdf_pipeline,
+            quad_buffer,
+        })
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.surface_config.width = width;
+            self.surface_config.height = height;
+            self.surface.configure(&self.device, &self.surface_config);
         }
     }
 }
+
+// ============================================================================
+// Demo Shapes
+// ============================================================================
 
 fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
     let mut instances = Vec::new();
@@ -37,7 +125,7 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .color(0.1, 0.1, 0.15, 1.0)
             .corner_radii([24.0, 24.0, 24.0, 24.0])
             .border_rgba(1.0, [1.0, 1.0, 1.0, 0.1])
-            .shadow(30.0, [0.0, 0.0, 0.0, 0.5], [0.0, 10.0])
+            .shadow(30.0, [0.0, 0.0, 0.0, 0.5], [0.0, 10.0]),
     );
 
     // Animated floating card
@@ -49,7 +137,7 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .color(0.4, 0.2, 0.8, 1.0)
             .corner_radii([16.0, 16.0, 16.0, 16.0])
             .border_rgba(2.0, [1.0, 1.0, 1.0, 0.3])
-            .shadow(20.0, [0.2, 0.0, 0.4, 0.4], [5.0, 8.0])
+            .shadow(20.0, [0.2, 0.0, 0.4, 0.4], [5.0, 8.0]),
     );
 
     // Skewed card (slanted geometry)
@@ -60,7 +148,7 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .color(0.2, 0.6, 0.4, 1.0)
             .corner_radii([12.0, 12.0, 12.0, 12.0])
             .shadow(15.0, [0.0, 0.2, 0.1, 0.3], [4.0, 6.0])
-            .skew(0.2)
+            .skew(0.2),
     );
 
     // Rotating card
@@ -73,7 +161,7 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .corner_radii([8.0, 8.0, 8.0, 8.0])
             .border_rgba(3.0, [1.0, 0.8, 0.6, 0.5])
             .shadow(12.0, [0.3, 0.1, 0.0, 0.3], [3.0, 5.0])
-            .rotation(rotation)
+            .rotation(rotation),
     );
 
     // Wobbly/distorted card
@@ -85,7 +173,7 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .corner_radii([20.0, 20.0, 20.0, 20.0])
             .border_rgba(2.0, [1.0, 0.6, 0.8, 0.4])
             .shadow(18.0, [0.2, 0.0, 0.1, 0.3], [4.0, 7.0])
-            .distortion(5.0)
+            .distortion(5.0),
     );
 
     // Pills/buttons row
@@ -102,7 +190,7 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
                 .size(60.0, 36.0)
                 .color_rgba(*color)
                 .corner_radii([18.0, 18.0, 18.0, 18.0])
-                .shadow(8.0, [0.0, 0.0, 0.0, 0.2], [2.0, 3.0])
+                .shadow(8.0, [0.0, 0.0, 0.0, 0.2], [2.0, 3.0]),
         );
     }
 
@@ -114,10 +202,83 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .color(0.15, 0.15, 0.2, 1.0)
             .corner_radii([0.0, 40.0, 0.0, 40.0])
             .border_rgba(2.0, [0.5, 0.5, 0.6, 0.5])
-            .shadow(10.0, [0.0, 0.0, 0.0, 0.25], [0.0, 4.0])
+            .shadow(10.0, [0.0, 0.0, 0.0, 0.25], [0.0, 4.0]),
     );
 
     instances
+}
+
+// ============================================================================
+// Application
+// ============================================================================
+
+struct App {
+    window: Option<Arc<Window>>,
+    gpu: Option<GpuState>,
+    compositor: Compositor,
+    start_time: Instant,
+}
+
+impl App {
+    fn new() -> Self {
+        Self {
+            window: None,
+            gpu: None,
+            compositor: Compositor::new(),
+            start_time: Instant::now(),
+        }
+    }
+
+    fn render(&mut self) -> Result<(), RenderError> {
+        let Some(ref gpu) = self.gpu else {
+            return Ok(());
+        };
+
+        // Use compositor's logical size for layout (handles HiDPI automatically)
+        let (w, h) = self.compositor.logical_size();
+        let time = self.start_time.elapsed().as_secs_f32();
+
+        // Create demo shapes in logical coordinates
+        let quads = create_instances(w, h, time);
+
+        // Get surface texture
+        let output = gpu.surface.get_current_texture()?;
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
+
+        // Render via compositor (handles scaling automatically)
+        let clear_color = wgpu::Color {
+            r: 0.05,
+            g: 0.05,
+            b: 0.08,
+            a: 1.0,
+        };
+
+        self.compositor
+            .render(
+                &mut encoder,
+                &gpu.queue,
+                &view,
+                &gpu.sdf_pipeline,
+                &gpu.quad_buffer,
+                &quads,
+                clear_color,
+                time,
+                None,
+            )
+            .expect("render failed");
+
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+
+        Ok(())
+    }
 }
 
 impl ApplicationHandler for App {
@@ -132,17 +293,37 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
 
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
+        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
+            .expect("Failed to create GPU state");
+
+        // Initialize compositor with HiDPI support
+        self.compositor.initialize(
+            &gpu.device,
+            &gpu.queue,
             size.width,
             size.height,
-        ))
-        .expect("Failed to create renderer");
+            gpu.surface_config.format,
+        );
+        self.compositor.set_scale_factor(scale_factor);
 
         self.window = Some(window);
-        self.renderer = Some(renderer);
+        self.gpu = Some(gpu);
         self.start_time = Instant::now();
+
+        println!("Lumina v{}", lumina::VERSION);
+        println!("Hello SDF - Signed Distance Field Rendering Demo");
+        println!("Scale factor: {:.1}x", scale_factor);
+        println!();
+        println!("Features demonstrated:");
+        println!("  - Rounded corners (uniform and per-corner)");
+        println!("  - Drop shadows with offset");
+        println!("  - Borders");
+        println!("  - Transforms: rotation, skew, distortion");
+        println!("  - Animation");
+        println!();
+        println!("Press Q or Escape to quit");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -150,32 +331,25 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
+                if let Some(ref mut gpu) = self.gpu {
+                    gpu.resize(size.width, size.height);
+                    self.compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let time = self.start_time.elapsed().as_secs_f32();
-                let (width, height) = renderer.size();
-                let instances = create_instances(width as f32, height as f32, time);
-
-                let clear_color = wgpu::Color {
-                    r: 0.05,
-                    g: 0.05,
-                    b: 0.08,
-                    a: 1.0,
-                };
-
-                match renderer.render(&instances, clear_color, time) {
+                match self.render() {
                     Ok(()) => {}
                     Err(RenderError::Surface(wgpu::SurfaceError::Lost)) => {
-                        let (w, h) = renderer.size();
-                        renderer.resize(w, h);
+                        if let Some(ref mut gpu) = self.gpu {
+                            let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
+                            gpu.resize(w, h);
+                        }
                     }
                     Err(RenderError::Surface(wgpu::SurfaceError::OutOfMemory)) => {
                         event_loop.exit();
@@ -192,12 +366,16 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(ref window) = self.window {
+            window.request_redraw();
+        }
+    }
 }
 
 fn main() {
     env_logger::init();
-    println!("Lumina v{}", lumina::VERSION);
-    println!("Hello SDF - Signed Distance Field Rendering Demo");
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
