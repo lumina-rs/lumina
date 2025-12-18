@@ -321,6 +321,8 @@ When implementing features or fixing bugs, **always flag code smells** you encou
 
 6. **Primitive obsession** - Passing many loose parameters instead of a cohesive type.
 
+7. **Abstraction bypass** - Code that reimplements or hardcodes values that an existing abstraction already handles (e.g., examples hardcoding `wgpu::PresentMode::AutoVsync` instead of using `PresentationMode::select_best()`). If an abstraction exists, use it.
+
 #### How to Flag
 
 When you notice a smell:
