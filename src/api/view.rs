@@ -775,3 +775,531 @@ impl Default for View {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
+
+    // === View Creation Tests ===
+
+    #[test]
+    fn view_new_creates_unique_ids() {
+        let v1 = View::new();
+        let v2 = View::new();
+        let v3 = View::new();
+
+        assert_ne!(v1.id(), v2.id());
+        assert_ne!(v2.id(), v3.id());
+        assert_ne!(v1.id(), v3.id());
+    }
+
+    #[test]
+    fn view_new_has_default_style() {
+        let view = View::new();
+        assert_eq!(view.style.background, Color::TRANSPARENT);
+        assert_eq!(view.style.skew_x, 0.0);
+        assert_eq!(view.style.rotation, 0.0);
+    }
+
+    #[test]
+    fn view_new_has_no_children() {
+        let view = View::new();
+        assert!(view.children.is_empty());
+    }
+
+    #[test]
+    fn view_new_has_no_text_content() {
+        let view = View::new();
+        assert!(view.text_content().is_none());
+    }
+
+    #[test]
+    fn view_new_has_no_handlers() {
+        let view = View::new();
+        assert!(view.handlers().is_none());
+    }
+
+    #[test]
+    fn view_default_equals_new() {
+        let v1 = View::default();
+        let v2 = View::new();
+
+        // Both should have unique IDs (not equal)
+        assert_ne!(v1.id(), v2.id());
+        // But same default properties
+        assert!(v1.children.is_empty());
+        assert!(v2.children.is_empty());
+    }
+
+    // === Style Methods Tests ===
+
+    #[test]
+    fn view_style_sets_style() {
+        let red = Color::from_rgb(1.0, 0.0, 0.0);
+        let style = Style::new().background(red);
+        let view = View::new().style(style);
+
+        assert_eq!(view.style.background, red);
+    }
+
+    #[test]
+    fn view_with_style_modifies_style() {
+        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let view = View::new().with_style(|s| s.background(blue).skew(0.5));
+
+        assert_eq!(view.style.background, blue);
+        assert_eq!(view.style.skew_x, 0.5);
+    }
+
+    #[test]
+    fn view_background_shortcut() {
+        let green = Color::from_rgb(0.0, 1.0, 0.0);
+        let view = View::new().background(green);
+        assert_eq!(view.style.background, green);
+    }
+
+    #[test]
+    fn view_skew_shortcut() {
+        let view = View::new().skew(0.3);
+        assert_eq!(view.style.skew_x, 0.3);
+    }
+
+    #[test]
+    fn view_rotate_shortcut() {
+        let view = View::new().rotate(1.57);
+        assert!((view.style.rotation - 1.57).abs() < 0.001);
+    }
+
+    #[test]
+    fn view_grunge_texture_shortcut() {
+        let view = View::new().grunge_texture(TextureId(42), 0.7);
+        assert_eq!(view.style.texture, TextureId(42));
+        assert!((view.style.texture_mix - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn view_distortion_shortcut() {
+        let view = View::new().distortion(2.5);
+        assert!((view.style.distortion - 2.5).abs() < 0.001);
+    }
+
+    // === Child Methods Tests ===
+
+    #[test]
+    fn view_child_adds_single_child() {
+        let child = View::new();
+        let child_id = child.id();
+        let parent = View::new().child(child);
+
+        assert_eq!(parent.children.len(), 1);
+        assert_eq!(parent.children[0].id(), child_id);
+    }
+
+    #[test]
+    fn view_child_chaining() {
+        let parent = View::new()
+            .child(View::new())
+            .child(View::new())
+            .child(View::new());
+
+        assert_eq!(parent.children.len(), 3);
+    }
+
+    #[test]
+    fn view_children_adds_multiple() {
+        let kids = vec![View::new(), View::new(), View::new()];
+        let ids: Vec<_> = kids.iter().map(|v| v.id()).collect();
+        let parent = View::new().children(kids);
+
+        assert_eq!(parent.children.len(), 3);
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(parent.children[i].id(), *id);
+        }
+    }
+
+    #[test]
+    fn view_children_with_iterator() {
+        let parent = View::new().children((0..5).map(|_| View::new()));
+        assert_eq!(parent.children.len(), 5);
+    }
+
+    #[test]
+    fn view_id_returns_correct_id() {
+        let view = View::new();
+        let id1 = view.id();
+        let id2 = view.id();
+        assert_eq!(id1, id2);
+    }
+
+    // === Text Content Tests ===
+
+    #[test]
+    fn view_text_sets_content() {
+        let view = View::new().text("Hello World");
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.text, "Hello World");
+    }
+
+    #[test]
+    fn view_text_from_string() {
+        let view = View::new().text(String::from("Dynamic text"));
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.text, "Dynamic text");
+    }
+
+    #[test]
+    fn view_font_size_sets_size_and_line_height() {
+        let view = View::new().text("Test").font_size(24.0);
+        let tc = view.text_content().expect("should have text content");
+        assert!((tc.font_size - 24.0).abs() < 0.001);
+        assert!((tc.line_height - 24.0 * DEFAULT_LINE_HEIGHT_RATIO).abs() < 0.001);
+    }
+
+    #[test]
+    fn view_font_size_creates_text_content_if_missing() {
+        let view = View::new().font_size(16.0);
+        assert!(view.text_content().is_some());
+    }
+
+    #[test]
+    fn view_line_height_sets_height() {
+        let view = View::new().text("Test").line_height(30.0);
+        let tc = view.text_content().expect("should have text content");
+        assert!((tc.line_height - 30.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn view_line_height_creates_text_content_if_missing() {
+        let view = View::new().line_height(20.0);
+        assert!(view.text_content().is_some());
+    }
+
+    #[test]
+    fn view_text_color_sets_color() {
+        let red = Color::from_rgb(1.0, 0.0, 0.0);
+        let view = View::new().text("Test").text_color(red);
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.color, red);
+    }
+
+    #[test]
+    fn view_text_color_creates_text_content_if_missing() {
+        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let view = View::new().text_color(blue);
+        assert!(view.text_content().is_some());
+    }
+
+    #[test]
+    fn view_text_align_sets_alignment() {
+        let view = View::new().text("Test").text_align(TextAlign::Center);
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.align, TextAlign::Center);
+    }
+
+    #[test]
+    fn view_text_valign_sets_vertical_alignment() {
+        let view = View::new().text("Test").text_valign(TextValign::Bottom);
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.valign, TextValign::Bottom);
+    }
+
+    #[test]
+    fn view_text_centered_sets_both_alignments() {
+        let view = View::new().text("Test").text_centered();
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.align, TextAlign::Center);
+        assert_eq!(tc.valign, TextValign::Center);
+    }
+
+    #[test]
+    fn view_text_overflow_sets_overflow() {
+        let view = View::new().text("Test").text_overflow(TextOverflow::Ellipsis);
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.overflow, TextOverflow::Ellipsis);
+    }
+
+    #[test]
+    fn view_text_wrap_with_limit() {
+        let view = View::new().text("Test").text_wrap(Some(3));
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.overflow, TextOverflow::Wrap { max_lines: Some(3) });
+    }
+
+    #[test]
+    fn view_text_wrap_unlimited() {
+        let view = View::new().text("Test").text_wrap(None);
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.overflow, TextOverflow::Wrap { max_lines: None });
+    }
+
+    // === Event Handler Tests ===
+
+    #[test]
+    fn view_on_click_sets_handler() {
+        let view = View::new().on_click(|_| EventResult::Consume);
+        assert!(view.handlers().is_some());
+        assert!(view.handlers().unwrap().on_click.is_some());
+    }
+
+    #[test]
+    fn view_on_click_consume_wraps_handler() {
+        let view = View::new().on_click_consume(|_| {
+            // Handler is called but we can't easily test it without a full event system
+        });
+        assert!(view.handlers().unwrap().on_click.is_some());
+    }
+
+    #[test]
+    fn view_on_double_click_sets_handler() {
+        let view = View::new().on_double_click(|_| EventResult::Consume);
+        assert!(view.handlers().unwrap().on_double_click.is_some());
+    }
+
+    #[test]
+    fn view_on_context_menu_sets_handler() {
+        let view = View::new().on_context_menu(|_| EventResult::Consume);
+        assert!(view.handlers().unwrap().on_context_menu.is_some());
+    }
+
+    #[test]
+    fn view_on_pointer_down_sets_handler() {
+        let view = View::new().on_pointer_down(|_| EventResult::ConsumeAndCapture);
+        assert!(view.handlers().unwrap().on_pointer_down.is_some());
+    }
+
+    #[test]
+    fn view_on_pointer_up_sets_handler() {
+        let view = View::new().on_pointer_up(|_| EventResult::Release);
+        assert!(view.handlers().unwrap().on_pointer_up.is_some());
+    }
+
+    #[test]
+    fn view_on_pointer_move_sets_handler() {
+        let view = View::new().on_pointer_move(|_| EventResult::Consume);
+        assert!(view.handlers().unwrap().on_pointer_move.is_some());
+    }
+
+    #[test]
+    fn view_on_mouse_enter_sets_handler() {
+        let view = View::new().on_mouse_enter(|_| EventResult::Propagate);
+        assert!(view.handlers().unwrap().on_mouse_enter.is_some());
+    }
+
+    #[test]
+    fn view_on_mouse_leave_sets_handler() {
+        let view = View::new().on_mouse_leave(|_| EventResult::Propagate);
+        assert!(view.handlers().unwrap().on_mouse_leave.is_some());
+    }
+
+    #[test]
+    fn view_on_scroll_sets_handler() {
+        let view = View::new().on_scroll(|_| EventResult::Consume);
+        assert!(view.handlers().unwrap().on_scroll.is_some());
+    }
+
+    #[test]
+    fn view_on_focus_sets_handler() {
+        let view = View::new().on_focus(|| EventResult::Propagate);
+        assert!(view.handlers().unwrap().on_focus.is_some());
+    }
+
+    #[test]
+    fn view_on_blur_sets_handler() {
+        let view = View::new().on_blur(|| EventResult::Propagate);
+        assert!(view.handlers().unwrap().on_blur.is_some());
+    }
+
+    #[test]
+    fn view_on_key_down_sets_handler() {
+        let view = View::new().on_key_down(|_| EventResult::Propagate);
+        assert!(view.handlers().unwrap().on_key_down.is_some());
+    }
+
+    #[test]
+    fn view_on_key_up_sets_handler() {
+        let view = View::new().on_key_up(|_| EventResult::Propagate);
+        assert!(view.handlers().unwrap().on_key_up.is_some());
+    }
+
+    #[test]
+    fn view_multiple_handlers_chain() {
+        let view = View::new()
+            .on_click(|_| EventResult::Consume)
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_up(|_| EventResult::Release)
+            .on_scroll(|_| EventResult::Consume);
+
+        let handlers = view.handlers().unwrap();
+        assert!(handlers.on_click.is_some());
+        assert!(handlers.on_pointer_down.is_some());
+        assert!(handlers.on_pointer_up.is_some());
+        assert!(handlers.on_scroll.is_some());
+    }
+
+    #[test]
+    fn view_handlers_returns_none_when_no_handlers() {
+        let view = View::new();
+        assert!(view.handlers().is_none());
+    }
+
+    // === EventHandlers Tests ===
+
+    #[test]
+    fn event_handlers_default() {
+        let handlers = EventHandlers::default();
+        assert!(handlers.on_click.is_none());
+        assert!(handlers.on_double_click.is_none());
+        assert!(handlers.on_context_menu.is_none());
+        assert!(handlers.on_pointer_down.is_none());
+        assert!(handlers.on_pointer_up.is_none());
+        assert!(handlers.on_pointer_move.is_none());
+        assert!(handlers.on_mouse_enter.is_none());
+        assert!(handlers.on_mouse_leave.is_none());
+        assert!(handlers.on_scroll.is_none());
+        assert!(handlers.on_focus.is_none());
+        assert!(handlers.on_blur.is_none());
+        assert!(handlers.on_key_down.is_none());
+        assert!(handlers.on_key_up.is_none());
+    }
+
+    #[test]
+    fn event_handlers_debug_with_none() {
+        let handlers = EventHandlers::default();
+        let debug_str = format!("{:?}", handlers);
+        assert!(debug_str.contains("EventHandlers"));
+        assert!(debug_str.contains("on_click: None"));
+    }
+
+    #[test]
+    fn event_handlers_debug_with_some() {
+        let mut handlers = EventHandlers::default();
+        handlers.on_click = Some(Box::new(|_| EventResult::Consume));
+        let debug_str = format!("{:?}", handlers);
+        assert!(debug_str.contains("on_click: Some"));
+    }
+
+    // === ViewId Tests ===
+
+    #[test]
+    fn view_id_equality() {
+        let view = View::new();
+        let id = view.id();
+        assert_eq!(id, id);
+    }
+
+    #[test]
+    fn view_id_hash() {
+        use std::collections::HashSet;
+
+        let mut ids = HashSet::new();
+        for _ in 0..100 {
+            ids.insert(View::new().id());
+        }
+        // All IDs should be unique
+        assert_eq!(ids.len(), 100);
+    }
+
+    #[test]
+    fn view_id_clone() {
+        let id = View::new().id();
+        let cloned = id;
+        assert_eq!(id, cloned);
+    }
+
+    #[test]
+    fn view_id_debug() {
+        let id = ViewId(42);
+        let debug_str = format!("{:?}", id);
+        assert!(debug_str.contains("42"));
+    }
+
+    // === Chained Builder Pattern Tests ===
+
+    #[test]
+    fn view_full_builder_chain() {
+        let view = View::new()
+            .background(Color::from_rgb(0.5, 0.5, 0.5))
+            .skew(0.2)
+            .rotate(0.1)
+            .distortion(1.0)
+            .text("Button")
+            .font_size(14.0)
+            .text_color(Color::WHITE)
+            .text_centered()
+            .on_click(|_| EventResult::Consume)
+            .child(View::new().text("Icon"))
+            .child(View::new().text("Label"));
+
+        // Verify all properties were set
+        assert!((view.style.skew_x - 0.2).abs() < 0.001);
+        assert!((view.style.rotation - 0.1).abs() < 0.001);
+        assert!((view.style.distortion - 1.0).abs() < 0.001);
+        assert_eq!(view.children.len(), 2);
+        assert!(view.text_content().is_some());
+        assert!(view.handlers().is_some());
+    }
+
+    // === Accessibility Tests (feature-gated) ===
+
+    #[cfg(feature = "a11y")]
+    mod a11y_tests {
+        use super::*;
+        use crate::a11y::Role;
+
+        #[test]
+        fn view_label_sets_a11y_label() {
+            let view = View::new().label("Submit Button");
+            assert_eq!(view.a11y().label, Some("Submit Button".to_string()));
+        }
+
+        #[test]
+        fn view_a11y_description_sets_description() {
+            let view = View::new().a11y_description("Click to submit the form");
+            assert_eq!(
+                view.a11y().description,
+                Some("Click to submit the form".to_string())
+            );
+        }
+
+        #[test]
+        fn view_role_sets_role() {
+            let view = View::new().role(Role::Button);
+            assert_eq!(view.a11y().role, Role::Button);
+        }
+
+        #[test]
+        fn view_a11y_disabled_sets_disabled() {
+            let view = View::new().a11y_disabled(true);
+            assert!(view.a11y().disabled);
+        }
+
+        #[test]
+        fn view_a11y_hidden_sets_hidden() {
+            let view = View::new().a11y_hidden(true);
+            assert!(view.a11y().hidden);
+        }
+
+        #[test]
+        fn view_accessibility_sets_full_attrs() {
+            use crate::a11y::AccessibilityAttrs;
+
+            let attrs = AccessibilityAttrs::new()
+                .label("Test")
+                .description("Description")
+                .role(Role::Button);
+            let view = View::new().accessibility(attrs);
+            assert_eq!(view.a11y().label, Some("Test".to_string()));
+            assert_eq!(view.a11y().description, Some("Description".to_string()));
+            assert_eq!(view.a11y().role, Role::Button);
+        }
+
+        #[test]
+        fn view_a11y_returns_reference() {
+            let view = View::new().label("Test").role(Role::Link);
+            let a11y = view.a11y();
+            assert_eq!(a11y.label, Some("Test".to_string()));
+            assert_eq!(a11y.role, Role::Link);
+        }
+    }
+}

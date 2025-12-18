@@ -1170,4 +1170,269 @@ mod tests {
         // The important thing is that height is not inflated beyond line_height
         assert!(height <= 16.8 + 1.0, "Empty text height {height} should not exceed line_height");
     }
+
+    // =========================================================================
+    // TextRenderer Construction Tests
+    // =========================================================================
+
+    #[test]
+    fn text_renderer_new() {
+        let renderer = TextRenderer::new();
+        assert!((renderer.scale_factor() - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_renderer_default() {
+        let renderer = TextRenderer::default();
+        assert!((renderer.scale_factor() - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_renderer_set_scale_factor() {
+        let mut renderer = TextRenderer::new();
+        renderer.set_scale_factor(2.0);
+        assert!((renderer.scale_factor() - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_renderer_scale_factor_clamped() {
+        let mut renderer = TextRenderer::new();
+        renderer.set_scale_factor(0.0);
+        assert!(renderer.scale_factor() > 0.0);
+
+        renderer.set_scale_factor(-1.0);
+        assert!(renderer.scale_factor() > 0.0);
+    }
+
+    // =========================================================================
+    // Buffer Creation Tests
+    // =========================================================================
+
+    #[test]
+    fn text_renderer_create_buffer() {
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("Hello", 16.0, 20.0);
+        // Buffer should have metrics set
+        assert!((buffer.metrics().font_size - 16.0).abs() < 0.001);
+        assert!((buffer.metrics().line_height - 20.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_renderer_create_buffer_with_scale() {
+        let mut renderer = TextRenderer::new();
+        renderer.set_scale_factor(2.0);
+        let buffer = renderer.create_buffer("Hello", 16.0, 20.0);
+        // Buffer metrics should be scaled internally for HiDPI
+        assert!((buffer.metrics().font_size - 32.0).abs() < 0.001);
+        assert!((buffer.metrics().line_height - 40.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_renderer_create_buffer_with_width() {
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer_with_width("Hello World", 14.0, 16.8, 100.0);
+        // Buffer should be created successfully
+        assert!((buffer.metrics().font_size - 14.0).abs() < 0.001);
+    }
+
+    // =========================================================================
+    // TextMeasurer Implementation Tests
+    // =========================================================================
+
+    #[test]
+    fn text_renderer_implements_text_measurer() {
+        let mut renderer = TextRenderer::new();
+        let (width, height) = renderer.measure_text("Test", 14.0, 16.8, None);
+
+        assert!(width > 0.0);
+        assert!(height > 0.0);
+    }
+
+    #[test]
+    fn text_renderer_measure_text_with_max_width() {
+        let mut renderer = TextRenderer::new();
+        let (width, _) = renderer.measure_text("Long text that should wrap", 14.0, 16.8, Some(50.0));
+
+        // Width should be constrained to max_width
+        assert!(width <= 60.0, "Width {width} should be constrained to ~max_width 50.0");
+    }
+
+    // =========================================================================
+    // Font System Access Tests
+    // =========================================================================
+
+    #[test]
+    fn text_renderer_font_system_access() {
+        let renderer = TextRenderer::new();
+        let _font_system = renderer.font_system();
+        // Should not panic - we can access the font system
+    }
+
+    #[test]
+    fn text_renderer_font_system_mut_access() {
+        let mut renderer = TextRenderer::new();
+        let _font_system = renderer.font_system_mut();
+        // Should not panic - we can get mutable access
+    }
+
+    #[test]
+    fn text_renderer_swash_cache_access() {
+        let mut renderer = TextRenderer::new();
+        let _swash_cache = renderer.swash_cache_mut();
+        // Should not panic - we can get mutable access
+    }
+
+    // =========================================================================
+    // TextTransform Tests
+    // =========================================================================
+
+    #[test]
+    fn text_transform_default() {
+        let transform = TextTransform::default();
+        assert_eq!(transform.skew, 0.0);
+        assert_eq!(transform.rotation, 0.0);
+        assert_eq!(transform.scale, (1.0, 1.0));
+        assert_eq!(transform.origin, (0.0, 0.0));
+    }
+
+    #[test]
+    fn text_transform_italic() {
+        let transform = TextTransform::italic(-0.3);
+        assert!(transform.skew < 0.0);
+        assert_eq!(transform.rotation, 0.0);
+    }
+
+    #[test]
+    fn text_transform_rotated() {
+        let transform = TextTransform::rotated(0.5);
+        assert_eq!(transform.skew, 0.0);
+        assert!((transform.rotation - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_transform_scaled() {
+        let transform = TextTransform::scaled(2.0, 1.5);
+        assert_eq!(transform.scale, (2.0, 1.5));
+    }
+
+    #[test]
+    fn text_transform_builder_chain() {
+        let transform = TextTransform::default()
+            .with_skew(-0.25)
+            .with_rotation(0.1)
+            .with_scale(1.5, 1.2)
+            .with_origin(10.0, 20.0);
+
+        assert!((transform.skew + 0.25).abs() < 0.001);
+        assert!((transform.rotation - 0.1).abs() < 0.001);
+        assert_eq!(transform.scale, (1.5, 1.2));
+        assert_eq!(transform.origin, (10.0, 20.0));
+    }
+
+    // =========================================================================
+    // TextStyle Tests
+    // =========================================================================
+
+    #[test]
+    fn text_style_default() {
+        let style = TextStyle::default();
+        // Default fill should be white
+        assert_eq!(style.fill, [1.0, 1.0, 1.0, 1.0]);
+        // No outline by default
+        assert_eq!(style.outline_width, 0.0);
+        // No shadow by default
+        assert_eq!(style.shadow_color[3], 0.0); // Alpha 0
+    }
+
+    #[test]
+    fn text_style_new() {
+        let style = TextStyle::new();
+        assert_eq!(style.fill, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn text_style_fill() {
+        let style = TextStyle::new().fill([1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(style.fill, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn text_style_outline() {
+        let style = TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 2.0);
+        assert_eq!(style.outline_color, [0.0, 0.0, 0.0, 1.0]);
+        assert!((style.outline_width - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_style_shadow() {
+        let style = TextStyle::new().shadow([0.0, 0.0, 0.0, 0.5], [3.0, 3.0]);
+        assert_eq!(style.shadow_color, [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(style.shadow_offset, [3.0, 3.0]);
+    }
+
+    #[test]
+    fn text_style_shadow_blur() {
+        let style = TextStyle::new().shadow_blur([0.0, 0.0, 0.0, 0.5], [2.0, 2.0], 5.0);
+        assert!((style.shadow_blur - 5.0).abs() < 0.001);
+        assert_eq!(style.shadow_offset, [2.0, 2.0]);
+    }
+
+    #[test]
+    fn text_style_italic() {
+        let style = TextStyle::new().italic(-0.3);
+        assert!(style.transform.skew < 0.0);
+    }
+
+    #[test]
+    fn text_style_transform() {
+        let transform = TextTransform::rotated(0.5);
+        let style = TextStyle::new().transform(transform);
+        assert!((style.transform.rotation - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_style_builder_chain() {
+        let style = TextStyle::new()
+            .fill([1.0, 0.5, 0.0, 1.0])
+            .outline([0.0, 0.0, 0.0, 1.0], 1.5)
+            .shadow_blur([0.0, 0.0, 0.0, 0.4], [2.0, 2.0], 3.0)
+            .italic(-0.2);
+
+        assert_eq!(style.fill, [1.0, 0.5, 0.0, 1.0]);
+        assert!((style.outline_width - 1.5).abs() < 0.001);
+        assert_eq!(style.shadow_offset, [2.0, 2.0]);
+        assert!((style.shadow_blur - 3.0).abs() < 0.001);
+        assert!(style.transform.skew < 0.0);
+    }
+
+    // =========================================================================
+    // HiDPI Scaling Tests
+    // =========================================================================
+
+    #[test]
+    fn text_renderer_measure_consistent_with_hidpi() {
+        let mut renderer_1x = TextRenderer::new();
+        renderer_1x.set_scale_factor(1.0);
+
+        let mut renderer_2x = TextRenderer::new();
+        renderer_2x.set_scale_factor(2.0);
+
+        // Measure the same text at both scale factors
+        let buffer_1x = renderer_1x.create_buffer("Hello", 16.0, 20.0);
+        let buffer_2x = renderer_2x.create_buffer("Hello", 16.0, 20.0);
+
+        let (w1, h1) = renderer_1x.measure(&buffer_1x);
+        let (w2, h2) = renderer_2x.measure(&buffer_2x);
+
+        // Both should return approximately the same logical size
+        // (within tolerance for font hinting differences)
+        assert!(
+            (w1 - w2).abs() < 5.0,
+            "Logical widths should be similar: 1x={w1}, 2x={w2}"
+        );
+        assert!(
+            (h1 - h2).abs() < 5.0,
+            "Logical heights should be similar: 1x={h1}, 2x={h2}"
+        );
+    }
 }

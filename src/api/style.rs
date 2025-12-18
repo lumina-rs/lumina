@@ -1005,3 +1005,619 @@ impl Style {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // === TextureId Tests ===
+
+    #[test]
+    fn texture_id_none_is_zero() {
+        assert_eq!(TextureId::NONE, TextureId(0));
+    }
+
+    #[test]
+    fn texture_id_construction() {
+        let tex = TextureId(42);
+        assert_eq!(tex.0, 42);
+    }
+
+    #[test]
+    fn texture_id_default_is_zero() {
+        assert_eq!(TextureId::default(), TextureId(0));
+    }
+
+    #[test]
+    fn texture_id_equality() {
+        assert_eq!(TextureId(1), TextureId(1));
+        assert_ne!(TextureId(1), TextureId(2));
+    }
+
+    #[test]
+    fn texture_id_debug() {
+        let tex = TextureId(123);
+        let debug = format!("{:?}", tex);
+        assert!(debug.contains("123"));
+    }
+
+    // === BlendMode Tests ===
+
+    #[test]
+    fn blend_mode_default_is_normal() {
+        assert_eq!(BlendMode::default(), BlendMode::Normal);
+    }
+
+    #[test]
+    fn blend_mode_variants() {
+        let _normal = BlendMode::Normal;
+        let _additive = BlendMode::Additive;
+        let _multiply = BlendMode::Multiply;
+        let _screen = BlendMode::Screen;
+    }
+
+    #[test]
+    fn blend_mode_to_wgpu_normal() {
+        let state = BlendMode::Normal.to_wgpu_blend_state();
+        assert_eq!(state, wgpu::BlendState::ALPHA_BLENDING);
+    }
+
+    #[test]
+    fn blend_mode_to_wgpu_additive() {
+        let state = BlendMode::Additive.to_wgpu_blend_state();
+        assert_eq!(state.color.dst_factor, wgpu::BlendFactor::One);
+    }
+
+    #[test]
+    fn blend_mode_to_wgpu_multiply() {
+        let state = BlendMode::Multiply.to_wgpu_blend_state();
+        assert_eq!(state.color.src_factor, wgpu::BlendFactor::Dst);
+    }
+
+    #[test]
+    fn blend_mode_to_wgpu_screen() {
+        let state = BlendMode::Screen.to_wgpu_blend_state();
+        assert_eq!(state.color.dst_factor, wgpu::BlendFactor::OneMinusSrc);
+    }
+
+    // === Overflow Tests ===
+
+    #[test]
+    fn overflow_default_is_visible() {
+        assert_eq!(Overflow::default(), Overflow::Visible);
+    }
+
+    #[test]
+    fn overflow_variants() {
+        assert_ne!(Overflow::Visible, Overflow::Hidden);
+    }
+
+    // === FlexDirection Tests ===
+
+    #[test]
+    fn flex_direction_default_is_row() {
+        assert_eq!(FlexDirection::default(), FlexDirection::Row);
+    }
+
+    #[test]
+    fn flex_direction_variants() {
+        let dirs = [
+            FlexDirection::Row,
+            FlexDirection::Column,
+            FlexDirection::RowReverse,
+            FlexDirection::ColumnReverse,
+        ];
+        // All should be different
+        for (i, d1) in dirs.iter().enumerate() {
+            for (j, d2) in dirs.iter().enumerate() {
+                if i != j {
+                    assert_ne!(d1, d2);
+                }
+            }
+        }
+    }
+
+    // === JustifyContent Tests ===
+
+    #[test]
+    fn justify_content_default_is_start() {
+        assert_eq!(JustifyContent::default(), JustifyContent::Start);
+    }
+
+    #[test]
+    fn justify_content_variants() {
+        let variants = [
+            JustifyContent::Start,
+            JustifyContent::End,
+            JustifyContent::Center,
+            JustifyContent::SpaceBetween,
+            JustifyContent::SpaceAround,
+            JustifyContent::SpaceEvenly,
+        ];
+        assert_eq!(variants.len(), 6);
+    }
+
+    // === AlignItems Tests ===
+
+    #[test]
+    fn align_items_default_is_stretch() {
+        assert_eq!(AlignItems::default(), AlignItems::Stretch);
+    }
+
+    #[test]
+    fn align_items_variants() {
+        let variants = [
+            AlignItems::Stretch,
+            AlignItems::Start,
+            AlignItems::End,
+            AlignItems::Center,
+        ];
+        assert_eq!(variants.len(), 4);
+    }
+
+    // === Dimension Tests ===
+
+    #[test]
+    fn dimension_default_is_auto() {
+        assert_eq!(Dimension::default(), Dimension::Auto);
+    }
+
+    #[test]
+    fn dimension_px() {
+        let dim = Dimension::Px(100.0);
+        assert_eq!(dim, Dimension::Px(100.0));
+    }
+
+    #[test]
+    fn dimension_percent() {
+        let dim = Dimension::Percent(50.0);
+        assert_eq!(dim, Dimension::Percent(50.0));
+    }
+
+    #[test]
+    fn dimension_from_f32() {
+        let dim: Dimension = 16.0.into();
+        assert_eq!(dim, Dimension::Px(16.0));
+    }
+
+    // === Position Tests ===
+
+    #[test]
+    fn position_default_is_relative() {
+        assert_eq!(Position::default(), Position::Relative);
+    }
+
+    #[test]
+    fn position_variants() {
+        assert_ne!(Position::Relative, Position::Absolute);
+    }
+
+    // === Style Construction Tests ===
+
+    #[test]
+    fn style_new_defaults() {
+        let style = Style::new();
+
+        assert_eq!(style.width, Dimension::Auto);
+        assert_eq!(style.height, Dimension::Auto);
+        assert_eq!(style.background, Color::TRANSPARENT);
+        assert_eq!(style.corner_radii, [0.0; 4]);
+        assert_eq!(style.flex_direction, FlexDirection::Row);
+        assert_eq!(style.justify_content, JustifyContent::Start);
+        assert_eq!(style.align_items, AlignItems::Stretch);
+        assert_eq!(style.flex_grow, 0.0);
+        assert_eq!(style.flex_shrink, 1.0);
+        assert_eq!(style.position, Position::Relative);
+        assert!(style.inset_top.is_none());
+        assert!(!style.gradient_enabled);
+        assert!(!style.backdrop);
+    }
+
+    #[test]
+    fn style_default_and_new_layout_match() {
+        let s1 = Style::new();
+        let s2 = Style::default();
+        // Layout properties should match (dimensions use Auto default)
+        assert_eq!(s1.width, s2.width);
+        assert_eq!(s1.height, s2.height);
+        assert_eq!(s1.flex_direction, s2.flex_direction);
+        // Note: Visual properties differ - new() uses TRANSPARENT, default() uses Color::default()
+        // This is by design: new() provides explicit compositor-friendly defaults
+        assert_eq!(s1.background, Color::TRANSPARENT);
+    }
+
+    // === Layout Builder Tests ===
+
+    #[test]
+    fn style_width() {
+        let style = Style::new().width(100.0);
+        assert_eq!(style.width, Dimension::Px(100.0));
+    }
+
+    #[test]
+    fn style_height() {
+        let style = Style::new().height(200.0);
+        assert_eq!(style.height, Dimension::Px(200.0));
+    }
+
+    #[test]
+    fn style_size() {
+        let style = Style::new().size(100.0, 200.0);
+        assert_eq!(style.width, Dimension::Px(100.0));
+        assert_eq!(style.height, Dimension::Px(200.0));
+    }
+
+    #[test]
+    fn style_width_percent() {
+        let style = Style::new().width_percent(50.0);
+        assert_eq!(style.width, Dimension::Percent(50.0));
+    }
+
+    #[test]
+    fn style_height_percent() {
+        let style = Style::new().height_percent(75.0);
+        assert_eq!(style.height, Dimension::Percent(75.0));
+    }
+
+    #[test]
+    fn style_width_fill() {
+        let style = Style::new().width_fill();
+        assert_eq!(style.flex_grow, 1.0);
+    }
+
+    #[test]
+    fn style_min_width() {
+        let style = Style::new().min_width(50.0);
+        assert_eq!(style.min_width, Dimension::Px(50.0));
+    }
+
+    #[test]
+    fn style_min_height() {
+        let style = Style::new().min_height(30.0);
+        assert_eq!(style.min_height, Dimension::Px(30.0));
+    }
+
+    #[test]
+    fn style_flex_direction() {
+        let style = Style::new().flex_direction(FlexDirection::Column);
+        assert_eq!(style.flex_direction, FlexDirection::Column);
+    }
+
+    #[test]
+    fn style_row() {
+        let style = Style::new().column().row(); // Override column with row
+        assert_eq!(style.flex_direction, FlexDirection::Row);
+    }
+
+    #[test]
+    fn style_column() {
+        let style = Style::new().column();
+        assert_eq!(style.flex_direction, FlexDirection::Column);
+    }
+
+    #[test]
+    fn style_justify() {
+        let style = Style::new().justify(JustifyContent::Center);
+        assert_eq!(style.justify_content, JustifyContent::Center);
+    }
+
+    #[test]
+    fn style_align() {
+        let style = Style::new().align(AlignItems::Center);
+        assert_eq!(style.align_items, AlignItems::Center);
+    }
+
+    #[test]
+    fn style_center() {
+        let style = Style::new().center();
+        assert_eq!(style.justify_content, JustifyContent::Center);
+        assert_eq!(style.align_items, AlignItems::Center);
+    }
+
+    #[test]
+    fn style_flex_grow() {
+        let style = Style::new().flex_grow(2.0);
+        assert_eq!(style.flex_grow, 2.0);
+    }
+
+    #[test]
+    fn style_flex_shrink() {
+        let style = Style::new().flex_shrink(0.5);
+        assert_eq!(style.flex_shrink, 0.5);
+    }
+
+    #[test]
+    fn style_gap() {
+        let style = Style::new().gap(8.0);
+        assert_eq!(style.gap, 8.0);
+    }
+
+    #[test]
+    fn style_margin_uniform() {
+        let style = Style::new().margin(16.0);
+        assert_eq!(style.margin, [16.0; 4]);
+    }
+
+    #[test]
+    fn style_margin_edges() {
+        let style = Style::new().margin_edges(1.0, 2.0, 3.0, 4.0);
+        assert_eq!(style.margin, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn style_margin_vh() {
+        let style = Style::new().margin_vh(8.0, 16.0);
+        assert_eq!(style.margin, [8.0, 16.0, 8.0, 16.0]);
+    }
+
+    // === Position Builder Tests ===
+
+    #[test]
+    fn style_position() {
+        let style = Style::new().position(Position::Absolute);
+        assert_eq!(style.position, Position::Absolute);
+    }
+
+    #[test]
+    fn style_absolute() {
+        let style = Style::new().absolute();
+        assert_eq!(style.position, Position::Absolute);
+    }
+
+    #[test]
+    fn style_top() {
+        let style = Style::new().top(10.0);
+        assert_eq!(style.inset_top, Some(10.0));
+    }
+
+    #[test]
+    fn style_right() {
+        let style = Style::new().right(20.0);
+        assert_eq!(style.inset_right, Some(20.0));
+    }
+
+    #[test]
+    fn style_bottom() {
+        let style = Style::new().bottom(30.0);
+        assert_eq!(style.inset_bottom, Some(30.0));
+    }
+
+    #[test]
+    fn style_left() {
+        let style = Style::new().left(40.0);
+        assert_eq!(style.inset_left, Some(40.0));
+    }
+
+    #[test]
+    fn style_inset() {
+        let style = Style::new().inset(1.0, 2.0, 3.0, 4.0);
+        assert_eq!(style.inset_top, Some(1.0));
+        assert_eq!(style.inset_right, Some(2.0));
+        assert_eq!(style.inset_bottom, Some(3.0));
+        assert_eq!(style.inset_left, Some(4.0));
+    }
+
+    // === Visual Builder Tests ===
+
+    #[test]
+    fn style_background() {
+        let style = Style::new().background(Color::WHITE);
+        assert_eq!(style.background, Color::WHITE);
+    }
+
+    #[test]
+    fn style_corner_radius_uniform() {
+        let style = Style::new().corner_radius(8.0);
+        assert_eq!(style.corner_radii, [8.0; 4]);
+    }
+
+    #[test]
+    fn style_corner_radii_individual() {
+        let style = Style::new().corner_radii([1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(style.corner_radii, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn style_border() {
+        let style = Style::new().border(2.0, Color::BLACK);
+        assert_eq!(style.border_width, 2.0);
+        assert_eq!(style.border_color, Color::BLACK);
+    }
+
+    #[test]
+    fn style_shadow() {
+        let color = Color::from_rgba(0.0, 0.0, 0.0, 0.5);
+        let style = Style::new().shadow(10.0, color, [4.0, 4.0]);
+        assert_eq!(style.shadow_softness, 10.0);
+        assert_eq!(style.shadow_color, color);
+        assert_eq!(style.shadow_offset, [4.0, 4.0]);
+    }
+
+    #[test]
+    fn style_padding_uniform() {
+        let style = Style::new().padding(12.0);
+        assert_eq!(style.padding, [12.0; 4]);
+    }
+
+    #[test]
+    fn style_padding_edges() {
+        let style = Style::new().padding_edges(1.0, 2.0, 3.0, 4.0);
+        assert_eq!(style.padding, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn style_padding_vh() {
+        let style = Style::new().padding_vh(8.0, 16.0);
+        assert_eq!(style.padding, [8.0, 16.0, 8.0, 16.0]);
+    }
+
+    #[test]
+    fn style_overflow() {
+        let style = Style::new().overflow(Overflow::Hidden);
+        assert_eq!(style.overflow, Overflow::Hidden);
+    }
+
+    #[test]
+    fn style_backdrop() {
+        let style = Style::new().backdrop(20.0);
+        assert!(style.backdrop);
+        assert_eq!(style.backdrop_blur, 20.0);
+    }
+
+    // === Transform Builder Tests ===
+
+    #[test]
+    fn style_z_index() {
+        let style = Style::new().z_index(10.0);
+        assert_eq!(style.z_index, 10.0);
+    }
+
+    #[test]
+    fn style_skew() {
+        let style = Style::new().skew(0.3);
+        assert!((style.skew_x - 0.3).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_rotate() {
+        let style = Style::new().rotate(1.57);
+        assert!((style.rotation - 1.57).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_rotate_degrees() {
+        let style = Style::new().rotate_degrees(90.0);
+        assert!((style.rotation - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_transform() {
+        let style = Style::new().transform(0.2, 0.5);
+        assert!((style.skew_x - 0.2).abs() < 0.001);
+        assert!((style.rotation - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_transform_origin() {
+        let style = Style::new().transform_origin(0.0, 1.0);
+        assert_eq!(style.transform_origin, [0.0, 1.0]);
+    }
+
+    // === Gradient Builder Tests ===
+
+    #[test]
+    fn style_gradient() {
+        let start = Color::from_rgb(1.0, 0.0, 0.0);
+        let end = Color::from_rgb(0.0, 0.0, 1.0);
+        let style = Style::new().gradient(start, end);
+
+        assert!(style.gradient_enabled);
+        assert_eq!(style.gradient_start, start);
+        assert_eq!(style.gradient_end, end);
+    }
+
+    #[test]
+    fn style_gradient_angle() {
+        let style = Style::new().gradient_angle(std::f32::consts::FRAC_PI_2);
+        assert!((style.gradient_angle - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_gradient_angle_degrees() {
+        let style = Style::new().gradient_angle_degrees(90.0);
+        assert!((style.gradient_angle - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_no_gradient() {
+        let style = Style::new()
+            .gradient(Color::WHITE, Color::BLACK)
+            .no_gradient();
+        assert!(!style.gradient_enabled);
+    }
+
+    // === Material Builder Tests ===
+
+    #[test]
+    fn style_texture() {
+        let style = Style::new().texture(TextureId(5), 0.7);
+        assert_eq!(style.texture, TextureId(5));
+        assert!((style.texture_mix - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_grunge_texture() {
+        let style = Style::new().grunge_texture(TextureId(3), 0.4);
+        assert_eq!(style.texture, TextureId(3));
+        assert!((style.texture_mix - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_texture_scale() {
+        let style = Style::new().texture_scale(2.0, 3.0);
+        assert_eq!(style.texture_scale, [2.0, 3.0]);
+    }
+
+    #[test]
+    fn style_texture_tile() {
+        let style = Style::new().texture_tile(4.0);
+        assert_eq!(style.texture_scale, [4.0, 4.0]);
+    }
+
+    // === Distortion Builder Tests ===
+
+    #[test]
+    fn style_distortion() {
+        let style = Style::new().distortion(1.5);
+        assert!((style.distortion - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn style_wobbly_edges() {
+        let style = Style::new().wobbly_edges(2.0);
+        assert!((style.distortion - 2.0).abs() < 0.001);
+    }
+
+    // === Builder Chain Tests ===
+
+    #[test]
+    fn style_full_builder_chain() {
+        let style = Style::new()
+            .width(200.0)
+            .height(100.0)
+            .background(Color::WHITE)
+            .corner_radius(8.0)
+            .padding(16.0)
+            .column()
+            .center()
+            .gap(8.0)
+            .shadow(10.0, Color::BLACK, [2.0, 2.0])
+            .skew(0.1)
+            .backdrop(15.0);
+
+        assert_eq!(style.width, Dimension::Px(200.0));
+        assert_eq!(style.height, Dimension::Px(100.0));
+        assert_eq!(style.background, Color::WHITE);
+        assert_eq!(style.corner_radii, [8.0; 4]);
+        assert_eq!(style.padding, [16.0; 4]);
+        assert_eq!(style.flex_direction, FlexDirection::Column);
+        assert_eq!(style.justify_content, JustifyContent::Center);
+        assert_eq!(style.align_items, AlignItems::Center);
+        assert_eq!(style.gap, 8.0);
+        assert!(style.backdrop);
+    }
+
+    #[test]
+    fn style_absolute_positioning_chain() {
+        let style = Style::new()
+            .absolute()
+            .top(10.0)
+            .right(20.0)
+            .size(50.0, 50.0);
+
+        assert_eq!(style.position, Position::Absolute);
+        assert_eq!(style.inset_top, Some(10.0));
+        assert_eq!(style.inset_right, Some(20.0));
+        assert_eq!(style.width, Dimension::Px(50.0));
+    }
+}
