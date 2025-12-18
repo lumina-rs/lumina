@@ -676,9 +676,36 @@ impl ApplicationHandler for VibrancyApp {
                 };
 
                 if compositor.backdrop_enabled() && compositor.is_initialized() {
-                    // Multi-pass rendering with blur
+                    // Multi-pass rendering with blur - only blur under the panels
                     let backdrop_config = *compositor.backdrop_config();
-                    let region = BackdropRegion::new(0.0, 0.0, width, height, backdrop_config);
+
+                    // Create backdrop regions for each panel so the background
+                    // is visible and sharp outside the panels
+                    let panel_width = 380.0;
+                    let panel_height = 280.0;
+                    let margin = 40.0;
+                    let top_margin = 180.0;
+
+                    let positions = [
+                        (margin, top_margin),
+                        (width - panel_width - margin, top_margin),
+                        (margin, height - panel_height - margin),
+                        (width - panel_width - margin, height - panel_height - margin),
+                    ];
+
+                    // Central info panel
+                    let info_width = 500.0;
+                    let info_height = 100.0;
+                    let info_x = (width - info_width) / 2.0;
+                    let info_y = (height - info_height) / 2.0;
+
+                    let regions: Vec<_> = positions
+                        .iter()
+                        .map(|(x, y)| BackdropRegion::new(*x, *y, panel_width, panel_height, backdrop_config))
+                        .chain(std::iter::once(BackdropRegion::new(
+                            info_x, info_y, info_width, info_height, backdrop_config,
+                        )))
+                        .collect();
 
                     compositor
                         .render(
@@ -693,7 +720,7 @@ impl ApplicationHandler for VibrancyApp {
                                 damage: None,
                                 texture: None,
                                 backdrop: Some(BackdropRequest {
-                                    regions: &[region],
+                                    regions: &regions,
                                     foreground: &foreground,
                                 }),
                             },

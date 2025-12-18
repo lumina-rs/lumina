@@ -259,24 +259,26 @@ impl Compositor {
         }
 
         // =========================================================================
-        // Clear output with background color
+        // Blit the sharp background to the output
         // =========================================================================
         {
-            request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Clear Output"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: request.output,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(request.clear_color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let scene_view = &resources.render_targets.scene.view;
+
+            resources.blit_pipeline.encode_copy_isolated(
+                request.encoder,
+                queue,
+                device,
+                &BlitCopyParams {
+                    source: scene_view,
+                    target: request.output,
+                    tint: [1.0, 1.0, 1.0, 1.0],
+                    clear: true,
+                    scissor_rect: None,
+                    source_rect: None,
+                    corner_radii: [0.0; 4],
+                },
+            );
         }
 
         // =========================================================================
