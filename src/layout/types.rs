@@ -94,6 +94,39 @@ impl Rect {
     pub fn area(&self) -> f32 {
         self.width * self.height
     }
+
+    /// Converts logical coordinates to physical coordinates.
+    ///
+    /// Returns `(x, y, width, height)` as integers suitable for platform
+    /// APIs like `window.set_ime_cursor_area()` that require physical pixels.
+    ///
+    /// # Arguments
+    ///
+    /// * `scale` - The HiDPI scale factor (e.g., 2.0 for Retina displays)
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use lumina::layout::Rect;
+    ///
+    /// let rect = Rect::new(100.0, 50.0, 200.0, 30.0);
+    ///
+    /// // At 1x scale (96 DPI)
+    /// let (x, y, w, h) = rect.to_physical(1.0);
+    /// assert_eq!((x, y, w, h), (100, 50, 200, 30));
+    ///
+    /// // At 2x scale (Retina/HiDPI)
+    /// let (x, y, w, h) = rect.to_physical(2.0);
+    /// assert_eq!((x, y, w, h), (200, 100, 400, 60));
+    /// ```
+    pub fn to_physical(&self, scale: f64) -> (i32, i32, i32, i32) {
+        (
+            (self.x as f64 * scale).round() as i32,
+            (self.y as f64 * scale).round() as i32,
+            (self.width as f64 * scale).round() as i32,
+            (self.height as f64 * scale).round() as i32,
+        )
+    }
 }
 
 impl Default for Rect {
@@ -248,5 +281,49 @@ mod tests {
         let rect = Rect::new(10.0, 20.0, 100.0, 50.0);
         let intersection = rect.intersection(&rect).unwrap();
         assert_eq!(intersection, rect);
+    }
+
+    #[test]
+    fn rect_to_physical_scale_1() {
+        let rect = Rect::new(100.0, 50.0, 200.0, 30.0);
+        let (x, y, w, h) = rect.to_physical(1.0);
+        assert_eq!((x, y, w, h), (100, 50, 200, 30));
+    }
+
+    #[test]
+    fn rect_to_physical_scale_2() {
+        let rect = Rect::new(100.0, 50.0, 200.0, 30.0);
+        let (x, y, w, h) = rect.to_physical(2.0);
+        assert_eq!((x, y, w, h), (200, 100, 400, 60));
+    }
+
+    #[test]
+    fn rect_to_physical_scale_1_5() {
+        let rect = Rect::new(10.0, 10.0, 100.0, 100.0);
+        let (x, y, w, h) = rect.to_physical(1.5);
+        assert_eq!((x, y, w, h), (15, 15, 150, 150));
+    }
+
+    #[test]
+    fn rect_to_physical_fractional_coordinates() {
+        // Fractional coordinates should round to nearest integer
+        let rect = Rect::new(10.4, 10.6, 50.5, 50.4);
+        let (x, y, w, h) = rect.to_physical(1.0);
+        // 10.4 -> 10, 10.6 -> 11, 50.5 -> 51 (banker's rounding), 50.4 -> 50
+        assert_eq!((x, y, w, h), (10, 11, 51, 50));
+    }
+
+    #[test]
+    fn rect_to_physical_zero_size() {
+        let rect = Rect::new(100.0, 100.0, 0.0, 0.0);
+        let (x, y, w, h) = rect.to_physical(2.0);
+        assert_eq!((x, y, w, h), (200, 200, 0, 0));
+    }
+
+    #[test]
+    fn rect_to_physical_at_origin() {
+        let rect = Rect::new(0.0, 0.0, 50.0, 25.0);
+        let (x, y, w, h) = rect.to_physical(2.0);
+        assert_eq!((x, y, w, h), (0, 0, 100, 50));
     }
 }

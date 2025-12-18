@@ -90,7 +90,7 @@ All shapes use Signed Distance Fields (SDFs) with a single unit quad instanced f
 
 ## Implementation Status
 
-### Complete (Phases 1-6, 8-10)
+### Complete (Phases 1-6, 8-10, 8.5)
 - Visual Core (SDF renderer with stylized effects)
 - Compositor (multi-pass blur, backdrop effects)
 - Text & Layout (cosmic-text, Taffy flexbox/grid)
@@ -100,13 +100,13 @@ All shapes use Signed Distance Fields (SDFs) with a single unit quad instanced f
 - WASM/Web (TypeScript definitions, React/Vue/Svelte guides)
 - Platform Integration (DRM/KMS, evdev input, touch gestures)
 - Desktop Integration (shortcuts, file dialogs, tray, menus, clipboard)
+- IME & International Input (ImeEvent, winit/web bridges, preedit styling)
 
 For implementation details, see:
 - `docs/MASTER_IMPLEMENTATION_PLAN.md` - Roadmap and phase overview
 - `docs/PHASE_*_.md` - Detailed phase documentation
 
 ### In Progress / Planned
-- Phase 8.5: IME & International Text Input
 - Phase 11: Developer Tooling (hot-reload, inspector)
 - Phase 12: Game Engine Integration (Bevy)
 - Phase 13: Embedded Optimization

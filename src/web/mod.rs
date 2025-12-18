@@ -4,6 +4,7 @@
 //! - [`LuminaApp`] - Main application entry point exposed to JS
 //! - [`NumberSignal`], [`StringSignal`], [`BoolSignal`] - Typed reactive signals
 //! - [`WebAccessibilityBridge`] - ARIA-based accessibility for screen readers
+//! - [`WebIme`] - IME (Input Method Editor) support for international text input
 //!
 //! # Example (JavaScript)
 //!
@@ -35,13 +36,29 @@
 //!     AccessibilityAttrs::new().role(Role::Button).label("Click me"),
 //! ])?;
 //! ```
+//!
+//! # IME Support
+//!
+//! For international text input (Japanese, Chinese, Korean, etc.):
+//!
+//! ```javascript
+//! const ime = new WebIme("my-canvas");
+//! ime.set_callback((event) => {
+//!     if (event.type === "commit") {
+//!         insertText(event.text);
+//!     }
+//! });
+//! ime.enable();
+//! ```
 
 mod bridge;
+mod ime;
 
 pub use bridge::{
     cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
     StringSignal,
 };
+pub use ime::{WebIme, WebImeError, WebImeResult};
 
 // Re-export accessibility bridge for convenience
 pub use crate::a11y::{

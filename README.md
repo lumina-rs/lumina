@@ -272,7 +272,7 @@ Lumina focuses on rendering infrastructure. For the declarative UI framework wit
 | Phase 6 | High-Refresh Engine | ✅ Complete |
 | Phase 7 | API Ergonomics | 🔄 In Progress |
 | Phase 8 | WASM/Web Platform | ✅ Complete |
-| **Phase 8.5** | IME & International Input | **Next** |
+| Phase 8.5 | IME & International Input | ✅ Complete |
 | Phase 9 | DRM/KMS (Embedded/Kiosk) | ✅ Complete |
 | Phase 10 | Desktop Integration | ✅ Complete |
 | Phase 11 | Developer Tooling | Planned |
@@ -292,10 +292,10 @@ Lumina focuses on rendering infrastructure. For the declarative UI framework wit
 - **WASM/Web** with TypeScript definitions and framework guides (React/Vue/Svelte)
 - **DRM/KMS** direct rendering for embedded and kiosk (Linux)
 - **Desktop integration** — file dialogs, system tray, menus, clipboard, keyboard shortcuts
+- **IME support** — ImeEvent, winit/web bridges, preedit styling for CJK and international input
 
 ### What's Next
 
-- **IME support** for CJK and international text input
 - **Hot reload** for rapid UI iteration
 - **Visual inspector** for debugging layouts and render passes
 - **Game engine integration** — Bevy overlay, shared wgpu context
@@ -333,6 +333,7 @@ cargo run --example backdrop_demo    # Backdrop blur effects
 cargo run --example text_demo        # Typography
 cargo run --example high_refresh_demo # 120fps+ physics
 cargo run --example benchmark        # 10k quads stress test
+cargo run --example ime_demo         # IME international input
 ```
 
 ### Web Demo

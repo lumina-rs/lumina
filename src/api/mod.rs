@@ -10,23 +10,27 @@
 //! - [`DisplayConfig`]: HiDPI display configuration and coordinate conversion
 //! - [`Shortcut`], [`ShortcutRegistry`]: Platform-aware keyboard shortcuts
 //! - [`DragDropHandler`], [`DragState`]: Drag and drop file handling
-//! - [`PointerEvent`], [`KeyEvent`], [`ScrollEvent`]: Input event types
+//! - [`PointerEvent`], [`KeyEvent`], [`ScrollEvent`], [`ImeEvent`]: Input event types
 //! - [`EventResult`]: Event propagation control
 
 mod color;
 mod display;
 pub mod drag_drop;
 pub mod events;
+pub mod ime;
 pub mod shortcuts;
 mod state;
 mod style;
 pub mod text_content;
+pub mod text_decoration;
 mod view;
 
 pub use color::Color;
 pub use display::DisplayConfig;
 pub use drag_drop::{DragDropHandler, DragState, FileFilter};
 pub use events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+pub use ime::{ImeEvent, ImeState, PreeditStyle};
+pub use text_decoration::TextDecoration;
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
 pub use style::{
@@ -36,4 +40,4 @@ pub use style::{
 pub use text_content::{
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
 };
-pub use view::{EventHandlers, FocusHandler, KeyHandler, PointerHandler, ScrollHandler, View, ViewId};
+pub use view::{EventHandlers, FocusHandler, ImeHandler, KeyHandler, PointerHandler, ScrollHandler, View, ViewId};

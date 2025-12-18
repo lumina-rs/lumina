@@ -3,6 +3,7 @@
 #[cfg(feature = "a11y")]
 use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
+use crate::api::ime::ImeEvent;
 use crate::api::text_content::{TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::{Color, Style, TextureId};
 
@@ -17,6 +18,9 @@ pub type KeyHandler = Box<dyn Fn(&KeyEvent) -> EventResult>;
 
 /// Type alias for focus event handlers.
 pub type FocusHandler = Box<dyn Fn() -> EventResult>;
+
+/// Type alias for IME event handlers.
+pub type ImeHandler = Box<dyn Fn(&ImeEvent) -> EventResult>;
 
 /// Event handlers for interactive views.
 ///
@@ -71,6 +75,13 @@ pub struct EventHandlers {
     pub on_key_down: Option<KeyHandler>,
     /// Handler called when a key is released while this view is focused.
     pub on_key_up: Option<KeyHandler>,
+
+    // IME
+    /// Handler called for IME composition events while this view is focused.
+    ///
+    /// IME events include [`ImeEvent::Enabled`], [`ImeEvent::Preedit`],
+    /// [`ImeEvent::Commit`], and [`ImeEvent::Disabled`].
+    pub on_ime: Option<ImeHandler>,
 }
 
 
@@ -90,6 +101,7 @@ impl std::fmt::Debug for EventHandlers {
             .field("on_blur", &self.on_blur.as_ref().map(|_| "..."))
             .field("on_key_down", &self.on_key_down.as_ref().map(|_| "..."))
             .field("on_key_up", &self.on_key_up.as_ref().map(|_| "..."))
+            .field("on_ime", &self.on_ime.as_ref().map(|_| "..."))
             .finish()
     }
 }
@@ -755,6 +767,48 @@ impl View {
         self
     }
 
+    /// Registers an IME event handler.
+    ///
+    /// IME (Input Method Editor) events are used for international text input,
+    /// particularly for languages like Japanese, Chinese, and Korean that
+    /// require composition before final text is committed.
+    ///
+    /// Only receives events when this view is focused. The handler receives
+    /// [`ImeEvent`] variants for the different stages of IME composition.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{View, ImeEvent, EventResult};
+    ///
+    /// View::new()
+    ///     .on_ime(|event| {
+    ///         match event {
+    ///             ImeEvent::Enabled => {
+    ///                 println!("IME activated");
+    ///             }
+    ///             ImeEvent::Preedit { text, cursor } => {
+    ///                 // Display composition preview with underline
+    ///                 preedit.set(text.clone());
+    ///             }
+    ///             ImeEvent::Commit(text) => {
+    ///                 // Insert final text into buffer
+    ///                 buffer.push_str(text);
+    ///             }
+    ///             ImeEvent::Disabled => {
+    ///                 // Clear any composition state
+    ///                 preedit.set(String::new());
+    ///             }
+    ///         }
+    ///         EventResult::Consume
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_ime<F: Fn(&ImeEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
+        self.ensure_handlers().on_ime = Some(Box::new(handler));
+        self
+    }
+
     /// Returns a reference to the event handlers, if any.
     #[inline]
     pub fn handlers(&self) -> Option<&EventHandlers> {
@@ -1123,6 +1177,12 @@ mod tests {
     }
 
     #[test]
+    fn view_on_ime_sets_handler() {
+        let view = View::new().on_ime(|_| EventResult::Consume);
+        assert!(view.handlers().unwrap().on_ime.is_some());
+    }
+
+    #[test]
     fn view_multiple_handlers_chain() {
         let view = View::new()
             .on_click(|_| EventResult::Consume)
@@ -1161,6 +1221,7 @@ mod tests {
         assert!(handlers.on_blur.is_none());
         assert!(handlers.on_key_down.is_none());
         assert!(handlers.on_key_up.is_none());
+        assert!(handlers.on_ime.is_none());
     }
 
     #[test]

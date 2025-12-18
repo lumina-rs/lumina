@@ -74,6 +74,8 @@ pub use api::{
     ViewId,
     // Text content types
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
+    // IME (Input Method Editor) types
+    ImeEvent, ImeHandler, ImeState, PreeditStyle, TextDecoration,
 };
 
 // Backend re-exports - buffer types
