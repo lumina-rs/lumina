@@ -52,7 +52,6 @@ bytemuck = { version = "1.24.0", features = ["derive"] }
 
 # Logging
 log = "0.4.29"
-env_logger = "0.11.8"
 
 # Error handling
 thiserror = "2.0.17"
@@ -75,6 +74,8 @@ notify = { version = "8.0.0", optional = true }
 pollster = "0.4.0"
 # Temporary files for hot-reload tests
 tempfile = "3.10"
+# Logging for examples
+env_logger = "0.11.8"
 
 # WASM-specific dependencies (only compiled for wasm32 targets)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
