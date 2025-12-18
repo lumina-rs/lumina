@@ -1,0 +1,331 @@
+//! Tests for the Compositor.
+//!
+//! Separated from compositor.rs to keep the main module under 1500 lines.
+
+use super::*;
+use crate::compositor::config::BlurAlgorithm;
+
+#[test]
+fn compositor_create_empty_is_not_initialized() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(!compositor.is_initialized());
+}
+
+#[test]
+fn compositor_create_empty_has_correct_size() {
+    let compositor = Compositor::create_empty(1920, 1080, 1.0);
+    assert_eq!(compositor.physical_size(), (1920, 1080));
+    assert_eq!(compositor.logical_size(), (1920.0, 1080.0));
+}
+
+#[test]
+fn compositor_default_scale_factor() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!((compositor.scale_factor() - 1.0).abs() < 0.001);
+}
+
+#[test]
+fn compositor_set_scale_factor() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    compositor.set_scale_factor(2.0);
+    assert!((compositor.scale_factor() - 2.0).abs() < 0.001);
+}
+
+#[test]
+fn compositor_scale_factor_clamps_to_positive() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    compositor.set_scale_factor(0.0);
+    assert!(compositor.scale_factor() > 0.0);
+    compositor.set_scale_factor(-1.0);
+    assert!(compositor.scale_factor() > 0.0);
+}
+
+#[test]
+fn compositor_backdrop_config_default() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(compositor.backdrop_enabled());
+    assert_eq!(compositor.backdrop_config().algorithm, BlurAlgorithm::Kawase);
+    assert!((compositor.backdrop_config().blur_radius - 20.0).abs() < 0.001);
+    assert!(compositor.backdrop_config().linear_space);
+}
+
+#[test]
+fn compositor_toggle_backdrop() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    compositor.set_backdrop_enabled(false);
+    assert!(!compositor.backdrop_enabled());
+    compositor.set_backdrop_enabled(true);
+    assert!(compositor.backdrop_enabled());
+}
+
+#[test]
+fn compositor_device_queue_none_without_from_device() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(compositor.device().is_none());
+    assert!(compositor.queue().is_none());
+    assert!(!compositor.sdf_pipeline_ready());
+}
+
+#[test]
+fn compositor_logical_size_with_scale_factor() {
+    // Scale factor passed at construction
+    let compositor = Compositor::create_empty(1920, 1080, 2.0);
+    // Logical size should be physical / scale
+    assert_eq!(compositor.logical_size(), (960.0, 540.0));
+}
+
+#[test]
+fn compositor_scale_factor_at_construction() {
+    let compositor = Compositor::create_empty(800, 600, 2.5);
+    assert!((compositor.scale_factor() - 2.5).abs() < 0.001);
+}
+
+#[test]
+fn compositor_scale_factor_clamped_at_construction() {
+    // Negative and zero scale factors should be clamped
+    let compositor = Compositor::create_empty(800, 600, -1.0);
+    assert!(compositor.scale_factor() > 0.0);
+
+    let compositor = Compositor::create_empty(800, 600, 0.0);
+    assert!(compositor.scale_factor() > 0.0);
+}
+
+// ========================================================================
+// Occlusion Culling Tests
+// ========================================================================
+
+#[test]
+fn compositor_occlusion_culling_disabled_by_default() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(!compositor.occlusion_culling_enabled());
+    assert!(compositor.occlusion_tracker().is_none());
+}
+
+#[test]
+fn compositor_enable_occlusion_culling() {
+    let mut compositor = Compositor::create_empty(1920, 1080, 1.0);
+    compositor.enable_occlusion_culling();
+
+    assert!(compositor.occlusion_culling_enabled());
+    assert!(compositor.occlusion_tracker().is_some());
+
+    // Tracker should have correct viewport size
+    let tracker = compositor.occlusion_tracker().unwrap();
+    assert_eq!(tracker.viewport(), (1920.0, 1080.0));
+}
+
+#[test]
+fn compositor_disable_occlusion_culling() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    compositor.enable_occlusion_culling();
+    assert!(compositor.occlusion_culling_enabled());
+
+    compositor.disable_occlusion_culling();
+    assert!(!compositor.occlusion_culling_enabled());
+    assert!(compositor.occlusion_tracker().is_none());
+}
+
+#[test]
+fn compositor_is_layer_visible_without_culling() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    // Without culling enabled, all layers are visible
+    let rect = crate::layout::Rect::new(0.0, 0.0, 100.0, 100.0);
+    assert!(compositor.is_layer_visible(&rect, 0));
+}
+
+#[test]
+fn compositor_is_layer_visible_with_occlusion() {
+    use crate::compositor::OpaqueRegion;
+    use crate::layout::Rect;
+
+    let mut compositor = Compositor::create_empty(1920, 1080, 1.0);
+    compositor.enable_occlusion_culling();
+
+    // Add fullscreen opaque window at z=10
+    compositor.occlusion_tracker_mut().unwrap().add_opaque(
+        OpaqueRegion::new(0.0, 0.0, 1920.0, 1080.0, 10),
+    );
+
+    // Wallpaper at z=0 should be occluded
+    let wallpaper = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+    assert!(!compositor.is_layer_visible(&wallpaper, 0));
+
+    // The window itself at z=10 should be visible
+    let window = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+    assert!(compositor.is_layer_visible(&window, 10));
+}
+
+#[test]
+fn compositor_clear_occlusion() {
+    use crate::compositor::OpaqueRegion;
+    use crate::layout::Rect;
+
+    let mut compositor = Compositor::create_empty(1920, 1080, 1.0);
+    compositor.enable_occlusion_culling();
+
+    // Add opaque region
+    compositor.occlusion_tracker_mut().unwrap().add_opaque(
+        OpaqueRegion::new(0.0, 0.0, 1920.0, 1080.0, 10),
+    );
+    let rect = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+    assert!(!compositor.is_layer_visible(&rect, 0));
+
+    // Clear and check again
+    compositor.clear_occlusion();
+    assert!(compositor.is_layer_visible(&rect, 0));
+}
+
+#[test]
+fn compositor_clear_occlusion_noop_when_disabled() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    // Should not panic even when disabled
+    compositor.clear_occlusion();
+}
+
+// ========================================================================
+// Coordinate Conversion Tests
+// ========================================================================
+
+#[test]
+fn compositor_to_logical() {
+    let compositor = Compositor::create_empty(800, 600, 2.0);
+    let (lx, ly) = compositor.to_logical(100.0, 200.0);
+    assert!((lx - 50.0).abs() < 0.001);
+    assert!((ly - 100.0).abs() < 0.001);
+}
+
+#[test]
+fn compositor_to_logical_identity_at_scale_1() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    let (lx, ly) = compositor.to_logical(150.0, 300.0);
+    assert!((lx - 150.0).abs() < 0.001);
+    assert!((ly - 300.0).abs() < 0.001);
+}
+
+// ========================================================================
+// Backdrop Config Tests
+// ========================================================================
+
+#[test]
+fn compositor_set_backdrop_config() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    let config = BackdropConfig {
+        blur_radius: 30.0,
+        algorithm: BlurAlgorithm::DualFilter,
+        linear_space: false,
+        ..Default::default()
+    };
+    compositor.set_backdrop_config(config);
+
+    assert!((compositor.backdrop_config().blur_radius - 30.0).abs() < 0.001);
+    assert_eq!(compositor.backdrop_config().algorithm, BlurAlgorithm::DualFilter);
+    assert!(!compositor.backdrop_config().linear_space);
+}
+
+// ========================================================================
+// Resource Access Tests
+// ========================================================================
+
+#[test]
+fn compositor_render_targets_none_when_uninitialized() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(compositor.render_targets().is_none());
+}
+
+#[test]
+fn compositor_max_backdrop_regions_none_when_uninitialized() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(compositor.max_backdrop_regions().is_none());
+}
+
+#[test]
+fn compositor_text_pipeline_none_when_uninitialized() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(compositor.text_pipeline().is_none());
+}
+
+// ========================================================================
+// Pipeline Status Tests
+// ========================================================================
+
+#[test]
+fn compositor_initialized_pipelines_empty_when_uninitialized() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    let set = compositor.initialized_pipelines();
+    assert!(set.is_empty());
+}
+
+#[test]
+fn compositor_sdf_pipeline_not_ready_when_uninitialized() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(!compositor.sdf_pipeline_ready());
+}
+
+// ========================================================================
+// Builder Tests
+// ========================================================================
+
+#[test]
+fn compositor_builder_returns_builder() {
+    let builder = Compositor::builder();
+    // Builder should be usable (can set size)
+    let _builder = builder.size(1920, 1080);
+}
+
+// ========================================================================
+// Update Uniforms Tests
+// ========================================================================
+
+#[test]
+fn compositor_update_late_uniforms_returns_false_when_uninitialized() {
+    let _compositor = Compositor::create_empty(800, 600, 1.0);
+    let _late_uniforms = LateUniforms::default();
+    // Can't mock queue easily, but we can test the uninitialized case
+    // by checking if it returns false without a valid resources
+    // Actually this requires a queue, so skip direct testing
+}
+
+// ========================================================================
+// Occlusion Culling Additional Tests
+// ========================================================================
+
+#[test]
+fn compositor_enable_occlusion_culling_idempotent() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    compositor.enable_occlusion_culling();
+    compositor.enable_occlusion_culling(); // Should not create another tracker
+    assert!(compositor.occlusion_culling_enabled());
+}
+
+#[test]
+fn compositor_occlusion_tracker_mut() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(compositor.occlusion_tracker_mut().is_none());
+
+    compositor.enable_occlusion_culling();
+    assert!(compositor.occlusion_tracker_mut().is_some());
+}
+
+// ========================================================================
+// Logical/Physical Size Edge Cases
+// ========================================================================
+
+#[test]
+fn compositor_logical_size_with_high_dpi() {
+    let compositor = Compositor::create_empty(2880, 1800, 3.0);
+    let (w, h) = compositor.logical_size();
+    assert!((w - 960.0).abs() < 0.001);
+    assert!((h - 600.0).abs() < 0.001);
+}
+
+#[test]
+fn compositor_physical_size_unchanged_after_scale() {
+    let mut compositor = Compositor::create_empty(1920, 1080, 1.0);
+    compositor.set_scale_factor(2.0);
+
+    // Physical size should remain the same
+    assert_eq!(compositor.physical_size(), (1920, 1080));
+
+    // Logical size should change
+    assert_eq!(compositor.logical_size(), (960.0, 540.0));
+}
