@@ -95,7 +95,7 @@ All shapes use Signed Distance Fields (SDFs) with a single unit quad instanced f
 - Compositor (multi-pass blur, backdrop effects)
 - Text & Layout (cosmic-text, Taffy flexbox/grid)
 - Developer API (View, Style, Signal/Effect/Computed, spring physics)
-- Production Readiness (headless testing, AccessKit)
+- Production Readiness (headless testing, AccessKit, pipeline pre-warming)
 - High-Refresh Engine (240Hz physics, state interpolation, damage tracking)
 - WASM/Web (TypeScript definitions, React/Vue/Svelte guides)
 - Platform Integration (DRM/KMS, evdev input, touch gestures)

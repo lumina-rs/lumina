@@ -38,6 +38,7 @@
 //! appear at the wrong size on HiDPI displays.
 
 mod backdrop;
+mod builder;
 mod compositor;
 mod config;
 mod error;
@@ -46,6 +47,7 @@ mod region_blur_pool;
 
 // Re-export all public types
 pub use backdrop::BackdropRegion;
+pub use builder::CompositorBuilder;
 pub use compositor::Compositor;
 pub use config::{BackdropConfig, BlurAlgorithm, MaterialQuality, OverlayConfig};
 pub use error::CompositorError;

@@ -163,17 +163,18 @@ impl LuminaApp {
             mapped_at_creation: false,
         });
 
-        // Create and initialize compositor
+        // Create and initialize compositor with pre-warmed pipelines
         let (width, height) = context.physical_size();
         let scale_factor = context.device_pixel_ratio() as f32;
-        let mut compositor = Compositor::new(width, height, scale_factor);
-        compositor.initialize(
+        let compositor = Compositor::new(
             context.device(),
             context.queue(),
             width,
             height,
             context.surface_format(),
-        );
+            scale_factor,
+        )
+        .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
 
         Ok(Self {
             context,

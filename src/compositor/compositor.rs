@@ -14,9 +14,11 @@ use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::engine::DamageRegion;
 use crate::backend::pipelines::{
     BlitCopyParams, BlitPipeline, BlurPassParams, BlurPipeline, DualFilterBlurParams,
-    DualFilterPipeline, KawasePipeline, MaterialCompositeParams, MaterialPipeline, SdfPipeline,
-    TextPipeline, TextUniforms, Uniforms,
+    DualFilterPipeline, KawasePipeline, MaterialCompositeParams, MaterialPipeline, Pipeline,
+    PipelineSet, SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, Uniforms,
+    VibrantTextPipeline,
 };
+use crate::compositor::builder::CompositorBuilder;
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::config::{BackdropConfig, BlurAlgorithm};
@@ -84,35 +86,108 @@ pub struct Compositor {
     instance_buffer: Option<wgpu::Buffer>,
     /// Per-region blur target pool for artifact-free multi-region rendering
     region_blur_pool: Option<RegionBlurPool>,
+    /// Styled text pipeline (outlines and shadows)
+    styled_text_pipeline: Option<StyledTextPipeline>,
+    /// Vibrant text pipeline (backdrop-aware text)
+    vibrant_text_pipeline: Option<VibrantTextPipeline>,
 }
 
 /// Initial instance buffer capacity for render_to_view
 const INITIAL_INSTANCE_CAPACITY: usize = 1024;
 
 impl Compositor {
-    /// Creates a new compositor with the given viewport dimensions and scale factor.
+    /// Creates a new compositor with STANDARD pipelines pre-warmed.
     ///
-    /// # Parameters
+    /// This is the recommended constructor for most applications. It compiles
+    /// the standard set of pipelines (SDF, Text, Kawase, Blit) immediately,
+    /// eliminating first-frame shader compilation stutter.
     ///
+    /// # Arguments
+    ///
+    /// - `device`: WGPU device for GPU resource creation
+    /// - `queue`: WGPU queue for initial buffer uploads
     /// - `width`, `height`: **Physical** pixel dimensions (from `window.inner_size()`)
+    /// - `surface_format`: Texture format for render targets (from surface capabilities)
     /// - `scale_factor`: HiDPI scale factor (from `window.scale_factor()`)
-    ///
-    /// Call [`resize`](Self::resize) when the window size changes, and
-    /// [`set_scale_factor`](Self::set_scale_factor) if the window moves to a
-    /// display with different DPI.
-    ///
-    /// This creates a compositor suitable for simple rendering via [`render`](Self::render).
-    /// For backdrop blur effects, call [`initialize`](Self::initialize) after construction,
-    /// or use [`from_device`](Self::from_device) for full initialization.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// let size = window.inner_size();
-    /// let scale = window.scale_factor() as f32;
-    /// let compositor = Compositor::new(size.width, size.height, scale);
+    /// let compositor = Compositor::new(
+    ///     &device,
+    ///     &queue,
+    ///     size.width,
+    ///     size.height,
+    ///     surface_config.format,
+    ///     window.scale_factor() as f32,
+    /// )?;
     /// ```
-    pub fn new(width: u32, height: u32, scale_factor: f32) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::PipelineCompilationFailed`] if pipeline
+    /// compilation fails.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        surface_format: wgpu::TextureFormat,
+        scale_factor: f32,
+    ) -> Result<Self, CompositorError> {
+        Self::builder()
+            .size(width, height)
+            .scale(scale_factor)
+            .build(device, queue, surface_format)
+    }
+
+    /// Returns a builder for advanced compositor configuration.
+    ///
+    /// Use the builder when you need to:
+    /// - Control which pipelines are pre-warmed
+    /// - Defer pipeline compilation (e.g., for loading screen)
+    /// - Use a minimal pipeline set for embedded devices
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Game: defer compilation to loading screen
+    /// let compositor = Compositor::builder()
+    ///     .size(width, height)
+    ///     .scale(scale)
+    ///     .skip_prewarm()
+    ///     .build(&device, &queue, format)?;
+    ///
+    /// // During loading screen
+    /// compositor.prewarm_pipelines(PipelineSet::RICH)?;
+    ///
+    /// // Embedded: minimal footprint
+    /// let compositor = Compositor::builder()
+    ///     .size(800, 480)
+    ///     .scale(1.0)
+    ///     .prewarm(PipelineSet::MINIMAL)
+    ///     .build(&device, &queue, format)?;
+    /// ```
+    pub fn builder() -> CompositorBuilder {
+        CompositorBuilder::new()
+    }
+
+    /// Creates a compositor without GPU initialization (legacy API).
+    ///
+    /// **Deprecated**: This creates an uninitialized compositor. Use
+    /// [`Compositor::new()`] with device/queue for pre-warmed pipelines.
+    ///
+    /// Call [`initialize`](Self::initialize) before rendering with backdrop effects.
+    #[deprecated(
+        since = "0.5.0",
+        note = "Use Compositor::new(&device, &queue, ...) for pre-warmed pipelines"
+    )]
+    pub fn new_uninitialized(width: u32, height: u32, scale_factor: f32) -> Self {
+        Self::create_empty(width, height, scale_factor)
+    }
+
+    /// Internal: creates an empty compositor without GPU resources.
+    fn create_empty(width: u32, height: u32, scale_factor: f32) -> Self {
         Self {
             render_targets: None,
             blur_pipeline: None,
@@ -125,7 +200,7 @@ impl Compositor {
             backdrop_enabled: true,
             surface_format: None,
             physical_size: (width, height),
-            scale_factor: scale_factor.max(0.001), // Clamp to positive
+            scale_factor: scale_factor.max(0.001),
             scaled_quad_buffer: Vec::new(),
             scaled_text_buffer: Vec::new(),
             stored_device: None,
@@ -133,7 +208,204 @@ impl Compositor {
             sdf_pipeline: None,
             instance_buffer: None,
             region_blur_pool: None,
+            styled_text_pipeline: None,
+            vibrant_text_pipeline: None,
         }
+    }
+
+    /// Internal: creates a compositor with specified pre-warming options.
+    ///
+    /// This is the implementation used by [`CompositorBuilder::build`].
+    pub(crate) fn new_with_options(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        surface_format: wgpu::TextureFormat,
+        scale_factor: f32,
+        prewarm_set: Option<PipelineSet>,
+    ) -> Result<Self, CompositorError> {
+        let mut compositor = Self {
+            render_targets: None,
+            blur_pipeline: None,
+            kawase_pipeline: None,
+            dual_filter_pipeline: None,
+            blit_pipeline: None,
+            material_pipeline: None,
+            text_pipeline: None,
+            backdrop_config: BackdropConfig::default(),
+            backdrop_enabled: true,
+            surface_format: Some(surface_format),
+            physical_size: (width, height),
+            scale_factor: scale_factor.max(0.001),
+            scaled_quad_buffer: Vec::new(),
+            scaled_text_buffer: Vec::new(),
+            stored_device: None,
+            stored_queue: None,
+            sdf_pipeline: None,
+            instance_buffer: None,
+            region_blur_pool: None,
+            styled_text_pipeline: None,
+            vibrant_text_pipeline: None,
+        };
+
+        // Pre-warm specified pipelines
+        if let Some(set) = prewarm_set {
+            compositor.prewarm_pipelines_internal(device, queue, surface_format, &set)?;
+        }
+
+        // Initialize render targets (needed for backdrop blur)
+        compositor.render_targets = Some(RenderTargetManager::new(
+            device,
+            width,
+            height,
+            surface_format,
+            compositor.backdrop_config.downsample_factor,
+        ));
+
+        Ok(compositor)
+    }
+
+    /// Pre-warms the specified pipelines.
+    ///
+    /// Call this to compile pipelines that weren't included in the initial
+    /// pre-warm set. Useful for:
+    /// - Compiling additional pipelines during a loading screen
+    /// - Lazy compilation of rarely-used features
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // During loading screen
+    /// compositor.prewarm_pipelines(PipelineSet::RICH)?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::PipelineCompilationFailed`] if any pipeline
+    /// fails to compile.
+    pub fn prewarm_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        set: PipelineSet,
+    ) -> Result<(), CompositorError> {
+        let format = self.surface_format.ok_or(CompositorError::NotInitialized)?;
+        self.prewarm_pipelines_internal(device, queue, format, &set)
+    }
+
+    /// Internal implementation of pipeline pre-warming.
+    fn prewarm_pipelines_internal(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        set: &PipelineSet,
+    ) -> Result<(), CompositorError> {
+        for pipeline in set.iter() {
+            match pipeline {
+                Pipeline::Sdf => {
+                    if self.sdf_pipeline.is_none() {
+                        self.sdf_pipeline = Some(SdfPipeline::new(device, queue, format));
+                        // Also create instance buffer
+                        if self.instance_buffer.is_none() {
+                            self.instance_buffer =
+                                Some(device.create_buffer(&wgpu::BufferDescriptor {
+                                    label: Some("Lumina Instance Buffer"),
+                                    size: (INITIAL_INSTANCE_CAPACITY
+                                        * std::mem::size_of::<QuadInstance>())
+                                        as u64,
+                                    usage: wgpu::BufferUsages::VERTEX
+                                        | wgpu::BufferUsages::COPY_DST,
+                                    mapped_at_creation: false,
+                                }));
+                        }
+                    }
+                }
+                Pipeline::Text => {
+                    if self.text_pipeline.is_none() {
+                        self.text_pipeline = Some(TextPipeline::new(device, queue, format));
+                    }
+                }
+                Pipeline::StyledText => {
+                    if self.styled_text_pipeline.is_none() {
+                        self.styled_text_pipeline =
+                            Some(StyledTextPipeline::new(device, queue, format));
+                    }
+                }
+                Pipeline::Blur => {
+                    if self.blur_pipeline.is_none() {
+                        self.blur_pipeline = Some(BlurPipeline::new(device, format));
+                    }
+                }
+                Pipeline::Kawase => {
+                    if self.kawase_pipeline.is_none() {
+                        self.kawase_pipeline = Some(KawasePipeline::new(device, format));
+                    }
+                }
+                Pipeline::DualFilter => {
+                    if self.dual_filter_pipeline.is_none() {
+                        self.dual_filter_pipeline = Some(DualFilterPipeline::new(device, format));
+                    }
+                }
+                Pipeline::Material => {
+                    if self.material_pipeline.is_none() {
+                        self.material_pipeline = Some(MaterialPipeline::new(device, format));
+                    }
+                }
+                Pipeline::VibrantText => {
+                    if self.vibrant_text_pipeline.is_none() {
+                        self.vibrant_text_pipeline = Some(VibrantTextPipeline::new(device, format));
+                    }
+                }
+                Pipeline::Blit => {
+                    if self.blit_pipeline.is_none() {
+                        self.blit_pipeline = Some(BlitPipeline::new(device, format));
+                    }
+                }
+                #[cfg(feature = "text-sdf")]
+                Pipeline::SdfText => {
+                    // SdfTextPipeline not stored in Compositor currently
+                    // This would need a dedicated field if needed
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns which pipelines are currently initialized.
+    ///
+    /// Useful for debugging and verifying pre-warming worked correctly.
+    pub fn initialized_pipelines(&self) -> PipelineSet {
+        let mut set = PipelineSet::empty();
+        if self.sdf_pipeline.is_some() {
+            set = set.with(Pipeline::Sdf);
+        }
+        if self.text_pipeline.is_some() {
+            set = set.with(Pipeline::Text);
+        }
+        if self.styled_text_pipeline.is_some() {
+            set = set.with(Pipeline::StyledText);
+        }
+        if self.blur_pipeline.is_some() {
+            set = set.with(Pipeline::Blur);
+        }
+        if self.kawase_pipeline.is_some() {
+            set = set.with(Pipeline::Kawase);
+        }
+        if self.dual_filter_pipeline.is_some() {
+            set = set.with(Pipeline::DualFilter);
+        }
+        if self.material_pipeline.is_some() {
+            set = set.with(Pipeline::Material);
+        }
+        if self.vibrant_text_pipeline.is_some() {
+            set = set.with(Pipeline::VibrantText);
+        }
+        if self.blit_pipeline.is_some() {
+            set = set.with(Pipeline::Blit);
+        }
+        set
     }
 
     /// Creates a compositor from an existing wgpu device and queue.
@@ -215,6 +487,8 @@ impl Compositor {
             sdf_pipeline: Some(sdf_pipeline),
             instance_buffer: Some(instance_buffer),
             region_blur_pool: None,
+            styled_text_pipeline: None,
+            vibrant_text_pipeline: None,
         }
     }
 
@@ -2194,34 +2468,34 @@ mod tests {
     use crate::compositor::config::BlurAlgorithm;
 
     #[test]
-    fn compositor_new_is_not_initialized() {
-        let compositor = Compositor::new(800, 600, 1.0);
+    fn compositor_create_empty_is_not_initialized() {
+        let compositor = Compositor::create_empty(800, 600, 1.0);
         assert!(!compositor.is_initialized());
     }
 
     #[test]
-    fn compositor_new_has_correct_size() {
-        let compositor = Compositor::new(1920, 1080, 1.0);
+    fn compositor_create_empty_has_correct_size() {
+        let compositor = Compositor::create_empty(1920, 1080, 1.0);
         assert_eq!(compositor.physical_size(), (1920, 1080));
         assert_eq!(compositor.logical_size(), (1920.0, 1080.0));
     }
 
     #[test]
     fn compositor_default_scale_factor() {
-        let compositor = Compositor::new(800, 600, 1.0);
+        let compositor = Compositor::create_empty(800, 600, 1.0);
         assert!((compositor.scale_factor() - 1.0).abs() < 0.001);
     }
 
     #[test]
     fn compositor_set_scale_factor() {
-        let mut compositor = Compositor::new(800, 600, 1.0);
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
         compositor.set_scale_factor(2.0);
         assert!((compositor.scale_factor() - 2.0).abs() < 0.001);
     }
 
     #[test]
     fn compositor_scale_factor_clamps_to_positive() {
-        let mut compositor = Compositor::new(800, 600, 1.0);
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
         compositor.set_scale_factor(0.0);
         assert!(compositor.scale_factor() > 0.0);
         compositor.set_scale_factor(-1.0);
@@ -2230,7 +2504,7 @@ mod tests {
 
     #[test]
     fn compositor_backdrop_config_default() {
-        let compositor = Compositor::new(800, 600, 1.0);
+        let compositor = Compositor::create_empty(800, 600, 1.0);
         assert!(compositor.backdrop_enabled());
         assert_eq!(compositor.backdrop_config().algorithm, BlurAlgorithm::Kawase);
         assert!((compositor.backdrop_config().blur_radius - 20.0).abs() < 0.001);
@@ -2239,7 +2513,7 @@ mod tests {
 
     #[test]
     fn compositor_toggle_backdrop() {
-        let mut compositor = Compositor::new(800, 600, 1.0);
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
         compositor.set_backdrop_enabled(false);
         assert!(!compositor.backdrop_enabled());
         compositor.set_backdrop_enabled(true);
@@ -2248,7 +2522,7 @@ mod tests {
 
     #[test]
     fn compositor_device_queue_none_without_from_device() {
-        let compositor = Compositor::new(800, 600, 1.0);
+        let compositor = Compositor::create_empty(800, 600, 1.0);
         assert!(compositor.device().is_none());
         assert!(compositor.queue().is_none());
         assert!(!compositor.sdf_pipeline_ready());
@@ -2257,24 +2531,24 @@ mod tests {
     #[test]
     fn compositor_logical_size_with_scale_factor() {
         // Scale factor passed at construction
-        let compositor = Compositor::new(1920, 1080, 2.0);
+        let compositor = Compositor::create_empty(1920, 1080, 2.0);
         // Logical size should be physical / scale
         assert_eq!(compositor.logical_size(), (960.0, 540.0));
     }
 
     #[test]
     fn compositor_scale_factor_at_construction() {
-        let compositor = Compositor::new(800, 600, 2.5);
+        let compositor = Compositor::create_empty(800, 600, 2.5);
         assert!((compositor.scale_factor() - 2.5).abs() < 0.001);
     }
 
     #[test]
     fn compositor_scale_factor_clamped_at_construction() {
         // Negative and zero scale factors should be clamped
-        let compositor = Compositor::new(800, 600, -1.0);
+        let compositor = Compositor::create_empty(800, 600, -1.0);
         assert!(compositor.scale_factor() > 0.0);
 
-        let compositor = Compositor::new(800, 600, 0.0);
+        let compositor = Compositor::create_empty(800, 600, 0.0);
         assert!(compositor.scale_factor() > 0.0);
     }
 }

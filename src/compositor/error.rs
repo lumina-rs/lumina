@@ -1,5 +1,7 @@
 //! Compositor error types.
 
+use crate::backend::pipelines::Pipeline;
+
 /// Errors that can occur during compositor operations.
 #[derive(Debug, thiserror::Error)]
 pub enum CompositorError {
@@ -33,6 +35,17 @@ pub enum CompositorError {
         /// Current pool capacity
         capacity: usize,
     },
+
+    /// Pipeline compilation failed.
+    ///
+    /// This usually indicates a GPU driver issue. Try updating your graphics drivers.
+    #[error("Failed to compile {pipeline:?} pipeline: {message}\nHint: Try updating your graphics drivers.")]
+    PipelineCompilationFailed {
+        /// The pipeline that failed to compile
+        pipeline: Pipeline,
+        /// Error message from the GPU driver
+        message: String,
+    },
 }
 
 #[cfg(test)]
@@ -59,5 +72,17 @@ mod tests {
         let error = CompositorError::TextPipelineNotInitialized;
         let msg = format!("{}", error);
         assert!(msg.contains("Text pipeline"));
+    }
+
+    #[test]
+    fn compositor_error_pipeline_compilation_display() {
+        let error = CompositorError::PipelineCompilationFailed {
+            pipeline: Pipeline::Sdf,
+            message: "shader validation failed".to_string(),
+        };
+        let msg = format!("{}", error);
+        assert!(msg.contains("Sdf"));
+        assert!(msg.contains("shader validation failed"));
+        assert!(msg.contains("drivers"));
     }
 }

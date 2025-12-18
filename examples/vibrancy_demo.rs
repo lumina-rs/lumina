@@ -183,7 +183,7 @@ impl MaterialPreset {
 struct VibrancyApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     start_time: Instant,
     frame_times: VecDeque<f64>,
     frame_count: u64,
@@ -208,7 +208,7 @@ impl VibrancyApp {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(WINDOW_WIDTH, WINDOW_HEIGHT, 1.0),
+            compositor: None,
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
@@ -243,7 +243,9 @@ impl VibrancyApp {
             reduced_transparency: self.reduced_transparency,
             ..Default::default()
         };
-        self.compositor.set_backdrop_config(config);
+        if let Some(ref mut compositor) = self.compositor {
+            compositor.set_backdrop_config(config);
+        }
     }
 
     fn avg_fps(&self) -> f64 {
@@ -479,14 +481,17 @@ impl ApplicationHandler for VibrancyApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        self.compositor.initialize(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
+        self.compositor = Some(
+            Compositor::new(
+                &gpu.device,
+                &gpu.queue,
+                size.width,
+                size.height,
+                gpu.surface_config.format,
+                scale_factor,
+            )
+            .expect("Failed to create compositor"),
         );
-        self.compositor.set_scale_factor(scale_factor);
         self.update_backdrop_config();
 
         self.window = Some(window);
@@ -628,15 +633,18 @@ impl ApplicationHandler for VibrancyApp {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(gpu) = &mut self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
                 let frame_start = Instant::now();
 
                 let Some(gpu) = &mut self.gpu else {
+                    return;
+                };
+                let Some(compositor) = &mut self.compositor else {
                     return;
                 };
 
@@ -646,7 +654,7 @@ impl ApplicationHandler for VibrancyApp {
                     self.start_time.elapsed().as_secs_f32()
                 };
 
-                let (width, height) = self.compositor.logical_size();
+                let (width, height) = compositor.logical_size();
 
                 // Background: Rich animated content
                 let background = create_background_instances(width, height, time);
@@ -656,7 +664,7 @@ impl ApplicationHandler for VibrancyApp {
                     width,
                     height,
                     &self.presets,
-                    self.compositor.backdrop_config(),
+                    compositor.backdrop_config(),
                 );
 
                 // Ensure buffer capacity
@@ -699,8 +707,8 @@ impl ApplicationHandler for VibrancyApp {
                     a: 1.0,
                 };
 
-                if self.compositor.backdrop_enabled() && self.compositor.is_initialized() {
-                    self.compositor
+                if compositor.backdrop_enabled() && compositor.is_initialized() {
+                    compositor
                         .render_with_backdrop(
                             &mut encoder,
                             &gpu.device,
@@ -718,7 +726,7 @@ impl ApplicationHandler for VibrancyApp {
                 } else {
                     let all_instances: Vec<_> =
                         background.into_iter().chain(foreground.into_iter()).collect();
-                    self.compositor
+                    compositor
                         .render(
                             &mut encoder,
                             &gpu.queue,

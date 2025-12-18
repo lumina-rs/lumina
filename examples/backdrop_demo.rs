@@ -180,8 +180,16 @@ impl BackdropApp {
         }
     }
 
-    fn create_compositor(width: u32, height: u32, scale_factor: f32) -> Compositor {
-        let mut compositor = Compositor::new(width, height, scale_factor);
+    fn create_compositor(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        scale_factor: f32,
+    ) -> Compositor {
+        let mut compositor = Compositor::new(device, queue, width, height, format, scale_factor)
+            .expect("Failed to create compositor");
         compositor.set_backdrop_config(BackdropConfig {
             blur_radius: 16.0,
             downsample_factor: 0.5,
@@ -392,14 +400,14 @@ impl ApplicationHandler for BackdropApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor with GPU resources
-        let mut compositor = Self::create_compositor(size.width, size.height, scale_factor);
-        compositor.initialize(
+        // Initialize compositor with GPU resources and pre-warmed pipelines
+        let compositor = Self::create_compositor(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
+            scale_factor,
         );
 
         // Initialize ViewTree - this is the single source of truth for foreground panels.

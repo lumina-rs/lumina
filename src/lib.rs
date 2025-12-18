@@ -113,7 +113,13 @@ pub use web::{
 };
 
 // Compositor re-exports (always available)
-pub use compositor::{BackdropConfig, Compositor, CompositorError, OverlayCompositor, OverlayConfig};
+pub use compositor::{
+    BackdropConfig, Compositor, CompositorBuilder, CompositorError, OverlayCompositor,
+    OverlayConfig,
+};
+
+// Pipeline pre-warming (always available)
+pub use backend::pipelines::{Pipeline, PipelineSet, PipelineSetBuilder};
 
 // Engine re-exports (always available)
 pub use engine::{

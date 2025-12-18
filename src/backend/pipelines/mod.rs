@@ -11,12 +11,29 @@
 //! - `styled_text`: Text rendering with outlines and shadows
 //! - `vibrant_text`: Backdrop-aware text rendering
 //! - `sdf_text`: Resolution-independent SDF text rendering (feature: `text-sdf`)
+//!
+//! # Pipeline Pre-warming
+//!
+//! Use [`PipelineSet`] to specify which pipelines to compile during initialization:
+//!
+//! ```ignore
+//! use lumina::{Compositor, PipelineSet};
+//!
+//! // Default: STANDARD preset (Sdf, Text, Kawase, Blit)
+//! let compositor = Compositor::new(&device, &queue, w, h, format, scale)?;
+//!
+//! // Custom: Use builder for advanced control
+//! let compositor = Compositor::builder()
+//!     .prewarm(PipelineSet::RICH)
+//!     .build(&device, &queue, format)?;
+//! ```
 
 mod blur;
 mod blit;
 mod dual_filter;
 mod kawase;
 mod material;
+mod registry;
 mod sdf;
 mod text;
 mod vibrant_text;
@@ -29,6 +46,7 @@ pub use blit::{BlitCopyParams, BlitPipeline, BlitUniforms};
 pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseUniforms};
 pub use material::{MaterialCompositeParams, MaterialPipeline, MaterialUniforms};
+pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
 pub use sdf::{SdfPipeline, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};

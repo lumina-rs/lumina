@@ -430,8 +430,16 @@ impl ApplicationHandler for LateLatchApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor with viewport size and scale
-        let compositor = Compositor::new(size.width, size.height, scale_factor);
+        // Initialize compositor with pre-warmed pipelines
+        let compositor = Compositor::new(
+            &gpu.device,
+            &gpu.queue,
+            size.width,
+            size.height,
+            gpu.surface_config.format,
+            scale_factor,
+        )
+        .expect("Failed to create compositor");
 
         self.window = Some(window);
         self.gpu = Some(gpu);

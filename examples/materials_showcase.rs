@@ -143,7 +143,7 @@ impl GpuState {
 struct MaterialsApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     damage_tracker: DamageTracker,
     start_time: Instant,
     frame_times: VecDeque<f64>,
@@ -161,7 +161,7 @@ impl MaterialsApp {
         Self {
             window: None,
             gpu: None,
-            compositor: Compositor::new(WINDOW_WIDTH, WINDOW_HEIGHT, 1.0),
+            compositor: None,
             damage_tracker: DamageTracker::new(WINDOW_WIDTH, WINDOW_HEIGHT),
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
@@ -179,7 +179,9 @@ impl MaterialsApp {
         let mut config = BackdropConfig::with_quality(self.quality);
         config.algorithm = self.algorithm;
         config.blur_radius = self.blur_radius;
-        self.compositor.set_backdrop_config(config);
+        if let Some(ref mut compositor) = self.compositor {
+            compositor.set_backdrop_config(config);
+        }
     }
 
     fn avg_fps(&self) -> f64 {
@@ -405,14 +407,16 @@ impl ApplicationHandler for MaterialsApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        self.compositor.initialize(
+        let mut compositor = Compositor::new(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
-        );
-        self.compositor.set_scale_factor(scale_factor);
+            scale_factor,
+        )
+        .expect("Failed to create compositor");
+        self.compositor = Some(compositor);
         self.update_config();
 
         self.window = Some(window);
@@ -513,9 +517,9 @@ impl ApplicationHandler for MaterialsApp {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(gpu) = &mut self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                     self.damage_tracker.resize(size.width, size.height);
                 }
             }
@@ -523,6 +527,7 @@ impl ApplicationHandler for MaterialsApp {
                 let frame_start = Instant::now();
 
                 let Some(gpu) = &mut self.gpu else { return };
+                let Some(compositor) = &mut self.compositor else { return };
 
                 let time = if self.paused {
                     self.pause_time
@@ -530,7 +535,7 @@ impl ApplicationHandler for MaterialsApp {
                     self.start_time.elapsed().as_secs_f32()
                 };
 
-                let (width, height) = self.compositor.logical_size();
+                let (width, height) = compositor.logical_size();
 
                 // Damage tracking: when animation is running, everything changes
                 // so request full redraw. When paused, nothing changes.
@@ -568,7 +573,7 @@ impl ApplicationHandler for MaterialsApp {
 
                 let clear_color = wgpu::Color { r: 0.06, g: 0.06, b: 0.1, a: 1.0 };
 
-                self.compositor
+                compositor
                     .render_with_backdrop(
                         &mut encoder,
                         &gpu.device,
