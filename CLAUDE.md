@@ -252,6 +252,57 @@ This would have identified the shape primitives gap before it became technical d
 - Don't create helpers or abstractions for one-time operations
 - Don't design for hypothetical future requirements
 
+### Refactoring: Preserve Behavior Exactly
+
+**A refactor changes structure, not behavior.** When moving or reorganizing code:
+
+1. **Copy first, adapt second.** Don't rewrite from scratch. Extract the existing implementation and modify only what's necessary for the new structure.
+
+2. **Use git to reference the old code.** Before deleting old implementations:
+   ```bash
+   # Save the old implementation for reference
+   git show HEAD:src/module/old_file.rs > /tmp/old_impl.rs
+   # Or view specific functions
+   git show HEAD:src/compositor/compositor.rs | grep -A 200 "fn render_with_backdrop"
+   ```
+
+3. **Verify behavior preservation.** If there's a visual demo or test that exercises the code, run it before AND after. The output should be identical.
+
+4. **Watch for subtle logic differences:**
+   - Different method variants (e.g., `encode_blur` vs `encode_blur_isolated`)
+   - Missing calculations (e.g., `ExpandedRect`, UV adjustments)
+   - Changed execution order (e.g., clear before vs after blur)
+   - Lost parameters (e.g., `corner_radii`, `source_rect`)
+
+5. **If the old code is complex, understand why.** Multi-pass rendering, isolated encode calls, and UV adjustments exist for reasons. Don't simplify them away.
+
+#### Example: What NOT to Do
+
+```rust
+// OLD: Complex but correct
+let expanded = ExpandedRect::new(region.rect, blur_radius, viewport);
+let source_uv = expanded.source_uv_rect(viewport);
+pipeline.encode_copy_isolated(encoder, queue, device, &params);
+
+// WRONG: "Simplified" but broken
+pipeline.encode_copy(encoder, queue, &params);  // Missing isolation, UV calc
+```
+
+#### Example: What TO Do
+
+```rust
+// Step 1: Copy the old implementation exactly
+// Step 2: Change only the field access paths
+let expanded = ExpandedRect::new(region.rect, config.blur_radius, viewport);
+let source_uv = expanded.source_uv_rect(viewport);
+resources.blit_pipeline.encode_copy_isolated(encoder, queue, device, &BlitCopyParams {
+    source: scene_view,
+    target: pool.blur_a_view(i),
+    source_rect: Some(source_uv),  // Preserved from old code
+    // ... rest preserved exactly
+});
+```
+
 ### Flag Code Smells
 
 When implementing features or fixing bugs, **always flag code smells** you encounter, even if fixing them isn't part of the current task. Lumina is pre-1.0—now is the time to fix API issues.
@@ -280,7 +331,7 @@ When you notice a smell:
 
 #### Known Technical Debt
 
-- **Compositor render API**: Multiple render methods with overlapping functionality and unclear selection criteria. See `render()`, `render_with_backdrop()`, `render_with_backdrop_regions()`. Should consolidate to single entry point with options struct.
+- *(None currently tracked)*
 
 ### Providing Recommendations
 

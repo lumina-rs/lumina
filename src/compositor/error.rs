@@ -28,6 +28,20 @@ pub enum CompositorError {
         pipeline: Pipeline,
     },
 
+    /// A pipeline required by the backdrop configuration is not available.
+    ///
+    /// This error provides detailed context about which effect triggered the
+    /// requirement and how to resolve it.
+    #[error("{pipeline:?} pipeline required by {effect} but not initialized.\nHint: {hint}")]
+    MissingPipeline {
+        /// The pipeline that is missing
+        pipeline: Pipeline,
+        /// Description of the effect that requires this pipeline
+        effect: String,
+        /// Actionable hint for resolving the error
+        hint: String,
+    },
+
     /// The text pipeline is not available.
     ///
     /// Call [`Compositor::initialize`] to set up the text pipeline.
@@ -56,6 +70,13 @@ pub enum CompositorError {
         /// Error message from the GPU driver
         message: String,
     },
+
+    /// Backdrop rendering is not yet supported in the unified render API.
+    ///
+    /// Use [`Compositor::render_with_backdrop_regions`] for backdrop effects
+    /// until the unified API is fully implemented.
+    #[error("Backdrop rendering not yet supported in render_unified(). Use render_with_backdrop_regions() instead")]
+    BackdropNotSupported,
 }
 
 impl CompositorError {
@@ -112,5 +133,19 @@ mod tests {
         assert!(msg.contains("not ready"));
         assert!(msg.contains("PipelineSet"));
         assert!(msg.contains("prewarm"));
+    }
+
+    #[test]
+    fn compositor_error_missing_pipeline_display() {
+        let error = CompositorError::MissingPipeline {
+            pipeline: Pipeline::Material,
+            effect: "frosted_glass()".to_string(),
+            hint: "Use PipelineSet::rich() or PipelineSet::standard().with(Pipeline::Material)".to_string(),
+        };
+        let msg = format!("{}", error);
+        assert!(msg.contains("Material"));
+        assert!(msg.contains("frosted_glass()"));
+        assert!(msg.contains("Hint:"));
+        assert!(msg.contains("PipelineSet::rich()"));
     }
 }

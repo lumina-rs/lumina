@@ -1,0 +1,149 @@
+//! Mutable per-frame state for the compositor.
+//!
+//! This module contains state that changes during rendering, such as
+//! instance buffers and configuration. By separating it from immutable
+//! GPU resources, we enable clean borrowing patterns.
+
+use std::sync::Arc;
+
+use crate::backend::buffers::{QuadInstance, TextInstance};
+use crate::compositor::config::BackdropConfig;
+use crate::compositor::occlusion::OcclusionTracker;
+
+/// Mutable per-frame state owned by the compositor.
+///
+/// This state can be mutated independently from GPU resources, enabling
+/// clean borrowing patterns in the render path. For example, we can
+/// mutate `scaled_quad_buffer` while holding an immutable reference to
+/// pipeline resources.
+///
+/// # Buffer Pooling
+///
+/// The `scaled_quad_buffer` and `scaled_text_buffer` are reused across
+/// frames to avoid per-frame allocations. This significantly reduces
+/// allocation overhead at high refresh rates (120Hz+).
+pub struct CompositorState {
+    /// Physical viewport size in pixels
+    pub physical_size: (u32, u32),
+
+    /// Display scale factor (1.0 = standard, 2.0 = Retina)
+    pub scale_factor: f32,
+
+    /// Cached surface format
+    pub surface_format: Option<wgpu::TextureFormat>,
+
+    /// Backdrop blur effect configuration
+    pub backdrop_config: BackdropConfig,
+
+    /// Whether backdrop blur effects are enabled
+    pub backdrop_enabled: bool,
+
+    /// Reusable buffer for scaled quad instances (avoids per-frame allocations)
+    pub scaled_quad_buffer: Vec<QuadInstance>,
+
+    /// Reusable buffer for scaled text instances (avoids per-frame allocations)
+    pub scaled_text_buffer: Vec<TextInstance>,
+
+    /// Stored device reference (for game engine integration)
+    pub stored_device: Option<Arc<wgpu::Device>>,
+
+    /// Stored queue reference (for game engine integration)
+    pub stored_queue: Option<Arc<wgpu::Queue>>,
+
+    /// Occlusion tracker for render culling optimization
+    pub occlusion_tracker: Option<OcclusionTracker>,
+}
+
+impl CompositorState {
+    /// Creates a new state with default values.
+    pub fn new(width: u32, height: u32, scale: f32) -> Self {
+        Self {
+            physical_size: (width, height),
+            scale_factor: scale.max(0.001), // Clamp to prevent division by zero
+            surface_format: None,
+            backdrop_config: BackdropConfig::default(),
+            backdrop_enabled: true,
+            scaled_quad_buffer: Vec::with_capacity(1024),
+            scaled_text_buffer: Vec::with_capacity(256),
+            stored_device: None,
+            stored_queue: None,
+            occlusion_tracker: None,
+        }
+    }
+
+    /// Scales quad instances for HiDPI and uploads to the GPU buffer.
+    ///
+    /// Returns the number of instances uploaded.
+    pub fn scale_and_upload_quads(
+        &mut self,
+        queue: &wgpu::Queue,
+        buffer: &wgpu::Buffer,
+        quads: &[QuadInstance],
+    ) -> usize {
+        let count = quads.len();
+        if count == 0 {
+            return 0;
+        }
+
+        if self.needs_scaling() {
+            self.scaled_quad_buffer.clear();
+            self.scaled_quad_buffer
+                .extend(quads.iter().map(|i| i.scaled(self.scale_factor)));
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
+        } else {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(quads));
+        }
+
+        count
+    }
+
+    /// Scales text instances for HiDPI and uploads to the GPU buffer.
+    ///
+    /// Returns the number of instances uploaded.
+    pub fn scale_and_upload_text(
+        &mut self,
+        queue: &wgpu::Queue,
+        buffer: &wgpu::Buffer,
+        text: &[TextInstance],
+    ) -> usize {
+        let count = text.len();
+        if count == 0 {
+            return 0;
+        }
+
+        if self.needs_scaling() {
+            self.scaled_text_buffer.clear();
+            self.scaled_text_buffer
+                .extend(text.iter().map(|i| i.scaled(self.scale_factor)));
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.scaled_text_buffer));
+        } else {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(text));
+        }
+
+        count
+    }
+
+    /// Returns true if HiDPI scaling is needed.
+    #[inline]
+    pub fn needs_scaling(&self) -> bool {
+        (self.scale_factor - 1.0).abs() >= 0.001
+    }
+
+    /// Returns the physical width.
+    #[inline]
+    pub fn width(&self) -> u32 {
+        self.physical_size.0
+    }
+
+    /// Returns the physical height.
+    #[inline]
+    pub fn height(&self) -> u32 {
+        self.physical_size.1
+    }
+}
+
+impl Default for CompositorState {
+    fn default() -> Self {
+        Self::new(800, 600, 1.0)
+    }
+}

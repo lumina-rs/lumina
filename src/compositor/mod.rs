@@ -45,6 +45,10 @@ mod error;
 mod occlusion;
 mod overlay;
 mod region_blur_pool;
+mod render;
+mod request;
+mod resources;
+mod state;
 
 // Re-export all public types
 pub use backdrop::BackdropRegion;
@@ -55,3 +59,4 @@ pub use error::CompositorError;
 pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;
 pub use region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};
+pub use request::{BackdropRequest, RenderRequest};

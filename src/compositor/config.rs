@@ -1,6 +1,7 @@
 //! Configuration types for compositor effects.
 
 use crate::api::Color;
+use crate::backend::pipelines::Pipeline;
 
 /// Blur algorithm selection for backdrop effects.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -262,6 +263,81 @@ impl BackdropConfig {
     pub fn uses_solid_fallback(&self) -> bool {
         self.reduced_transparency
     }
+
+    /// Returns the pipelines required to render this backdrop configuration.
+    ///
+    /// This derives requirements from actual configuration values:
+    /// - Blur pipeline based on [`algorithm`](Self::algorithm) (if blur_radius > 0)
+    /// - Material pipeline if vibrancy, tint, or noise are non-default
+    /// - Blit pipeline for texture copy operations
+    ///
+    /// Use this to validate pipeline availability before rendering.
+    pub fn required_pipelines(&self) -> Vec<Pipeline> {
+        let mut required = Vec::with_capacity(4);
+
+        // Always need Blit for texture copy operations
+        required.push(Pipeline::Blit);
+
+        // Blur pipeline based on algorithm (if blur is enabled)
+        if self.blur_radius > 0.0 {
+            match self.algorithm {
+                BlurAlgorithm::Gaussian => required.push(Pipeline::Blur),
+                BlurAlgorithm::Kawase => required.push(Pipeline::Kawase),
+                BlurAlgorithm::DualFilter => required.push(Pipeline::DualFilter),
+            }
+        }
+
+        // Material pipeline needed for post-blur processing effects
+        let needs_material = self.vibrancy != 1.0
+            || self.brightness != 0.0
+            || self.noise_intensity > 0.0
+            || self.tint.a < 1.0; // Non-opaque tint requires material compositing
+
+        if needs_material {
+            required.push(Pipeline::Material);
+        }
+
+        required
+    }
+
+    /// Returns a human-readable description of this configuration.
+    ///
+    /// Used in error messages to help users understand which effect
+    /// triggered a missing pipeline error.
+    pub fn describe(&self) -> &'static str {
+        // Check for named presets first
+        let is_frosted = (self.vibrancy - 1.8).abs() < 0.01
+            && (self.brightness - 0.05).abs() < 0.01
+            && (self.tint.a - 0.72).abs() < 0.01;
+
+        let is_vibrant_dark = (self.vibrancy - 1.6).abs() < 0.01
+            && (self.brightness - (-0.15)).abs() < 0.01
+            && (self.tint.a - 0.85).abs() < 0.01;
+
+        let is_ultra_thin = (self.vibrancy - 1.3).abs() < 0.01
+            && (self.blur_radius - 30.0).abs() < 0.01
+            && (self.tint.a - 0.4).abs() < 0.01;
+
+        let is_thick = (self.vibrancy - 1.5).abs() < 0.01
+            && (self.blur_radius - 40.0).abs() < 0.01
+            && (self.tint.a - 0.9).abs() < 0.01;
+
+        if is_frosted {
+            "frosted_glass()"
+        } else if is_vibrant_dark {
+            "vibrant_dark()"
+        } else if is_ultra_thin {
+            "ultra_thin()"
+        } else if is_thick {
+            "thick()"
+        } else if self.blur_radius > 0.0 && self.vibrancy != 1.0 {
+            "backdrop blur with vibrancy"
+        } else if self.blur_radius > 0.0 {
+            "backdrop blur"
+        } else {
+            "backdrop effect"
+        }
+    }
 }
 
 /// Configuration for overlay/game UI mode.
@@ -334,5 +410,98 @@ mod tests {
         let config = OverlayConfig::with_format(wgpu::TextureFormat::Bgra8UnormSrgb);
         assert_eq!(config.format, wgpu::TextureFormat::Bgra8UnormSrgb);
         assert!(config.premultiplied_alpha); // Defaults preserved
+    }
+
+    #[test]
+    fn required_pipelines_default_needs_kawase() {
+        let config = BackdropConfig::default();
+        let pipelines = config.required_pipelines();
+        assert!(pipelines.contains(&Pipeline::Blit));
+        assert!(pipelines.contains(&Pipeline::Kawase));
+        // Default has non-opaque tint (0.78 alpha), so needs Material
+        assert!(pipelines.contains(&Pipeline::Material));
+    }
+
+    #[test]
+    fn required_pipelines_frosted_glass_needs_material() {
+        let config = BackdropConfig::frosted_glass();
+        let pipelines = config.required_pipelines();
+        assert!(pipelines.contains(&Pipeline::Blit));
+        assert!(pipelines.contains(&Pipeline::Kawase));
+        // Frosted glass has vibrancy=1.8, needs Material
+        assert!(pipelines.contains(&Pipeline::Material));
+    }
+
+    #[test]
+    fn required_pipelines_gaussian_algorithm() {
+        let config = BackdropConfig {
+            algorithm: BlurAlgorithm::Gaussian,
+            ..Default::default()
+        };
+        let pipelines = config.required_pipelines();
+        assert!(pipelines.contains(&Pipeline::Blur));
+        assert!(!pipelines.contains(&Pipeline::Kawase));
+    }
+
+    #[test]
+    fn required_pipelines_dual_filter_algorithm() {
+        let config = BackdropConfig {
+            algorithm: BlurAlgorithm::DualFilter,
+            ..Default::default()
+        };
+        let pipelines = config.required_pipelines();
+        assert!(pipelines.contains(&Pipeline::DualFilter));
+        assert!(!pipelines.contains(&Pipeline::Kawase));
+    }
+
+    #[test]
+    fn required_pipelines_no_blur_skips_blur_pipeline() {
+        let config = BackdropConfig {
+            blur_radius: 0.0,
+            vibrancy: 1.0,
+            brightness: 0.0,
+            noise_intensity: 0.0,
+            tint: Color::new(1.0, 1.0, 1.0, 1.0), // Opaque tint
+            ..Default::default()
+        };
+        let pipelines = config.required_pipelines();
+        assert!(pipelines.contains(&Pipeline::Blit));
+        assert!(!pipelines.contains(&Pipeline::Kawase));
+        assert!(!pipelines.contains(&Pipeline::Blur));
+        assert!(!pipelines.contains(&Pipeline::Material));
+    }
+
+    #[test]
+    fn describe_frosted_glass() {
+        let config = BackdropConfig::frosted_glass();
+        assert_eq!(config.describe(), "frosted_glass()");
+    }
+
+    #[test]
+    fn describe_vibrant_dark() {
+        let config = BackdropConfig::vibrant_dark();
+        assert_eq!(config.describe(), "vibrant_dark()");
+    }
+
+    #[test]
+    fn describe_custom_blur_with_vibrancy() {
+        let config = BackdropConfig {
+            blur_radius: 15.0,
+            vibrancy: 1.5,
+            ..Default::default()
+        };
+        assert_eq!(config.describe(), "backdrop blur with vibrancy");
+    }
+
+    #[test]
+    fn describe_simple_blur() {
+        let config = BackdropConfig {
+            blur_radius: 15.0,
+            vibrancy: 1.0,
+            brightness: 0.0,
+            tint: Color::new(1.0, 1.0, 1.0, 1.0),
+            ..Default::default()
+        };
+        assert_eq!(config.describe(), "backdrop blur");
     }
 }
