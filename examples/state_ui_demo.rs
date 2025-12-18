@@ -13,12 +13,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::{QuadInstance, TextInstance};
-use lumina::backend::pipelines::SdfPipeline;
-use lumina::backend::RenderError;
-use lumina::compositor::Compositor;
+use lumina::backend::{PresentationMode, RenderError};
+use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Computed, Signal};
+use lumina::{Color, Computed, QuadInstance, Signal, TextInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -31,8 +29,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    sdf_instance_buffer: wgpu::Buffer,
     text_instance_buffer: wgpu::Buffer,
 }
 
@@ -78,22 +74,14 @@ impl GpuState {
             format: surface_format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: PresentationMode::default().select_best(&surface_caps),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let sdf_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Instance Buffer"),
-            size: (1024 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
+        // Buffer for text instances (still needed for render_text)
         let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Text Instance Buffer"),
             size: (4096 * std::mem::size_of::<TextInstance>()) as u64,
@@ -106,8 +94,6 @@ impl GpuState {
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            sdf_instance_buffer,
             text_instance_buffer,
         })
     }
@@ -208,12 +194,15 @@ impl App {
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
+        let Some(ref mut compositor) = self.compositor else {
+            return Ok(());
+        };
         let Some(ref mut atlas) = self.glyph_atlas else {
             return Ok(());
         };
 
         // Use logical size for layout - compositor will scale to physical
-        let (w, h) = self.compositor.logical_size();
+        let (w, h) = compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Read reactive state
@@ -226,15 +215,15 @@ impl App {
         // Theme colors
         let (bg_color, card_color, text_color, muted_color) = if is_dark {
             (
-                [0.06, 0.06, 0.09, 1.0],
-                [0.12, 0.12, 0.16, 1.0],
+                Color::new(0.06, 0.06, 0.09, 1.0),
+                Color::new(0.12, 0.12, 0.16, 1.0),
                 [0.95, 0.95, 0.97, 1.0],
                 [0.55, 0.55, 0.6, 1.0],
             )
         } else {
             (
-                [0.94, 0.94, 0.96, 1.0],
-                [1.0, 1.0, 1.0, 1.0],
+                Color::new(0.94, 0.94, 0.96, 1.0),
+                Color::new(1.0, 1.0, 1.0, 1.0),
                 [0.1, 0.1, 0.12, 1.0],
                 [0.5, 0.5, 0.55, 1.0],
             )
@@ -256,9 +245,13 @@ impl App {
             QuadInstance::new()
                 .at(card1_x, card_y)
                 .size(card_width, card_height)
-                .color_rgba(card_color)
+                .color(card_color)
                 .corner_radius(16.0)
-                .shadow(20.0, [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }], [0.0, 4.0])
+                .shadow(
+                    20.0,
+                    Color::new(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
+                    [0.0, 4.0],
+                ),
         );
 
         // Counter label
@@ -284,11 +277,9 @@ impl App {
         ));
 
         // Doubled value
-        let doubled = self.text_renderer.create_buffer(
-            &format!("x2 = {}", counter_doubled),
-            16.0,
-            22.0,
-        );
+        let doubled = self
+            .text_renderer
+            .create_buffer(&format!("x2 = {}", counter_doubled), 16.0, 22.0);
         text_instances.extend(self.text_renderer.prepare_buffer(
             &doubled,
             atlas,
@@ -313,9 +304,13 @@ impl App {
             QuadInstance::new()
                 .at(card2_x, card_y)
                 .size(card_width, card_height)
-                .color_rgba(card_color)
+                .color(card_color)
                 .corner_radius(16.0)
-                .shadow(20.0, [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }], [0.0, 4.0])
+                .shadow(
+                    20.0,
+                    Color::new(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
+                    [0.0, 4.0],
+                ),
         );
 
         // Temp label
@@ -331,7 +326,7 @@ impl App {
         // Temp value
         let value = self
             .text_renderer
-            .create_buffer(&format!("{:.0}C", temperature), 64.0, 72.0);
+            .create_buffer(&format!("{:.0}°C", temperature), 64.0, 72.0);
         text_instances.extend(self.text_renderer.prepare_buffer(
             &value,
             atlas,
@@ -348,9 +343,7 @@ impl App {
             "Warm" => [1.0, 0.7, 0.3, 1.0],
             _ => [1.0, 0.4, 0.3, 1.0],
         };
-        let status = self
-            .text_renderer
-            .create_buffer(&temp_status, 16.0, 22.0);
+        let status = self.text_renderer.create_buffer(&temp_status, 16.0, 22.0);
         text_instances.extend(self.text_renderer.prepare_buffer(
             &status,
             atlas,
@@ -375,9 +368,13 @@ impl App {
             QuadInstance::new()
                 .at(card3_x, card_y)
                 .size(card_width, card_height)
-                .color_rgba(card_color)
+                .color(card_color)
                 .corner_radius(16.0)
-                .shadow(20.0, [0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }], [0.0, 4.0])
+                .shadow(
+                    20.0,
+                    Color::new(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
+                    [0.0, 4.0],
+                ),
         );
 
         // Theme label
@@ -398,12 +395,12 @@ impl App {
             QuadInstance::new()
                 .at(indicator_x, indicator_y)
                 .size(indicator_size, indicator_size)
-                .color_rgba(if is_dark {
-                    [0.2, 0.2, 0.35, 1.0]
+                .color(if is_dark {
+                    Color::new(0.2, 0.2, 0.35, 1.0)
                 } else {
-                    [1.0, 0.85, 0.3, 1.0]
+                    Color::new(1.0, 0.85, 0.3, 1.0)
                 })
-                .corner_radius(24.0)
+                .corner_radius(24.0),
         );
 
         // Theme name
@@ -458,40 +455,48 @@ impl App {
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder =
-            gpu.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Render Encoder"),
-                });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
 
-        self.compositor.render(
-            &mut encoder,
-            &gpu.queue,
-            &view,
-            &gpu.sdf_pipeline,
-            &gpu.sdf_instance_buffer,
-            &quads,
-            wgpu::Color {
-                r: bg_color[0] as f64,
-                g: bg_color[1] as f64,
-                b: bg_color[2] as f64,
-                a: 1.0,
-            },
-            time,
-            None, // damage
-            None,
-        ).expect("render failed");
+        // Render quads using the unified RenderRequest API
+        compositor
+            .render(
+                &gpu.device,
+                &gpu.queue,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &quads,
+                    clear_color: wgpu::Color {
+                        r: bg_color.r as f64,
+                        g: bg_color.g as f64,
+                        b: bg_color.b as f64,
+                        a: 1.0,
+                    },
+                    time,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
+                },
+            )
+            .expect("render failed");
 
-        self.compositor.render_text(
-            &mut encoder,
-            &gpu.device,
-            &gpu.queue,
-            &view,
-            atlas.texture_view(),
-            &gpu.text_instance_buffer,
-            &text_instances,
-            None, // damage
-        ).expect("render_text failed");
+        // Render text on top
+        compositor
+            .render_text(
+                &mut encoder,
+                &gpu.device,
+                &gpu.queue,
+                &view,
+                atlas.texture_view(),
+                &gpu.text_instance_buffer,
+                &text_instances,
+                None,
+            )
+            .expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
@@ -513,20 +518,24 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor and set scale factor for HiDPI
-        self.compositor.initialize(
+        // Create compositor with pre-warmed pipelines (modern API)
+        let compositor = Compositor::new(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
-        );
-        self.compositor.set_scale_factor(scale_factor);
+            scale_factor,
+        )
+        .expect("Failed to create compositor");
+
+        // Set scale factor on text renderer for HiDPI
         self.text_renderer.set_scale_factor(scale_factor);
 
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
         self.start_time = Instant::now();
 
         println!("Lumina Reactive State UI Demo");
@@ -572,9 +581,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(ref mut gpu) = self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {

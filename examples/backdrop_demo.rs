@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::RenderError;
+use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, RenderRequest};
 
 // ViewTree is always used for foreground rendering, inspector is optional
@@ -91,8 +91,7 @@ impl GpuState {
             format: surface_format,
             width,
             height,
-            // AutoNoVsync prefers Mailbox (low latency) with automatic fallback
-            present_mode: wgpu::PresentMode::AutoNoVsync,
+            present_mode: PresentationMode::default().select_best(&surface_caps),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,

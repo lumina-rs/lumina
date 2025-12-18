@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::RenderError;
+use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::RenderRequest;
 use lumina::{Compositor, QuadInstance};
 use winit::application::ApplicationHandler;
@@ -82,7 +82,7 @@ impl GpuState {
             format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: PresentationMode::default().select_best(&caps),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,

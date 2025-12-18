@@ -46,11 +46,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::TextInstance;
-use lumina::backend::pipelines::SdfPipeline;
-use lumina::backend::RenderError;
+use lumina::backend::{PresentationMode, RenderError};
+use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, Compositor, Computed, QuadInstance, Signal, View, ViewTree};
+use lumina::{Color, Computed, Signal, TextInstance, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -164,27 +163,27 @@ struct Theme {
 impl Theme {
     fn dark() -> Self {
         Self {
-            bg: Color::from_rgba(0.07, 0.07, 0.10, 1.0),
-            card: Color::from_rgba(0.12, 0.12, 0.16, 1.0),
-            card_hover: Color::from_rgba(0.15, 0.15, 0.19, 1.0),
-            text: Color::from_rgba(0.95, 0.95, 0.97, 1.0),
-            text_dim: Color::from_rgba(0.55, 0.55, 0.62, 1.0),
-            accent: Color::from_rgba(0.35, 0.55, 0.95, 1.0),
-            success: Color::from_rgba(0.30, 0.75, 0.45, 1.0),
-            border: Color::from_rgba(0.25, 0.25, 0.30, 1.0),
+            bg: Color::new(0.07, 0.07, 0.10, 1.0),
+            card: Color::new(0.12, 0.12, 0.16, 1.0),
+            card_hover: Color::new(0.15, 0.15, 0.19, 1.0),
+            text: Color::new(0.95, 0.95, 0.97, 1.0),
+            text_dim: Color::new(0.55, 0.55, 0.62, 1.0),
+            accent: Color::new(0.35, 0.55, 0.95, 1.0),
+            success: Color::new(0.30, 0.75, 0.45, 1.0),
+            border: Color::new(0.25, 0.25, 0.30, 1.0),
         }
     }
 
     fn light() -> Self {
         Self {
-            bg: Color::from_rgba(0.96, 0.96, 0.98, 1.0),
-            card: Color::from_rgba(1.0, 1.0, 1.0, 1.0),
-            card_hover: Color::from_rgba(0.97, 0.97, 0.99, 1.0),
-            text: Color::from_rgba(0.10, 0.10, 0.12, 1.0),
-            text_dim: Color::from_rgba(0.50, 0.50, 0.55, 1.0),
-            accent: Color::from_rgba(0.25, 0.45, 0.85, 1.0),
-            success: Color::from_rgba(0.20, 0.65, 0.35, 1.0),
-            border: Color::from_rgba(0.82, 0.82, 0.85, 1.0),
+            bg: Color::new(0.96, 0.96, 0.98, 1.0),
+            card: Color::new(1.0, 1.0, 1.0, 1.0),
+            card_hover: Color::new(0.97, 0.97, 0.99, 1.0),
+            text: Color::new(0.10, 0.10, 0.12, 1.0),
+            text_dim: Color::new(0.50, 0.50, 0.55, 1.0),
+            accent: Color::new(0.25, 0.45, 0.85, 1.0),
+            success: Color::new(0.20, 0.65, 0.35, 1.0),
+            border: Color::new(0.82, 0.82, 0.85, 1.0),
         }
     }
 }
@@ -228,7 +227,7 @@ fn build_header(theme: &Theme, w: f32) -> View {
             s.width(w)
                 .height(HEADER_H)
                 .background(theme.card)
-                .shadow(4.0, Color::from_rgba(0.0, 0.0, 0.0, 0.15), [0.0, 2.0])
+                .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.15), [0.0, 2.0])
         })
         // Theme button (positioned manually via padding since we need absolute positioning)
         .child(View::new().with_style(|s| {
@@ -259,7 +258,7 @@ fn build_task_card(theme: &Theme, w: f32, is_hovered: bool, is_completed: bool) 
                 .corner_radius(10.0)
                 .shadow(
                     shadow_size,
-                    Color::from_rgba(0.0, 0.0, 0.0, 0.12),
+                    Color::new(0.0, 0.0, 0.0, 0.12),
                     [0.0, shadow_offset],
                 );
 
@@ -347,8 +346,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    quad_buffer: wgpu::Buffer,
     text_buffer: wgpu::Buffer,
 }
 
@@ -393,21 +390,12 @@ impl GpuState {
             format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: PresentationMode::default().select_best(&caps),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
-
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
-
-        let quad_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Quad Buffer"),
-            size: (1024 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         let text_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Text Buffer"),
@@ -421,8 +409,6 @@ impl GpuState {
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            quad_buffer,
             text_buffer,
         })
     }
@@ -484,11 +470,14 @@ impl App {
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
+        let Some(ref mut compositor) = self.compositor else {
+            return Ok(());
+        };
         let Some(ref mut atlas) = self.glyph_atlas else {
             return Ok(());
         };
 
-        let (w, h) = self.compositor.logical_size();
+        let (w, h) = compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Get reactive state
@@ -537,7 +526,12 @@ impl App {
             atlas,
             &gpu.queue,
             [w - PADDING - 100.0, (HEADER_H - 14.0) / 2.0],
-            [theme.text_dim.r, theme.text_dim.g, theme.text_dim.b, theme.text_dim.a],
+            [
+                theme.text_dim.r,
+                theme.text_dim.g,
+                theme.text_dim.b,
+                theme.text_dim.a,
+            ],
         ));
 
         // Theme button label
@@ -571,7 +565,12 @@ impl App {
 
             // Task title
             let title_color = if task.completed {
-                [theme.text_dim.r, theme.text_dim.g, theme.text_dim.b, theme.text_dim.a]
+                [
+                    theme.text_dim.r,
+                    theme.text_dim.g,
+                    theme.text_dim.b,
+                    theme.text_dim.a,
+                ]
             } else {
                 [theme.text.r, theme.text.g, theme.text.b, theme.text.a]
             };
@@ -596,7 +595,12 @@ impl App {
                 atlas,
                 &gpu.queue,
                 [PADDING + 16.0 + CHECKBOX_SIZE + 12.0, card_y + 38.0],
-                [theme.text_dim.r, theme.text_dim.g, theme.text_dim.b, theme.text_dim.a],
+                [
+                    theme.text_dim.r,
+                    theme.text_dim.g,
+                    theme.text_dim.b,
+                    theme.text_dim.a,
+                ],
             ));
         }
 
@@ -608,7 +612,12 @@ impl App {
             atlas,
             &gpu.queue,
             [PADDING, h - 24.0],
-            [theme.text_dim.r, theme.text_dim.g, theme.text_dim.b, theme.text_dim.a],
+            [
+                theme.text_dim.r,
+                theme.text_dim.g,
+                theme.text_dim.b,
+                theme.text_dim.a,
+            ],
         ));
 
         // Render
@@ -622,36 +631,42 @@ impl App {
                 label: Some("Render Encoder"),
             });
 
-        // Render quads from ViewTree
-        self.compositor.render(
-            &mut encoder,
-            &gpu.queue,
-            &view,
-            &gpu.sdf_pipeline,
-            &gpu.quad_buffer,
-            &quads,
-            wgpu::Color {
-                r: theme.bg.r as f64,
-                g: theme.bg.g as f64,
-                b: theme.bg.b as f64,
-                a: 1.0,
-            },
-            time,
-            None, // damage
-            None,
-        ).expect("render failed");
+        // Render quads from ViewTree using unified RenderRequest API
+        compositor
+            .render(
+                &gpu.device,
+                &gpu.queue,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &quads,
+                    clear_color: wgpu::Color {
+                        r: theme.bg.r as f64,
+                        g: theme.bg.g as f64,
+                        b: theme.bg.b as f64,
+                        a: 1.0,
+                    },
+                    time,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
+                },
+            )
+            .expect("render failed");
 
         // Render text on top
-        self.compositor.render_text(
-            &mut encoder,
-            &gpu.device,
-            &gpu.queue,
-            &view,
-            atlas.texture_view(),
-            &gpu.text_buffer,
-            &text,
-            None, // damage
-        ).expect("render_text failed");
+        compositor
+            .render_text(
+                &mut encoder,
+                &gpu.device,
+                &gpu.queue,
+                &view,
+                atlas.texture_view(),
+                &gpu.text_buffer,
+                &text,
+                None,
+            )
+            .expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
@@ -677,20 +692,23 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor and text renderer with scale factor
-        self.compositor.initialize(
+        // Create compositor with pre-warmed pipelines (modern API)
+        let compositor = Compositor::new(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
-        );
-        self.compositor.set_scale_factor(scale_factor);
+            scale_factor,
+        )
+        .expect("Failed to create compositor");
+
         self.text_renderer.set_scale_factor(scale_factor);
 
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
         self.start_time = Instant::now();
 
         println!("Lumina View API Demo - Task Manager");
@@ -720,10 +738,10 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
 
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_pos = self
-                    .compositor
-                    .to_logical(position.x as f32, position.y as f32);
-                self.update_hover();
+                if let Some(ref compositor) = self.compositor {
+                    self.mouse_pos = compositor.to_logical(position.x as f32, position.y as f32);
+                    self.update_hover();
+                }
             }
 
             WindowEvent::MouseInput {
@@ -749,9 +767,9 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::Resized(size) => {
-                if let Some(ref mut gpu) = self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
 

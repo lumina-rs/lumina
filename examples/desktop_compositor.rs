@@ -22,6 +22,7 @@ use std::time::Instant;
 
 use lumina::compositor::{OpaqueRegion, RenderRequest};
 use lumina::layout::Rect;
+use lumina::backend::PresentationMode;
 use lumina::{Color, Compositor, QuadInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -263,7 +264,7 @@ impl GpuState {
             format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: PresentationMode::default().select_best(&caps),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,

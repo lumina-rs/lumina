@@ -17,11 +17,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::{QuadInstance, TextInstance};
-use lumina::backend::pipelines::SdfPipeline;
-use lumina::backend::RenderError;
-use lumina::compositor::Compositor;
+use lumina::backend::{PresentationMode, RenderError};
+use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer, TextTransform};
+use lumina::{Color, QuadInstance, TextInstance};
 
 // =============================================================================
 // Simple 1D Spring Helper
@@ -345,8 +344,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    sdf_instance_buffer: wgpu::Buffer,
     text_instance_buffer: wgpu::Buffer,
 }
 
@@ -392,21 +389,12 @@ impl GpuState {
             format: surface_format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: PresentationMode::default().select_best(&surface_caps),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
-
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let sdf_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Instance Buffer"),
-            size: (1024 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Text Instance Buffer"),
@@ -420,8 +408,6 @@ impl GpuState {
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            sdf_instance_buffer,
             text_instance_buffer,
         })
     }
@@ -470,11 +456,14 @@ impl App {
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
+        let Some(ref mut compositor) = self.compositor else {
+            return Ok(());
+        };
         let Some(ref mut atlas) = self.glyph_atlas else {
             return Ok(());
         };
 
-        let (width, height) = self.compositor.logical_size();
+        let (width, height) = compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         let mut quads = Vec::new();
@@ -489,7 +478,7 @@ impl App {
             QuadInstance::new()
                 .at(0.0, 0.0)
                 .size(width, height)
-                .color(0.04, 0.02, 0.04, 1.0),
+                .color(Color::new(0.04, 0.02, 0.04, 1.0)),
         );
 
         // Grunge texture overlay (simulated with distorted rectangles)
@@ -501,7 +490,7 @@ impl App {
                 QuadInstance::new()
                     .at(x - 150.0, y - 100.0)
                     .size(300.0, 200.0)
-                    .color(0.08, 0.02, 0.05, 0.3)
+                    .color(Color::new(0.08, 0.02, 0.05, 0.3))
                     .corner_radii([30.0, 50.0, 40.0, 60.0])
                     .distortion(0.15),
             );
@@ -542,11 +531,11 @@ impl App {
             QuadInstance::new()
                 .at(splash_x, splash_y)
                 .size(splash_w, splash_h)
-                .color_rgba(splash.color)
+                .color(Color::new(splash.color[0], splash.color[1], splash.color[2], splash.color[3]))
                 .corner_radii([25.0, 45.0, 35.0, 15.0]) // Asymmetric for paint stroke look
                 .distortion(0.10 + (time * 1.5).sin() * 0.03)
                 .rotation(splash_rotation)
-                .shadow(18.0, [0.0, 0.0, 0.0, 0.5], [4.0, 6.0]),
+                .shadow(18.0, Color::new(0.0, 0.0, 0.0, 0.5), [4.0, 6.0]),
         );
 
         // Secondary paint drip extending right (past the text)
@@ -554,7 +543,7 @@ impl App {
             QuadInstance::new()
                 .at(splash.x + 10.0, splash_y + splash_h * 0.25)
                 .size(60.0 * splash.scale, 40.0 * splash.scale)
-                .color_rgba([splash.color[0], splash.color[1], splash.color[2], 0.75])
+                .color(Color::new(splash.color[0], splash.color[1], splash.color[2], 0.75))
                 .corner_radii([18.0, 12.0, 22.0, 14.0])
                 .distortion(0.15)
                 .rotation(splash_rotation * 0.6),
@@ -570,7 +559,7 @@ impl App {
                 QuadInstance::new()
                     .at(splat_x, splat_y)
                     .size(18.0 + i as f32 * 4.0, 12.0 + i as f32 * 2.5)
-                    .color_rgba([splash.color[0], splash.color[1], splash.color[2], 0.45])
+                    .color(Color::new(splash.color[0], splash.color[1], splash.color[2], 0.45))
                     .corner_radii([7.0, 5.0, 9.0, 6.0])
                     .distortion(0.22),
             );
@@ -670,7 +659,7 @@ impl App {
                     QuadInstance::new()
                         .at(box_x, box_y)
                         .size(sub_w + 14.0, 18.0)
-                        .color(0.0, 0.0, 0.0, 0.92)
+                        .color(Color::new(0.0, 0.0, 0.0, 0.92))
                         .corner_radius(2.0),
                 );
 
@@ -695,31 +684,37 @@ impl App {
             label: Some("Render Encoder"),
         });
 
-        // Render quads
-        self.compositor.render(
-            &mut encoder,
-            &gpu.queue,
-            &view,
-            &gpu.sdf_pipeline,
-            &gpu.sdf_instance_buffer,
-            &quads,
-            wgpu::Color { r: 0.04, g: 0.02, b: 0.04, a: 1.0 },
-            time,
-            None, // damage
-            None,
-        ).expect("render failed");
+        // Render quads using unified RenderRequest API
+        compositor
+            .render(
+                &gpu.device,
+                &gpu.queue,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &quads,
+                    clear_color: wgpu::Color { r: 0.04, g: 0.02, b: 0.04, a: 1.0 },
+                    time,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
+                },
+            )
+            .expect("render failed");
 
         // Render text
-        self.compositor.render_text(
-            &mut encoder,
-            &gpu.device,
-            &gpu.queue,
-            &view,
-            atlas.texture_view(),
-            &gpu.text_instance_buffer,
-            &text_instances,
-            None, // damage
-        ).expect("render_text failed");
+        compositor
+            .render_text(
+                &mut encoder,
+                &gpu.device,
+                &gpu.queue,
+                &view,
+                atlas.texture_view(),
+                &gpu.text_instance_buffer,
+                &text_instances,
+                None,
+            )
+            .expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
@@ -728,7 +723,7 @@ impl App {
     }
 
     fn find_hovered_item(&self, mx: f32, my: f32) -> Option<usize> {
-        let (width, height) = self.compositor.logical_size();
+        let (width, height) = self.compositor.as_ref()?.logical_size();
 
         // For arc layout, find the closest item within a reasonable distance
         let mut best_match: Option<(usize, f32)> = None;
@@ -773,14 +768,17 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        self.compositor.initialize(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
+        self.compositor = Some(
+            Compositor::new(
+                &gpu.device,
+                &gpu.queue,
+                size.width,
+                size.height,
+                gpu.surface_config.format,
+                scale_factor,
+            )
+            .expect("Failed to create compositor"),
         );
-        self.compositor.set_scale_factor(scale_factor);
         self.text_renderer.set_scale_factor(scale_factor);
 
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
@@ -829,7 +827,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let (mx, my) = self.compositor.to_logical(position.x as f32, position.y as f32);
+                let (mx, my) = if let Some(ref compositor) = self.compositor {
+                    compositor.to_logical(position.x as f32, position.y as f32)
+                } else {
+                    (position.x as f32, position.y as f32)
+                };
                 self.mouse_pos = (mx, my);
 
                 if let Some(hovered) = self.find_hovered_item(mx, my) {
@@ -851,7 +853,9 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(ref mut gpu) = self.gpu {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    if let Some(ref mut compositor) = self.compositor {
+                        compositor.resize(&gpu.device, size.width, size.height);
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -860,7 +864,11 @@ impl ApplicationHandler for App {
                 let dt = (now - self.last_frame).as_secs_f32();
                 self.last_frame = now;
 
-                let viewport = self.compositor.logical_size();
+                let viewport = self
+                    .compositor
+                    .as_ref()
+                    .map(|c| c.logical_size())
+                    .unwrap_or((1280.0, 720.0));
                 self.menu_state.update(dt, viewport);
 
                 if let Err(e) = self.render() {

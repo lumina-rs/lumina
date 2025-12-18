@@ -24,7 +24,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::PipelineSet;
-use lumina::backend::RenderError;
+use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{
     BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm, Compositor, MaterialQuality,
     RenderRequest,
@@ -90,7 +90,7 @@ impl GpuState {
             format: surface_format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoNoVsync,
+            present_mode: PresentationMode::default().select_best(&surface_caps),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,

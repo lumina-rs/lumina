@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::RenderError;
+use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::engine::Engine;
 use lumina::{Color, LateUniforms};
@@ -77,19 +77,13 @@ impl GpuState {
             .copied()
             .unwrap_or(surface_caps.formats[0]);
 
-        // Use Mailbox for lowest latency when available
-        let present_mode = if surface_caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-            wgpu::PresentMode::Mailbox
-        } else {
-            wgpu::PresentMode::Fifo
-        };
-
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             width,
             height,
-            present_mode,
+            // Mailbox for lowest latency when available
+            present_mode: PresentationMode::Mailbox.select_best(&surface_caps),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,

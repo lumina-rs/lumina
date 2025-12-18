@@ -52,7 +52,10 @@ pub enum PresentationMode {
 
 impl PresentationMode {
     /// Converts to the corresponding wgpu PresentMode.
-    fn to_wgpu(self) -> wgpu::PresentMode {
+    ///
+    /// Use this when you know the mode is supported. For automatic fallback
+    /// to supported modes, use [`select_best`](Self::select_best) instead.
+    pub fn to_wgpu(self) -> wgpu::PresentMode {
         match self {
             Self::Vsync => wgpu::PresentMode::AutoVsync,
             Self::Mailbox => wgpu::PresentMode::Mailbox,
@@ -62,7 +65,13 @@ impl PresentationMode {
     }
 
     /// Selects the best available mode from the surface capabilities.
-    fn select_best(self, capabilities: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
+    ///
+    /// If the requested mode is not supported, falls back to a similar mode:
+    /// - `Mailbox` → `FifoRelaxed` → `Fifo`
+    /// - `Immediate` → `Mailbox` → `Fifo`
+    /// - `FifoRelaxed` → `Fifo`
+    /// - `Vsync` → `Fifo`
+    pub fn select_best(self, capabilities: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
         let desired = self.to_wgpu();
 
         // Check if desired mode is available

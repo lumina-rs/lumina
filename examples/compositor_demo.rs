@@ -234,6 +234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::Arc;
     use lumina::api::Color;
     use lumina::backend::buffers::QuadInstance;
+    use lumina::backend::PresentationMode;
     use lumina::compositor::{Compositor, RenderRequest};
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -539,7 +540,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     format,
                     width: size.width,
                     height: size.height,
-                    present_mode: wgpu::PresentMode::AutoVsync,
+                    present_mode: PresentationMode::default().select_best(&caps),
                     alpha_mode: caps.alpha_modes[0],
                     view_formats: vec![],
                     desired_maximum_frame_latency: 2,

@@ -18,13 +18,12 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::{QuadInstance, TextInstance};
-use lumina::backend::pipelines::SdfPipeline;
-use lumina::backend::RenderError;
-use lumina::compositor::Compositor;
+use lumina::backend::{PresentationMode, RenderError};
+use lumina::compositor::{Compositor, RenderRequest};
 use lumina::math::Spring1D;
 use lumina::text::{GlyphAtlas, TextRenderer};
 use lumina::tools::{PhysicsRecorder, SpringSnapshot, TimelineHit, TimelineOverlay};
+use lumina::{Color, QuadInstance, TextInstance};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -89,10 +88,10 @@ impl AnimatedBox {
         QuadInstance::new()
             .at(x, y)
             .size(scaled_size, scaled_size)
-            .color_rgba(self.color)
+            .color(Color::new(self.color[0], self.color[1], self.color[2], self.color[3]))
             .corner_radii([12.0 * scale; 4])
-            .border(2.0, 1.0, 1.0, 1.0, 0.5)
-            .shadow(12.0 * scale, [0.0, 0.0, 0.0, 0.4], [4.0 * scale, 6.0 * scale])
+            .border(2.0, Color::new(1.0, 1.0, 1.0, 0.5))
+            .shadow(12.0 * scale, Color::new(0.0, 0.0, 0.0, 0.4), [4.0 * scale, 6.0 * scale])
     }
 }
 
@@ -102,8 +101,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    sdf_instance_buffer: wgpu::Buffer,
     text_instance_buffer: wgpu::Buffer,
 }
 
@@ -148,21 +145,12 @@ impl GpuState {
             format: surface_format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: PresentationMode::default().select_best(&surface_caps),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
-
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let sdf_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Instance Buffer"),
-            size: (1024 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Text Instance Buffer"),
@@ -176,8 +164,6 @@ impl GpuState {
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            sdf_instance_buffer,
             text_instance_buffer,
         })
     }
@@ -315,8 +301,10 @@ impl PhysicsRecorderApp {
             Some(a) => a,
             None => return Ok(()),
         };
-
-        let (_width, _height) = self.compositor.logical_size();
+        let compositor = match &mut self.compositor {
+            Some(c) => c,
+            None => return Ok(()),
+        };
 
         // Build quad instances
         let mut quads: Vec<QuadInstance> = Vec::new();
@@ -331,9 +319,9 @@ impl PhysicsRecorderApp {
             QuadInstance::new()
                 .at(10.0, 10.0)
                 .size(280.0, 130.0)
-                .color(0.0, 0.0, 0.0, 0.8)
+                .color(Color::new(0.0, 0.0, 0.0, 0.8))
                 .corner_radius(8.0)
-                .border(1.0, 0.4, 0.4, 0.5, 0.8)
+                .border(1.0, Color::new(0.4, 0.4, 0.5, 0.8)),
         );
 
         // Add timeline overlay quads
@@ -452,34 +440,40 @@ impl PhysicsRecorderApp {
                 label: Some("Render Encoder"),
             });
 
-        self.compositor.render(
-            &mut encoder,
-            &gpu.queue,
-            &view,
-            &gpu.sdf_pipeline,
-            &gpu.sdf_instance_buffer,
-            &quads,
-            wgpu::Color {
-                r: 0.08,
-                g: 0.08,
-                b: 0.12,
-                a: 1.0,
-            },
-            0.0,
-            None, // damage
-            None,
-        ).expect("render failed");
+        compositor
+            .render(
+                &gpu.device,
+                &gpu.queue,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &quads,
+                    clear_color: wgpu::Color {
+                        r: 0.08,
+                        g: 0.08,
+                        b: 0.12,
+                        a: 1.0,
+                    },
+                    time: 0.0,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
+                },
+            )
+            .expect("render failed");
 
-        self.compositor.render_text(
-            &mut encoder,
-            &gpu.device,
-            &gpu.queue,
-            &view,
-            glyph_atlas.texture_view(),
-            &gpu.text_instance_buffer,
-            &text_instances,
-            None, // damage
-        ).expect("render_text failed");
+        compositor
+            .render_text(
+                &mut encoder,
+                &gpu.device,
+                &gpu.queue,
+                &view,
+                glyph_atlas.texture_view(),
+                &gpu.text_instance_buffer,
+                &text_instances,
+                None, // damage
+            )
+            .expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
@@ -546,19 +540,22 @@ impl ApplicationHandler for PhysicsRecorderApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        self.compositor.initialize(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
+        self.compositor = Some(
+            Compositor::new(
+                &gpu.device,
+                &gpu.queue,
+                size.width,
+                size.height,
+                gpu.surface_config.format,
+                scale_factor,
+            )
+            .expect("Failed to create compositor"),
         );
-        self.compositor.set_scale_factor(scale_factor);
         self.text_renderer.set_scale_factor(scale_factor);
 
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
 
-        let (lw, lh) = self.compositor.logical_size();
+        let (lw, lh) = self.compositor.as_ref().unwrap().logical_size();
         self.init_boxes(lw, lh);
         self.timeline.update_layout(lw, lh);
 
@@ -626,7 +623,11 @@ impl ApplicationHandler for PhysicsRecorderApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.compositor.scale_factor();
+                let scale = self
+                    .compositor
+                    .as_ref()
+                    .map(|c| c.scale_factor())
+                    .unwrap_or(1.0);
                 self.mouse_pos = (position.x as f32 / scale, position.y as f32 / scale);
 
                 if self.mouse_down && self.timeline.is_dragging() {
@@ -650,10 +651,12 @@ impl ApplicationHandler for PhysicsRecorderApp {
             WindowEvent::Resized(size) => {
                 if let Some(ref mut gpu) = self.gpu {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
-                    let (lw, lh) = self.compositor.logical_size();
-                    self.init_boxes(lw, lh);
-                    self.timeline.update_layout(lw, lh);
+                    if let Some(ref mut compositor) = self.compositor {
+                        compositor.resize(&gpu.device, size.width, size.height);
+                        let (lw, lh) = compositor.logical_size();
+                        self.init_boxes(lw, lh);
+                        self.timeline.update_layout(lw, lh);
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {

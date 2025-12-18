@@ -44,11 +44,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::TextInstance;
-use lumina::backend::pipelines::SdfPipeline;
-use lumina::backend::RenderError;
+use lumina::backend::{PresentationMode, RenderError};
+use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, Compositor, Computed, QuadInstance, Signal, View, ViewTree};
+use lumina::{Color, Computed, Signal, TextInstance, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -342,8 +341,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    quad_buffer: wgpu::Buffer,
     text_buffer: wgpu::Buffer,
 }
 
@@ -388,21 +385,12 @@ impl GpuState {
             format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: PresentationMode::default().select_best(&caps),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
-
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
-
-        let quad_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Quad Buffer"),
-            size: (1024 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         let text_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Text Buffer"),
@@ -416,8 +404,6 @@ impl GpuState {
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            quad_buffer,
             text_buffer,
         })
     }
@@ -479,11 +465,14 @@ impl App {
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
+        let Some(ref mut compositor) = self.compositor else {
+            return Ok(());
+        };
         let Some(ref mut atlas) = self.glyph_atlas else {
             return Ok(());
         };
 
-        let (w, h) = self.compositor.logical_size();
+        let (w, h) = compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Get reactive state
@@ -637,29 +626,31 @@ impl App {
                 label: Some("Render Encoder"),
             });
 
-        // Render quads from ViewTree
-        self.compositor
+        // Render quads from ViewTree using unified RenderRequest API
+        compositor
             .render(
-                &mut encoder,
+                &gpu.device,
                 &gpu.queue,
-                &view,
-                &gpu.sdf_pipeline,
-                &gpu.quad_buffer,
-                &quads,
-                wgpu::Color {
-                    r: theme.bg.r as f64,
-                    g: theme.bg.g as f64,
-                    b: theme.bg.b as f64,
-                    a: 1.0,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &quads,
+                    clear_color: wgpu::Color {
+                        r: theme.bg.r as f64,
+                        g: theme.bg.g as f64,
+                        b: theme.bg.b as f64,
+                        a: 1.0,
+                    },
+                    time,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
                 },
-                time,
-                None, // damage
-                None, // texture_bind_group
             )
             .expect("render failed");
 
         // Render text on top
-        self.compositor
+        compositor
             .render_text(
                 &mut encoder,
                 &gpu.device,
@@ -668,7 +659,7 @@ impl App {
                 atlas.texture_view(),
                 &gpu.text_buffer,
                 &text,
-                None, // damage
+                None,
             )
             .expect("render_text failed");
 
@@ -696,16 +687,19 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor and text renderer with scale factor
-        self.compositor.initialize(
+        // Create compositor with pre-warmed pipelines (modern API)
+        let compositor = Compositor::new(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
-        );
-        self.compositor.set_scale_factor(scale_factor);
+            scale_factor,
+        )
+        .expect("Failed to create compositor");
+
         self.text_renderer.set_scale_factor(scale_factor);
+        self.compositor = Some(compositor);
 
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
         self.window = Some(window);
@@ -731,10 +725,10 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
 
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_pos = self
-                    .compositor
-                    .to_logical(position.x as f32, position.y as f32);
-                self.update_hover();
+                if let Some(ref compositor) = self.compositor {
+                    self.mouse_pos = compositor.to_logical(position.x as f32, position.y as f32);
+                    self.update_hover();
+                }
             }
 
             WindowEvent::MouseInput {
@@ -760,9 +754,9 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::Resized(size) => {
-                if let Some(ref mut gpu) = self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
 

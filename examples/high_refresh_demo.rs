@@ -92,15 +92,12 @@ impl GpuState {
             .copied()
             .unwrap_or(surface_caps.formats[0]);
 
-        // Select the best available present mode
-        let actual_present_mode = select_present_mode(presentation_mode, &surface_caps);
-
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             width,
             height,
-            present_mode: actual_present_mode,
+            present_mode: presentation_mode.select_best(&surface_caps),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -139,7 +136,7 @@ impl GpuState {
 
     fn set_presentation_mode(&mut self, mode: PresentationMode) {
         self.presentation_mode = mode;
-        self.surface_config.present_mode = select_present_mode(mode, &self.surface_caps);
+        self.surface_config.present_mode = mode.select_best(&self.surface_caps);
         self.surface.configure(&self.device, &self.surface_config);
     }
 
@@ -148,23 +145,6 @@ impl GpuState {
     }
 }
 
-fn select_present_mode(
-    mode: PresentationMode,
-    caps: &wgpu::SurfaceCapabilities,
-) -> wgpu::PresentMode {
-    let desired = match mode {
-        PresentationMode::Vsync => wgpu::PresentMode::AutoVsync,
-        PresentationMode::Mailbox => wgpu::PresentMode::Mailbox,
-        PresentationMode::Immediate => wgpu::PresentMode::Immediate,
-        PresentationMode::FifoRelaxed => wgpu::PresentMode::FifoRelaxed,
-    };
-
-    if caps.present_modes.contains(&desired) {
-        desired
-    } else {
-        wgpu::PresentMode::Fifo
-    }
-}
 
 struct HighRefreshApp {
     window: Option<Arc<Window>>,

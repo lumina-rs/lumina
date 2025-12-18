@@ -18,11 +18,12 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::{QuadInstance, StyledTextInstance};
-use lumina::backend::pipelines::{SdfPipeline, StyledTextPipeline, TextUniforms};
-use lumina::backend::RenderError;
-use lumina::compositor::Compositor;
+use lumina::backend::buffers::StyledTextInstance;
+use lumina::backend::pipelines::{StyledTextPipeline, TextUniforms};
+use lumina::backend::{PresentationMode, RenderError};
+use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
+use lumina::{Color, QuadInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -43,9 +44,7 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
     styled_text_pipeline: StyledTextPipeline,
-    sdf_instance_buffer: wgpu::Buffer,
     styled_text_buffer: wgpu::Buffer,
     // SDF text pipeline (feature-gated)
     #[cfg(feature = "text-sdf")]
@@ -96,22 +95,14 @@ impl GpuState {
             format: surface_format,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: PresentationMode::default().select_best(&surface_caps),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
         let styled_text_pipeline = StyledTextPipeline::new(&device, &queue, surface_format);
-
-        let sdf_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Instance Buffer"),
-            size: (1024 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         let styled_text_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Styled Text Buffer"),
@@ -137,9 +128,7 @@ impl GpuState {
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
             styled_text_pipeline,
-            sdf_instance_buffer,
             styled_text_buffer,
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline,
@@ -199,11 +188,11 @@ impl App {
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
-        if self.gpu.is_none() || self.glyph_atlas.is_none() {
+        if self.gpu.is_none() || self.glyph_atlas.is_none() || self.compositor.is_none() {
             return Ok(());
         }
 
-        let (width, height) = self.compositor.logical_size();
+        let (width, height) = self.compositor.as_ref().unwrap().logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Create background panels with gradients
@@ -212,16 +201,22 @@ impl App {
             QuadInstance::new()
                 .at(40.0, 40.0)
                 .size(width - 80.0, height - 80.0)
-                .gradient([0.1, 0.1, 0.2, 1.0], [0.2, 0.15, 0.25, 1.0])
+                .gradient(
+                    Color::new(0.1, 0.1, 0.2, 1.0),
+                    Color::new(0.2, 0.15, 0.25, 1.0),
+                )
                 .gradient_angle(std::f32::consts::FRAC_PI_2) // Top to bottom
                 .corner_radius(16.0)
-                .border(2.0, 0.3, 0.3, 0.4, 1.0)
-                .shadow(20.0, [0.0, 0.0, 0.0, 0.5], [4.0, 4.0]),
+                .border(2.0, Color::new(0.3, 0.3, 0.4, 1.0))
+                .shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), [4.0, 4.0]),
             // Accent bar with horizontal gradient
             QuadInstance::new()
                 .at(60.0, 60.0)
                 .size(width - 120.0, 6.0)
-                .gradient([0.4, 0.6, 1.0, 1.0], [1.0, 0.4, 0.6, 1.0])
+                .gradient(
+                    Color::new(0.4, 0.6, 1.0, 1.0),
+                    Color::new(1.0, 0.4, 0.6, 1.0),
+                )
                 .gradient_angle(0.0) // Left to right
                 .corner_radius(3.0),
             // SDF section divider (if SDF enabled)
@@ -229,12 +224,15 @@ impl App {
             QuadInstance::new()
                 .at(width / 2.0 - 1.0, 80.0)
                 .size(2.0, height - 180.0)
-                .color(0.3, 0.3, 0.4, 0.5),
+                .color(Color::new(0.3, 0.3, 0.4, 0.5)),
             // Animated accent with diagonal gradient
             QuadInstance::new()
                 .at(60.0, height - 100.0)
                 .size(200.0, 40.0)
-                .gradient([0.2, 0.8, 0.4, 0.8], [0.8, 0.4, 0.2, 0.8])
+                .gradient(
+                    Color::new(0.2, 0.8, 0.4, 0.8),
+                    Color::new(0.8, 0.4, 0.2, 0.8),
+                )
                 .gradient_angle(time * 0.5) // Rotating gradient
                 .corner_radius(8.0)
                 .skew(-0.15),
@@ -403,22 +401,26 @@ impl App {
 
         // Render background panels
         self.compositor
+            .as_mut()
+            .unwrap()
             .render(
-                &mut encoder,
+                &gpu.device,
                 &gpu.queue,
-                &view,
-                &gpu.sdf_pipeline,
-                &gpu.sdf_instance_buffer,
-                &bg_instances,
-                wgpu::Color {
-                    r: 0.05,
-                    g: 0.05,
-                    b: 0.08,
-                    a: 1.0,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &bg_instances,
+                    clear_color: wgpu::Color {
+                        r: 0.05,
+                        g: 0.05,
+                        b: 0.08,
+                        a: 1.0,
+                    },
+                    time,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
                 },
-                time,
-                None, // damage
-                None,
             )
             .expect("render failed");
 
@@ -584,7 +586,11 @@ impl App {
         }
 
         // Scale instances for HiDPI
-        let scale = self.compositor.scale_factor();
+        let scale = self
+            .compositor
+            .as_ref()
+            .map(|c| c.scale_factor())
+            .unwrap_or(1.0);
         let scaled: Vec<StyledTextInstance> = instances.iter().map(|i| i.scaled(scale)).collect();
 
         // Upload instances
@@ -646,7 +652,11 @@ impl App {
         }
 
         // Scale instances for HiDPI
-        let scale = self.compositor.scale_factor();
+        let scale = self
+            .compositor
+            .as_ref()
+            .map(|c| c.scale_factor())
+            .unwrap_or(1.0);
         let scaled: Vec<SdfTextInstance> = instances.iter().map(|i| i.scaled(scale)).collect();
 
         // Upload instances
@@ -719,14 +729,17 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        self.compositor.initialize(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
+        self.compositor = Some(
+            Compositor::new(
+                &gpu.device,
+                &gpu.queue,
+                size.width,
+                size.height,
+                gpu.surface_config.format,
+                scale_factor,
+            )
+            .expect("Failed to create compositor"),
         );
-        self.compositor.set_scale_factor(scale_factor);
         self.text_renderer.set_scale_factor(scale_factor);
 
         // Create glyph atlas and bind group
@@ -783,7 +796,9 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(ref mut gpu) = self.gpu {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    if let Some(ref mut compositor) = self.compositor {
+                        compositor.resize(&gpu.device, size.width, size.height);
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
