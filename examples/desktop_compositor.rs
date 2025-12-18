@@ -3,11 +3,12 @@
 //! This example simulates a desktop compositor with:
 //! - Wallpaper layer (z=0)
 //! - Application windows (z=10-20)
-//! - Glass dock panel (z=100)
+//! - Dock panel (z=100)
 //!
-//! It demonstrates Lumina's P6 occlusion culling optimization:
+//! It demonstrates Lumina's occlusion culling optimization:
 //! - When a fullscreen window covers the wallpaper, wallpaper rendering is skipped
-//! - Performance metrics show the render cost reduction
+//! - Terminal window behind browser is also culled when occluded
+//! - Performance metrics show layers rendered vs culled
 //!
 //! Controls:
 //! - Space: Toggle fullscreen window
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::pipelines::SdfPipeline;
-use lumina::compositor::{BackdropRegion, OpaqueRegion};
+use lumina::compositor::OpaqueRegion;
 use lumina::layout::Rect;
 use lumina::{Color, Compositor, QuadInstance};
 use winit::application::ApplicationHandler;
@@ -48,8 +49,6 @@ struct Layer {
     z_index: i32,
     /// Whether this layer is opaque (blocks layers behind)
     opaque: bool,
-    /// Whether this layer needs backdrop blur
-    has_backdrop: bool,
     /// The quad to render
     quad: QuadInstance,
 }
@@ -60,7 +59,6 @@ impl Layer {
             bounds: Rect::new(x, y, w, h),
             z_index: z,
             opaque: true,
-            has_backdrop: false,
             quad: QuadInstance::new()
                 .at(x, y)
                 .size(w, h)
@@ -69,16 +67,15 @@ impl Layer {
         }
     }
 
-    fn new_glass(x: f32, y: f32, w: f32, h: f32, z: i32) -> Self {
+    fn new_panel(x: f32, y: f32, w: f32, h: f32, z: i32, color: Color) -> Self {
         Self {
             bounds: Rect::new(x, y, w, h),
             z_index: z,
-            opaque: false, // Glass is not opaque
-            has_backdrop: true,
+            opaque: true,
             quad: QuadInstance::new()
                 .at(x, y)
                 .size(w, h)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.15))
+                .color(color)
                 .corner_radius(16.0),
         }
     }
@@ -143,15 +140,16 @@ impl DesktopState {
             ),
         ];
 
-        // Create glass dock at bottom
+        // Create dock panel at bottom
         let dock_height = 70.0;
         let dock_width = 600.0;
-        let dock = Layer::new_glass(
+        let dock = Layer::new_panel(
             (width - dock_width) / 2.0,
             height - dock_height - 10.0,
             dock_width,
             dock_height,
             z_order::DOCK,
+            Color::from_rgba(0.2, 0.2, 0.25, 1.0),
         );
 
         Self {
@@ -159,8 +157,8 @@ impl DesktopState {
             windows,
             dock,
             fullscreen: false,
-            dock_visible: false, // Start hidden to test basic rendering first
-            culling_enabled: false, // Start disabled for debugging
+            dock_visible: true,
+            culling_enabled: true,
             frame_count: 0,
             layers_rendered: 0,
             layers_culled: 0,
@@ -287,8 +285,8 @@ impl GpuState {
         let scale = window.scale_factor() as f32;
         let mut compositor = Compositor::new(&device, &queue, width, height, format, scale)?;
 
-        // Disable occlusion culling for debugging - enable later with 'O' key
-        // compositor.enable_occlusion_culling();
+        // Enable occlusion culling
+        compositor.enable_occlusion_culling();
 
         Ok(Self {
             device,
@@ -395,12 +393,9 @@ impl App {
         layers_to_render.reverse();
 
         // Collect quads for visible layers
-        let mut background_quads: Vec<QuadInstance> = Vec::new();
-        let mut backdrop_regions: Vec<BackdropRegion> = Vec::new();
-        let mut foreground_quads: Vec<QuadInstance> = Vec::new();
+        let mut quads: Vec<QuadInstance> = Vec::new();
 
         for layer in &layers_to_render {
-            // Check visibility
             let visible = if desktop.culling_enabled {
                 gpu.compositor.is_layer_visible(&layer.bounds, layer.z_index)
             } else {
@@ -409,52 +404,13 @@ impl App {
 
             if visible {
                 desktop.layers_rendered += 1;
-
-                if layer.has_backdrop {
-                    // Glass layers go to foreground with backdrop
-                    foreground_quads.push(layer.quad);
-                    backdrop_regions.push(
-                        BackdropRegion::frosted_glass(
-                            layer.bounds.x,
-                            layer.bounds.y,
-                            layer.bounds.width,
-                            layer.bounds.height,
-                        )
-                        .with_corner_radius(16.0),
-                    );
-                } else {
-                    // Opaque layers go to background
-                    background_quads.push(layer.quad);
-                }
+                quads.push(layer.quad);
             } else {
                 desktop.layers_culled += 1;
             }
         }
 
-        // Debug: Print what we're rendering on first few frames
-        if desktop.frame_count <= 3 {
-            println!(
-                "Frame {}: background_quads={}, backdrop_regions={}, foreground_quads={}",
-                desktop.frame_count,
-                background_quads.len(),
-                backdrop_regions.len(),
-                foreground_quads.len()
-            );
-            println!(
-                "  compositor initialized: {}, size: {:?}",
-                gpu.compositor.is_initialized(),
-                gpu.compositor.logical_size()
-            );
-            // Print first quad details
-            if let Some(q) = background_quads.first() {
-                println!(
-                    "  first quad: pos=({}, {}), size=({}, {}), color={:?}",
-                    q.position[0], q.position[1], q.size[0], q.size[1], q.color
-                );
-            }
-        }
-
-        // Render with backdrop blur
+        // Simple single-pass render
         let clear_color = wgpu::Color {
             r: 0.0,
             g: 0.0,
@@ -462,26 +418,18 @@ impl App {
             a: 1.0,
         };
 
-        // Combine all quads for simple rendering
-        let all_quads: Vec<_> = background_quads
-            .into_iter()
-            .chain(foreground_quads.into_iter())
-            .collect();
-
-        let result = gpu.compositor.render(
+        if let Err(e) = gpu.compositor.render(
             &mut encoder,
             &gpu.queue,
             &view,
             &gpu.sdf_pipeline,
             &gpu.quad_buffer,
-            &all_quads,
+            &quads,
             clear_color,
             time,
-            None, // damage
-            None, // texture_bind_group
-        );
-
-        if let Err(e) = &result {
+            None,
+            None,
+        ) {
             eprintln!("Render error: {:?}", e);
         }
 

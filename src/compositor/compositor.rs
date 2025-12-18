@@ -1596,8 +1596,24 @@ impl Compositor {
         time: f32,
         damage: Option<&DamageRegion>,
     ) -> Result<(), CompositorError> {
+        // Fast path: no backdrop effects needed, use simple single-pass render
+        if regions.is_empty() && foreground_instances.is_empty() {
+            return self.render(
+                encoder,
+                queue,
+                output_view,
+                sdf_pipeline,
+                instance_buffer,
+                background_instances,
+                clear_color,
+                time,
+                damage,
+                None, // texture_bind_group
+            );
+        }
+
+        // If we have foreground but no per-region blur, use full-screen backdrop
         if regions.is_empty() {
-            // No regions, just render normally
             return self.render_with_backdrop(
                 encoder,
                 device,
