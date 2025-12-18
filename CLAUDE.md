@@ -201,6 +201,49 @@ This document defines required patterns for:
 
 All new features must pass the API Review Checklist before merging.
 
+### User Story Validation (CRITICAL)
+
+**Before planning or implementing any new feature, validate it against the user stories in `docs/user_stories.md`.**
+
+This prevents implementation oversights like the "shape primitives" gap—where we had clear user stories requiring triangles, circles, and polygons (dropdown indicators, play buttons, tooltip pointers) but only implemented rounded rectangles.
+
+#### When Planning a New Feature
+
+1. **List concrete UI elements** the feature enables or requires
+2. **Map each element to user stories** - Which persona needs this?
+3. **Check for missing primitives** - Does this feature assume capabilities we don't have?
+4. **Document gaps** - If you find missing primitives, flag them before proceeding
+
+#### Validation Checklist
+
+For any feature touching visual rendering, ask:
+
+- [ ] Can Sarah (Web) build a trading dashboard with this?
+- [ ] Can Marcus (Desktop) build his synth UI with this?
+- [ ] Can Elias (OS) build dropdown menus and tooltips with this?
+- [ ] Can Alex (Game) build HUD elements with this?
+- [ ] Can Ravi (Embedded) build touch controls with this?
+
+If a user story requires something the feature doesn't provide, that's a gap to address.
+
+#### After Completing a Phase
+
+Run a user story audit:
+1. Review `docs/USER_STORY_API_AUDIT.md`
+2. Update the audit with newly implemented features
+3. Identify any new gaps that emerged
+4. Add gaps to the implementation plan before moving on
+
+#### Example: What Should Have Happened with Shapes
+
+When implementing the SDF renderer, the validation should have been:
+
+> "Elias needs dropdown menus → dropdown menus have indicator triangles → **we need triangle shapes**"
+> "Marcus wants play/pause buttons → play buttons are triangles → **we need triangle shapes**"
+> "Ravi needs warning symbols → caution signs are triangles → **we need triangle shapes**"
+
+This would have identified the shape primitives gap before it became technical debt.
+
 ### Avoid Over-Engineering
 
 - Only make changes that are directly requested or clearly necessary
@@ -208,6 +251,36 @@ All new features must pass the API Review Checklist before merging.
 - Don't add error handling for scenarios that can't happen
 - Don't create helpers or abstractions for one-time operations
 - Don't design for hypothetical future requirements
+
+### Flag Code Smells
+
+When implementing features or fixing bugs, **always flag code smells** you encounter, even if fixing them isn't part of the current task. Lumina is pre-1.0—now is the time to fix API issues.
+
+#### Common Smells to Watch For
+
+1. **Multiple methods doing similar things** - e.g., `render()`, `render_with_backdrop()`, `render_with_backdrop_regions()`. Users shouldn't need to understand internals to pick the right method.
+
+2. **Parameter explosion** - Methods with 10+ parameters. Use builder pattern or config structs.
+
+3. **Silent failures** - Code using `let _ = result` to ignore errors. Either handle or propagate.
+
+4. **Leaky abstractions** - When users must understand implementation details to use an API correctly (e.g., knowing which pipeline preset is needed for `frosted_glass()`).
+
+5. **Hidden dependencies** - Features that require specific pipelines/config but don't make this obvious at the call site.
+
+6. **Primitive obsession** - Passing many loose parameters instead of a cohesive type.
+
+#### How to Flag
+
+When you notice a smell:
+1. Complete the current task (don't get sidetracked)
+2. Mention the smell to the user with a concrete example
+3. Ask if they want to address it now or later
+4. If later, note it in this file under "Known Technical Debt"
+
+#### Known Technical Debt
+
+- **Compositor render API**: Multiple render methods with overlapping functionality and unclear selection criteria. See `render()`, `render_with_backdrop()`, `render_with_backdrop_regions()`. Should consolidate to single entry point with options struct.
 
 ### Providing Recommendations
 
