@@ -60,6 +60,40 @@ impl Rect {
     pub fn bottom(&self) -> f32 {
         self.y + self.height
     }
+
+    /// Returns the intersection of two rectangles, or `None` if they don't overlap.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let a = Rect::new(0.0, 0.0, 100.0, 100.0);
+    /// let b = Rect::new(50.0, 50.0, 100.0, 100.0);
+    /// let intersection = a.intersection(&b).unwrap();
+    /// assert_eq!(intersection, Rect::new(50.0, 50.0, 50.0, 50.0));
+    /// ```
+    pub fn intersection(&self, other: &Self) -> Option<Self> {
+        let x1 = self.x.max(other.x);
+        let y1 = self.y.max(other.y);
+        let x2 = self.right().min(other.right());
+        let y2 = self.bottom().min(other.bottom());
+
+        if x2 > x1 && y2 > y1 {
+            Some(Self {
+                x: x1,
+                y: y1,
+                width: x2 - x1,
+                height: y2 - y1,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Returns the area of this rectangle.
+    #[inline]
+    pub fn area(&self) -> f32 {
+        self.width * self.height
+    }
 }
 
 impl Default for Rect {
@@ -164,5 +198,55 @@ mod tests {
         let group = ClippedQuadGroup::default();
         assert!(group.clip_rect.is_none());
         assert!(group.quads.is_empty());
+    }
+
+    #[test]
+    fn rect_area() {
+        let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+        assert_eq!(rect.area(), 5000.0);
+
+        let zero_rect = Rect::default();
+        assert_eq!(zero_rect.area(), 0.0);
+    }
+
+    #[test]
+    fn rect_intersection_overlapping() {
+        let a = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let b = Rect::new(50.0, 50.0, 100.0, 100.0);
+        let intersection = a.intersection(&b).unwrap();
+        assert_eq!(intersection.x, 50.0);
+        assert_eq!(intersection.y, 50.0);
+        assert_eq!(intersection.width, 50.0);
+        assert_eq!(intersection.height, 50.0);
+    }
+
+    #[test]
+    fn rect_intersection_contained() {
+        let outer = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let inner = Rect::new(25.0, 25.0, 50.0, 50.0);
+        let intersection = outer.intersection(&inner).unwrap();
+        assert_eq!(intersection, inner);
+    }
+
+    #[test]
+    fn rect_intersection_no_overlap() {
+        let a = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let b = Rect::new(200.0, 200.0, 100.0, 100.0);
+        assert!(a.intersection(&b).is_none());
+    }
+
+    #[test]
+    fn rect_intersection_touching_edges() {
+        // Rects that touch but don't overlap have no intersection
+        let a = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let b = Rect::new(100.0, 0.0, 100.0, 100.0);
+        assert!(a.intersection(&b).is_none());
+    }
+
+    #[test]
+    fn rect_intersection_same_rect() {
+        let rect = Rect::new(10.0, 20.0, 100.0, 50.0);
+        let intersection = rect.intersection(&rect).unwrap();
+        assert_eq!(intersection, rect);
     }
 }

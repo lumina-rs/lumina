@@ -12,8 +12,193 @@
 //! Dimensions are rounded up to 64-pixel boundaries ("bucketing") to increase
 //! cache hit rates - a 1000x800 window and a 1020x810 window will both use
 //! 1024x832 textures from the same pool bucket.
+//!
+//! # Depth/Stencil Support
+//!
+//! The module also provides depth and stencil buffer management for advanced
+//! rendering techniques like stencil-masked blur optimization.
 
 use std::collections::VecDeque;
+
+// ============================================================================
+// Depth/Stencil Configuration
+// ============================================================================
+
+/// Configuration for depth/stencil attachment.
+///
+/// Used to specify what kind of depth and/or stencil buffer is needed
+/// for a render pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DepthStencilMode {
+    /// No depth or stencil buffer (default).
+    #[default]
+    None,
+    /// Stencil buffer only (8-bit).
+    ///
+    /// Use this for stencil-based masking operations like limiting
+    /// blur to specific screen regions.
+    StencilOnly,
+    /// Depth buffer only (24-bit).
+    ///
+    /// Use this for depth testing without stencil operations.
+    DepthOnly,
+    /// Combined depth (24-bit) and stencil (8-bit) buffer.
+    ///
+    /// Use this when both depth testing and stencil masking are needed.
+    DepthStencil,
+}
+
+impl DepthStencilMode {
+    /// Returns the wgpu texture format for this mode.
+    ///
+    /// Returns `None` for [`DepthStencilMode::None`].
+    pub fn format(&self) -> Option<wgpu::TextureFormat> {
+        match self {
+            Self::None => None,
+            Self::StencilOnly => Some(wgpu::TextureFormat::Stencil8),
+            Self::DepthOnly => Some(wgpu::TextureFormat::Depth24Plus),
+            Self::DepthStencil => Some(wgpu::TextureFormat::Depth24PlusStencil8),
+        }
+    }
+
+    /// Returns true if this mode includes a stencil buffer.
+    #[inline]
+    pub fn has_stencil(&self) -> bool {
+        matches!(self, Self::StencilOnly | Self::DepthStencil)
+    }
+
+    /// Returns true if this mode includes a depth buffer.
+    #[inline]
+    pub fn has_depth(&self) -> bool {
+        matches!(self, Self::DepthOnly | Self::DepthStencil)
+    }
+}
+
+/// A depth/stencil buffer with its associated texture and view.
+pub struct DepthStencilBuffer {
+    /// The underlying texture.
+    pub texture: wgpu::Texture,
+    /// View for using this buffer as a depth/stencil attachment.
+    pub view: wgpu::TextureView,
+    /// The depth/stencil format.
+    pub format: wgpu::TextureFormat,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// The mode this buffer was created for.
+    pub mode: DepthStencilMode,
+}
+
+impl DepthStencilBuffer {
+    /// Creates a new depth/stencil buffer with the given dimensions.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `width` - Width in pixels
+    /// * `height` - Height in pixels
+    /// * `mode` - The depth/stencil mode (must not be `None`)
+    /// * `label` - Optional debug label
+    ///
+    /// # Panics
+    ///
+    /// Panics if `mode` is `DepthStencilMode::None`.
+    pub fn new(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        mode: DepthStencilMode,
+        label: Option<&str>,
+    ) -> Self {
+        let format = mode
+            .format()
+            .expect("DepthStencilBuffer requires a non-None mode");
+
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        Self {
+            texture,
+            view,
+            format,
+            width,
+            height,
+            mode,
+        }
+    }
+
+    /// Creates a wgpu depth/stencil attachment for a render pass.
+    ///
+    /// # Arguments
+    ///
+    /// * `clear` - If true, clears the buffer at the start of the pass
+    pub fn as_attachment(&self, clear: bool) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+        wgpu::RenderPassDepthStencilAttachment {
+            view: &self.view,
+            depth_ops: if self.mode.has_depth() {
+                Some(wgpu::Operations {
+                    load: if clear {
+                        wgpu::LoadOp::Clear(1.0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                })
+            } else {
+                None
+            },
+            stencil_ops: if self.mode.has_stencil() {
+                Some(wgpu::Operations {
+                    load: if clear {
+                        wgpu::LoadOp::Clear(0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                })
+            } else {
+                None
+            },
+        }
+    }
+
+    /// Creates a stencil-only attachment (depth ops disabled).
+    ///
+    /// Use this when you only want to write/test stencil, ignoring depth.
+    pub fn as_stencil_attachment(&self, clear: bool) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+        wgpu::RenderPassDepthStencilAttachment {
+            view: &self.view,
+            depth_ops: None,
+            stencil_ops: if self.mode.has_stencil() {
+                Some(wgpu::Operations {
+                    load: if clear {
+                        wgpu::LoadOp::Clear(0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                })
+            } else {
+                None
+            },
+        }
+    }
+}
 
 // ============================================================================
 // Texture Pooling
@@ -280,6 +465,11 @@ impl RenderTarget {
 /// reused when the window returns to a similar size. Dimensions are rounded
 /// up to 64-pixel boundaries, so the actual texture may be slightly larger
 /// than the requested size.
+///
+/// # Depth/Stencil Support
+///
+/// A depth/stencil buffer can be lazily created via [`ensure_depth_stencil`](Self::ensure_depth_stencil)
+/// for advanced rendering techniques like stencil-masked blur.
 pub struct RenderTargetManager {
     /// Full-resolution scene target (for capturing the scene before blur)
     pub scene: RenderTarget,
@@ -297,6 +487,8 @@ pub struct RenderTargetManager {
     format: wgpu::TextureFormat,
     /// Texture pool for reusing textures across resizes
     pool: TexturePool,
+    /// Optional depth/stencil buffer (lazy-created)
+    depth_stencil: Option<DepthStencilBuffer>,
 }
 
 impl RenderTargetManager {
@@ -334,6 +526,7 @@ impl RenderTargetManager {
             height,
             format,
             pool,
+            depth_stencil: None,
         }
     }
 
@@ -398,6 +591,20 @@ impl RenderTargetManager {
             self.pool.release(old_blur_a);
             self.pool.release(old_blur_b);
         }
+
+        // Resize depth/stencil buffer if it exists and dimensions changed
+        if let Some(ref ds) = self.depth_stencil {
+            if ds.width != new_scene_bucket.0 || ds.height != new_scene_bucket.1 {
+                let mode = ds.mode;
+                self.depth_stencil = Some(DepthStencilBuffer::new(
+                    device,
+                    new_scene_bucket.0,
+                    new_scene_bucket.1,
+                    mode,
+                    Some("Depth/Stencil Buffer"),
+                ));
+            }
+        }
     }
 
     /// Returns the current full resolution dimensions.
@@ -438,6 +645,77 @@ impl RenderTargetManager {
     /// at a fixed size for a long time.
     pub fn clear_pool(&mut self) {
         self.pool.clear();
+    }
+
+    // ========================================================================
+    // Depth/Stencil Buffer Management
+    // ========================================================================
+
+    /// Ensures a depth/stencil buffer exists with the specified mode.
+    ///
+    /// If a buffer already exists with a different mode, it will be replaced.
+    /// If the mode is `DepthStencilMode::None`, any existing buffer is dropped.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `mode` - The depth/stencil mode to use
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Enable stencil buffer for masked blur
+    /// manager.ensure_depth_stencil(device, DepthStencilMode::StencilOnly);
+    ///
+    /// // Get the stencil buffer for a render pass
+    /// if let Some(ds) = manager.depth_stencil() {
+    ///     let attachment = ds.as_stencil_attachment(true);
+    ///     // Use attachment in render pass...
+    /// }
+    /// ```
+    pub fn ensure_depth_stencil(&mut self, device: &wgpu::Device, mode: DepthStencilMode) {
+        match mode {
+            DepthStencilMode::None => {
+                self.depth_stencil = None;
+            }
+            _ => {
+                // Check if we already have the right buffer
+                if let Some(ref ds) = self.depth_stencil {
+                    if ds.mode == mode && ds.width == self.scene.width && ds.height == self.scene.height
+                    {
+                        return; // Already have the right buffer
+                    }
+                }
+
+                // Create new buffer at scene dimensions (bucket-rounded)
+                self.depth_stencil = Some(DepthStencilBuffer::new(
+                    device,
+                    self.scene.width,
+                    self.scene.height,
+                    mode,
+                    Some("Depth/Stencil Buffer"),
+                ));
+            }
+        }
+    }
+
+    /// Returns a reference to the depth/stencil buffer, if one exists.
+    ///
+    /// Call [`ensure_depth_stencil`](Self::ensure_depth_stencil) first to create the buffer.
+    #[inline]
+    pub fn depth_stencil(&self) -> Option<&DepthStencilBuffer> {
+        self.depth_stencil.as_ref()
+    }
+
+    /// Returns true if a depth/stencil buffer exists.
+    #[inline]
+    pub fn has_depth_stencil(&self) -> bool {
+        self.depth_stencil.is_some()
+    }
+
+    /// Drops the depth/stencil buffer, freeing GPU memory.
+    pub fn clear_depth_stencil(&mut self) {
+        self.depth_stencil = None;
     }
 }
 
@@ -592,5 +870,48 @@ mod tests {
     #[test]
     fn default_max_buckets_constant() {
         assert_eq!(DEFAULT_MAX_BUCKETS, 4);
+    }
+
+    // ========================================================================
+    // Depth/Stencil Mode Tests
+    // ========================================================================
+
+    #[test]
+    fn depth_stencil_mode_default() {
+        let mode = DepthStencilMode::default();
+        assert_eq!(mode, DepthStencilMode::None);
+    }
+
+    #[test]
+    fn depth_stencil_mode_format() {
+        assert_eq!(DepthStencilMode::None.format(), None);
+        assert_eq!(
+            DepthStencilMode::StencilOnly.format(),
+            Some(wgpu::TextureFormat::Stencil8)
+        );
+        assert_eq!(
+            DepthStencilMode::DepthOnly.format(),
+            Some(wgpu::TextureFormat::Depth24Plus)
+        );
+        assert_eq!(
+            DepthStencilMode::DepthStencil.format(),
+            Some(wgpu::TextureFormat::Depth24PlusStencil8)
+        );
+    }
+
+    #[test]
+    fn depth_stencil_mode_has_stencil() {
+        assert!(!DepthStencilMode::None.has_stencil());
+        assert!(DepthStencilMode::StencilOnly.has_stencil());
+        assert!(!DepthStencilMode::DepthOnly.has_stencil());
+        assert!(DepthStencilMode::DepthStencil.has_stencil());
+    }
+
+    #[test]
+    fn depth_stencil_mode_has_depth() {
+        assert!(!DepthStencilMode::None.has_depth());
+        assert!(!DepthStencilMode::StencilOnly.has_depth());
+        assert!(DepthStencilMode::DepthOnly.has_depth());
+        assert!(DepthStencilMode::DepthStencil.has_depth());
     }
 }

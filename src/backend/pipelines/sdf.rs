@@ -6,6 +6,12 @@
 //!
 //! The late uniforms allow cursor position to be sampled as late as possible,
 //! reducing input-to-display latency from ~16ms to ~1-2ms.
+//!
+//! # Stencil Operations
+//!
+//! The pipeline supports stencil-based rendering for advanced techniques like
+//! masked blur optimization. Use [`SdfPipeline::create_stencil_variant`] to
+//! create a stencil-enabled pipeline variant.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -37,6 +43,152 @@ impl Default for Uniforms {
     }
 }
 
+/// Stencil operation mode for SDF rendering.
+///
+/// Used when creating stencil-enabled pipeline variants for advanced
+/// rendering techniques like masked blur optimization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StencilMode {
+    /// No stencil operations (default).
+    #[default]
+    Disabled,
+    /// Write to stencil buffer where fragments pass.
+    ///
+    /// Use this to mark regions (e.g., glass panel areas) in the stencil buffer.
+    Write {
+        /// Value to write (1-255). Use different values for different regions.
+        reference: u8,
+    },
+    /// Test against stencil buffer, only render where test passes.
+    ///
+    /// Use this to limit rendering to previously marked regions.
+    Test {
+        /// Value to test against.
+        reference: u8,
+        /// Comparison function.
+        compare: StencilCompare,
+    },
+}
+
+impl StencilMode {
+    /// Creates a write mode with the given reference value.
+    pub fn write(reference: u8) -> Self {
+        Self::Write { reference }
+    }
+
+    /// Creates a test mode that passes where stencil equals the reference.
+    pub fn test_equal(reference: u8) -> Self {
+        Self::Test {
+            reference,
+            compare: StencilCompare::Equal,
+        }
+    }
+
+    /// Creates a test mode that passes where stencil does not equal the reference.
+    pub fn test_not_equal(reference: u8) -> Self {
+        Self::Test {
+            reference,
+            compare: StencilCompare::NotEqual,
+        }
+    }
+
+    /// Returns the wgpu stencil state for this mode.
+    fn to_wgpu_state(&self) -> Option<wgpu::DepthStencilState> {
+        match self {
+            Self::Disabled => None,
+            Self::Write { reference: _ } => Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Stencil8,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState {
+                    front: wgpu::StencilFaceState {
+                        compare: wgpu::CompareFunction::Always,
+                        fail_op: wgpu::StencilOperation::Keep,
+                        depth_fail_op: wgpu::StencilOperation::Keep,
+                        pass_op: wgpu::StencilOperation::Replace,
+                    },
+                    back: wgpu::StencilFaceState {
+                        compare: wgpu::CompareFunction::Always,
+                        fail_op: wgpu::StencilOperation::Keep,
+                        depth_fail_op: wgpu::StencilOperation::Keep,
+                        pass_op: wgpu::StencilOperation::Replace,
+                    },
+                    read_mask: 0xFF,
+                    write_mask: 0xFF,
+                },
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            Self::Test { compare, .. } => Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Stencil8,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState {
+                    front: wgpu::StencilFaceState {
+                        compare: compare.to_wgpu(),
+                        fail_op: wgpu::StencilOperation::Keep,
+                        depth_fail_op: wgpu::StencilOperation::Keep,
+                        pass_op: wgpu::StencilOperation::Keep,
+                    },
+                    back: wgpu::StencilFaceState {
+                        compare: compare.to_wgpu(),
+                        fail_op: wgpu::StencilOperation::Keep,
+                        depth_fail_op: wgpu::StencilOperation::Keep,
+                        pass_op: wgpu::StencilOperation::Keep,
+                    },
+                    read_mask: 0xFF,
+                    write_mask: 0x00, // Don't write when testing
+                },
+                bias: wgpu::DepthBiasState::default(),
+            }),
+        }
+    }
+
+    /// Returns the stencil reference value, or 0 if disabled.
+    pub fn reference(&self) -> u32 {
+        match self {
+            Self::Disabled => 0,
+            Self::Write { reference } | Self::Test { reference, .. } => *reference as u32,
+        }
+    }
+}
+
+/// Stencil comparison function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StencilCompare {
+    /// Always pass.
+    #[default]
+    Always,
+    /// Never pass.
+    Never,
+    /// Pass if stencil == reference.
+    Equal,
+    /// Pass if stencil != reference.
+    NotEqual,
+    /// Pass if stencil < reference.
+    Less,
+    /// Pass if stencil <= reference.
+    LessEqual,
+    /// Pass if stencil > reference.
+    Greater,
+    /// Pass if stencil >= reference.
+    GreaterEqual,
+}
+
+impl StencilCompare {
+    fn to_wgpu(&self) -> wgpu::CompareFunction {
+        match self {
+            Self::Always => wgpu::CompareFunction::Always,
+            Self::Never => wgpu::CompareFunction::Never,
+            Self::Equal => wgpu::CompareFunction::Equal,
+            Self::NotEqual => wgpu::CompareFunction::NotEqual,
+            Self::Less => wgpu::CompareFunction::Less,
+            Self::LessEqual => wgpu::CompareFunction::LessEqual,
+            Self::Greater => wgpu::CompareFunction::Greater,
+            Self::GreaterEqual => wgpu::CompareFunction::GreaterEqual,
+        }
+    }
+}
+
 /// Pipeline for rendering SDF-based shapes.
 ///
 /// Uses instance batching to render many shapes in a single draw call.
@@ -53,6 +205,12 @@ pub struct SdfPipeline {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Dummy texture bind group used when no texture is provided
     dummy_texture_bind_group: wgpu::BindGroup,
+    /// Stored for creating pipeline variants
+    pipeline_layout: wgpu::PipelineLayout,
+    /// Stored for creating pipeline variants
+    shader_source: &'static str,
+    /// Surface format for pipeline variants
+    surface_format: wgpu::TextureFormat,
 }
 
 impl SdfPipeline {
@@ -276,6 +434,9 @@ impl SdfPipeline {
             ],
         });
 
+        // Shader source constant for creating pipeline variants
+        const SHADER_SOURCE: &str = include_str!("../shaders/sdf.wgsl");
+
         Self {
             pipeline,
             vertex_buffer,
@@ -285,6 +446,9 @@ impl SdfPipeline {
             late_uniform_bind_group,
             texture_bind_group_layout,
             dummy_texture_bind_group,
+            pipeline_layout,
+            shader_source: SHADER_SOURCE,
+            surface_format,
         }
     }
 
@@ -358,5 +522,247 @@ impl SdfPipeline {
     pub fn update_cursor(&self, queue: &wgpu::Queue, cursor: &crate::backend::cursors::CursorPosition) {
         let late_uniforms = LateUniforms::from_cursor(cursor);
         self.update_late_uniforms(queue, &late_uniforms);
+    }
+
+    /// Creates a stencil-enabled pipeline variant.
+    ///
+    /// The returned [`SdfStencilPipeline`] shares bind groups with this pipeline
+    /// but has its own render pipeline configured for stencil operations.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `mode` - The stencil operation mode
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Create a pipeline variant that writes to stencil buffer
+    /// let write_variant = sdf_pipeline.create_stencil_variant(
+    ///     &device,
+    ///     StencilMode::write(1),
+    /// );
+    ///
+    /// // Create a pipeline variant that tests against stencil buffer
+    /// let test_variant = sdf_pipeline.create_stencil_variant(
+    ///     &device,
+    ///     StencilMode::test_equal(1),
+    /// );
+    /// ```
+    pub fn create_stencil_variant(
+        &self,
+        device: &wgpu::Device,
+        mode: StencilMode,
+    ) -> SdfStencilPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("SDF Shader (Stencil Variant)"),
+            source: wgpu::ShaderSource::Wgsl(self.shader_source.into()),
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("SDF Pipeline (Stencil Variant)"),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[QuadVertex::LAYOUT, QuadInstance::LAYOUT],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: self.surface_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: mode.to_wgpu_state(),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        SdfStencilPipeline { pipeline, mode }
+    }
+
+    /// Returns the surface format used by this pipeline.
+    #[inline]
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.surface_format
+    }
+}
+
+/// A stencil-enabled variant of the SDF pipeline.
+///
+/// Created by [`SdfPipeline::create_stencil_variant`]. Shares bind groups
+/// with the parent pipeline but has its own render pipeline configured for
+/// stencil operations.
+///
+/// # Usage
+///
+/// Use the render pipeline from this variant, but use bind groups from the
+/// parent [`SdfPipeline`]:
+///
+/// ```ignore
+/// // Create variant
+/// let stencil_write = sdf_pipeline.create_stencil_variant(&device, StencilMode::write(1));
+///
+/// // In render pass (with stencil attachment)
+/// render_pass.set_pipeline(stencil_write.pipeline());
+/// render_pass.set_stencil_reference(stencil_write.stencil_reference());
+/// render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
+/// render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
+/// render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
+/// // ... draw
+/// ```
+pub struct SdfStencilPipeline {
+    pipeline: wgpu::RenderPipeline,
+    mode: StencilMode,
+}
+
+impl SdfStencilPipeline {
+    /// Returns a reference to the render pipeline.
+    #[inline]
+    pub fn pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline
+    }
+
+    /// Returns the stencil mode this pipeline was created with.
+    #[inline]
+    pub fn mode(&self) -> StencilMode {
+        self.mode
+    }
+
+    /// Returns the stencil reference value for `set_stencil_reference()`.
+    #[inline]
+    pub fn stencil_reference(&self) -> u32 {
+        self.mode.reference()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stencil_mode_default() {
+        let mode = StencilMode::default();
+        assert_eq!(mode, StencilMode::Disabled);
+    }
+
+    #[test]
+    fn stencil_mode_write() {
+        let mode = StencilMode::write(42);
+        assert_eq!(mode, StencilMode::Write { reference: 42 });
+        assert_eq!(mode.reference(), 42);
+    }
+
+    #[test]
+    fn stencil_mode_test_equal() {
+        let mode = StencilMode::test_equal(1);
+        assert_eq!(
+            mode,
+            StencilMode::Test {
+                reference: 1,
+                compare: StencilCompare::Equal
+            }
+        );
+        assert_eq!(mode.reference(), 1);
+    }
+
+    #[test]
+    fn stencil_mode_test_not_equal() {
+        let mode = StencilMode::test_not_equal(5);
+        assert_eq!(
+            mode,
+            StencilMode::Test {
+                reference: 5,
+                compare: StencilCompare::NotEqual
+            }
+        );
+        assert_eq!(mode.reference(), 5);
+    }
+
+    #[test]
+    fn stencil_mode_disabled_reference() {
+        let mode = StencilMode::Disabled;
+        assert_eq!(mode.reference(), 0);
+    }
+
+    #[test]
+    fn stencil_mode_to_wgpu_state_disabled() {
+        let mode = StencilMode::Disabled;
+        assert!(mode.to_wgpu_state().is_none());
+    }
+
+    #[test]
+    fn stencil_mode_to_wgpu_state_write() {
+        let mode = StencilMode::write(1);
+        let state = mode.to_wgpu_state().expect("should have stencil state");
+        assert_eq!(state.format, wgpu::TextureFormat::Stencil8);
+        assert_eq!(
+            state.stencil.front.pass_op,
+            wgpu::StencilOperation::Replace
+        );
+        assert_eq!(state.stencil.write_mask, 0xFF);
+    }
+
+    #[test]
+    fn stencil_mode_to_wgpu_state_test() {
+        let mode = StencilMode::test_equal(1);
+        let state = mode.to_wgpu_state().expect("should have stencil state");
+        assert_eq!(state.format, wgpu::TextureFormat::Stencil8);
+        assert_eq!(state.stencil.front.compare, wgpu::CompareFunction::Equal);
+        assert_eq!(state.stencil.write_mask, 0x00); // Don't write when testing
+    }
+
+    #[test]
+    fn stencil_compare_default() {
+        let compare = StencilCompare::default();
+        assert_eq!(compare, StencilCompare::Always);
+    }
+
+    #[test]
+    fn stencil_compare_to_wgpu() {
+        assert_eq!(
+            StencilCompare::Always.to_wgpu(),
+            wgpu::CompareFunction::Always
+        );
+        assert_eq!(
+            StencilCompare::Never.to_wgpu(),
+            wgpu::CompareFunction::Never
+        );
+        assert_eq!(
+            StencilCompare::Equal.to_wgpu(),
+            wgpu::CompareFunction::Equal
+        );
+        assert_eq!(
+            StencilCompare::NotEqual.to_wgpu(),
+            wgpu::CompareFunction::NotEqual
+        );
+        assert_eq!(StencilCompare::Less.to_wgpu(), wgpu::CompareFunction::Less);
+        assert_eq!(
+            StencilCompare::LessEqual.to_wgpu(),
+            wgpu::CompareFunction::LessEqual
+        );
+        assert_eq!(
+            StencilCompare::Greater.to_wgpu(),
+            wgpu::CompareFunction::Greater
+        );
+        assert_eq!(
+            StencilCompare::GreaterEqual.to_wgpu(),
+            wgpu::CompareFunction::GreaterEqual
+        );
     }
 }

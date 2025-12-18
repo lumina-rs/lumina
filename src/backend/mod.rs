@@ -37,7 +37,9 @@ pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 #[cfg(feature = "text")]
 pub use headless::HeadlessTextRenderer;
 pub use readback::TextureReadback;
-pub use render_targets::{RenderTarget, RenderTargetManager, TexturePool};
+pub use render_targets::{
+    DepthStencilBuffer, DepthStencilMode, RenderTarget, RenderTargetManager, TexturePool,
+};
 pub use renderer::{Frame, PresentationMode, RenderError, Renderer};
 pub use textures::{TextureError, TextureInfo, TextureManager};
 

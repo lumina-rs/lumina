@@ -42,6 +42,7 @@ mod builder;
 mod compositor;
 mod config;
 mod error;
+mod occlusion;
 mod overlay;
 mod region_blur_pool;
 
@@ -51,5 +52,6 @@ pub use builder::CompositorBuilder;
 pub use compositor::Compositor;
 pub use config::{BackdropConfig, BlurAlgorithm, MaterialQuality, OverlayConfig};
 pub use error::CompositorError;
+pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;
 pub use region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};

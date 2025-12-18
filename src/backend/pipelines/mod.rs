@@ -47,7 +47,7 @@ pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterUnifor
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseUniforms};
 pub use material::{MaterialCompositeParams, MaterialPipeline, MaterialUniforms};
 pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
-pub use sdf::{SdfPipeline, Uniforms};
+pub use sdf::{SdfPipeline, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
 
