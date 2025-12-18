@@ -12,8 +12,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::pipelines::SdfPipeline;
+use lumina::api::Color;
 use lumina::backend::RenderError;
+use lumina::compositor::RenderRequest;
 use lumina::{Compositor, QuadInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -30,8 +31,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    quad_buffer: wgpu::Buffer,
 }
 
 impl GpuState {
@@ -82,22 +81,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
-
-        let quad_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Quad Buffer"),
-            size: (256 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            quad_buffer,
         })
     }
 
@@ -122,10 +110,10 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(50.0, 50.0)
             .size(width - 100.0, height - 100.0)
-            .color(0.1, 0.1, 0.15, 1.0)
+            .color(Color::new(0.1, 0.1, 0.15, 1.0))
             .corner_radii([24.0, 24.0, 24.0, 24.0])
-            .border_rgba(1.0, [1.0, 1.0, 1.0, 0.1])
-            .shadow(30.0, [0.0, 0.0, 0.0, 0.5], [0.0, 10.0]),
+            .border(1.0, Color::new(1.0, 1.0, 1.0, 0.1))
+            .shadow(30.0, Color::new(0.0, 0.0, 0.0, 0.5), [0.0, 10.0]),
     );
 
     // Animated floating card
@@ -134,10 +122,10 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(100.0, 120.0 + bob)
             .size(200.0, 150.0)
-            .color(0.4, 0.2, 0.8, 1.0)
+            .color(Color::new(0.4, 0.2, 0.8, 1.0))
             .corner_radii([16.0, 16.0, 16.0, 16.0])
-            .border_rgba(2.0, [1.0, 1.0, 1.0, 0.3])
-            .shadow(20.0, [0.2, 0.0, 0.4, 0.4], [5.0, 8.0]),
+            .border(2.0, Color::new(1.0, 1.0, 1.0, 0.3))
+            .shadow(20.0, Color::new(0.2, 0.0, 0.4, 0.4), [5.0, 8.0]),
     );
 
     // Skewed card (slanted geometry)
@@ -145,9 +133,9 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(350.0, 120.0)
             .size(180.0, 140.0)
-            .color(0.2, 0.6, 0.4, 1.0)
+            .color(Color::new(0.2, 0.6, 0.4, 1.0))
             .corner_radii([12.0, 12.0, 12.0, 12.0])
-            .shadow(15.0, [0.0, 0.2, 0.1, 0.3], [4.0, 6.0])
+            .shadow(15.0, Color::new(0.0, 0.2, 0.1, 0.3), [4.0, 6.0])
             .skew(0.2),
     );
 
@@ -157,10 +145,10 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(580.0, 140.0)
             .size(120.0, 120.0)
-            .color(0.8, 0.4, 0.2, 1.0)
+            .color(Color::new(0.8, 0.4, 0.2, 1.0))
             .corner_radii([8.0, 8.0, 8.0, 8.0])
-            .border_rgba(3.0, [1.0, 0.8, 0.6, 0.5])
-            .shadow(12.0, [0.3, 0.1, 0.0, 0.3], [3.0, 5.0])
+            .border(3.0, Color::new(1.0, 0.8, 0.6, 0.5))
+            .shadow(12.0, Color::new(0.3, 0.1, 0.0, 0.3), [3.0, 5.0])
             .rotation(rotation),
     );
 
@@ -169,28 +157,28 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(100.0, 320.0)
             .size(220.0, 160.0)
-            .color(0.6, 0.3, 0.5, 1.0)
+            .color(Color::new(0.6, 0.3, 0.5, 1.0))
             .corner_radii([20.0, 20.0, 20.0, 20.0])
-            .border_rgba(2.0, [1.0, 0.6, 0.8, 0.4])
-            .shadow(18.0, [0.2, 0.0, 0.1, 0.3], [4.0, 7.0])
+            .border(2.0, Color::new(1.0, 0.6, 0.8, 0.4))
+            .shadow(18.0, Color::new(0.2, 0.0, 0.1, 0.3), [4.0, 7.0])
             .distortion(5.0),
     );
 
     // Pills/buttons row
     let colors = [
-        [0.9, 0.3, 0.3, 1.0],
-        [0.3, 0.9, 0.3, 1.0],
-        [0.3, 0.3, 0.9, 1.0],
-        [0.9, 0.9, 0.3, 1.0],
+        Color::new(0.9, 0.3, 0.3, 1.0),
+        Color::new(0.3, 0.9, 0.3, 1.0),
+        Color::new(0.3, 0.3, 0.9, 1.0),
+        Color::new(0.9, 0.9, 0.3, 1.0),
     ];
     for (i, color) in colors.iter().enumerate() {
         instances.push(
             QuadInstance::new()
                 .at(370.0 + (i as f32 * 70.0), 350.0)
                 .size(60.0, 36.0)
-                .color_rgba(*color)
+                .color(*color)
                 .corner_radii([18.0, 18.0, 18.0, 18.0])
-                .shadow(8.0, [0.0, 0.0, 0.0, 0.2], [2.0, 3.0]),
+                .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.2), [2.0, 3.0]),
         );
     }
 
@@ -199,10 +187,10 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(370.0, 420.0)
             .size(260.0, 80.0)
-            .color(0.15, 0.15, 0.2, 1.0)
+            .color(Color::new(0.15, 0.15, 0.2, 1.0))
             .corner_radii([0.0, 40.0, 0.0, 40.0])
-            .border_rgba(2.0, [0.5, 0.5, 0.6, 0.5])
-            .shadow(10.0, [0.0, 0.0, 0.0, 0.25], [0.0, 4.0]),
+            .border(2.0, Color::new(0.5, 0.5, 0.6, 0.5))
+            .shadow(10.0, Color::new(0.0, 0.0, 0.0, 0.25), [0.0, 4.0]),
     );
 
     instances
@@ -265,16 +253,18 @@ impl App {
 
         compositor
             .render(
-                &mut encoder,
+                &gpu.device,
                 &gpu.queue,
-                &view,
-                &gpu.sdf_pipeline,
-                &gpu.quad_buffer,
-                &quads,
-                clear_color,
-                time,
-                None, // damage
-                None, // texture_bind_group
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &quads,
+                    clear_color,
+                    time,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
+                },
             )
             .expect("render failed");
 

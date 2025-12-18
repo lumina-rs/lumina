@@ -60,7 +60,11 @@ pub struct CompositorBuilder {
     height: u32,
     scale: f32,
     prewarm_set: Option<PipelineSet>,
+    buffer_capacity: usize,
 }
+
+/// Default buffer capacity for quad instances (1024 quads)
+const DEFAULT_BUFFER_CAPACITY: usize = 1024;
 
 impl CompositorBuilder {
     /// Creates a new builder with default settings.
@@ -69,12 +73,14 @@ impl CompositorBuilder {
     /// - Size: 800x600
     /// - Scale: 1.0
     /// - Pre-warm: [`PipelineSet::STANDARD`]
+    /// - Buffer capacity: 1024 quads
     pub fn new() -> Self {
         Self {
             width: 800,
             height: 600,
             scale: 1.0,
             prewarm_set: Some(PipelineSet::standard()),
+            buffer_capacity: DEFAULT_BUFFER_CAPACITY,
         }
     }
 
@@ -148,6 +154,37 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the instance buffer capacity (number of quads).
+    ///
+    /// The default is 1024 quads, which is sufficient for most UI. Increase
+    /// this for applications that render many quads per frame (e.g., particle
+    /// systems, data visualizations, benchmarks).
+    ///
+    /// # Memory Usage
+    ///
+    /// Each quad uses ~184 bytes. Examples:
+    /// - 1,024 quads (default): ~184 KB
+    /// - 10,000 quads: ~1.8 MB
+    /// - 100,000 quads: ~18 MB
+    ///
+    /// For embedded devices with limited memory, consider using a smaller
+    /// capacity and batching renders if needed.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Benchmark with 10K+ quads
+    /// let compositor = Compositor::builder()
+    ///     .size(width, height)
+    ///     .buffer_capacity(100_000)
+    ///     .build(&device, &queue, format)?;
+    /// ```
+    #[must_use]
+    pub fn buffer_capacity(mut self, capacity: usize) -> Self {
+        self.buffer_capacity = capacity;
+        self
+    }
+
     /// Builds the compositor with the configured settings.
     ///
     /// This compiles the specified pipelines (unless [`skip_prewarm()`](Self::skip_prewarm)
@@ -177,6 +214,7 @@ impl CompositorBuilder {
             surface_format,
             self.scale,
             self.prewarm_set,
+            self.buffer_capacity,
         )
     }
 }

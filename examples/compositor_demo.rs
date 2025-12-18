@@ -232,8 +232,9 @@ fn draw_taskbar(buffer: &mut lumina::platform::DumbBuffer, screen_w: u32, screen
 #[cfg(not(all(target_os = "linux", feature = "platform-drm")))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::Arc;
+    use lumina::api::Color;
     use lumina::backend::buffers::QuadInstance;
-    use lumina::backend::Renderer;
+    use lumina::compositor::{Compositor, RenderRequest};
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, MouseButton, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -278,9 +279,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         offset_y: f32,
     }
 
+    struct GpuState {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        surface: wgpu::Surface<'static>,
+        surface_config: wgpu::SurfaceConfiguration,
+    }
+
     struct App {
         window: Option<Arc<Window>>,
-        renderer: Option<Renderer<'static>>,
+        gpu: Option<GpuState>,
+        compositor: Option<Compositor>,
         windows: Vec<DemoWindow>,
         cursor_pos: (f32, f32),
         drag_state: Option<DragState>,
@@ -309,7 +318,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             Self {
                 window: None,
-                renderer: None,
+                gpu: None,
+                compositor: None,
                 windows,
                 cursor_pos: (0.0, 0.0),
                 drag_state: None,
@@ -358,7 +368,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 QuadInstance::new()
                     .at(0.0, 0.0)
                     .size(screen_w, screen_h)
-                    .color(0.176, 0.204, 0.212, 1.0) // #2d3436
+                    .color(Color::new(0.176, 0.204, 0.212, 1.0)) // #2d3436
             );
 
             // Draw windows (in order, so later ones appear on top)
@@ -372,31 +382,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     QuadInstance::new()
                         .at(win.x - 4.0, win.y - 4.0)
                         .size(win.width + 8.0, total_height + 8.0)
-                        .color(0.0, 0.0, 0.0, 0.0)
+                        .color(Color::TRANSPARENT)
                         .corner_radius(8.0)
-                        .shadow(shadow_softness, [0.0, 0.0, 0.0, shadow_alpha], [0.0, 8.0])
+                        .shadow(shadow_softness, Color::new(0.0, 0.0, 0.0, shadow_alpha), [0.0, 8.0])
                 );
 
                 // Title bar
                 let title_color = if win.active {
-                    win.title_color
+                    Color::from(win.title_color)
                 } else {
                     // Desaturate inactive windows
                     let gray = (win.title_color[0] + win.title_color[1] + win.title_color[2]) / 3.0;
                     let blend = 0.5;
-                    [
+                    Color::new(
                         win.title_color[0] * blend + gray * (1.0 - blend),
                         win.title_color[1] * blend + gray * (1.0 - blend),
                         win.title_color[2] * blend + gray * (1.0 - blend),
                         win.title_color[3],
-                    ]
+                    )
                 };
 
                 quads.push(
                     QuadInstance::new()
                         .at(win.x, win.y)
                         .size(win.width, TITLE_BAR_HEIGHT)
-                        .color_rgba(title_color)
+                        .color(title_color)
                         .corner_radii([8.0, 8.0, 0.0, 0.0])
                 );
 
@@ -409,7 +419,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     QuadInstance::new()
                         .at(win.x + win.width - 28.0, button_y)
                         .size(button_size, button_size)
-                        .color(0.91, 0.30, 0.24, 1.0) // #e74c3c
+                        .color(Color::new(0.91, 0.30, 0.24, 1.0)) // #e74c3c
                         .corner_radius(8.0)
                 );
 
@@ -418,7 +428,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     QuadInstance::new()
                         .at(win.x + win.width - 52.0, button_y)
                         .size(button_size, button_size)
-                        .color(0.95, 0.61, 0.07, 1.0) // #f39c12
+                        .color(Color::new(0.95, 0.61, 0.07, 1.0)) // #f39c12
                         .corner_radius(8.0)
                 );
 
@@ -427,7 +437,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     QuadInstance::new()
                         .at(win.x + win.width - 76.0, button_y)
                         .size(button_size, button_size)
-                        .color(0.15, 0.68, 0.38, 1.0) // #27ae60
+                        .color(Color::new(0.15, 0.68, 0.38, 1.0)) // #27ae60
                         .corner_radius(8.0)
                 );
 
@@ -436,7 +446,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     QuadInstance::new()
                         .at(win.x, win.y + TITLE_BAR_HEIGHT)
                         .size(win.width, win.height)
-                        .color_rgba(win.content_color)
+                        .color(Color::from(win.content_color))
                         .corner_radii([0.0, 0.0, 8.0, 8.0])
                 );
             }
@@ -446,7 +456,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 QuadInstance::new()
                     .at(0.0, screen_h - 48.0)
                     .size(screen_w, 48.0)
-                    .color(0.125, 0.125, 0.125, 0.95)
+                    .color(Color::new(0.125, 0.125, 0.125, 0.95))
             );
 
             // Launcher button
@@ -454,7 +464,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 QuadInstance::new()
                     .at(8.0, screen_h - 42.0)
                     .size(44.0, 36.0)
-                    .color(0.29, 0.62, 1.0, 1.0)
+                    .color(Color::new(0.29, 0.62, 1.0, 1.0))
                     .corner_radius(4.0)
             );
 
@@ -462,15 +472,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut button_x = 60.0;
             for win in &self.windows {
                 let button_color = if win.active {
-                    win.title_color
+                    Color::from(win.title_color)
                 } else {
-                    [0.25, 0.25, 0.25, 1.0]
+                    Color::new(0.25, 0.25, 0.25, 1.0)
                 };
                 quads.push(
                     QuadInstance::new()
                         .at(button_x, screen_h - 42.0)
                         .size(100.0, 36.0)
-                        .color_rgba(button_color)
+                        .color(button_color)
                         .corner_radius(4.0)
                 );
                 button_x += 108.0;
@@ -492,20 +502,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
             let size = window.inner_size();
+            let scale_factor = window.scale_factor() as f32;
 
-            let renderer = pollster::block_on(Renderer::from_arc_window(
-                window.clone(),
+            // Create GPU state
+            let gpu = pollster::block_on(async {
+                let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::all(),
+                    ..Default::default()
+                });
+
+                let surface = instance.create_surface(window.clone()).unwrap();
+                let adapter = instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::HighPerformance,
+                        compatible_surface: Some(&surface),
+                        force_fallback_adapter: false,
+                    })
+                    .await
+                    .expect("Failed to find adapter");
+
+                let (device, queue) = adapter
+                    .request_device(&wgpu::DeviceDescriptor::default())
+                    .await
+                    .expect("Failed to create device");
+
+                let caps = surface.get_capabilities(&adapter);
+                let format = caps
+                    .formats
+                    .iter()
+                    .find(|f| f.is_srgb())
+                    .copied()
+                    .unwrap_or(caps.formats[0]);
+
+                let surface_config = wgpu::SurfaceConfiguration {
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    format,
+                    width: size.width,
+                    height: size.height,
+                    present_mode: wgpu::PresentMode::AutoVsync,
+                    alpha_mode: caps.alpha_modes[0],
+                    view_formats: vec![],
+                    desired_maximum_frame_latency: 2,
+                };
+                surface.configure(&device, &surface_config);
+
+                GpuState {
+                    device,
+                    queue,
+                    surface,
+                    surface_config,
+                }
+            });
+
+            // Create compositor
+            let compositor = Compositor::new(
+                &gpu.device,
+                &gpu.queue,
                 size.width,
                 size.height,
-            )).expect("Failed to create renderer");
+                gpu.surface_config.format,
+                scale_factor,
+            )
+            .expect("Failed to create compositor");
 
             self.window = Some(window);
-            self.renderer = Some(renderer);
+            self.gpu = Some(gpu);
+            self.compositor = Some(compositor);
 
             // Mark the topmost window as active
             if let Some(last) = self.windows.last_mut() {
                 last.active = true;
             }
+
+            println!("Lumina Compositor Demo (Windowed)");
+            println!("==================================");
+            println!("Drag windows by their title bars!");
+            println!("Click anywhere on a window to bring it to front.");
+            println!("Close the window to exit.");
+            println!();
         }
 
         fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -513,15 +587,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 WindowEvent::CloseRequested => event_loop.exit(),
 
                 WindowEvent::Resized(size) => {
-                    if let Some(renderer) = &mut self.renderer {
+                    if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                         if size.width > 0 && size.height > 0 {
-                            renderer.resize(size.width, size.height);
+                            gpu.surface_config.width = size.width;
+                            gpu.surface_config.height = size.height;
+                            gpu.surface.configure(&gpu.device, &gpu.surface_config);
+                            compositor.resize(&gpu.device, size.width, size.height);
                         }
                     }
                 }
 
                 WindowEvent::CursorMoved { position, .. } => {
-                    let (x, y) = (position.x as f32, position.y as f32);
+                    // Convert physical to logical coordinates using compositor's scale factor
+                    let scale = self.compositor.as_ref().map(|c| c.scale_factor()).unwrap_or(1.0);
+                    let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
                     self.cursor_pos = (x, y);
 
                     // If we're dragging, update the window position
@@ -574,28 +653,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 WindowEvent::RedrawRequested => {
-                    if let Some(window) = &self.window {
-                        let size = window.inner_size();
-                        let w = size.width as f32;
-                        let h = size.height as f32;
+                    let Some(gpu) = &self.gpu else { return };
+                    let Some(compositor) = &self.compositor else { return };
 
-                        let quads = self.create_scene(w, h);
+                    let (width, height) = compositor.logical_size();
+                    let quads = self.create_scene(width, height);
 
-                        if let Some(renderer) = &mut self.renderer {
-                            let clear_color = wgpu::Color {
-                                r: 0.176,
-                                g: 0.204,
-                                b: 0.212,
-                                a: 1.0,
-                            };
-                            if let Err(e) = renderer
-                                .frame(clear_color, 0.0)
-                                .and_then(|frame| frame.quads(&quads).present())
-                            {
-                                eprintln!("Render error: {:?}", e);
-                            }
+                    let Some(compositor) = &mut self.compositor else { return };
+
+                    let output = match gpu.surface.get_current_texture() {
+                        Ok(tex) => tex,
+                        Err(wgpu::SurfaceError::Lost) => {
+                            gpu.surface.configure(&gpu.device, &gpu.surface_config);
+                            return;
                         }
+                        Err(wgpu::SurfaceError::OutOfMemory) => {
+                            event_loop.exit();
+                            return;
+                        }
+                        Err(_) => return,
+                    };
 
+                    let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Render Encoder"),
+                    });
+
+                    let clear_color = wgpu::Color {
+                        r: 0.176,
+                        g: 0.204,
+                        b: 0.212,
+                        a: 1.0,
+                    };
+
+                    if let Err(e) = compositor.render(
+                        &gpu.device,
+                        &gpu.queue,
+                        RenderRequest {
+                            encoder: &mut encoder,
+                            output: &view,
+                            quads: &quads,
+                            clear_color,
+                            time: 0.0,
+                            damage: None,
+                            texture: None,
+                            backdrop: None,
+                        },
+                    ) {
+                        eprintln!("Render error: {:?}", e);
+                    }
+
+                    gpu.queue.submit(std::iter::once(encoder.finish()));
+                    output.present();
+
+                    if let Some(window) = &self.window {
                         window.request_redraw();
                     }
                 }
@@ -604,12 +715,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-
-    println!("Lumina Compositor Demo (Windowed)");
-    println!("==================================");
-    println!("Drag windows by their title bars!");
-    println!("Click anywhere on a window to bring it to front.");
-    println!("Close the window to exit.\n");
 
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);

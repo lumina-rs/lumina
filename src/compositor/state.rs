@@ -10,6 +10,9 @@ use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 
+/// Default buffer capacity for quad instances
+pub const DEFAULT_BUFFER_CAPACITY: usize = 1024;
+
 /// Mutable per-frame state owned by the compositor.
 ///
 /// This state can be mutated independently from GPU resources, enabling
@@ -38,6 +41,9 @@ pub struct CompositorState {
     /// Whether backdrop blur effects are enabled
     pub backdrop_enabled: bool,
 
+    /// GPU instance buffer capacity (number of quads)
+    pub buffer_capacity: usize,
+
     /// Reusable buffer for scaled quad instances (avoids per-frame allocations)
     pub scaled_quad_buffer: Vec<QuadInstance>,
 
@@ -57,13 +63,19 @@ pub struct CompositorState {
 impl CompositorState {
     /// Creates a new state with default values.
     pub fn new(width: u32, height: u32, scale: f32) -> Self {
+        Self::with_capacity(width, height, scale, DEFAULT_BUFFER_CAPACITY)
+    }
+
+    /// Creates a new state with a specific buffer capacity.
+    pub fn with_capacity(width: u32, height: u32, scale: f32, buffer_capacity: usize) -> Self {
         Self {
             physical_size: (width, height),
             scale_factor: scale.max(0.001), // Clamp to prevent division by zero
             surface_format: None,
             backdrop_config: BackdropConfig::default(),
             backdrop_enabled: true,
-            scaled_quad_buffer: Vec::with_capacity(1024),
+            buffer_capacity,
+            scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             scaled_text_buffer: Vec::with_capacity(256),
             stored_device: None,
             stored_queue: None,

@@ -22,9 +22,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
-use lumina::compositor::{BackdropConfig, Compositor};
+use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, RenderRequest};
 
 // ViewTree is always used for foreground rendering, inspector is optional
 use lumina::{
@@ -48,9 +47,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    instance_buffer: wgpu::Buffer,
-    instance_capacity: usize,
 }
 
 impl GpuState {
@@ -103,24 +99,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let instance_capacity = 1024;
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Instance Buffer"),
-            size: (instance_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            instance_buffer,
-            instance_capacity,
         })
     }
 
@@ -129,19 +112,6 @@ impl GpuState {
             self.surface_config.width = width;
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-
-    fn ensure_capacity(&mut self, count: usize) {
-        if count > self.instance_capacity {
-            let new_capacity = count.next_power_of_two();
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Instance Buffer"),
-                size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.instance_capacity = new_capacity;
         }
     }
 }
@@ -193,7 +163,7 @@ impl BackdropApp {
         compositor.set_backdrop_config(BackdropConfig {
             blur_radius: 16.0,
             downsample_factor: 0.5,
-            tint: [1.0, 1.0, 1.0, 0.9],
+            tint: Color::new(1.0, 1.0, 1.0, 0.9),
             ..Default::default()
         });
         compositor
@@ -230,9 +200,9 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             QuadInstance::new()
                 .at(x, y)
                 .size(120.0, 80.0)
-                .color(r, g, b, 1.0)
+                .color(Color::new(r, g, b, 1.0))
                 .corner_radii([16.0, 16.0, 16.0, 16.0])
-                .shadow(8.0, [0.0, 0.0, 0.0, 0.4], [4.0, 4.0]),
+                .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.4), [4.0, 4.0]),
         );
     }
 
@@ -247,10 +217,10 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
             QuadInstance::new()
                 .at(x, y)
                 .size(150.0, 100.0)
-                .color(0.2, 0.5, 0.9, 0.9)
+                .color(Color::new(0.2, 0.5, 0.9, 0.9))
                 .corner_radii([20.0, 20.0, 20.0, 20.0])
-                .border(2.0, 0.4, 0.7, 1.0, 1.0)
-                .shadow(12.0, [0.0, 0.0, 0.0, 0.5], [6.0, 6.0]),
+                .border(2.0, Color::new(0.4, 0.7, 1.0, 1.0))
+                .shadow(12.0, Color::new(0.0, 0.0, 0.0, 0.5), [6.0, 6.0]),
         );
     }
 
@@ -585,9 +555,29 @@ impl ApplicationHandler for BackdropApp {
                     .map(|tree| tree.generate_quads())
                     .unwrap_or_default();
 
-                // Ensure buffer capacity
-                let max_count = background.len().max(foreground.len());
-                gpu.ensure_capacity(max_count);
+                // Add inspector overlay quads to foreground if enabled
+                #[cfg(feature = "dev-tools")]
+                let foreground = {
+                    let mut fg = foreground;
+                    if let Some(view_tree) = &self.view_tree {
+                        if self.inspector.is_enabled() {
+                            // Add inspector visualizations (bounds, padding, margin)
+                            fg.extend(self.inspector.render(view_tree));
+
+                            // Add badge
+                            if let Some(badge) = self.inspector.render_badge(10.0, 10.0) {
+                                fg.push(badge);
+                            }
+
+                            // Add help panel
+                            let (hx, hy, hw, hh) = self.inspector.help_panel_bounds(height);
+                            if let Some(panel) = self.inspector.render_help_panel(hx, hy, hw, hh) {
+                                fg.push(panel);
+                            }
+                        }
+                    }
+                    fg
+                };
 
                 // Get surface texture
                 let output = match gpu.surface.get_current_texture() {
@@ -627,19 +617,26 @@ impl ApplicationHandler for BackdropApp {
 
                 if compositor.backdrop_enabled() && compositor.is_initialized() {
                     // Multi-pass rendering with blur
+                    let backdrop_config = *compositor.backdrop_config();
+                    let region = BackdropRegion::new(0.0, 0.0, width, height, backdrop_config);
+
                     compositor
-                        .render_with_backdrop(
-                            &mut encoder,
+                        .render(
                             &gpu.device,
                             &gpu.queue,
-                            &view,
-                            &gpu.sdf_pipeline,
-                            &gpu.instance_buffer,
-                            &background,
-                            &foreground,
-                            clear_color,
-                            time,
-                            None, // damage
+                            RenderRequest {
+                                encoder: &mut encoder,
+                                output: &view,
+                                quads: &background,
+                                clear_color,
+                                time,
+                                damage: None,
+                                texture: None,
+                                backdrop: Some(BackdropRequest {
+                                    regions: &[region],
+                                    foreground: &foreground,
+                                }),
+                            },
                         )
                         .expect("render_with_backdrop failed");
                 } else {
@@ -650,46 +647,20 @@ impl ApplicationHandler for BackdropApp {
                         .collect();
                     compositor
                         .render(
-                            &mut encoder,
+                            &gpu.device,
                             &gpu.queue,
-                            &view,
-                            &gpu.sdf_pipeline,
-                            &gpu.instance_buffer,
-                            &all_instances,
-                            clear_color,
-                            time,
-                            None, // damage
-                            None,
+                            RenderRequest {
+                                encoder: &mut encoder,
+                                output: &view,
+                                quads: &all_instances,
+                                clear_color,
+                                time,
+                                damage: None,
+                                texture: None,
+                                backdrop: None,
+                            },
                         )
                         .expect("render failed");
-                }
-
-                // Render inspector overlay if enabled (includes badge and help panel)
-                #[cfg(feature = "dev-tools")]
-                if let Some(view_tree) = &self.view_tree {
-                    // Ensure buffer has capacity for inspector quads
-                    gpu.ensure_capacity(64);
-                    let rendered = compositor
-                        .render_inspector_overlay(
-                            &mut encoder,
-                            &gpu.queue,
-                            &view,
-                            &gpu.sdf_pipeline,
-                            &gpu.instance_buffer,
-                            view_tree,
-                            &self.inspector,
-                            time,
-                        )
-                        .expect("inspector overlay render failed");
-
-                    // Log selected element info when clicked
-                    if rendered > 0 {
-                        if let Some(data) = self.inspector.inspect_hovered(view_tree) {
-                            // The display_label now shows inferred labels!
-                            // Check console output when you click on elements
-                            let _ = data; // Used by handle_click -> log_node_info
-                        }
-                    }
                 }
 
                 gpu.queue.submit(std::iter::once(encoder.finish()));

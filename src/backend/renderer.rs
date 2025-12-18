@@ -899,6 +899,11 @@ impl<'r, 'window> Frame<'r, 'window> {
                     self.renderer.sdf_pipeline.dummy_texture_bind_group(),
                     &[],
                 );
+                render_pass.set_bind_group(
+                    2,
+                    self.renderer.sdf_pipeline.late_uniform_bind_group(),
+                    &[],
+                );
                 render_pass
                     .set_vertex_buffer(0, self.renderer.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, self.renderer.instance_buffer.slice(..));

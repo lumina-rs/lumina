@@ -65,8 +65,6 @@ pub struct Compositor {
     pub(crate) state: CompositorState,
 }
 
-/// Initial instance buffer capacity for render_to_view
-const INITIAL_INSTANCE_CAPACITY: usize = 1024;
 
 impl Compositor {
     /// Creates a new compositor with STANDARD pipelines pre-warmed.
@@ -178,8 +176,9 @@ impl Compositor {
         surface_format: wgpu::TextureFormat,
         scale_factor: f32,
         prewarm_set: Option<PipelineSet>,
+        buffer_capacity: usize,
     ) -> Result<Self, CompositorError> {
-        let mut state = CompositorState::new(width, height, scale_factor);
+        let mut state = CompositorState::with_capacity(width, height, scale_factor, buffer_capacity);
         state.surface_format = Some(surface_format);
 
         // Build resources if prewarm set is provided
@@ -191,7 +190,7 @@ impl Compositor {
             // Instance buffer for quad uploads
             let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Lumina Instance Buffer"),
-                size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
+                size: (buffer_capacity * std::mem::size_of::<QuadInstance>()) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -302,7 +301,7 @@ impl Compositor {
             let blit_pipeline = BlitPipeline::new(device, format);
             let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Lumina Instance Buffer"),
-                size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
+                size: (self.state.buffer_capacity * std::mem::size_of::<QuadInstance>()) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -461,7 +460,7 @@ impl Compositor {
         let blit_pipeline = BlitPipeline::new(&device, format);
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lumina Overlay Instance Buffer"),
-            size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
+            size: (state.buffer_capacity * std::mem::size_of::<QuadInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -616,7 +615,7 @@ impl Compositor {
         let blit_pipeline = BlitPipeline::new(device, surface_format);
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lumina Instance Buffer"),
-            size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
+            size: (self.state.buffer_capacity * std::mem::size_of::<QuadInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

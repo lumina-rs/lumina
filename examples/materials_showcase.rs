@@ -23,9 +23,12 @@ use std::time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::pipelines::{PipelineSet, SdfPipeline};
+use lumina::backend::pipelines::PipelineSet;
 use lumina::backend::RenderError;
-use lumina::compositor::{BackdropConfig, BlurAlgorithm, Compositor, MaterialQuality};
+use lumina::compositor::{
+    BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm, Compositor, MaterialQuality,
+    RenderRequest,
+};
 use lumina::engine::DamageTracker;
 
 use winit::application::ApplicationHandler;
@@ -43,9 +46,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    instance_buffer: wgpu::Buffer,
-    instance_capacity: usize,
 }
 
 impl GpuState {
@@ -97,24 +97,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let instance_capacity = 2048;
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Instance Buffer"),
-            size: (instance_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            instance_buffer,
-            instance_capacity,
         })
     }
 
@@ -123,19 +110,6 @@ impl GpuState {
             self.surface_config.width = width;
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-
-    fn ensure_capacity(&mut self, count: usize) {
-        if count > self.instance_capacity {
-            let new_capacity = count.next_power_of_two();
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Instance Buffer"),
-                size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.instance_capacity = new_capacity;
         }
     }
 }
@@ -548,9 +522,6 @@ impl ApplicationHandler for MaterialsApp {
                 let background = create_background(width, height, time);
                 let foreground = create_material_panels(width, height);
 
-                let max_count = background.len().max(foreground.len());
-                gpu.ensure_capacity(max_count);
-
                 let output = match gpu.surface.get_current_texture() {
                     Ok(tex) => tex,
                     Err(wgpu::SurfaceError::Lost) => {
@@ -572,19 +543,27 @@ impl ApplicationHandler for MaterialsApp {
 
                 let clear_color = wgpu::Color { r: 0.06, g: 0.06, b: 0.1, a: 1.0 };
 
+                // Create full-viewport backdrop region using the current config
+                let backdrop_config = *compositor.backdrop_config();
+                let region = BackdropRegion::new(0.0, 0.0, width, height, backdrop_config);
+
                 compositor
-                    .render_with_backdrop(
-                        &mut encoder,
+                    .render(
                         &gpu.device,
                         &gpu.queue,
-                        &view,
-                        &gpu.sdf_pipeline,
-                        &gpu.instance_buffer,
-                        &background,
-                        &foreground,
-                        clear_color,
-                        time,
-                        Some(&damage),
+                        RenderRequest {
+                            encoder: &mut encoder,
+                            output: &view,
+                            quads: &background,
+                            clear_color,
+                            time,
+                            damage: Some(&damage),
+                            texture: None,
+                            backdrop: Some(BackdropRequest {
+                                regions: &[region],
+                                foreground: &foreground,
+                            }),
+                        },
                     )
                     .expect("render failed");
 

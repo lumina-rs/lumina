@@ -24,9 +24,10 @@ use std::time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::RenderError;
-use lumina::compositor::{BackdropConfig, BlurAlgorithm, Compositor};
+use lumina::compositor::{
+    BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm, Compositor, RenderRequest,
+};
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -45,9 +46,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    instance_buffer: wgpu::Buffer,
-    instance_capacity: usize,
 }
 
 impl GpuState {
@@ -99,24 +97,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let instance_capacity = 2048;
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Instance Buffer"),
-            size: (instance_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            instance_buffer,
-            instance_capacity,
         })
     }
 
@@ -125,19 +110,6 @@ impl GpuState {
             self.surface_config.width = width;
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-
-    fn ensure_capacity(&mut self, count: usize) {
-        if count > self.instance_capacity {
-            let new_capacity = count.next_power_of_two();
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Instance Buffer"),
-                size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.instance_capacity = new_capacity;
         }
     }
 }
@@ -667,10 +639,6 @@ impl ApplicationHandler for VibrancyApp {
                     compositor.backdrop_config(),
                 );
 
-                // Ensure buffer capacity
-                let max_count = background.len().max(foreground.len());
-                gpu.ensure_capacity(max_count);
-
                 // Get surface texture
                 let output = match gpu.surface.get_current_texture() {
                     Ok(tex) => tex,
@@ -708,36 +676,47 @@ impl ApplicationHandler for VibrancyApp {
                 };
 
                 if compositor.backdrop_enabled() && compositor.is_initialized() {
+                    // Multi-pass rendering with blur
+                    let backdrop_config = *compositor.backdrop_config();
+                    let region = BackdropRegion::new(0.0, 0.0, width, height, backdrop_config);
+
                     compositor
-                        .render_with_backdrop(
-                            &mut encoder,
+                        .render(
                             &gpu.device,
                             &gpu.queue,
-                            &view,
-                            &gpu.sdf_pipeline,
-                            &gpu.instance_buffer,
-                            &background,
-                            &foreground,
-                            clear_color,
-                            time,
-                            None, // damage
+                            RenderRequest {
+                                encoder: &mut encoder,
+                                output: &view,
+                                quads: &background,
+                                clear_color,
+                                time,
+                                damage: None,
+                                texture: None,
+                                backdrop: Some(BackdropRequest {
+                                    regions: &[region],
+                                    foreground: &foreground,
+                                }),
+                            },
                         )
                         .expect("render_with_backdrop failed");
                 } else {
+                    // Single-pass rendering (no backdrop blur)
                     let all_instances: Vec<_> =
                         background.into_iter().chain(foreground.into_iter()).collect();
                     compositor
                         .render(
-                            &mut encoder,
+                            &gpu.device,
                             &gpu.queue,
-                            &view,
-                            &gpu.sdf_pipeline,
-                            &gpu.instance_buffer,
-                            &all_instances,
-                            clear_color,
-                            time,
-                            None, // damage
-                            None,
+                            RenderRequest {
+                                encoder: &mut encoder,
+                                output: &view,
+                                quads: &all_instances,
+                                clear_color,
+                                time,
+                                damage: None,
+                                texture: None,
+                                backdrop: None,
+                            },
                         )
                         .expect("render failed");
                 }

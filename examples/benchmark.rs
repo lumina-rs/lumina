@@ -17,8 +17,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::pipelines::SdfPipeline;
+use lumina::api::Color;
 use lumina::backend::RenderError;
+use lumina::compositor::RenderRequest;
 use lumina::{Compositor, QuadInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -38,8 +39,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    quad_buffer: wgpu::Buffer,
 }
 
 impl GpuState {
@@ -90,23 +89,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
-
-        // Large buffer for many quads
-        let quad_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Quad Buffer"),
-            size: (100_000 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            quad_buffer,
         })
     }
 
@@ -174,10 +161,10 @@ fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) 
             QuadInstance::new()
                 .at(base_x + offset_x, base_y + offset_y)
                 .size(size, size)
-                .color(r, g, b, 1.0)
+                .color(Color::new(r, g, b, 1.0))
                 .corner_radii([radius, radius, radius, radius])
-                .border_rgba(border_width, [1.0, 1.0, 1.0, 0.5])
-                .shadow(shadow_softness, [0.0, 0.0, 0.0, shadow_alpha], [2.0, 3.0])
+                .border(border_width, Color::new(1.0, 1.0, 1.0, 0.5))
+                .shadow(shadow_softness, Color::new(0.0, 0.0, 0.0, shadow_alpha), [2.0, 3.0])
                 .skew(skew)
                 .rotation(rotation),
         );
@@ -329,16 +316,18 @@ impl BenchmarkApp {
 
         compositor
             .render(
-                &mut encoder,
+                &gpu.device,
                 &gpu.queue,
-                &view,
-                &gpu.sdf_pipeline,
-                &gpu.quad_buffer,
-                &instances,
-                clear_color,
-                time,
-                None, // damage
-                None,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &instances,
+                    clear_color,
+                    time,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
+                },
             )
             .expect("render failed");
 
@@ -386,16 +375,14 @@ impl ApplicationHandler for BenchmarkApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Initialize compositor with HiDPI support and pre-warmed pipelines
-        let compositor = Compositor::new(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        )
-        .expect("Failed to create compositor");
+        // Initialize compositor with HiDPI support, pre-warmed pipelines,
+        // and large buffer capacity for benchmark (up to 100K quads)
+        let compositor = Compositor::builder()
+            .size(size.width, size.height)
+            .scale(scale_factor)
+            .buffer_capacity(100_000)
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("Failed to create compositor");
 
         self.window = Some(window);
         self.gpu = Some(gpu);
