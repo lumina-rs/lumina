@@ -341,6 +341,7 @@ impl HeadlessContext {
             pass.set_pipeline(self.sdf_pipeline.pipeline());
             pass.set_bind_group(0, self.sdf_pipeline.uniform_bind_group(), &[]);
             pass.set_bind_group(1, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            pass.set_bind_group(2, self.sdf_pipeline.late_uniform_bind_group(), &[]);
             pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             pass.draw(0..6, 0..instances.len() as u32);

@@ -391,16 +391,16 @@ impl TimelineOverlay {
         QuadInstance {
             position: [rect.x, rect.y],
             size: [rect.width, rect.height],
-            color,
+            color: color.into(),
             radii: [radius; 4],
             border_shadow_sizes: [0.0, 0.0], // [border_width, shadow_softness]
-            border_color: [0.0; 4],
-            shadow_color: [0.0; 4],
+            border_color: [0.0; 4].into(),
+            shadow_color: [0.0; 4].into(),
             shadow_offset: [0.0; 2],
             transform_style: [0.0; 4],
             texture_params: [0.0; 4],
-            gradient_start: [0.0; 4],
-            gradient_end: [0.0; 4],
+            gradient_start: [0.0; 4].into(),
+            gradient_end: [0.0; 4].into(),
             gradient_params: [0.0; 4],
             transform_origin: [0.5, 0.5],
         }
