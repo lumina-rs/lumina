@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::pipelines::SdfPipeline;
+use lumina::backend::pipelines::{PipelineSet, SdfPipeline};
 use lumina::backend::RenderError;
 use lumina::compositor::{BackdropConfig, BlurAlgorithm, Compositor, MaterialQuality};
 use lumina::engine::DamageTracker;
@@ -407,15 +407,14 @@ impl ApplicationHandler for MaterialsApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        let mut compositor = Compositor::new(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        )
-        .expect("Failed to create compositor");
+        // Pre-warm ALL pipelines since this demo supports switching blur algorithms
+        // and uses material effects (vibrancy, brightness)
+        let compositor = Compositor::builder()
+            .size(size.width, size.height)
+            .scale(scale_factor)
+            .prewarm(PipelineSet::all())
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("Failed to create compositor");
         self.compositor = Some(compositor);
         self.update_config();
 

@@ -1087,7 +1087,7 @@ impl Compositor {
         let blit_pipeline = self
             .blit_pipeline
             .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
+            .ok_or(CompositorError::pipeline_not_ready(Pipeline::Blit))?;
 
         let (width, height) = targets.size();
         let (blur_width, blur_height) = targets.blur_size();
@@ -1199,7 +1199,7 @@ impl Compositor {
                 let blur_pipeline = self
                     .blur_pipeline
                     .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
+                    .ok_or(CompositorError::pipeline_not_ready(Pipeline::Blur))?;
 
                 // Use blur_radius as sigma for Gaussian
                 let sigma = self.backdrop_config.blur_radius;
@@ -1239,7 +1239,7 @@ impl Compositor {
                 let kawase_pipeline = self
                     .kawase_pipeline
                     .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
+                    .ok_or(CompositorError::pipeline_not_ready(Pipeline::Kawase))?;
 
                 // Convert blur_radius to iteration count for visual equivalence
                 let iterations =
@@ -1262,7 +1262,7 @@ impl Compositor {
                 let dual_filter_pipeline = self
                     .dual_filter_pipeline
                     .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
+                    .ok_or(CompositorError::pipeline_not_ready(Pipeline::DualFilter))?;
 
                 // Convert blur_radius to mip level count for visual equivalence
                 let levels = DualFilterPipeline::radius_to_levels(self.backdrop_config.blur_radius);
@@ -1302,7 +1302,7 @@ impl Compositor {
             let material_pipeline = self
                 .material_pipeline
                 .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
+                .ok_or(CompositorError::pipeline_not_ready(Pipeline::Material))?;
 
             material_pipeline.encode_composite(
                 encoder,
@@ -1614,7 +1614,7 @@ impl Compositor {
         let blit_pipeline = self
             .blit_pipeline
             .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
+            .ok_or(CompositorError::pipeline_not_ready(Pipeline::Blit))?;
 
         let (width, height) = targets.size();
         let (blur_width, blur_height) = targets.blur_size();
@@ -1779,7 +1779,7 @@ impl Compositor {
                     let blur_pipeline = self
                         .blur_pipeline
                         .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
+                        .ok_or(CompositorError::pipeline_not_ready(Pipeline::Blur))?;
                     let sigma = config.blur_radius;
 
                     blur_pipeline.encode_horizontal_pass(
@@ -1812,7 +1812,7 @@ impl Compositor {
                     let kawase_pipeline = self
                         .kawase_pipeline
                         .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
+                        .ok_or(CompositorError::pipeline_not_ready(Pipeline::Kawase))?;
                     let iterations = KawasePipeline::radius_to_iterations(config.blur_radius);
 
                     // Use encode_blur_isolated to avoid uniform buffer race condition
@@ -1875,7 +1875,7 @@ impl Compositor {
                 let material_pipeline = self
                     .material_pipeline
                     .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
+                    .ok_or(CompositorError::pipeline_not_ready(Pipeline::Material))?;
 
                 material_pipeline.encode_composite_with_source_rect(
                     encoder,

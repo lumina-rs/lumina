@@ -18,6 +18,16 @@ pub enum CompositorError {
     #[error("Compositor has zero size - call initialize() or check window is not minimized")]
     ZeroSize,
 
+    /// A required pipeline was not pre-warmed.
+    ///
+    /// Use [`Compositor::builder().prewarm()`] to include this pipeline,
+    /// or call [`Compositor::prewarm_pipelines()`] before rendering.
+    #[error("{pipeline:?} pipeline not ready - add it to your PipelineSet or call prewarm_pipelines().\nHint: Use PipelineSet::all() if you need all blur algorithms, or PipelineSet::standard().with(Pipeline::{pipeline:?})")]
+    PipelineNotReady {
+        /// The pipeline that was not pre-warmed
+        pipeline: Pipeline,
+    },
+
     /// The text pipeline is not available.
     ///
     /// Call [`Compositor::initialize`] to set up the text pipeline.
@@ -46,6 +56,14 @@ pub enum CompositorError {
         /// Error message from the GPU driver
         message: String,
     },
+}
+
+impl CompositorError {
+    /// Creates a `PipelineNotReady` error for the given pipeline.
+    #[inline]
+    pub fn pipeline_not_ready(pipeline: Pipeline) -> Self {
+        Self::PipelineNotReady { pipeline }
+    }
 }
 
 #[cfg(test)]
@@ -84,5 +102,15 @@ mod tests {
         assert!(msg.contains("Sdf"));
         assert!(msg.contains("shader validation failed"));
         assert!(msg.contains("drivers"));
+    }
+
+    #[test]
+    fn compositor_error_pipeline_not_ready_display() {
+        let error = CompositorError::pipeline_not_ready(Pipeline::Blur);
+        let msg = format!("{}", error);
+        assert!(msg.contains("Blur"));
+        assert!(msg.contains("not ready"));
+        assert!(msg.contains("PipelineSet"));
+        assert!(msg.contains("prewarm"));
     }
 }

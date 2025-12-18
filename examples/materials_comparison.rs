@@ -21,10 +21,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::pipelines::SdfPipeline;
+use lumina::backend::pipelines::{PipelineSet, SdfPipeline};
 use lumina::backend::RenderError;
 use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm, Compositor};
 use lumina::engine::DamageTracker;
+use lumina::Color;
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -207,68 +208,6 @@ impl ComparisonApp {
         if avg > 0.0 { 1.0 / avg } else { 0.0 }
     }
 
-    /// Creates backdrop regions based on current comparison mode
-    fn create_regions(&self, width: f32, height: f32) -> Vec<BackdropRegion> {
-        let margin = 10.0;
-        let half_w = (width - margin * 3.0) / 2.0;
-        let half_h = (height - margin * 3.0) / 2.0;
-
-        // Quadrant positions: top-left, top-right, bottom-left, bottom-right
-        let positions = [
-            (margin, margin),
-            (margin * 2.0 + half_w, margin),
-            (margin, margin * 2.0 + half_h),
-            (margin * 2.0 + half_w, margin * 2.0 + half_h),
-        ];
-
-        let configs = match self.mode {
-            ComparisonMode::BlurAlgorithms => {
-                let base = BackdropConfig::default();
-                [
-                    BackdropConfig { algorithm: BlurAlgorithm::Gaussian, ..base },
-                    BackdropConfig { algorithm: BlurAlgorithm::Kawase, ..base },
-                    BackdropConfig { algorithm: BlurAlgorithm::DualFilter, ..base },
-                    BackdropConfig { blur_radius: 0.0, vibrancy: 0.0, ..base }, // No blur
-                ]
-            }
-            ComparisonMode::MaterialPresets => [
-                BackdropConfig::frosted_glass(),
-                BackdropConfig::vibrant_dark(),
-                BackdropConfig::ultra_thin(),
-                BackdropConfig::thick(),
-            ],
-            ComparisonMode::VibrancyLevels => {
-                let base = BackdropConfig::default();
-                [
-                    BackdropConfig { vibrancy: 0.0, ..base },
-                    BackdropConfig { vibrancy: 0.8, ..base },
-                    BackdropConfig { vibrancy: 1.6, ..base },
-                    BackdropConfig { vibrancy: 2.4, ..base },
-                ]
-            }
-            ComparisonMode::BlurRadii => {
-                let base = BackdropConfig::default();
-                [
-                    BackdropConfig { blur_radius: 5.0, ..base },
-                    BackdropConfig { blur_radius: 15.0, ..base },
-                    BackdropConfig { blur_radius: 30.0, ..base },
-                    BackdropConfig { blur_radius: 50.0, ..base },
-                ]
-            }
-        };
-
-        // Use corner radius matching the foreground panels (16.0)
-        let corner_radius = 16.0;
-
-        positions
-            .iter()
-            .zip(configs.iter())
-            .map(|((x, y), config)| {
-                BackdropRegion::new(*x, *y, half_w, half_h, *config)
-                    .with_corner_radius(corner_radius)
-            })
-            .collect()
-    }
 }
 
 /// Creates a vibrant animated background for testing blur and vibrancy.
@@ -285,7 +224,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(0.0, i as f32 * strip_height)
                 .size(width, strip_height + 1.0)
-                .color(r, g, b, 1.0),
+                .color(Color::from_rgba(r, g, b, 1.0)),
         );
     }
 
@@ -302,7 +241,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(x, y)
                 .size(120.0, 120.0)
-                .color(r, g, b, 0.95)
+                .color(Color::from_rgba(r, g, b, 0.95))
                 .corner_radii([60.0, 60.0, 60.0, 60.0]),
         );
     }
@@ -320,7 +259,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(x, y)
                 .size(60.0, 40.0)
-                .color(r, g, b, 0.85)
+                .color(Color::from_rgba(r, g, b, 0.85))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
     }
@@ -335,7 +274,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             QuadInstance::new()
                 .at(x, y)
                 .size(80.0, 50.0)
-                .color(brightness, brightness, brightness, 1.0)
+                .color(Color::from_rgba(brightness, brightness, brightness, 1.0))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
     }
@@ -364,9 +303,9 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
             QuadInstance::new()
                 .at(*x, *y)
                 .size(half_w, half_h)
-                .color(1.0, 1.0, 1.0, 0.15)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.15))
                 .corner_radii([16.0, 16.0, 16.0, 16.0])
-                .border(1.0, 1.0, 1.0, 1.0, 0.3),
+                .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.3)),
         );
 
         // Label background bar at top
@@ -374,7 +313,7 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
             QuadInstance::new()
                 .at(*x + 10.0, *y + 10.0)
                 .size(half_w - 20.0, 36.0)
-                .color(0.0, 0.0, 0.0, 0.4)
+                .color(Color::from_rgba(0.0, 0.0, 0.0, 0.4))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
 
@@ -384,7 +323,7 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
                 QuadInstance::new()
                     .at(*x + 20.0, *y + 70.0 + j as f32 * 50.0)
                     .size(half_w - 40.0, 40.0)
-                    .color(0.0, 0.0, 0.0, 0.08)
+                    .color(Color::from_rgba(0.0, 0.0, 0.0, 0.08))
                     .corner_radii([6.0, 6.0, 6.0, 6.0]),
             );
         }
@@ -414,6 +353,69 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
+/// Creates backdrop regions based on comparison mode
+fn create_regions_for_mode(mode: ComparisonMode, width: f32, height: f32) -> Vec<BackdropRegion> {
+    let margin = 10.0;
+    let half_w = (width - margin * 3.0) / 2.0;
+    let half_h = (height - margin * 3.0) / 2.0;
+
+    // Quadrant positions: top-left, top-right, bottom-left, bottom-right
+    let positions = [
+        (margin, margin),
+        (margin * 2.0 + half_w, margin),
+        (margin, margin * 2.0 + half_h),
+        (margin * 2.0 + half_w, margin * 2.0 + half_h),
+    ];
+
+    let configs = match mode {
+        ComparisonMode::BlurAlgorithms => {
+            let base = BackdropConfig::default();
+            [
+                BackdropConfig { algorithm: BlurAlgorithm::Gaussian, ..base },
+                BackdropConfig { algorithm: BlurAlgorithm::Kawase, ..base },
+                BackdropConfig { algorithm: BlurAlgorithm::DualFilter, ..base },
+                BackdropConfig { blur_radius: 0.0, vibrancy: 0.0, ..base }, // No blur
+            ]
+        }
+        ComparisonMode::MaterialPresets => [
+            BackdropConfig::frosted_glass(),
+            BackdropConfig::vibrant_dark(),
+            BackdropConfig::ultra_thin(),
+            BackdropConfig::thick(),
+        ],
+        ComparisonMode::VibrancyLevels => {
+            let base = BackdropConfig::default();
+            [
+                BackdropConfig { vibrancy: 0.0, ..base },
+                BackdropConfig { vibrancy: 0.8, ..base },
+                BackdropConfig { vibrancy: 1.6, ..base },
+                BackdropConfig { vibrancy: 2.4, ..base },
+            ]
+        }
+        ComparisonMode::BlurRadii => {
+            let base = BackdropConfig::default();
+            [
+                BackdropConfig { blur_radius: 5.0, ..base },
+                BackdropConfig { blur_radius: 15.0, ..base },
+                BackdropConfig { blur_radius: 30.0, ..base },
+                BackdropConfig { blur_radius: 50.0, ..base },
+            ]
+        }
+    };
+
+    // Use corner radius matching the foreground panels (16.0)
+    let corner_radius = 16.0;
+
+    positions
+        .iter()
+        .zip(configs.iter())
+        .map(|((x, y), config)| {
+            BackdropRegion::new(*x, *y, half_w, half_h, *config)
+                .with_corner_radius(corner_radius)
+        })
+        .collect()
+}
+
 impl ApplicationHandler for ComparisonApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -431,17 +433,17 @@ impl ApplicationHandler for ComparisonApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        self.compositor.initialize(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-        );
-        self.compositor.set_scale_factor(scale_factor);
+        // Pre-warm ALL pipelines since this demo compares different blur algorithms
+        let compositor = Compositor::builder()
+            .size(size.width, size.height)
+            .scale(scale_factor)
+            .prewarm(PipelineSet::all())
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("Failed to create compositor");
 
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
         self.start_time = Instant::now();
 
         println!("\n==========================================");
@@ -499,39 +501,44 @@ impl ApplicationHandler for ComparisonApp {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(gpu) = &mut self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                     self.damage_tracker.resize(size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
                 let frame_start = Instant::now();
 
-                if self.gpu.is_none() { return; }
+                // Capture mode before mutable borrows
+                let mode = self.mode;
+                let paused = self.paused;
+                let pause_time = self.pause_time;
 
-                let time = if self.paused {
-                    self.pause_time
+                let Some(gpu) = &mut self.gpu else { return };
+                let Some(compositor) = &mut self.compositor else { return };
+
+                let time = if paused {
+                    pause_time
                 } else {
                     self.start_time.elapsed().as_secs_f32()
                 };
 
-                let (width, height) = self.compositor.logical_size();
+                let (width, height) = compositor.logical_size();
 
                 // Damage tracking: when animation is running, everything changes
                 // so request full redraw. When paused, nothing changes.
                 self.damage_tracker.clear();
-                if !self.paused {
+                if !paused {
                     // Animation running - full viewport is damaged
                     self.damage_tracker.request_full_redraw();
                 }
                 let damage = self.damage_tracker.compute_scissor_region();
 
                 let background = create_background(width, height, time);
-                let regions = self.create_regions(width, height);
-                let foreground = create_foreground_panels(width, height, self.mode.labels());
+                let regions = create_regions_for_mode(mode, width, height);
+                let foreground = create_foreground_panels(width, height, mode.labels());
 
-                let gpu = self.gpu.as_mut().unwrap();
                 let max_count = background.len().max(foreground.len());
                 gpu.ensure_capacity(max_count);
 
@@ -557,7 +564,7 @@ impl ApplicationHandler for ComparisonApp {
                 let clear_color = wgpu::Color { r: 0.05, g: 0.05, b: 0.08, a: 1.0 };
 
                 // Use render_with_backdrop_regions for per-region effects
-                self.compositor
+                compositor
                     .render_with_backdrop_regions(
                         &mut encoder,
                         &gpu.device,
