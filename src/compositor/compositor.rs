@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, TextInstance};
+use crate::backend::cursors::LateUniforms;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, KawasePipeline, MaterialPipeline, Pipeline,
     PipelineSet, SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, Uniforms,
@@ -517,6 +518,36 @@ impl Compositor {
     /// Returns whether the SDF pipeline is initialized and ready.
     pub fn sdf_pipeline_ready(&self) -> bool {
         self.resources.is_some()
+    }
+
+    /// Updates the late-latching uniforms for cursor position.
+    ///
+    /// This enables low-latency cursor tracking by updating the cursor position
+    /// in the shader uniforms just before GPU submission. Call this after
+    /// creating the command encoder but before calling [`render`](Self::render).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Just before rendering, update cursor position for minimum latency
+    /// let late_uniforms = LateUniforms::from_cursor(engine.cursor());
+    /// compositor.update_late_uniforms(&queue, &late_uniforms);
+    ///
+    /// // Now render - cursor position will be as fresh as possible
+    /// compositor.render(&device, &queue, RenderRequest { ... })?;
+    /// ```
+    ///
+    /// # Returns
+    ///
+    /// Returns `true` if the uniforms were updated, `false` if the compositor
+    /// is not initialized.
+    pub fn update_late_uniforms(&self, queue: &wgpu::Queue, late_uniforms: &LateUniforms) -> bool {
+        if let Some(resources) = &self.resources {
+            resources.sdf_pipeline.update_late_uniforms(queue, late_uniforms);
+            true
+        } else {
+            false
+        }
     }
 
     // =========================================================================

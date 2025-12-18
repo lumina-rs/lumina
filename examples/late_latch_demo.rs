@@ -20,9 +20,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::pipelines::{SdfPipeline, Uniforms};
 use lumina::backend::RenderError;
-use lumina::compositor::Compositor;
+use lumina::compositor::{Compositor, RenderRequest};
 use lumina::engine::Engine;
 use lumina::{Color, LateUniforms};
 use winit::application::ApplicationHandler;
@@ -39,8 +38,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    instance_buffer: wgpu::Buffer,
 }
 
 impl GpuState {
@@ -99,22 +96,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Instance Buffer"),
-            size: (512 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            instance_buffer,
         })
     }
 
@@ -337,30 +323,17 @@ impl LateLatchApp {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Write instances to buffer
-        gpu.queue
-            .write_buffer(&gpu.instance_buffer, 0, bytemuck::cast_slice(&instances));
-
-        // Update early uniforms (viewport, time)
-        let uniforms = Uniforms {
-            viewport_size: [width as f32, height as f32],
-            time,
-            _padding: 0.0,
-        };
-        gpu.sdf_pipeline.update_uniforms(&gpu.queue, &uniforms);
-
-        // CRITICAL: Update late uniforms with latest cursor position
-        // This is the key to late-latching - we update right before GPU submission
-        let late_uniforms = LateUniforms::from_cursor(self.engine.cursor());
-        gpu.sdf_pipeline
-            .update_late_uniforms(&gpu.queue, &late_uniforms);
-
-        // Create command encoder and render
+        // Create command encoder
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Render Encoder"),
             });
+
+        // CRITICAL: Update late uniforms with latest cursor position
+        // This is the key to late-latching - we update right before GPU submission
+        let late_uniforms = LateUniforms::from_cursor(self.engine.cursor());
+        compositor.update_late_uniforms(&gpu.queue, &late_uniforms);
 
         // Dark background clear color
         let clear_color = wgpu::Color {
@@ -370,17 +343,20 @@ impl LateLatchApp {
             a: 1.0,
         };
 
+        // Render using the unified API
         let _ = compositor.render(
-            &mut encoder,
+            &gpu.device,
             &gpu.queue,
-            &view,
-            &gpu.sdf_pipeline,
-            &gpu.instance_buffer,
-            &instances,
-            clear_color,
-            time,
-            None, // No damage region
-            None, // No texture
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &instances,
+                clear_color,
+                time,
+                damage: None,
+                texture: None,
+                backdrop: None,
+            },
         );
 
         // Submit and present

@@ -20,8 +20,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::pipelines::SdfPipeline;
-use lumina::compositor::OpaqueRegion;
+use lumina::compositor::{OpaqueRegion, RenderRequest};
 use lumina::layout::Rect;
 use lumina::{Color, Compositor, QuadInstance};
 use winit::application::ApplicationHandler;
@@ -221,8 +220,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    quad_buffer: wgpu::Buffer,
     compositor: Compositor,
 }
 
@@ -273,15 +270,6 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
-
-        let quad_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Quad Buffer"),
-            size: (256 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         let scale = window.scale_factor() as f32;
         let mut compositor = Compositor::new(&device, &queue, width, height, format, scale)?;
 
@@ -293,8 +281,6 @@ impl GpuState {
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            quad_buffer,
             compositor,
         })
     }
@@ -419,16 +405,18 @@ impl App {
         };
 
         if let Err(e) = gpu.compositor.render(
-            &mut encoder,
+            &gpu.device,
             &gpu.queue,
-            &view,
-            &gpu.sdf_pipeline,
-            &gpu.quad_buffer,
-            &quads,
-            clear_color,
-            time,
-            None,
-            None,
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &quads,
+                clear_color,
+                time,
+                damage: None,
+                texture: None,
+                backdrop: None,
+            },
         ) {
             eprintln!("Render error: {:?}", e);
         }

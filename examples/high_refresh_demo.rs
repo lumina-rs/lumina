@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::{QuadInstance, TextInstance};
-use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::Compositor;
+use lumina::compositor::{Compositor, RenderRequest};
 use lumina::engine::{DamageTracker, Engine, InterpolatedState, QuadState};
 use lumina::text::{GlyphAtlas, TextRenderer};
+use lumina::Color;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -46,8 +46,6 @@ struct GpuState {
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
     surface_caps: wgpu::SurfaceCapabilities,
-    sdf_pipeline: SdfPipeline,
-    sdf_instance_buffer: wgpu::Buffer,
     text_instance_buffer: wgpu::Buffer,
     presentation_mode: PresentationMode,
 }
@@ -109,15 +107,6 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let sdf_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Instance Buffer"),
-            size: (1024 * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Text Instance Buffer"),
             size: (4096 * std::mem::size_of::<TextInstance>()) as u64,
@@ -131,8 +120,6 @@ impl GpuState {
             surface,
             surface_config,
             surface_caps,
-            sdf_pipeline,
-            sdf_instance_buffer,
             text_instance_buffer,
             presentation_mode,
         })
@@ -261,10 +248,10 @@ impl HighRefreshApp {
             let base_instance = QuadInstance::new()
                 .at(0.0, 0.0)
                 .size(ball.radius * 2.0, ball.radius * 2.0)
-                .color_rgba(ball.color)
+                .color(Color::new(ball.color[0], ball.color[1], ball.color[2], ball.color[3]))
                 .corner_radii([ball.radius, ball.radius, ball.radius, ball.radius])
-                .border(2.0, 1.0, 1.0, 1.0, 0.3)
-                .shadow(8.0, [0.0, 0.0, 0.0, 0.4], [3.0, 4.0]);
+                .border(2.0, Color::new(1.0, 1.0, 1.0, 0.3))
+                .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.4), [3.0, 4.0]);
 
             self.interpolated_state.push(base_instance, initial_state);
             self.balls.push(ball);
@@ -360,12 +347,12 @@ impl HighRefreshApp {
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
-        if self.gpu.is_none() || self.glyph_atlas.is_none() {
+        if self.gpu.is_none() || self.glyph_atlas.is_none() || self.compositor.is_none() {
             return Ok(());
         }
 
         // Use logical size for layout - compositor will scale to physical
-        let (width, height) = self.compositor.logical_size();
+        let (width, height) = self.compositor.as_ref().unwrap().logical_size();
 
         // Update engine timing and run physics ticks
         let (ticks, alpha) = self.engine.update();
@@ -392,8 +379,8 @@ impl HighRefreshApp {
                 QuadInstance::new()
                     .at(damage.x as f32, damage.y as f32)
                     .size(damage.width as f32, damage.height as f32)
-                    .color(1.0, 0.0, 0.0, 0.1)
-                    .border(2.0, 1.0, 0.0, 0.0, 0.5)
+                    .color(Color::new(1.0, 0.0, 0.0, 0.1))
+                    .border(2.0, Color::new(1.0, 0.0, 0.0, 0.5))
             );
         }
 
@@ -403,9 +390,9 @@ impl HighRefreshApp {
             QuadInstance::new()
                 .at(10.0, 10.0)
                 .size(320.0, hud_height)
-                .color(0.0, 0.0, 0.0, 0.7)
+                .color(Color::new(0.0, 0.0, 0.0, 0.7))
                 .corner_radius(8.0)
-                .border(1.0, 0.3, 0.3, 0.4, 0.8)
+                .border(1.0, Color::new(0.3, 0.3, 0.4, 0.8))
         );
 
         // Capture values for text rendering before borrowing glyph_atlas
@@ -529,26 +516,29 @@ impl HighRefreshApp {
             });
 
         // Render quads (balls + HUD background) with damage-aware scissoring
-        self.compositor.render(
-            &mut encoder,
+        let compositor = self.compositor.as_mut().unwrap();
+        compositor.render(
+            &gpu.device,
             &gpu.queue,
-            &view,
-            &gpu.sdf_pipeline,
-            &gpu.sdf_instance_buffer,
-            &all_quads,
-            wgpu::Color {
-                r: 0.05,
-                g: 0.05,
-                b: 0.08,
-                a: 1.0,
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &all_quads,
+                clear_color: wgpu::Color {
+                    r: 0.05,
+                    g: 0.05,
+                    b: 0.08,
+                    a: 1.0,
+                },
+                time: 0.0,
+                damage: Some(&damage),
+                texture: None,
+                backdrop: None,
             },
-            0.0,
-            Some(&damage),
-            None,
         ).expect("render failed");
 
         // Render text on top with damage-aware scissoring
-        self.compositor.render_text(
+        compositor.render_text(
             &mut encoder,
             &gpu.device,
             &gpu.queue,
@@ -618,22 +608,23 @@ impl ApplicationHandler for HighRefreshApp {
         println!();
         println!("Controls shown on screen. Press Q or Escape to quit.");
 
-        // Initialize compositor and set scale factor for HiDPI
-        self.compositor.initialize(
+        // Create compositor with HiDPI scale factor
+        let compositor = Compositor::new(
             &gpu.device,
             &gpu.queue,
             size.width,
             size.height,
             gpu.surface_config.format,
-        );
-        self.compositor.set_scale_factor(scale_factor);
+            scale_factor,
+        ).expect("Failed to create compositor");
         self.text_renderer.set_scale_factor(scale_factor);
 
         // Create glyph atlas
         self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
 
         // Use logical size for layout
-        let (lw, lh) = self.compositor.logical_size();
+        let (lw, lh) = compositor.logical_size();
+        self.compositor = Some(compositor);
         self.damage_tracker.resize(size.width, size.height);
         self.init_balls(lw, lh);
 
@@ -676,12 +667,12 @@ impl ApplicationHandler for HighRefreshApp {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(ref mut gpu) = self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    self.compositor.resize(&gpu.device, size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                     self.damage_tracker.resize(size.width, size.height);
                     // Use logical size for layout
-                    let (lw, lh) = self.compositor.logical_size();
+                    let (lw, lh) = compositor.logical_size();
                     self.init_balls(lw, lh);
                 }
             }
