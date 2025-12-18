@@ -1,0 +1,334 @@
+//! Compositor test harness for high-level GPU testing.
+//!
+//! This module provides a higher-level test harness specifically for testing
+//! compositor features like backdrop blur, multi-pass rendering, and the
+//! unified RenderRequest API.
+//!
+//! # Example
+//!
+//! ```ignore
+//! use lumina::testing::CompositorTestHarness;
+//! use lumina::compositor::{BackdropConfig, BackdropRegion};
+//!
+//! let mut harness = pollster::block_on(CompositorTestHarness::new(800, 600))?;
+//!
+//! // Render with backdrop blur
+//! let background = harness.scene().solid_rect(0.0, 0.0, 800.0, 600.0, Color::BLACK);
+//! let regions = [BackdropRegion::frosted_glass(100.0, 100.0, 200.0, 150.0)];
+//! let foreground = harness.scene().solid_rect(100.0, 100.0, 200.0, 150.0, Color::WHITE.with_alpha(0.3));
+//!
+//! harness.render_with_backdrop(&background, &regions, &foreground)?;
+//!
+//! let result = harness.compare_golden("frosted_glass")?;
+//! assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+//! ```
+
+use std::path::Path;
+
+use crate::backend::buffers::QuadInstance;
+use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
+use crate::backend::readback::TextureReadback;
+use crate::compositor::{BackdropRegion, BackdropRequest, Compositor, CompositorError, RenderRequest};
+use crate::testing::golden::{ComparisonResult, GoldenTest, GoldenTestError};
+
+/// Error type for compositor test harness operations.
+#[derive(Debug)]
+pub enum CompositorHarnessError {
+    /// Headless context creation failed
+    Headless(HeadlessError),
+    /// Compositor creation or rendering failed
+    Compositor(CompositorError),
+    /// Golden image comparison failed
+    Golden(GoldenTestError),
+}
+
+impl std::fmt::Display for CompositorHarnessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Headless(e) => write!(f, "headless error: {}", e),
+            Self::Compositor(e) => write!(f, "compositor error: {}", e),
+            Self::Golden(e) => write!(f, "golden test error: {}", e),
+        }
+    }
+}
+
+impl std::error::Error for CompositorHarnessError {}
+
+impl From<HeadlessError> for CompositorHarnessError {
+    fn from(e: HeadlessError) -> Self {
+        Self::Headless(e)
+    }
+}
+
+impl From<CompositorError> for CompositorHarnessError {
+    fn from(e: CompositorError) -> Self {
+        Self::Compositor(e)
+    }
+}
+
+impl From<GoldenTestError> for CompositorHarnessError {
+    fn from(e: GoldenTestError) -> Self {
+        Self::Golden(e)
+    }
+}
+
+/// High-level test harness for compositor testing.
+///
+/// Provides convenient methods for testing compositor features including
+/// backdrop blur, multi-pass rendering, and the unified RenderRequest API.
+///
+/// This harness manages:
+/// - Headless GPU context
+/// - Compositor with standard pipeline set
+/// - Golden image comparison
+/// - Pixel readback for analysis
+pub struct CompositorTestHarness {
+    ctx: HeadlessContext,
+    compositor: Compositor,
+    golden: GoldenTest,
+    width: u32,
+    height: u32,
+}
+
+impl CompositorTestHarness {
+    /// Creates a new compositor test harness with the given dimensions.
+    ///
+    /// Uses the default golden directory (`tests/golden/`).
+    pub async fn new(width: u32, height: u32) -> Result<Self, CompositorHarnessError> {
+        Self::with_config(HeadlessConfig::new(width, height), "tests/golden").await
+    }
+
+    /// Creates a new compositor test harness with custom configuration.
+    pub async fn with_config(
+        config: HeadlessConfig,
+        golden_dir: impl AsRef<Path>,
+    ) -> Result<Self, CompositorHarnessError> {
+        let width = config.width;
+        let height = config.height;
+        let format = config.format;
+
+        let ctx = HeadlessContext::new(config).await?;
+
+        let compositor = Compositor::new(
+            ctx.device(),
+            ctx.queue(),
+            width,
+            height,
+            format,
+            1.0, // Tests use scale factor 1.0 for predictable results
+        )?;
+
+        let golden = GoldenTest::new(golden_dir)
+            .with_tolerance(2)
+            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+
+        Ok(Self {
+            ctx,
+            compositor,
+            golden,
+            width,
+            height,
+        })
+    }
+
+    /// Returns a reference to the WGPU device.
+    #[inline]
+    pub fn device(&self) -> &wgpu::Device {
+        self.ctx.device()
+    }
+
+    /// Returns a reference to the WGPU queue.
+    #[inline]
+    pub fn queue(&self) -> &wgpu::Queue {
+        self.ctx.queue()
+    }
+
+    /// Returns a reference to the compositor.
+    #[inline]
+    pub fn compositor(&self) -> &Compositor {
+        &self.compositor
+    }
+
+    /// Returns a mutable reference to the compositor.
+    #[inline]
+    pub fn compositor_mut(&mut self) -> &mut Compositor {
+        &mut self.compositor
+    }
+
+    /// Returns the dimensions of the test render target.
+    #[inline]
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Returns a reference to the underlying headless context.
+    #[inline]
+    pub fn context(&self) -> &HeadlessContext {
+        &self.ctx
+    }
+
+    /// Sets the golden image tolerance (per-channel, 0-255).
+    pub fn with_tolerance(mut self, tolerance: u8) -> Self {
+        self.golden = GoldenTest::new(self.golden.golden_path("").parent().unwrap())
+            .with_tolerance(tolerance)
+            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+        self
+    }
+
+    /// Renders quads without backdrop effects and returns the pixels.
+    ///
+    /// This is the simplest render path, useful for testing basic SDF shapes.
+    pub fn render_simple(
+        &mut self,
+        quads: &[QuadInstance],
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, CompositorHarnessError> {
+        let device = self.ctx.device();
+        let queue = self.ctx.queue();
+        let render_target = self.ctx.render_target();
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Compositor Test Encoder"),
+        });
+
+        self.compositor.render(
+            device,
+            queue,
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &render_target.view,
+                quads,
+                clear_color,
+                time: 0.0,
+                damage: None,
+                texture: None,
+                backdrop: None,
+            },
+        )?;
+
+        queue.submit(std::iter::once(encoder.finish()));
+
+        Ok(self.read_pixels())
+    }
+
+    /// Renders with backdrop blur effects and returns the pixels.
+    ///
+    /// # Arguments
+    /// * `background` - Background quads (rendered first, then blurred in regions)
+    /// * `regions` - Backdrop blur regions
+    /// * `foreground` - Foreground quads (rendered sharp on top of blur)
+    /// * `clear_color` - Background clear color
+    pub fn render_with_backdrop(
+        &mut self,
+        background: &[QuadInstance],
+        regions: &[BackdropRegion],
+        foreground: &[QuadInstance],
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, CompositorHarnessError> {
+        let device = self.ctx.device();
+        let queue = self.ctx.queue();
+        let render_target = self.ctx.render_target();
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Compositor Backdrop Test Encoder"),
+        });
+
+        self.compositor.render(
+            device,
+            queue,
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &render_target.view,
+                quads: background,
+                clear_color,
+                time: 0.0,
+                damage: None,
+                texture: None,
+                backdrop: Some(BackdropRequest { regions, foreground }),
+            },
+        )?;
+
+        queue.submit(std::iter::once(encoder.finish()));
+
+        Ok(self.read_pixels())
+    }
+
+    /// Reads pixels from the render target.
+    pub fn read_pixels(&self) -> Vec<u8> {
+        let device = self.ctx.device();
+        let queue = self.ctx.queue();
+        let render_target = self.ctx.render_target();
+
+        let readback = TextureReadback::new(device, self.width, self.height);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
+        readback.copy_texture_to_buffer(&mut encoder, &render_target.texture);
+        queue.submit(std::iter::once(encoder.finish()));
+        readback.read_pixels_blocking(device)
+    }
+
+    /// Compares pixels against a golden image.
+    pub fn compare_golden(
+        &self,
+        name: &str,
+        pixels: &[u8],
+    ) -> Result<ComparisonResult, CompositorHarnessError> {
+        Ok(self.golden.compare(name, pixels, self.width, self.height)?)
+    }
+
+    /// Saves pixels as a new golden image.
+    pub fn save_golden(&self, name: &str, pixels: &[u8]) -> Result<(), CompositorHarnessError> {
+        Ok(self.golden.update_golden(name, pixels, self.width, self.height)?)
+    }
+
+    /// Saves pixels to an arbitrary path (useful for debugging).
+    pub fn save_png(&self, path: &str, pixels: &[u8]) -> Result<(), CompositorHarnessError> {
+        image::save_buffer(path, pixels, self.width, self.height, image::ColorType::Rgba8)
+            .map_err(|e| {
+                CompositorHarnessError::Golden(GoldenTestError::ImageError(e.to_string()))
+            })
+    }
+
+    /// Renders, compares to golden, and returns the comparison result.
+    ///
+    /// Convenience method that combines render_simple with golden comparison.
+    pub fn render_and_compare(
+        &mut self,
+        name: &str,
+        quads: &[QuadInstance],
+        clear_color: wgpu::Color,
+    ) -> Result<ComparisonResult, CompositorHarnessError> {
+        let pixels = self.render_simple(quads, clear_color)?;
+        self.compare_golden(name, &pixels)
+    }
+
+    /// Renders with backdrop, compares to golden, and returns the comparison result.
+    pub fn render_backdrop_and_compare(
+        &mut self,
+        name: &str,
+        background: &[QuadInstance],
+        regions: &[BackdropRegion],
+        foreground: &[QuadInstance],
+        clear_color: wgpu::Color,
+    ) -> Result<ComparisonResult, CompositorHarnessError> {
+        let pixels = self.render_with_backdrop(background, regions, foreground, clear_color)?;
+        self.compare_golden(name, &pixels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Integration tests that require GPU are in tests/
+    // Unit tests for the harness logic go here
+
+    #[test]
+    fn error_display() {
+        use super::*;
+        use crate::compositor::CompositorError;
+
+        let err = CompositorHarnessError::Compositor(CompositorError::NotInitialized);
+        let msg = format!("{}", err);
+        assert!(msg.contains("compositor error"));
+    }
+}

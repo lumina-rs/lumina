@@ -3,6 +3,7 @@
 //! These tests verify that bind group caching and buffer pooling work correctly,
 //! eliminating per-frame GPU allocations.
 
+use lumina::api::Color;
 use lumina::backend::buffers::{QuadInstance, TextInstance};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::compositor::Compositor;
@@ -174,11 +175,19 @@ fn styled_text_pipeline_bind_group_caching() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn compositor_clears_caches_on_resize() {
-    let config = HeadlessConfig::new(200, 200).force_software(true);
+    let config = HeadlessConfig::new(800, 600).force_software(true);
     let ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create HeadlessContext");
 
-    let mut compositor = Compositor::new(800, 600, 1.0);
+    let mut compositor = Compositor::new(
+        ctx.device(),
+        ctx.queue(),
+        800,
+        600,
+        wgpu::TextureFormat::Rgba8Unorm,
+        1.0,
+    )
+    .expect("Failed to create Compositor");
 
     // Resize should work without panic (implicitly clears caches)
     compositor.resize(ctx.device(), 400, 400);
@@ -201,7 +210,7 @@ fn compositor_buffer_pool_reuse() {
         .map(|i| QuadInstance {
             position: [i as f32 * 10.0, 0.0],
             size: [8.0, 8.0],
-            color: [1.0, 0.0, 0.0, 1.0],
+            color: Color::from_rgba(1.0, 0.0, 0.0, 1.0),
             ..QuadInstance::new()
         })
         .collect();
@@ -216,7 +225,7 @@ fn compositor_buffer_pool_reuse() {
         .map(|i| QuadInstance {
             position: [i as f32 * 10.0, 0.0],
             size: [8.0, 8.0],
-            color: [0.0, 1.0, 0.0, 1.0],
+            color: Color::from_rgba(0.0, 1.0, 0.0, 1.0),
             ..QuadInstance::new()
         })
         .collect();
@@ -288,16 +297,16 @@ fn quad_instance_scaling_correctness() {
     let original = QuadInstance {
         position: [100.0, 200.0],
         size: [50.0, 30.0],
-        color: [1.0, 0.5, 0.25, 0.8],
+        color: Color::from_rgba(1.0, 0.5, 0.25, 0.8),
         radii: [4.0, 8.0, 12.0, 16.0],
         border_shadow_sizes: [2.0, 10.0], // [border_width, shadow_softness]
-        border_color: [0.1, 0.2, 0.3, 1.0],
-        shadow_color: [0.0, 0.0, 0.0, 0.5],
+        border_color: Color::from_rgba(0.1, 0.2, 0.3, 1.0),
+        shadow_color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
         shadow_offset: [5.0, 5.0],
         transform_style: [0.1, 0.2, 0.5, 0.3],
         texture_params: [1.0, 2.0, 2.0, 0.0],
-        gradient_start: [1.0, 0.0, 0.0, 1.0],
-        gradient_end: [0.0, 0.0, 1.0, 1.0],
+        gradient_start: Color::from_rgba(1.0, 0.0, 0.0, 1.0),
+        gradient_end: Color::from_rgba(0.0, 0.0, 1.0, 1.0),
         gradient_params: [0.785, 1.0, 0.0, 0.0], // 45 degrees, enabled
         transform_origin: [0.5, 0.5], // Center
     };

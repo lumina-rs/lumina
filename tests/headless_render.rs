@@ -3,12 +3,16 @@
 //! These tests require a GPU backend (hardware or software).
 //! Run with `cargo test --ignored` to execute GPU tests.
 
+use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::math::calculate_gaussian_weights;
 
 /// Helper to save pixels as PNG for visual inspection
 fn save_png(path: &str, pixels: &[u8], width: u32, height: u32) {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     if let Some(img) = image::RgbaImage::from_raw(width, height, pixels.to_vec()) {
         let _ = img.save(path);
     }
@@ -56,7 +60,7 @@ fn render_simple_quad() {
     let instances = vec![QuadInstance {
         position: [50.0, 50.0],
         size: [100.0, 100.0],
-        color: [1.0, 0.0, 0.0, 1.0], // Red
+        color: Color::from_rgb(1.0, 0.0, 0.0), // Red
         ..QuadInstance::new()
     }];
 
@@ -87,7 +91,7 @@ fn golden_image_rounded_rect() {
     let instances = vec![QuadInstance {
         position: [50.0, 50.0],
         size: [300.0, 200.0],
-        color: [0.2, 0.4, 0.8, 1.0], // Blue
+        color: Color::from_rgb(0.2, 0.4, 0.8), // Blue
         radii: [16.0, 16.0, 16.0, 16.0],
         ..QuadInstance::new()
     }];
@@ -122,10 +126,10 @@ fn golden_image_shadow() {
     let instances = vec![QuadInstance {
         position: [80.0, 60.0],
         size: [240.0, 180.0],
-        color: [1.0, 1.0, 1.0, 1.0], // White
+        color: Color::WHITE,
         radii: [8.0, 8.0, 8.0, 8.0],
         border_shadow_sizes: [0.0, 20.0], // [border_width, shadow_softness]
-        shadow_color: [0.0, 0.0, 0.0, 0.5],
+        shadow_color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
         shadow_offset: [8.0, 8.0],
         ..QuadInstance::new()
     }];
@@ -152,10 +156,10 @@ fn golden_image_border() {
     let instances = vec![QuadInstance {
         position: [50.0, 50.0],
         size: [300.0, 200.0],
-        color: [0.9, 0.9, 0.9, 1.0], // Light gray
+        color: Color::from_rgb(0.9, 0.9, 0.9), // Light gray
         radii: [12.0, 12.0, 12.0, 12.0],
         border_shadow_sizes: [3.0, 0.0], // [border_width, shadow_softness]
-        border_color: [0.2, 0.2, 0.2, 1.0], // Dark gray
+        border_color: Color::from_rgb(0.2, 0.2, 0.2), // Dark gray
         ..QuadInstance::new()
     }];
 
@@ -181,19 +185,19 @@ fn render_multiple_quads() {
         QuadInstance {
             position: [50.0, 50.0],
             size: [150.0, 150.0],
-            color: [1.0, 0.0, 0.0, 0.8], // Red, semi-transparent
+            color: Color::from_rgba(1.0, 0.0, 0.0, 0.8), // Red, semi-transparent
             ..QuadInstance::new()
         },
         QuadInstance {
             position: [100.0, 75.0],
             size: [150.0, 150.0],
-            color: [0.0, 1.0, 0.0, 0.8], // Green, semi-transparent
+            color: Color::from_rgba(0.0, 1.0, 0.0, 0.8), // Green, semi-transparent
             ..QuadInstance::new()
         },
         QuadInstance {
             position: [150.0, 100.0],
             size: [150.0, 150.0],
-            color: [0.0, 0.0, 1.0, 0.8], // Blue, semi-transparent
+            color: Color::from_rgba(0.0, 0.0, 1.0, 0.8), // Blue, semi-transparent
             ..QuadInstance::new()
         },
     ];
