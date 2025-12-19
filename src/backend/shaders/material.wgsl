@@ -39,6 +39,28 @@ var source_texture: texture_2d<f32>;
 @group(1) @binding(1)
 var source_sampler: sampler;
 
+// Adaptive vibrancy uniforms (optional bind group 2)
+// Only bound when using temporal/adaptive path
+struct AdaptiveUniforms {
+    // x: sample_radius (1.0 = 3x3, 2.0 = 5x5)
+    // y: vibrancy_boost (additive to base vibrancy)
+    // z: border_blend (0.0 = soft 2px, 1.0 = hard 0.5px)
+    // w: temporal_blend (0.0-0.5, blend with previous frame)
+    params: vec4<f32>,
+    // x: blend_mode (0=Auto, 1=Lighten, 2=Darken, 3=Overlay, 4=SoftLight)
+    // y: enabled (0 = standard path, 1 = adaptive path)
+    // z, w: reserved
+    flags: vec4<u32>,
+}
+
+// Backdrop analysis results from multi-scale sampling
+struct BackdropAnalysis {
+    center_luma: f32,
+    average_luma: f32,
+    local_contrast: f32,
+    edge_strength: f32,
+}
+
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -175,6 +197,209 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
 
     // Anti-aliased edge (1 pixel transition)
     return 1.0 - smoothstep(-1.0, 1.0, dist);
+}
+
+// ============================================================================
+// Adaptive Vibrancy Functions
+// ============================================================================
+
+// Calculate luminance (Rec. 709)
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Analyze backdrop neighborhood for adaptive vibrancy.
+// Uses a 3x3 kernel (9 samples) at sample_radius = 1.0.
+// Returns luminance statistics and edge strength for blend mode selection.
+fn analyze_backdrop(uv: vec2<f32>, sample_radius: f32) -> BackdropAnalysis {
+    var result: BackdropAnalysis;
+
+    // Get texture dimensions for proper pixel spacing
+    let tex_size = vec2<f32>(textureDimensions(source_texture));
+    let pixel_size = 1.0 / tex_size;
+    let offset = pixel_size * sample_radius;
+
+    // Sample center
+    let center = textureSample(source_texture, source_sampler, uv).rgb;
+    result.center_luma = luminance(center);
+
+    // 3x3 kernel sampling
+    var sum_luma: f32 = result.center_luma;
+    var sum_sq_luma: f32 = result.center_luma * result.center_luma;
+
+    // Sobel edge detection accumulators
+    var gx: f32 = 0.0;
+    var gy: f32 = 0.0;
+
+    // Sample 8 neighbors in a 3x3 pattern
+    // Sobel kernels:
+    // Gx: [-1 0 +1]    Gy: [+1 +2 +1]
+    //     [-2 0 +2]        [ 0  0  0]
+    //     [-1 0 +1]        [-1 -2 -1]
+
+    // Top-left (-1, -1)
+    let tl = textureSample(source_texture, source_sampler, uv + vec2(-offset.x, -offset.y)).rgb;
+    let tl_luma = luminance(tl);
+    sum_luma += tl_luma;
+    sum_sq_luma += tl_luma * tl_luma;
+    gx += tl_luma * -1.0;
+    gy += tl_luma * 1.0;
+
+    // Top-center (0, -1)
+    let tc = textureSample(source_texture, source_sampler, uv + vec2(0.0, -offset.y)).rgb;
+    let tc_luma = luminance(tc);
+    sum_luma += tc_luma;
+    sum_sq_luma += tc_luma * tc_luma;
+    gy += tc_luma * 2.0;
+
+    // Top-right (+1, -1)
+    let tr = textureSample(source_texture, source_sampler, uv + vec2(offset.x, -offset.y)).rgb;
+    let tr_luma = luminance(tr);
+    sum_luma += tr_luma;
+    sum_sq_luma += tr_luma * tr_luma;
+    gx += tr_luma * 1.0;
+    gy += tr_luma * 1.0;
+
+    // Middle-left (-1, 0)
+    let ml = textureSample(source_texture, source_sampler, uv + vec2(-offset.x, 0.0)).rgb;
+    let ml_luma = luminance(ml);
+    sum_luma += ml_luma;
+    sum_sq_luma += ml_luma * ml_luma;
+    gx += ml_luma * -2.0;
+
+    // Middle-right (+1, 0)
+    let mr = textureSample(source_texture, source_sampler, uv + vec2(offset.x, 0.0)).rgb;
+    let mr_luma = luminance(mr);
+    sum_luma += mr_luma;
+    sum_sq_luma += mr_luma * mr_luma;
+    gx += mr_luma * 2.0;
+
+    // Bottom-left (-1, +1)
+    let bl = textureSample(source_texture, source_sampler, uv + vec2(-offset.x, offset.y)).rgb;
+    let bl_luma = luminance(bl);
+    sum_luma += bl_luma;
+    sum_sq_luma += bl_luma * bl_luma;
+    gx += bl_luma * -1.0;
+    gy += bl_luma * -1.0;
+
+    // Bottom-center (0, +1)
+    let bc = textureSample(source_texture, source_sampler, uv + vec2(0.0, offset.y)).rgb;
+    let bc_luma = luminance(bc);
+    sum_luma += bc_luma;
+    sum_sq_luma += bc_luma * bc_luma;
+    gy += bc_luma * -2.0;
+
+    // Bottom-right (+1, +1)
+    let br = textureSample(source_texture, source_sampler, uv + vec2(offset.x, offset.y)).rgb;
+    let br_luma = luminance(br);
+    sum_luma += br_luma;
+    sum_sq_luma += br_luma * br_luma;
+    gx += br_luma * 1.0;
+    gy += br_luma * -1.0;
+
+    // Compute statistics
+    let count = 9.0;
+    result.average_luma = sum_luma / count;
+
+    // Variance-based local contrast
+    let variance = (sum_sq_luma / count) - (result.average_luma * result.average_luma);
+    result.local_contrast = sqrt(max(variance, 0.0));
+
+    // Sobel gradient magnitude (edge strength)
+    result.edge_strength = sqrt(gx * gx + gy * gy);
+
+    return result;
+}
+
+// Photoshop-style overlay blend
+// Multiplies dark colors and screens light colors
+fn blend_overlay(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    let threshold = vec3<f32>(0.5);
+    let dark = 2.0 * base * blend;
+    let light = 1.0 - 2.0 * (1.0 - base) * (1.0 - blend);
+    return select(light, dark, base < threshold);
+}
+
+// Pegtop soft light blend (continuous, no discontinuity at 0.5)
+// More subtle than overlay, preserves more of the base color
+fn blend_soft_light(base: vec3<f32>, blend: vec3<f32>) -> vec3<f32> {
+    return (1.0 - 2.0 * blend) * base * base + 2.0 * blend * base;
+}
+
+// Apply the selected blend mode
+// blend_mode: 0=Auto, 1=Lighten, 2=Darken, 3=Overlay, 4=SoftLight
+fn apply_blend_mode(
+    base: vec3<f32>,
+    effect: vec3<f32>,
+    blend_mode: u32,
+    avg_luma: f32
+) -> vec3<f32> {
+    switch blend_mode {
+        // Auto: Select lighten/darken based on average luminance
+        case 0u: {
+            if avg_luma < 0.5 {
+                return max(base, effect); // Lighten on dark backgrounds
+            } else {
+                return min(base, effect); // Darken on light backgrounds
+            }
+        }
+        // Lighten: Always use the lighter value
+        case 1u: {
+            return max(base, effect);
+        }
+        // Darken: Always use the darker value
+        case 2u: {
+            return min(base, effect);
+        }
+        // Overlay: Contrast-enhancing blend
+        case 3u: {
+            return blend_overlay(base, effect);
+        }
+        // SoftLight: Subtle blend
+        case 4u: {
+            return blend_soft_light(base, effect);
+        }
+        // Default to auto behavior
+        default: {
+            if avg_luma < 0.5 {
+                return max(base, effect);
+            } else {
+                return min(base, effect);
+            }
+        }
+    }
+}
+
+// Apply border blend with adjustable feather width.
+// border_blend: 0.0 = soft (2.0px feather), 1.0 = hard (0.5px feather)
+fn apply_border_blend(frag_pos: vec2<f32>, border_blend: f32) -> f32 {
+    // Check if masking is enabled
+    let clip_size = uniforms.clip_rect.zw;
+    if clip_size.x <= 0.0 || clip_size.y <= 0.0 {
+        return 1.0;
+    }
+
+    // Check for corner radii
+    let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
+                         max(uniforms.corner_radii.z, uniforms.corner_radii.w));
+    if max_radius <= 0.0 {
+        return 1.0;
+    }
+
+    // Calculate position relative to clip rect center
+    let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
+    let p = frag_pos - clip_center;
+
+    // Calculate SDF
+    let half_size = clip_size * 0.5;
+    let dist = sd_rounded_box(p, half_size, uniforms.corner_radii);
+
+    // Interpolate feather width: 2.0px at border_blend=0, 0.5px at border_blend=1
+    let feather = mix(2.0, 0.5, border_blend);
+    let half_feather = feather * 0.5;
+
+    // Anti-aliased edge with variable feather
+    return 1.0 - smoothstep(-half_feather, half_feather, dist);
 }
 
 // Main material composite fragment shader
