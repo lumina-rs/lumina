@@ -136,6 +136,7 @@ pub use layout::{ClippedQuadGroup, FocusState, Layout, LayoutError, PositionedTe
 pub use math::{distance_scale, world_to_screen};
 pub use math::{keyframes, Interpolate, Keyframe, KeyframeAnimation, RepeatMode};
 pub use math::{lerp_with_timing, CubicBezier, TimedAnimation, TimingFunction};
+pub use math::{animation_signal, AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks};
 
 // Text re-exports (requires text feature)
 #[cfg(feature = "text")]

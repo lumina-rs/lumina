@@ -53,6 +53,7 @@
 //!     .keyframe(1.0, 0.0);
 //! ```
 
+use super::animation_events::{AnimationCallbacks, WithCallbacks};
 use super::timing::TimingFunction;
 use crate::api::Color;
 
@@ -235,6 +236,8 @@ pub struct KeyframeAnimation<T: Interpolate> {
     is_reversed: bool, // For ping-pong
     iteration: u32,    // Current iteration (for callbacks)
     finished: bool,
+    started: bool,     // Track if start event was emitted
+    callbacks: AnimationCallbacks,
 }
 
 impl<T: Interpolate> KeyframeAnimation<T> {
@@ -262,6 +265,8 @@ impl<T: Interpolate> KeyframeAnimation<T> {
             is_reversed: false,
             iteration: 0,
             finished: false,
+            started: false,
+            callbacks: AnimationCallbacks::new(),
         }
     }
 
@@ -382,7 +387,17 @@ impl<T: Interpolate> KeyframeAnimation<T> {
             return false;
         }
 
+        // Emit start event on first update
+        if !self.started {
+            self.started = true;
+            self.callbacks.emit_started();
+        }
+
         self.elapsed += dt;
+
+        // Emit update event
+        let progress = (self.elapsed / self.duration).clamp(0.0, 1.0);
+        self.callbacks.emit_updated(progress);
 
         // Handle repeat modes
         if self.elapsed >= self.duration {
@@ -390,6 +405,7 @@ impl<T: Interpolate> KeyframeAnimation<T> {
                 RepeatMode::Once => {
                     self.elapsed = self.duration;
                     self.finished = true;
+                    self.callbacks.emit_completed();
                     return false;
                 }
                 RepeatMode::Loop => {
@@ -397,8 +413,10 @@ impl<T: Interpolate> KeyframeAnimation<T> {
                     if self.repeat_count > 0 && self.iteration >= self.repeat_count {
                         self.elapsed = self.duration;
                         self.finished = true;
+                        self.callbacks.emit_completed();
                         return false;
                     }
+                    self.callbacks.emit_repeated(self.iteration);
                     self.elapsed %= self.duration;
                 }
                 RepeatMode::PingPong => {
@@ -406,8 +424,10 @@ impl<T: Interpolate> KeyframeAnimation<T> {
                     if self.repeat_count > 0 && self.iteration >= self.repeat_count * 2 {
                         self.elapsed = self.duration;
                         self.finished = true;
+                        self.callbacks.emit_completed();
                         return false;
                     }
+                    self.callbacks.emit_repeated(self.iteration);
                     self.is_reversed = !self.is_reversed;
                     self.elapsed %= self.duration;
                 }
@@ -491,11 +511,19 @@ impl<T: Interpolate> KeyframeAnimation<T> {
     }
 
     /// Resets the animation to the beginning.
+    ///
+    /// If the animation was in progress (started but not finished),
+    /// the cancel callback is invoked.
     pub fn reset(&mut self) {
+        // Emit cancel if animation was in progress
+        if self.started && !self.finished {
+            self.callbacks.emit_cancelled();
+        }
         self.elapsed = 0.0;
         self.is_reversed = false;
         self.iteration = 0;
         self.finished = false;
+        self.started = false;
     }
 
     /// Sets a new duration while preserving normalized progress.
@@ -530,6 +558,12 @@ impl<T: Interpolate> KeyframeAnimation<T> {
             // Use the last timing function for remaining segments
             self.timing_functions[self.timing_functions.len() - 1]
         }
+    }
+}
+
+impl<T: Interpolate> WithCallbacks for KeyframeAnimation<T> {
+    fn callbacks_mut(&mut self) -> &mut AnimationCallbacks {
+        &mut self.callbacks
     }
 }
 

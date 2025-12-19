@@ -403,6 +403,8 @@ pub fn lerp_with_timing(start: f32, end: f32, t: f32, timing: TimingFunction) ->
     start + (end - start) * timing.evaluate(t)
 }
 
+use super::animation_events::{AnimationCallbacks, WithCallbacks};
+
 /// A timed animation that tracks elapsed time and applies easing.
 ///
 /// Use this for fire-and-forget animations with known duration.
@@ -426,6 +428,9 @@ pub struct TimedAnimation {
     duration: f32,
     elapsed: f32,
     timing: TimingFunction,
+    started: bool,
+    finished: bool,
+    callbacks: AnimationCallbacks,
 }
 
 impl TimedAnimation {
@@ -444,6 +449,9 @@ impl TimedAnimation {
             duration: duration.max(0.001), // Prevent division by zero
             elapsed: 0.0,
             timing,
+            started: false,
+            finished: false,
+            callbacks: AnimationCallbacks::new(),
         }
     }
 
@@ -457,8 +465,29 @@ impl TimedAnimation {
     ///
     /// `true` if the animation is still running, `false` if finished.
     pub fn update(&mut self, dt: f32) -> bool {
+        if self.finished {
+            return false;
+        }
+
+        // Emit start event on first update
+        if !self.started {
+            self.started = true;
+            self.callbacks.emit_started();
+        }
+
         self.elapsed += dt;
-        self.elapsed < self.duration
+
+        // Emit update event
+        let progress = (self.elapsed / self.duration).clamp(0.0, 1.0);
+        self.callbacks.emit_updated(progress);
+
+        if self.elapsed >= self.duration {
+            self.finished = true;
+            self.callbacks.emit_completed();
+            return false;
+        }
+
+        true
     }
 
     /// Returns the current animated value.
@@ -477,12 +506,20 @@ impl TimedAnimation {
     /// Returns whether the animation has finished.
     #[inline]
     pub fn is_finished(&self) -> bool {
-        self.elapsed >= self.duration
+        self.finished
     }
 
     /// Resets the animation to the beginning.
+    ///
+    /// If the animation was in progress (started but not finished),
+    /// the cancel callback is invoked.
     pub fn reset(&mut self) {
+        if self.started && !self.finished {
+            self.callbacks.emit_cancelled();
+        }
         self.elapsed = 0.0;
+        self.started = false;
+        self.finished = false;
     }
 
     /// Reverses the animation (swaps start and end).
@@ -498,6 +535,14 @@ impl TimedAnimation {
         self.start = self.value();
         self.end = new_end;
         self.elapsed = 0.0;
+        self.started = false;
+        self.finished = false;
+    }
+}
+
+impl WithCallbacks for TimedAnimation {
+    fn callbacks_mut(&mut self) -> &mut AnimationCallbacks {
+        &mut self.callbacks
     }
 }
 
