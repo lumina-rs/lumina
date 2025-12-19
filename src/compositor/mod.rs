@@ -54,7 +54,10 @@ mod state;
 pub use backdrop::BackdropRegion;
 pub use builder::CompositorBuilder;
 pub use compositor::Compositor;
-pub use config::{BackdropConfig, BlurAlgorithm, MaterialQuality, OverlayConfig};
+pub use config::{
+    AdaptiveVibrancyConfig, BackdropConfig, BlurAlgorithm, MaterialQuality, OverlayConfig,
+    VibrancyBlendMode,
+};
 pub use error::CompositorError;
 pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;

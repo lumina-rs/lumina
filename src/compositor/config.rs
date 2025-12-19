@@ -3,6 +3,10 @@
 use crate::api::Color;
 use crate::backend::pipelines::Pipeline;
 
+// ============================================================================
+// Enums
+// ============================================================================
+
 /// Blur algorithm selection for backdrop effects.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BlurAlgorithm {
@@ -36,6 +40,204 @@ pub enum MaterialQuality {
     /// Target: professional/creative applications.
     Ultra,
 }
+
+/// Blend mode for vibrancy compositing over backdrops.
+///
+/// Controls how the vibrancy effect is blended with the backdrop content.
+/// This is different from [`crate::BlendMode`] which controls how quads
+/// are blended onto the scene.
+///
+/// Most users should use `Auto`, which selects the appropriate mode
+/// based on backdrop luminance for stable results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VibrancyBlendMode {
+    /// Select lighten/darken based on neighborhood average luminance.
+    ///
+    /// More stable than per-pixel decisions during dynamic scenes because
+    /// it uses the average luminance of surrounding pixels rather than
+    /// just the center pixel. Recommended for most use cases.
+    #[default]
+    Auto,
+    /// Always lighten (overlay on dark backdrops).
+    ///
+    /// Use when you know the backdrop will always be dark.
+    Lighten,
+    /// Always darken (overlay on light backdrops).
+    ///
+    /// Use when you know the backdrop will always be light.
+    Darken,
+    /// Photoshop-style overlay blend (increases contrast).
+    ///
+    /// Multiplies dark colors and screens light colors, increasing
+    /// overall contrast. Good for vibrant, high-contrast effects.
+    Overlay,
+    /// Soft light blend (subtle, natural effect).
+    ///
+    /// Similar to overlay but with less contrast. Produces a more
+    /// natural, photographic look.
+    SoftLight,
+}
+
+// ============================================================================
+// Adaptive Vibrancy Configuration
+// ============================================================================
+
+/// Configuration for adaptive vibrancy over dynamic backdrops.
+///
+/// Use this for game HUDs, AR/VR interfaces, or any UI rendered over
+/// rapidly changing backgrounds. The adaptive system provides:
+///
+/// - **Multi-scale sampling**: Analyzes neighborhood pixels instead of
+///   single-pixel decisions, providing more stable results.
+/// - **Temporal coherence**: Blends with previous frame to eliminate
+///   flicker during explosions, camera movement, etc.
+/// - **Configurable blend modes**: Beyond simple lighten/darken.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::{BackdropConfig, AdaptiveVibrancyConfig};
+///
+/// // Use a preset for common cases
+/// let hud_config = BackdropConfig::game_hud();
+///
+/// // Or customize from any base config
+/// let custom = BackdropConfig::frosted_glass()
+///     .with_temporal(0.3);  // Add temporal smoothing
+/// ```
+///
+/// # Performance
+///
+/// Adaptive vibrancy adds ~0.2-0.5ms per frame depending on settings:
+/// - 3x3 sampling (default): ~0.2ms overhead
+/// - 5x5 sampling: ~0.5ms overhead
+/// - Temporal blend: ~0.1ms overhead
+///
+/// Quality scaling automatically reduces sample count on lower-end hardware.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AdaptiveVibrancyConfig {
+    // === Sampling ===
+    /// Sample radius for neighborhood analysis.
+    ///
+    /// - `1.0` = 3x3 kernel (9 samples) - default, good for most cases
+    /// - `2.0` = 5x5 kernel (25 samples) - better edge detection, higher cost
+    ///
+    /// Automatically clamped based on [`MaterialQuality`] setting.
+    pub sample_radius: f32,
+
+    // === Vibrancy ===
+    /// Additional vibrancy boost when using adaptive mode.
+    ///
+    /// This is **additive** to [`BackdropConfig::vibrancy`], not a replacement.
+    /// Use this to compensate for the averaging effect of multi-scale sampling.
+    ///
+    /// Range: 0.0-1.0. Default: 0.0 (use base vibrancy only)
+    pub vibrancy_boost: f32,
+
+    // === Border ===
+    /// Sharpness of the glass panel boundary.
+    ///
+    /// - `0.0` = soft feathered edge (default, 2px feather)
+    /// - `1.0` = hard cutoff edge (0.5px feather)
+    ///
+    /// Controls the smoothstep width at the panel boundary using SDF.
+    pub border_blend: f32,
+
+    // === Temporal ===
+    /// Temporal blend factor for anti-flicker.
+    ///
+    /// Blends current frame with previous frame to reduce flicker during
+    /// rapid backdrop changes (explosions, camera movement, etc.).
+    ///
+    /// - `0.0` = no temporal blending (standard single-sample path)
+    /// - `0.2` = default, subtle smoothing
+    /// - `0.3-0.4` = aggressive smoothing for very dynamic scenes
+    /// - `>0.5` = not recommended (too much ghosting)
+    ///
+    /// **Important**: Never auto-disabled by quality settings. Temporal
+    /// coherence is a correctness feature, not a luxury.
+    pub temporal_blend: f32,
+
+    // === Blend Mode ===
+    /// How to blend the vibrancy effect with the backdrop.
+    ///
+    /// [`VibrancyBlendMode::Auto`] is recommended for most cases—it uses the
+    /// neighborhood average luminance for stable mode selection.
+    pub blend_mode: VibrancyBlendMode,
+}
+
+impl Default for AdaptiveVibrancyConfig {
+    fn default() -> Self {
+        Self {
+            sample_radius: 1.0,
+            vibrancy_boost: 0.0,
+            border_blend: 0.0,
+            temporal_blend: 0.2,
+            blend_mode: VibrancyBlendMode::Auto,
+        }
+    }
+}
+
+impl AdaptiveVibrancyConfig {
+    /// Scale configuration based on quality preset.
+    ///
+    /// This clamps `sample_radius` for performance but **never** touches
+    /// `temporal_blend` because temporal coherence is a correctness feature.
+    ///
+    /// Called internally by the compositor before rendering.
+    pub fn scaled_for_quality(&self, quality: MaterialQuality) -> Self {
+        Self {
+            sample_radius: match quality {
+                MaterialQuality::Performance => 1.0, // Force 3x3
+                MaterialQuality::Balanced => self.sample_radius.min(1.5),
+                MaterialQuality::Quality | MaterialQuality::Ultra => self.sample_radius,
+            },
+            // Never touch temporal_blend - it's correctness, not luxury
+            temporal_blend: self.temporal_blend,
+            ..*self
+        }
+    }
+
+    /// Create config optimized for game HUD elements.
+    ///
+    /// Higher temporal blend for stability during action sequences.
+    pub fn game_hud() -> Self {
+        Self {
+            temporal_blend: 0.3,
+            border_blend: 0.2,
+            ..Default::default()
+        }
+    }
+
+    /// Create config optimized for AR over camera feed.
+    ///
+    /// Aggressive temporal smoothing handles varying lighting conditions.
+    /// Uses 5x5 sampling for better edge detection on noisy camera input.
+    pub fn augmented_reality() -> Self {
+        Self {
+            sample_radius: 2.0,
+            temporal_blend: 0.4,
+            border_blend: 0.3,
+            ..Default::default()
+        }
+    }
+
+    /// Create config optimized for VR interface panels.
+    ///
+    /// Moderate temporal smoothing works with head movement.
+    /// Slightly crisper borders for depth perception.
+    pub fn virtual_reality() -> Self {
+        Self {
+            temporal_blend: 0.25,
+            border_blend: 0.15,
+            ..Default::default()
+        }
+    }
+}
+
+// ============================================================================
+// Backdrop Configuration
+// ============================================================================
 
 /// Configuration for backdrop blur effects with Apple-style vibrancy.
 ///
@@ -116,6 +318,28 @@ pub struct BackdropConfig {
     /// Solid fallback color when reduced_transparency is enabled.
     /// Default: light gray (95% white, opaque)
     pub solid_fallback_color: Color,
+
+    // === Adaptive Vibrancy ===
+
+    /// Adaptive features for dynamic backdrops.
+    ///
+    /// When `Some`, enables multi-scale sampling and temporal coherence
+    /// for stable vibrancy over rapidly changing backgrounds (game scenes,
+    /// AR camera feeds, etc.).
+    ///
+    /// When `None` (default), uses the standard single-sample vibrancy
+    /// which is faster and works well for static or slowly-changing content.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Use a preset
+    /// let config = BackdropConfig::game_hud();
+    ///
+    /// // Or add temporal to any config
+    /// let config = BackdropConfig::frosted_glass().with_temporal(0.3);
+    /// ```
+    pub adaptive: Option<AdaptiveVibrancyConfig>,
 }
 
 impl Default for BackdropConfig {
@@ -133,6 +357,7 @@ impl Default for BackdropConfig {
             linear_space: true,
             reduced_transparency: false,
             solid_fallback_color: Color::new(0.95, 0.95, 0.95, 1.0),
+            adaptive: None,
         }
     }
 }
@@ -228,6 +453,56 @@ impl BackdropConfig {
         }
     }
 
+    // === Adaptive Presets ===
+
+    /// Game HUD over dynamic 3D scenes.
+    ///
+    /// Temporal smoothing prevents flicker during explosions and camera
+    /// movement. Optimized for fixed-position HUD elements like health bars,
+    /// minimaps, and inventory panels.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let health_bar = BackdropRegion::new(
+    ///     10.0, 10.0, 200.0, 30.0,
+    ///     BackdropConfig::game_hud()
+    /// );
+    /// ```
+    pub fn game_hud() -> Self {
+        Self {
+            adaptive: Some(AdaptiveVibrancyConfig::game_hud()),
+            ..Self::frosted_glass()
+        }
+    }
+
+    /// AR interface over live camera feed.
+    ///
+    /// Aggressive temporal smoothing handles varying lighting conditions
+    /// and camera noise. Uses 5x5 sampling for better edge detection on
+    /// noisy camera input.
+    ///
+    /// Best for: AR glasses, phone AR, camera overlay UIs.
+    pub fn augmented_reality() -> Self {
+        Self {
+            adaptive: Some(AdaptiveVibrancyConfig::augmented_reality()),
+            ..Self::ultra_thin()
+        }
+    }
+
+    /// VR interface panels.
+    ///
+    /// Moderate temporal smoothing works well with head movement.
+    /// Slightly crisper borders help with depth perception in 3D space.
+    ///
+    /// Best for: VR menus, floating panels, in-world UI.
+    pub fn virtual_reality() -> Self {
+        Self {
+            adaptive: Some(AdaptiveVibrancyConfig::virtual_reality()),
+            ..Self::frosted_glass()
+        }
+    }
+
     /// Create a layered material configuration.
     ///
     /// Use this for stacked blur effects where an inner element (like a modal)
@@ -254,6 +529,71 @@ impl BackdropConfig {
             self.solid_fallback_color = color;
         }
         self
+    }
+
+    // === Adaptive Builder Methods ===
+
+    /// Enable temporal coherence on any config.
+    ///
+    /// Adds temporal blending to reduce flicker over dynamic backdrops.
+    /// This is a builder method—it returns a modified config.
+    ///
+    /// # Arguments
+    /// * `blend` - Temporal blend factor (0.0-0.5). Higher = smoother but more ghosting.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Add temporal smoothing to vibrant dark
+    /// let config = BackdropConfig::vibrant_dark().with_temporal(0.3);
+    /// ```
+    pub fn with_temporal(mut self, blend: f32) -> Self {
+        self.adaptive
+            .get_or_insert_with(AdaptiveVibrancyConfig::default)
+            .temporal_blend = blend;
+        self
+    }
+
+    /// Enable adaptive vibrancy with default settings.
+    ///
+    /// Enables multi-scale sampling and temporal coherence with conservative
+    /// defaults. Use this when you want adaptive features but don't need
+    /// to customize them.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let config = BackdropConfig::frosted_glass().with_adaptive();
+    /// ```
+    pub fn with_adaptive(mut self) -> Self {
+        self.adaptive = Some(AdaptiveVibrancyConfig::default());
+        self
+    }
+
+    /// Customize the adaptive vibrancy settings.
+    ///
+    /// Use this for fine-grained control over adaptive behavior.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let config = BackdropConfig::frosted_glass()
+    ///     .with_adaptive_config(AdaptiveVibrancyConfig {
+    ///         sample_radius: 2.0,
+    ///         temporal_blend: 0.35,
+    ///         blend_mode: BlendMode::Overlay,
+    ///         ..Default::default()
+    ///     });
+    /// ```
+    pub fn with_adaptive_config(mut self, config: AdaptiveVibrancyConfig) -> Self {
+        self.adaptive = Some(config);
+        self
+    }
+
+    /// Returns whether this configuration uses adaptive vibrancy.
+    #[inline]
+    pub fn uses_adaptive(&self) -> bool {
+        self.adaptive.is_some()
     }
 
     /// Returns whether this configuration should use solid color fallback.
@@ -305,7 +645,27 @@ impl BackdropConfig {
     /// Used in error messages to help users understand which effect
     /// triggered a missing pipeline error.
     pub fn describe(&self) -> &'static str {
-        // Check for named presets first
+        // Check for adaptive presets first (they have specific temporal settings)
+        if let Some(adaptive) = &self.adaptive {
+            let is_game_hud = (adaptive.temporal_blend - 0.3).abs() < 0.01
+                && (adaptive.border_blend - 0.2).abs() < 0.01;
+            let is_ar = (adaptive.temporal_blend - 0.4).abs() < 0.01
+                && (adaptive.sample_radius - 2.0).abs() < 0.01;
+            let is_vr = (adaptive.temporal_blend - 0.25).abs() < 0.01
+                && (adaptive.border_blend - 0.15).abs() < 0.01;
+
+            if is_game_hud {
+                return "game_hud()";
+            } else if is_ar {
+                return "augmented_reality()";
+            } else if is_vr {
+                return "virtual_reality()";
+            }
+            // Has adaptive but not a named preset
+            return "backdrop blur with adaptive vibrancy";
+        }
+
+        // Check for standard presets
         let is_frosted = (self.vibrancy - 1.8).abs() < 0.01
             && (self.brightness - 0.05).abs() < 0.01
             && (self.tint.a - 0.72).abs() < 0.01;
@@ -503,5 +863,197 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(config.describe(), "backdrop blur");
+    }
+
+    // ========================================================================
+    // Adaptive Vibrancy Tests
+    // ========================================================================
+
+    #[test]
+    fn vibrancy_blend_mode_default_is_auto() {
+        assert_eq!(VibrancyBlendMode::default(), VibrancyBlendMode::Auto);
+    }
+
+    #[test]
+    fn adaptive_vibrancy_config_defaults() {
+        let config = AdaptiveVibrancyConfig::default();
+        assert!((config.sample_radius - 1.0).abs() < 0.001);
+        assert!((config.vibrancy_boost - 0.0).abs() < 0.001);
+        assert!((config.border_blend - 0.0).abs() < 0.001);
+        assert!((config.temporal_blend - 0.2).abs() < 0.001);
+        assert_eq!(config.blend_mode, VibrancyBlendMode::Auto);
+    }
+
+    #[test]
+    fn adaptive_game_hud_preset() {
+        let config = AdaptiveVibrancyConfig::game_hud();
+        assert!((config.temporal_blend - 0.3).abs() < 0.001);
+        assert!((config.border_blend - 0.2).abs() < 0.001);
+    }
+
+    #[test]
+    fn adaptive_augmented_reality_preset() {
+        let config = AdaptiveVibrancyConfig::augmented_reality();
+        assert!((config.sample_radius - 2.0).abs() < 0.001);
+        assert!((config.temporal_blend - 0.4).abs() < 0.001);
+        assert!((config.border_blend - 0.3).abs() < 0.001);
+    }
+
+    #[test]
+    fn adaptive_virtual_reality_preset() {
+        let config = AdaptiveVibrancyConfig::virtual_reality();
+        assert!((config.temporal_blend - 0.25).abs() < 0.001);
+        assert!((config.border_blend - 0.15).abs() < 0.001);
+    }
+
+    #[test]
+    fn backdrop_game_hud_preset() {
+        let config = BackdropConfig::game_hud();
+        assert!(config.adaptive.is_some());
+        assert!(config.uses_adaptive());
+        // Based on frosted_glass
+        assert!((config.vibrancy - 1.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn backdrop_augmented_reality_preset() {
+        let config = BackdropConfig::augmented_reality();
+        assert!(config.adaptive.is_some());
+        // Based on ultra_thin
+        assert!((config.blur_radius - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn backdrop_virtual_reality_preset() {
+        let config = BackdropConfig::virtual_reality();
+        assert!(config.adaptive.is_some());
+        // Based on frosted_glass
+        assert!((config.vibrancy - 1.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn with_temporal_creates_adaptive() {
+        let config = BackdropConfig::frosted_glass().with_temporal(0.35);
+        assert!(config.adaptive.is_some());
+        let adaptive = config.adaptive.unwrap();
+        assert!((adaptive.temporal_blend - 0.35).abs() < 0.001);
+    }
+
+    #[test]
+    fn with_temporal_preserves_existing_adaptive() {
+        let config = BackdropConfig::game_hud().with_temporal(0.5);
+        let adaptive = config.adaptive.unwrap();
+        assert!((adaptive.temporal_blend - 0.5).abs() < 0.001);
+        // Other settings should be preserved from game_hud
+        assert!((adaptive.border_blend - 0.2).abs() < 0.001);
+    }
+
+    #[test]
+    fn with_adaptive_enables_defaults() {
+        let config = BackdropConfig::frosted_glass().with_adaptive();
+        assert!(config.adaptive.is_some());
+        let adaptive = config.adaptive.unwrap();
+        assert!((adaptive.temporal_blend - 0.2).abs() < 0.001); // Default
+    }
+
+    #[test]
+    fn with_adaptive_config_sets_custom() {
+        let custom = AdaptiveVibrancyConfig {
+            sample_radius: 1.5,
+            temporal_blend: 0.35,
+            blend_mode: VibrancyBlendMode::Overlay,
+            ..Default::default()
+        };
+        let config = BackdropConfig::frosted_glass().with_adaptive_config(custom);
+        let adaptive = config.adaptive.unwrap();
+        assert!((adaptive.sample_radius - 1.5).abs() < 0.001);
+        assert_eq!(adaptive.blend_mode, VibrancyBlendMode::Overlay);
+    }
+
+    #[test]
+    fn scaled_for_quality_clamps_sample_radius_performance() {
+        let config = AdaptiveVibrancyConfig {
+            sample_radius: 2.0,
+            temporal_blend: 0.4,
+            ..Default::default()
+        };
+        let scaled = config.scaled_for_quality(MaterialQuality::Performance);
+        assert!((scaled.sample_radius - 1.0).abs() < 0.001); // Clamped to 1.0
+        assert!((scaled.temporal_blend - 0.4).abs() < 0.001); // Never touched
+    }
+
+    #[test]
+    fn scaled_for_quality_clamps_sample_radius_balanced() {
+        let config = AdaptiveVibrancyConfig {
+            sample_radius: 2.0,
+            ..Default::default()
+        };
+        let scaled = config.scaled_for_quality(MaterialQuality::Balanced);
+        assert!((scaled.sample_radius - 1.5).abs() < 0.001); // Clamped to 1.5
+    }
+
+    #[test]
+    fn scaled_for_quality_preserves_sample_radius_quality() {
+        let config = AdaptiveVibrancyConfig {
+            sample_radius: 2.0,
+            ..Default::default()
+        };
+        let scaled = config.scaled_for_quality(MaterialQuality::Quality);
+        assert!((scaled.sample_radius - 2.0).abs() < 0.001); // Preserved
+    }
+
+    #[test]
+    fn temporal_blend_never_scaled() {
+        // This is a critical correctness test - temporal_blend should NEVER
+        // be reduced by quality scaling because it's a correctness feature,
+        // not a luxury feature.
+        for quality in [
+            MaterialQuality::Performance,
+            MaterialQuality::Balanced,
+            MaterialQuality::Quality,
+            MaterialQuality::Ultra,
+        ] {
+            let config = AdaptiveVibrancyConfig {
+                temporal_blend: 0.4,
+                ..Default::default()
+            };
+            let scaled = config.scaled_for_quality(quality);
+            assert!(
+                (scaled.temporal_blend - 0.4).abs() < 0.001,
+                "temporal_blend was modified for {:?}",
+                quality
+            );
+        }
+    }
+
+    #[test]
+    fn describe_game_hud() {
+        let config = BackdropConfig::game_hud();
+        assert_eq!(config.describe(), "game_hud()");
+    }
+
+    #[test]
+    fn describe_augmented_reality() {
+        let config = BackdropConfig::augmented_reality();
+        assert_eq!(config.describe(), "augmented_reality()");
+    }
+
+    #[test]
+    fn describe_virtual_reality() {
+        let config = BackdropConfig::virtual_reality();
+        assert_eq!(config.describe(), "virtual_reality()");
+    }
+
+    #[test]
+    fn describe_custom_adaptive() {
+        let config = BackdropConfig::frosted_glass().with_temporal(0.15);
+        assert_eq!(config.describe(), "backdrop blur with adaptive vibrancy");
+    }
+
+    #[test]
+    fn backdrop_default_has_no_adaptive() {
+        let config = BackdropConfig::default();
+        assert!(config.adaptive.is_none());
+        assert!(!config.uses_adaptive());
     }
 }

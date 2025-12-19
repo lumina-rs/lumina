@@ -116,8 +116,8 @@ pub use web::{
 
 // Compositor re-exports (always available)
 pub use compositor::{
-    BackdropConfig, Compositor, CompositorBuilder, CompositorError, OverlayCompositor,
-    OverlayConfig,
+    AdaptiveVibrancyConfig, BackdropConfig, Compositor, CompositorBuilder, CompositorError,
+    OverlayCompositor, OverlayConfig, VibrancyBlendMode,
 };
 
 // Pipeline pre-warming (always available)
