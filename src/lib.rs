@@ -134,6 +134,7 @@ pub use layout::{ClippedQuadGroup, FocusState, Layout, LayoutError, PositionedTe
 
 // Math re-exports (always available)
 pub use math::{distance_scale, world_to_screen};
+pub use math::{keyframes, Interpolate, Keyframe, KeyframeAnimation, RepeatMode};
 pub use math::{lerp_with_timing, CubicBezier, TimedAnimation, TimingFunction};
 
 // Text re-exports (requires text feature)
