@@ -385,6 +385,27 @@ Do you agree?
 - **Headless testing**: Using wgpu software backend
 - **Real hardware testing**: Not just CI—test on actual Linux machines
 
+#### Running Tests
+
+```bash
+# Run all library unit tests (requires testing feature for full coverage)
+cargo test --features testing --lib
+
+# Run a specific test module
+cargo test --features testing --lib region_blur
+
+# Run integration tests (in tests/ directory)
+cargo test --features testing
+
+# Quick check without GPU tests
+cargo test --lib
+```
+
+The `testing` feature flag is required because:
+- Integration tests in `tests/` import `lumina::testing` module
+- The testing module is gated behind `#[cfg(any(test, feature = "testing"))]`
+- Without `--features testing`, integration tests fail to compile
+
 ### Performance Targets
 
 - 10,000+ quads at 60fps baseline

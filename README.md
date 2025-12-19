@@ -324,8 +324,10 @@ cd lumina
 # Build (requires Rust 1.88+)
 cargo build
 
-# Run tests (math tests need no GPU)
-cargo test
+# Run tests
+cargo test --lib                      # Quick: unit tests only
+cargo test --features testing --lib   # Full: includes test harness
+cargo test --features testing         # All: includes integration tests
 
 # Run examples
 cargo run --example hello_sdf        # Basic SDF rendering
