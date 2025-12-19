@@ -39,8 +39,7 @@ var source_texture: texture_2d<f32>;
 @group(1) @binding(1)
 var source_sampler: sampler;
 
-// Adaptive vibrancy uniforms (optional bind group 2)
-// Only bound when using temporal/adaptive path
+// Adaptive vibrancy uniforms (bind group 2, only when using temporal/adaptive path)
 struct AdaptiveUniforms {
     // x: sample_radius (1.0 = 3x3, 2.0 = 5x5)
     // y: vibrancy_boost (additive to base vibrancy)
@@ -52,6 +51,16 @@ struct AdaptiveUniforms {
     // z, w: reserved
     flags: vec4<u32>,
 }
+
+// Bind group 2: Previous frame and adaptive uniforms (only bound for temporal path)
+@group(2) @binding(0)
+var previous_texture: texture_2d<f32>;
+
+@group(2) @binding(1)
+var previous_sampler: sampler;
+
+@group(2) @binding(2)
+var<uniform> adaptive: AdaptiveUniforms;
 
 // Backdrop analysis results from multi-scale sampling
 struct BackdropAnalysis {
@@ -467,4 +476,81 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = textureSample(source_texture, source_sampler, in.uv) * uniforms.tint;
     color.a *= mask_alpha;
     return color;
+}
+
+// Temporal material composite with adaptive vibrancy
+// Uses multi-scale sampling and temporal blending for flicker-free results
+@fragment
+fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Apply border blend for adaptive edge sharpness
+    let border_alpha = apply_border_blend(in.position.xy, adaptive.params.z);
+    if border_alpha <= 0.0 {
+        discard;
+    }
+
+    // Unpack material parameters
+    let vibrancy = uniforms.material.x;
+    let brightness = uniforms.material.y;
+    let noise_intensity = uniforms.material.z;
+    let flags = u32(uniforms.material.w);
+    let use_linear = (flags & 1u) != 0u;
+    let stable_noise = (flags & 2u) != 0u;
+
+    // Unpack adaptive parameters
+    let sample_radius = adaptive.params.x;
+    let vibrancy_boost = adaptive.params.y;
+    let temporal_blend = adaptive.params.w;
+    let blend_mode = adaptive.flags.x;
+
+    // Sample current frame
+    var color = textureSample(source_texture, source_sampler, in.uv);
+
+    // Convert to linear space if enabled
+    if use_linear {
+        color = vec4(srgb_to_linear(color.rgb), color.a);
+    }
+
+    // Apply brightness adjustment
+    if abs(brightness) > 0.001 {
+        color = vec4(color.rgb + vec3<f32>(brightness), color.a);
+    }
+
+    // Analyze backdrop for adaptive vibrancy
+    let analysis = analyze_backdrop(in.uv, sample_radius);
+
+    // Calculate effective vibrancy (base + boost)
+    let effective_vibrancy = vibrancy + vibrancy_boost;
+
+    // Apply vibrancy with blend mode
+    if abs(effective_vibrancy - 1.0) > 0.001 {
+        let vibrant_color = apply_vibrancy(color.rgb, effective_vibrancy);
+        // Apply blend mode based on backdrop analysis
+        color = vec4(
+            apply_blend_mode(color.rgb, vibrant_color, blend_mode, analysis.average_luma),
+            color.a
+        );
+    }
+
+    // Convert back to sRGB if we were in linear
+    if use_linear {
+        color = vec4(linear_to_srgb(color.rgb), color.a);
+    }
+
+    // Temporal blending with previous frame
+    if temporal_blend > 0.001 {
+        let previous = textureSample(previous_texture, previous_sampler, in.uv);
+        color = vec4(mix(color.rgb, previous.rgb, temporal_blend), color.a);
+    }
+
+    // Apply tint
+    color = color * uniforms.tint;
+
+    // Apply noise for anti-banding
+    if noise_intensity > 0.001 {
+        color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise), color.a);
+    }
+
+    // Apply border alpha and clamp to valid range
+    color.a *= border_alpha;
+    return clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
 }

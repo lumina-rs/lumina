@@ -45,7 +45,10 @@ pub use blur::{BlurPassParams, BlurPipeline, BlurUniforms};
 pub use blit::{BlitCopyParams, BlitPipeline, BlitUniforms};
 pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseUniforms};
-pub use material::{MaterialCompositeParams, MaterialPipeline, MaterialUniforms};
+pub use material::{
+    AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
+    TemporalCompositeParams,
+};
 pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
 pub use sdf::{SdfPipeline, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};

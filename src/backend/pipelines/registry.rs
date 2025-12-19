@@ -89,8 +89,8 @@ impl Pipeline {
 ///
 /// // Build from scratch
 /// let minimal = PipelineSet::builder()
-///     .add(Pipeline::Sdf)
-///     .add(Pipeline::Text)
+///     .include(Pipeline::Sdf)
+///     .include(Pipeline::Text)
 ///     .build();
 /// ```
 #[derive(Debug, Clone)]

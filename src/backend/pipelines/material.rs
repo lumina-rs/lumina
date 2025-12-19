@@ -11,6 +11,8 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::compositor::{AdaptiveVibrancyConfig, VibrancyBlendMode};
+
 /// Uniform data for material composite operations.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -89,6 +91,57 @@ impl MaterialUniforms {
     }
 }
 
+/// Uniform data for adaptive vibrancy (temporal blending, multi-scale sampling).
+///
+/// This is used in bind group 2 when the temporal pipeline variant is active.
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct AdaptiveUniforms {
+    /// Adaptive parameters:
+    /// - x: sample_radius (1.0 = 3x3, 2.0 = 5x5)
+    /// - y: vibrancy_boost (additive to base vibrancy)
+    /// - z: border_blend (0.0 = soft 2px, 1.0 = hard 0.5px)
+    /// - w: temporal_blend (0.0-0.5, blend with previous frame)
+    pub params: [f32; 4],
+    /// Flags:
+    /// - x: blend_mode (0=Auto, 1=Lighten, 2=Darken, 3=Overlay, 4=SoftLight)
+    /// - y: enabled (0 = standard path, 1 = adaptive path)
+    /// - z, w: reserved
+    pub flags: [u32; 4],
+}
+
+impl Default for AdaptiveUniforms {
+    fn default() -> Self {
+        Self {
+            params: [1.0, 0.0, 0.0, 0.2], // sample_radius=1, vibrancy_boost=0, border_blend=0, temporal=0.2
+            flags: [0, 1, 0, 0],          // blend_mode=Auto, enabled=true
+        }
+    }
+}
+
+impl AdaptiveUniforms {
+    /// Creates uniforms from an AdaptiveVibrancyConfig.
+    pub fn from_config(config: &AdaptiveVibrancyConfig) -> Self {
+        let blend_mode = match config.blend_mode {
+            VibrancyBlendMode::Auto => 0,
+            VibrancyBlendMode::Lighten => 1,
+            VibrancyBlendMode::Darken => 2,
+            VibrancyBlendMode::Overlay => 3,
+            VibrancyBlendMode::SoftLight => 4,
+        };
+
+        Self {
+            params: [
+                config.sample_radius,
+                config.vibrancy_boost,
+                config.border_blend,
+                config.temporal_blend,
+            ],
+            flags: [blend_mode, 1, 0, 0], // enabled = 1
+        }
+    }
+}
+
 /// Parameters for a material composite operation.
 pub struct MaterialCompositeParams<'a> {
     /// Source texture view to read from.
@@ -119,6 +172,16 @@ pub struct MaterialCompositeParams<'a> {
     pub corner_radii: [f32; 4],
 }
 
+/// Parameters for a temporal composite operation (adaptive vibrancy).
+pub struct TemporalCompositeParams<'a> {
+    /// Standard material parameters.
+    pub base: MaterialCompositeParams<'a>,
+    /// Previous frame texture for temporal blending.
+    pub previous_frame: &'a wgpu::TextureView,
+    /// Adaptive vibrancy configuration.
+    pub adaptive_config: &'a AdaptiveVibrancyConfig,
+}
+
 /// Pipeline for material compositing.
 ///
 /// # Performance: Bind Group Caching
@@ -129,12 +192,17 @@ pub struct MaterialCompositeParams<'a> {
 pub struct MaterialPipeline {
     material_pipeline: wgpu::RenderPipeline,
     copy_pipeline: wgpu::RenderPipeline,
+    temporal_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
+    temporal_bind_group_layout: wgpu::BindGroupLayout,
+    adaptive_uniform_buffer: wgpu::Buffer,
     sampler: wgpu::Sampler,
     /// Cached bind groups keyed by texture view pointer address.
     cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
+    /// Cached temporal bind groups keyed by (source, previous) texture view pointer addresses.
+    cached_temporal_bind_groups: RefCell<HashMap<(usize, usize), wgpu::BindGroup>>,
 }
 
 impl MaterialPipeline {
@@ -185,11 +253,60 @@ impl MaterialPipeline {
                 ],
             });
 
+        // Create temporal bind group layout (group 2) for previous frame + adaptive uniforms
+        let temporal_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Material Temporal Bind Group Layout"),
+                entries: &[
+                    // Previous frame texture (for temporal blending)
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    // Sampler for previous frame
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    // Adaptive uniforms
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Material Pipeline Layout"),
             bind_group_layouts: &[&uniform_bind_group_layout, &texture_bind_group_layout],
             push_constant_ranges: &[],
         });
+
+        // Temporal pipeline layout with 3 bind groups
+        let temporal_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Material Temporal Pipeline Layout"),
+                bind_group_layouts: &[
+                    &uniform_bind_group_layout,
+                    &texture_bind_group_layout,
+                    &temporal_bind_group_layout,
+                ],
+                push_constant_ranges: &[],
+            });
 
         // Material composite pipeline (with vibrancy, brightness, noise)
         let material_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -261,6 +378,41 @@ impl MaterialPipeline {
             cache: None,
         });
 
+        // Temporal pipeline (with adaptive vibrancy and temporal blending)
+        let temporal_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Material Temporal Pipeline"),
+            layout: Some(&temporal_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_material_temporal"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         // Create uniform buffer
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Material Uniform Buffer"),
@@ -290,14 +442,26 @@ impl MaterialPipeline {
             ..Default::default()
         });
 
+        // Create adaptive uniform buffer for temporal path
+        let adaptive_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Material Adaptive Uniform Buffer"),
+            size: std::mem::size_of::<AdaptiveUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Self {
             material_pipeline,
             copy_pipeline,
+            temporal_pipeline,
             uniform_buffer,
             uniform_bind_group,
             texture_bind_group_layout,
+            temporal_bind_group_layout,
+            adaptive_uniform_buffer,
             sampler,
             cached_bind_groups: RefCell::new(HashMap::new()),
+            cached_temporal_bind_groups: RefCell::new(HashMap::new()),
         }
     }
 
@@ -331,6 +495,7 @@ impl MaterialPipeline {
     /// Clears the bind group cache.
     pub fn clear_bind_group_cache(&self) {
         self.cached_bind_groups.borrow_mut().clear();
+        self.cached_temporal_bind_groups.borrow_mut().clear();
     }
 
     /// Returns the number of cached bind groups.
@@ -338,9 +503,52 @@ impl MaterialPipeline {
         self.cached_bind_groups.borrow().len()
     }
 
+    /// Returns the number of cached temporal bind groups.
+    pub fn cached_temporal_bind_group_count(&self) -> usize {
+        self.cached_temporal_bind_groups.borrow().len()
+    }
+
     /// Updates the uniform buffer.
     pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &MaterialUniforms) {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+    }
+
+    /// Updates the adaptive uniform buffer.
+    pub fn update_adaptive_uniforms(&self, queue: &wgpu::Queue, uniforms: &AdaptiveUniforms) {
+        queue.write_buffer(&self.adaptive_uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+    }
+
+    /// Ensures a temporal bind group is cached, creating one if needed.
+    fn ensure_temporal_bind_group_cached(
+        &self,
+        device: &wgpu::Device,
+        previous_frame: &wgpu::TextureView,
+    ) -> (usize, usize) {
+        let prev_key = previous_frame as *const _ as usize;
+        // Use a dummy source key since we're only binding the previous frame in group 2
+        let key = (0, prev_key);
+        let mut cache = self.cached_temporal_bind_groups.borrow_mut();
+        cache.entry(key).or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Material Temporal Bind Group (Cached)"),
+                layout: &self.temporal_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(previous_frame),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.adaptive_uniform_buffer.as_entire_binding(),
+                    },
+                ],
+            })
+        });
+        key
     }
 
     /// Checks if material effects are needed based on parameters.
@@ -496,6 +704,175 @@ impl MaterialPipeline {
         render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
         render_pass.draw(0..3, 0..1);
     }
+
+    /// Encodes a temporal composite pass with adaptive vibrancy.
+    ///
+    /// This variant uses the temporal pipeline which includes:
+    /// - Multi-scale backdrop sampling (3x3 or 5x5 kernel)
+    /// - Temporal blending with previous frame to reduce flicker
+    /// - Configurable blend modes (Auto, Lighten, Darken, Overlay, SoftLight)
+    ///
+    /// # Arguments
+    ///
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `queue` - Queue for uploading uniform data
+    /// * `device` - Device for creating bind groups
+    /// * `params` - Temporal composite parameters including previous frame reference
+    pub fn encode_composite_temporal(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &TemporalCompositeParams<'_>,
+    ) {
+        let base = &params.base;
+
+        // Update material uniforms
+        let mut uniforms = MaterialUniforms::from_config(
+            base.tint,
+            base.vibrancy,
+            base.brightness,
+            base.noise_intensity,
+            base.linear_space,
+            base.stable_noise,
+            base.time,
+        );
+
+        // Set clip rect and corner radii for SDF masking
+        if let Some(rect) = base.scissor_rect {
+            uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
+            uniforms.corner_radii = base.corner_radii;
+        }
+
+        self.update_uniforms(queue, &uniforms);
+
+        // Update adaptive uniforms
+        let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
+        self.update_adaptive_uniforms(queue, &adaptive_uniforms);
+
+        // Ensure bind groups are cached
+        let source_cache_key = self.ensure_bind_group_cached(device, base.source);
+        let temporal_cache_key = self.ensure_temporal_bind_group_cached(device, params.previous_frame);
+
+        let load_op = if base.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Material Temporal Composite Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: base.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        // Set scissor rect if provided
+        if let Some(rect) = base.scissor_rect {
+            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+        }
+
+        render_pass.set_pipeline(&self.temporal_pipeline);
+        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+
+        let source_cache = self.cached_bind_groups.borrow();
+        render_pass.set_bind_group(1, source_cache.get(&source_cache_key).unwrap(), &[]);
+
+        let temporal_cache = self.cached_temporal_bind_groups.borrow();
+        render_pass.set_bind_group(2, temporal_cache.get(&temporal_cache_key).unwrap(), &[]);
+
+        render_pass.draw(0..3, 0..1);
+    }
+
+    /// Encodes a temporal composite pass with a custom source UV rect.
+    ///
+    /// Combines the source rect feature of `encode_composite_with_source_rect`
+    /// with the temporal blending of `encode_composite_temporal`.
+    pub fn encode_composite_temporal_with_source_rect(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &TemporalCompositeParams<'_>,
+        source_rect: [f32; 4],
+    ) {
+        let base = &params.base;
+
+        // Update material uniforms
+        let mut uniforms = MaterialUniforms::from_config(
+            base.tint,
+            base.vibrancy,
+            base.brightness,
+            base.noise_intensity,
+            base.linear_space,
+            base.stable_noise,
+            base.time,
+        );
+        uniforms.source_rect = source_rect;
+
+        // Set clip rect and corner radii for SDF masking
+        if let Some(rect) = base.scissor_rect {
+            uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
+            uniforms.corner_radii = base.corner_radii;
+        }
+
+        self.update_uniforms(queue, &uniforms);
+
+        // Update adaptive uniforms
+        let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
+        self.update_adaptive_uniforms(queue, &adaptive_uniforms);
+
+        // Ensure bind groups are cached
+        let source_cache_key = self.ensure_bind_group_cached(device, base.source);
+        let temporal_cache_key = self.ensure_temporal_bind_group_cached(device, params.previous_frame);
+
+        let load_op = if base.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Material Temporal Composite Pass (Source Rect)"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: base.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        // Set scissor rect if provided
+        if let Some(rect) = base.scissor_rect {
+            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+        }
+
+        render_pass.set_pipeline(&self.temporal_pipeline);
+        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+
+        let source_cache = self.cached_bind_groups.borrow();
+        render_pass.set_bind_group(1, source_cache.get(&source_cache_key).unwrap(), &[]);
+
+        let temporal_cache = self.cached_temporal_bind_groups.borrow();
+        render_pass.set_bind_group(2, temporal_cache.get(&temporal_cache_key).unwrap(), &[]);
+
+        render_pass.draw(0..3, 0..1);
+    }
 }
 
 #[cfg(test)]
@@ -535,5 +912,65 @@ mod tests {
         assert!((uniforms.material[1] - -0.1).abs() < 0.001); // brightness
         assert!((uniforms.material[2] - 0.025).abs() < 0.001); // noise
         assert!((uniforms.material[3] - 3.0).abs() < 0.001); // flags (linear + stable)
+    }
+
+    #[test]
+    fn adaptive_uniforms_default() {
+        let uniforms = AdaptiveUniforms::default();
+        assert!((uniforms.params[0] - 1.0).abs() < 0.001); // sample_radius
+        assert!((uniforms.params[1] - 0.0).abs() < 0.001); // vibrancy_boost
+        assert!((uniforms.params[2] - 0.0).abs() < 0.001); // border_blend
+        assert!((uniforms.params[3] - 0.2).abs() < 0.001); // temporal_blend
+        assert_eq!(uniforms.flags[0], 0); // blend_mode = Auto
+        assert_eq!(uniforms.flags[1], 1); // enabled
+    }
+
+    #[test]
+    fn adaptive_uniforms_size() {
+        // Verify adaptive uniform struct is 32 bytes (4 f32 + 4 u32)
+        assert_eq!(std::mem::size_of::<AdaptiveUniforms>(), 32);
+    }
+
+    #[test]
+    fn adaptive_uniforms_from_config() {
+        use crate::compositor::{AdaptiveVibrancyConfig, VibrancyBlendMode};
+
+        let config = AdaptiveVibrancyConfig {
+            sample_radius: 2.0,
+            vibrancy_boost: 0.1,
+            border_blend: 0.5,
+            temporal_blend: 0.35,
+            blend_mode: VibrancyBlendMode::Overlay,
+        };
+
+        let uniforms = AdaptiveUniforms::from_config(&config);
+        assert!((uniforms.params[0] - 2.0).abs() < 0.001); // sample_radius
+        assert!((uniforms.params[1] - 0.1).abs() < 0.001); // vibrancy_boost
+        assert!((uniforms.params[2] - 0.5).abs() < 0.001); // border_blend
+        assert!((uniforms.params[3] - 0.35).abs() < 0.001); // temporal_blend
+        assert_eq!(uniforms.flags[0], 3); // blend_mode = Overlay
+        assert_eq!(uniforms.flags[1], 1); // enabled
+    }
+
+    #[test]
+    fn adaptive_uniforms_blend_modes() {
+        use crate::compositor::{AdaptiveVibrancyConfig, VibrancyBlendMode};
+
+        let test_cases = [
+            (VibrancyBlendMode::Auto, 0),
+            (VibrancyBlendMode::Lighten, 1),
+            (VibrancyBlendMode::Darken, 2),
+            (VibrancyBlendMode::Overlay, 3),
+            (VibrancyBlendMode::SoftLight, 4),
+        ];
+
+        for (mode, expected) in test_cases {
+            let config = AdaptiveVibrancyConfig {
+                blend_mode: mode,
+                ..Default::default()
+            };
+            let uniforms = AdaptiveUniforms::from_config(&config);
+            assert_eq!(uniforms.flags[0], expected, "blend mode {:?}", mode);
+        }
     }
 }

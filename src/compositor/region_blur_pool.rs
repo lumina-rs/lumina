@@ -741,6 +741,18 @@ impl RegionBlurPool {
         region_index < self.capacity && self.history_valid[region_index]
     }
 
+    /// Marks the history for a region as valid.
+    ///
+    /// Call this after copying content to the history texture via blit.
+    /// This is an alternative to `store_history` when using a render pass
+    /// (like blit) instead of a texture copy.
+    #[inline]
+    pub fn mark_history_valid(&mut self, region_index: usize) {
+        if region_index < self.capacity {
+            self.history_valid[region_index] = true;
+        }
+    }
+
     /// Returns whether a history texture has been allocated for a region.
     #[inline]
     pub fn has_history_texture(&self, region_index: usize) -> bool {

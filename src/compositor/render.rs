@@ -6,7 +6,8 @@
 
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, KawasePipeline, MaterialCompositeParams, Uniforms,
+    BlitCopyParams, BlurPassParams, KawasePipeline, MaterialCompositeParams,
+    TemporalCompositeParams, Uniforms,
 };
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
@@ -396,14 +397,6 @@ impl Compositor {
             let config = &region.config;
             let expanded = &expanded_rects[i];
 
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_ref().unwrap();
-            let blur_result_view = if blur_results_in_a[i] {
-                pool.blur_a_view(i)
-            } else {
-                pool.blur_b_view(i)
-            };
-
             let (rx, ry, rw, rh) = region.bounds();
 
             // Scale original rect to physical pixels for scissor
@@ -427,50 +420,38 @@ impl Compositor {
                 region.corner_radii[3] * scale,
             ];
 
-            // Check if material effects are needed
-            let has_material_effects = (config.vibrancy - 1.0).abs() > 0.001
-                || config.brightness.abs() > 0.001
-                || config.noise_intensity > 0.001;
-
-            if has_material_effects {
-                if let Some(ref material_pipeline) = resources.material_pipeline {
-                    material_pipeline.encode_composite_with_source_rect(
-                        request.encoder,
-                        queue,
-                        device,
-                        &MaterialCompositeParams {
-                            source: blur_result_view,
-                            target: request.output,
-                            tint: config.tint.into(),
-                            clear: false,
-                            vibrancy: config.vibrancy,
-                            brightness: config.brightness,
-                            noise_intensity: config.noise_intensity,
-                            linear_space: config.linear_space,
-                            stable_noise: config.noise_stable,
-                            time,
-                            scissor_rect: Some(physical_rect),
-                            corner_radii: physical_corner_radii,
-                        },
-                        adjusted_source_rect,
-                    );
-                }
-            } else {
-                // Simple blit with scissor rect and adjusted source_rect UV mapping
-                resources.blit_pipeline.encode_copy_isolated(
-                    request.encoder,
-                    queue,
+            // Check if this region uses adaptive vibrancy
+            if let Some(ref adaptive_config) = config.adaptive {
+                // Adaptive path: use temporal composite with history blending
+                self.composite_region_adaptive(
                     device,
-                    &BlitCopyParams {
-                        source: blur_result_view,
-                        target: request.output,
-                        tint: config.tint.into(),
-                        clear: false,
-                        scissor_rect: Some(physical_rect),
-                        source_rect: Some(adjusted_source_rect),
-                        corner_radii: physical_corner_radii,
-                    },
-                );
+                    queue,
+                    request.encoder,
+                    request.output,
+                    i,
+                    blur_results_in_a[i],
+                    config,
+                    adaptive_config,
+                    adjusted_source_rect,
+                    physical_rect,
+                    physical_corner_radii,
+                    time,
+                )?;
+            } else {
+                // Standard path: single-sample vibrancy
+                self.composite_region_standard(
+                    device,
+                    queue,
+                    request.encoder,
+                    request.output,
+                    i,
+                    blur_results_in_a[i],
+                    config,
+                    adjusted_source_rect,
+                    physical_rect,
+                    physical_corner_radii,
+                    time,
+                )?;
             }
         }
 
@@ -532,6 +513,205 @@ impl Compositor {
         render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
         render_pass.draw(0..6, 0..count as u32);
+
+        Ok(())
+    }
+
+    /// Composites a region using the standard (non-adaptive) path.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_region_standard(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        region_index: usize,
+        blur_result_in_a: bool,
+        config: &crate::compositor::BackdropConfig,
+        source_rect: [f32; 4],
+        physical_rect: [u32; 4],
+        physical_corner_radii: [f32; 4],
+        time: f32,
+    ) -> Result<(), CompositorError> {
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let pool = resources.region_blur_pool.as_ref().unwrap();
+
+        let blur_result_view = if blur_result_in_a {
+            pool.blur_a_view(region_index)
+        } else {
+            pool.blur_b_view(region_index)
+        };
+
+        // Check if material effects are needed
+        let has_material_effects = (config.vibrancy - 1.0).abs() > 0.001
+            || config.brightness.abs() > 0.001
+            || config.noise_intensity > 0.001;
+
+        if has_material_effects {
+            if let Some(ref material_pipeline) = resources.material_pipeline {
+                material_pipeline.encode_composite_with_source_rect(
+                    encoder,
+                    queue,
+                    device,
+                    &MaterialCompositeParams {
+                        source: blur_result_view,
+                        target: output,
+                        tint: config.tint.into(),
+                        clear: false,
+                        vibrancy: config.vibrancy,
+                        brightness: config.brightness,
+                        noise_intensity: config.noise_intensity,
+                        linear_space: config.linear_space,
+                        stable_noise: config.noise_stable,
+                        time,
+                        scissor_rect: Some(physical_rect),
+                        corner_radii: physical_corner_radii,
+                    },
+                    source_rect,
+                );
+            }
+        } else {
+            // Simple blit with scissor rect and adjusted source_rect UV mapping
+            resources.blit_pipeline.encode_copy_isolated(
+                encoder,
+                queue,
+                device,
+                &BlitCopyParams {
+                    source: blur_result_view,
+                    target: output,
+                    tint: config.tint.into(),
+                    clear: false,
+                    scissor_rect: Some(physical_rect),
+                    source_rect: Some(source_rect),
+                    corner_radii: physical_corner_radii,
+                },
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Composites a region using the adaptive (temporal) path.
+    ///
+    /// This path uses multi-scale sampling and temporal blending for
+    /// flicker-free vibrancy over dynamic backdrops.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_region_adaptive(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        region_index: usize,
+        blur_result_in_a: bool,
+        config: &crate::compositor::BackdropConfig,
+        adaptive_config: &crate::compositor::AdaptiveVibrancyConfig,
+        source_rect: [f32; 4],
+        physical_rect: [u32; 4],
+        physical_corner_radii: [f32; 4],
+        time: f32,
+    ) -> Result<(), CompositorError> {
+        // Ensure history texture exists for this region
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let pool = resources.region_blur_pool.as_mut().unwrap();
+            pool.ensure_history_texture(device, region_index);
+        }
+
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let pool = resources.region_blur_pool.as_ref().unwrap();
+
+        let blur_result_view = if blur_result_in_a {
+            pool.blur_a_view(region_index)
+        } else {
+            pool.blur_b_view(region_index)
+        };
+
+        // Get history view (may be invalid on first frame, that's ok)
+        // Use history_view_unchecked so we always have a texture to bind,
+        // even if the history isn't valid yet (temporal_blend will be 0 effect)
+        let history_view = pool
+            .history_view_unchecked(region_index)
+            .ok_or(CompositorError::NotInitialized)?;
+
+        // Determine effective temporal blend - use 0 if history not valid yet
+        // (User provides AdaptiveVibrancyConfig pre-scaled via scaled_for_quality() if needed)
+        let effective_temporal = if pool.is_history_valid(region_index) {
+            adaptive_config.temporal_blend
+        } else {
+            0.0 // First frame, no history to blend with
+        };
+
+        let effective_adaptive = crate::compositor::AdaptiveVibrancyConfig {
+            temporal_blend: effective_temporal,
+            ..*adaptive_config
+        };
+
+        // Use temporal composite pipeline
+        if let Some(ref material_pipeline) = resources.material_pipeline {
+            material_pipeline.encode_composite_temporal_with_source_rect(
+                encoder,
+                queue,
+                device,
+                &TemporalCompositeParams {
+                    base: MaterialCompositeParams {
+                        source: blur_result_view,
+                        target: output,
+                        tint: config.tint.into(),
+                        clear: false,
+                        vibrancy: config.vibrancy,
+                        brightness: config.brightness,
+                        noise_intensity: config.noise_intensity,
+                        linear_space: config.linear_space,
+                        stable_noise: config.noise_stable,
+                        time,
+                        scissor_rect: Some(physical_rect),
+                        corner_radii: physical_corner_radii,
+                    },
+                    previous_frame: history_view,
+                    adaptive_config: &effective_adaptive,
+                },
+                source_rect,
+            );
+        }
+
+        // Copy the blur result to history for next frame's temporal blending
+        // (separate scope to avoid borrow conflicts)
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let pool = resources.region_blur_pool.as_ref().unwrap();
+
+            // Re-acquire blur_result_view in this scope
+            let blur_result_view = if blur_result_in_a {
+                pool.blur_a_view(region_index)
+            } else {
+                pool.blur_b_view(region_index)
+            };
+
+            if let Some(history_view) = pool.history_view_unchecked(region_index) {
+                resources.blit_pipeline.encode_copy_isolated(
+                    encoder,
+                    queue,
+                    device,
+                    &BlitCopyParams {
+                        source: blur_result_view,
+                        target: history_view,
+                        tint: [1.0, 1.0, 1.0, 1.0],
+                        clear: true,
+                        scissor_rect: None,
+                        source_rect: None,
+                        corner_radii: [0.0; 4],
+                    },
+                );
+            }
+        }
+
+        // Mark history as valid (separate mutable scope)
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let pool = resources.region_blur_pool.as_mut().unwrap();
+            pool.mark_history_valid(region_index);
+        }
 
         Ok(())
     }

@@ -1,0 +1,725 @@
+//! Adaptive Vibrancy Demo - Game HUD
+//!
+//! Demonstrates Phase 15 adaptive vibrancy system with a simulated game scene:
+//! - Animated background simulating camera pan, explosions, lighting changes
+//! - HUD elements with adaptive vibrancy (health bar, minimap, notifications)
+//! - A/B comparison between standard and adaptive modes
+//! - Runtime quality switching
+//!
+//! Controls:
+//!   A         - Toggle adaptive vibrancy (vs standard)
+//!   1-4       - Quality preset (Performance/Balanced/Quality/Ultra)
+//!   Up/Down   - Adjust temporal blend
+//!   Left/Right - Adjust sample radius
+//!   Space     - Pause/resume animation
+//!   S         - Print status
+//!   Q/Escape  - Quit
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Instant;
+
+use lumina::api::Color;
+use lumina::backend::buffers::QuadInstance;
+use lumina::backend::{PresentationMode, RenderError};
+use lumina::compositor::{
+    AdaptiveVibrancyConfig, BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm,
+    Compositor, MaterialQuality, RenderRequest, VibrancyBlendMode,
+};
+
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowAttributes, WindowId};
+
+const WINDOW_WIDTH: u32 = 1600;
+const WINDOW_HEIGHT: u32 = 900;
+const FPS_SAMPLE_COUNT: usize = 120;
+
+/// GPU state for rendering.
+struct GpuState {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+}
+
+impl GpuState {
+    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+
+        let surface = instance.create_surface(window)?;
+
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .map_err(|_| RenderError::AdapterRequest)?;
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Lumina Device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                trace: wgpu::Trace::Off,
+            })
+            .await?;
+
+        let surface_caps = surface.get_capabilities(&adapter);
+        let surface_format = surface_caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
+            .unwrap_or(surface_caps.formats[0]);
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: surface_format,
+            width,
+            height,
+            present_mode: PresentationMode::default().select_best(&surface_caps),
+            alpha_mode: surface_caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &surface_config);
+
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            surface_config,
+        })
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.surface_config.width = width;
+            self.surface_config.height = height;
+            self.surface.configure(&self.device, &self.surface_config);
+        }
+    }
+}
+
+struct GameHudApp {
+    window: Option<Arc<Window>>,
+    gpu: Option<GpuState>,
+    compositor: Option<Compositor>,
+    start_time: Instant,
+    frame_times: VecDeque<f64>,
+    frame_count: u64,
+    paused: bool,
+    pause_time: f32,
+
+    // Adaptive vibrancy settings
+    adaptive_enabled: bool,
+    quality: MaterialQuality,
+    temporal_blend: f32,
+    sample_radius: f32,
+    blend_mode: VibrancyBlendMode,
+
+    // Notification animation state
+    notification_visible: bool,
+    notification_timer: f32,
+}
+
+impl GameHudApp {
+    fn new() -> Self {
+        Self {
+            window: None,
+            gpu: None,
+            compositor: None,
+            start_time: Instant::now(),
+            frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
+            frame_count: 0,
+            paused: false,
+            pause_time: 0.0,
+
+            adaptive_enabled: true,
+            quality: MaterialQuality::Balanced,
+            temporal_blend: 0.25,
+            sample_radius: 1.5,
+            blend_mode: VibrancyBlendMode::Auto,
+
+            notification_visible: true,
+            notification_timer: 0.0,
+        }
+    }
+
+    fn adaptive_config(&self) -> AdaptiveVibrancyConfig {
+        AdaptiveVibrancyConfig {
+            sample_radius: self.sample_radius,
+            vibrancy_boost: 0.0,
+            border_blend: 0.0,
+            temporal_blend: self.temporal_blend,
+            blend_mode: self.blend_mode,
+        }
+        .scaled_for_quality(self.quality)
+    }
+
+    fn avg_fps(&self) -> f64 {
+        if self.frame_times.is_empty() {
+            return 0.0;
+        }
+        let avg_frame_time: f64 =
+            self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
+        if avg_frame_time > 0.0 {
+            1.0 / avg_frame_time
+        } else {
+            0.0
+        }
+    }
+
+    fn quality_name(&self) -> &'static str {
+        match self.quality {
+            MaterialQuality::Performance => "Performance",
+            MaterialQuality::Balanced => "Balanced",
+            MaterialQuality::Quality => "Quality",
+            MaterialQuality::Ultra => "Ultra",
+        }
+    }
+
+    fn print_status(&self) {
+        println!("\n--- Adaptive Vibrancy Status ---");
+        println!("Mode: {}", if self.adaptive_enabled { "ADAPTIVE" } else { "STANDARD" });
+        println!("Quality: {}", self.quality_name());
+        println!("Temporal Blend: {:.2}", self.temporal_blend);
+        println!("Sample Radius: {:.1}", self.sample_radius);
+        println!("Blend Mode: {:?}", self.blend_mode);
+        println!("FPS: {:.1}", self.avg_fps());
+        println!("--------------------------------\n");
+    }
+}
+
+/// Creates an animated game scene background.
+fn create_game_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
+    let mut instances = Vec::with_capacity(150);
+
+    // Moving gradient background (camera pan simulation)
+    let pan_offset = (time * 0.3).sin() * 100.0;
+    let strip_count = 16;
+    let strip_height = height / strip_count as f32 + 10.0;
+    for i in 0..strip_count {
+        let base_y = i as f32 * (height / strip_count as f32) + pan_offset;
+        let y = base_y.rem_euclid(height + strip_height) - strip_height;
+
+        // Color cycling (lighting changes)
+        let hue = (i as f32 / strip_count as f32 + time * 0.08) % 1.0;
+        let intensity = 0.3 + (time * 0.5 + i as f32 * 0.2).sin().abs() * 0.2;
+        let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.6, intensity);
+
+        instances.push(
+            QuadInstance::new()
+                .at(0.0, y)
+                .size(width, strip_height)
+                .color(Color::new(r, g, b, 1.0)),
+        );
+    }
+
+    // Explosion flashes (random bright spots)
+    for i in 0..5 {
+        let flash_phase = (time * 3.0 + i as f32 * 1.7).sin();
+        if flash_phase > 0.7 {
+            let flash_intensity = (flash_phase - 0.7) / 0.3;
+            let x = (i as f32 * 0.19 + 0.1).fract() * width;
+            let y = (i as f32 * 0.37 + 0.2).fract() * height;
+            let size = 150.0 + flash_intensity * 100.0;
+
+            instances.push(
+                QuadInstance::new()
+                    .at(x - size / 2.0, y - size / 2.0)
+                    .size(size, size)
+                    .color(Color::new(1.0, 0.9, 0.7, flash_intensity * 0.8))
+                    .corner_radii([size / 2.0; 4]),
+            );
+        }
+    }
+
+    // Floating game elements (enemies, items, etc.)
+    for i in 0..30 {
+        let phase = i as f32 * 0.33 + time * 0.6;
+        let x = (phase.sin() * 0.45 + 0.5) * width;
+        let y = ((phase * 0.7).cos() * 0.4 + 0.5) * height;
+
+        let hue = (i as f32 / 30.0 + time * 0.1) % 1.0;
+        let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.8, 0.5);
+
+        instances.push(
+            QuadInstance::new()
+                .at(x - 25.0, y - 25.0)
+                .size(50.0, 50.0)
+                .color(Color::new(r, g, b, 0.9))
+                .corner_radii([8.0; 4]),
+        );
+    }
+
+    // High contrast elements (tests linear color space)
+    for i in 0..4 {
+        let x = 200.0 + i as f32 * 350.0;
+        let y = height - 100.0 + (time * 2.5 + i as f32).sin() * 20.0;
+        let brightness = if i % 2 == 0 { 1.0 } else { 0.02 };
+
+        instances.push(
+            QuadInstance::new()
+                .at(x, y)
+                .size(80.0, 50.0)
+                .color(Color::new(brightness, brightness, brightness, 1.0))
+                .corner_radii([10.0; 4]),
+        );
+    }
+
+    instances
+}
+
+/// Creates HUD elements (health bar, minimap, notifications).
+fn create_hud_foreground(
+    width: f32,
+    height: f32,
+    notification_visible: bool,
+    notification_slide: f32,
+) -> Vec<QuadInstance> {
+    let mut instances = Vec::with_capacity(20);
+
+    // Health bar background
+    let health_width = 300.0;
+    let health_height = 40.0;
+    let health_x = 30.0;
+    let health_y = 30.0;
+
+    instances.push(
+        QuadInstance::new()
+            .at(health_x, health_y)
+            .size(health_width, health_height)
+            .color(Color::new(0.1, 0.1, 0.1, 0.7))
+            .corner_radii([8.0; 4])
+            .border(2.0, Color::new(0.3, 0.3, 0.3, 0.8)),
+    );
+
+    // Health bar fill (75%)
+    instances.push(
+        QuadInstance::new()
+            .at(health_x + 5.0, health_y + 5.0)
+            .size((health_width - 10.0) * 0.75, health_height - 10.0)
+            .color(Color::new(0.2, 0.8, 0.3, 0.9))
+            .corner_radii([5.0; 4]),
+    );
+
+    // Minimap
+    let minimap_size = 180.0;
+    let minimap_x = width - minimap_size - 30.0;
+    let minimap_y = 30.0;
+
+    instances.push(
+        QuadInstance::new()
+            .at(minimap_x, minimap_y)
+            .size(minimap_size, minimap_size)
+            .color(Color::new(0.05, 0.05, 0.1, 0.8))
+            .corner_radii([12.0; 4])
+            .border(2.0, Color::new(0.4, 0.4, 0.5, 0.6)),
+    );
+
+    // Minimap player dot
+    instances.push(
+        QuadInstance::new()
+            .at(minimap_x + minimap_size / 2.0 - 6.0, minimap_y + minimap_size / 2.0 - 6.0)
+            .size(12.0, 12.0)
+            .color(Color::new(0.2, 0.6, 1.0, 1.0))
+            .corner_radii([6.0; 4]),
+    );
+
+    // Notification panel (slides in/out)
+    if notification_visible {
+        let notif_width = 350.0;
+        let notif_height = 80.0;
+        let notif_x = width - notif_width - 30.0 + (1.0 - notification_slide) * (notif_width + 50.0);
+        let notif_y = height - notif_height - 30.0;
+
+        instances.push(
+            QuadInstance::new()
+                .at(notif_x, notif_y)
+                .size(notif_width, notif_height)
+                .color(Color::new(0.15, 0.1, 0.2, 0.85))
+                .corner_radii([16.0; 4])
+                .border(1.0, Color::new(0.6, 0.4, 0.8, 0.5))
+                .shadow(12.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 4.0]),
+        );
+
+        // Icon placeholder
+        instances.push(
+            QuadInstance::new()
+                .at(notif_x + 15.0, notif_y + 15.0)
+                .size(50.0, 50.0)
+                .color(Color::new(0.8, 0.6, 1.0, 0.3))
+                .corner_radii([8.0; 4]),
+        );
+    }
+
+    // Crosshair (center of screen)
+    let crosshair_size = 4.0;
+    let cx = width / 2.0;
+    let cy = height / 2.0;
+
+    // Horizontal line
+    instances.push(
+        QuadInstance::new()
+            .at(cx - 15.0, cy - crosshair_size / 2.0)
+            .size(30.0, crosshair_size)
+            .color(Color::new(1.0, 1.0, 1.0, 0.8)),
+    );
+    // Vertical line
+    instances.push(
+        QuadInstance::new()
+            .at(cx - crosshair_size / 2.0, cy - 15.0)
+            .size(crosshair_size, 30.0)
+            .color(Color::new(1.0, 1.0, 1.0, 0.8)),
+    );
+
+    instances
+}
+
+/// HSL to RGB conversion.
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+
+    let (r, g, b) = match (h / 60.0) as u32 % 6 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+
+    (r + m, g + m, b + m)
+}
+
+impl ApplicationHandler for GameHudApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        let window_attrs = WindowAttributes::default()
+            .with_title("Lumina Adaptive Vibrancy - Game HUD Demo")
+            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
+
+        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
+        let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
+
+        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
+            .expect("Failed to create GPU state");
+
+        self.compositor = Some(
+            Compositor::new(
+                &gpu.device,
+                &gpu.queue,
+                size.width,
+                size.height,
+                gpu.surface_config.format,
+                scale_factor,
+            )
+            .expect("Failed to create compositor"),
+        );
+
+        self.window = Some(window);
+        self.gpu = Some(gpu);
+        self.start_time = Instant::now();
+
+        println!("\n========================================");
+        println!("  Lumina Adaptive Vibrancy Demo");
+        println!("  Game HUD Example");
+        println!("========================================\n");
+        println!("Demonstrates Phase 15 adaptive vibrancy:\n");
+        println!("  - Temporal blending reduces flicker on dynamic backdrops");
+        println!("  - Multi-scale sampling for smoother gradients");
+        println!("  - Quality presets for performance tuning\n");
+        println!("Controls:");
+        println!("  A           - Toggle adaptive mode (vs standard)");
+        println!("  1/2/3/4     - Quality (Performance/Balanced/Quality/Ultra)");
+        println!("  Up/Down     - Temporal blend (+/-)");
+        println!("  Left/Right  - Sample radius (+/-)");
+        println!("  Space       - Pause animation");
+        println!("  S           - Print status");
+        println!("  Q/Escape    - Quit\n");
+
+        self.print_status();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state.is_pressed() {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
+                            event_loop.exit();
+                        }
+                        PhysicalKey::Code(KeyCode::Space) => {
+                            self.paused = !self.paused;
+                            if self.paused {
+                                self.pause_time = self.start_time.elapsed().as_secs_f32();
+                            } else {
+                                self.start_time = Instant::now()
+                                    - std::time::Duration::from_secs_f32(self.pause_time);
+                            }
+                            println!(
+                                "Animation: {}",
+                                if self.paused { "PAUSED" } else { "RUNNING" }
+                            );
+                        }
+
+                        // Toggle adaptive mode
+                        PhysicalKey::Code(KeyCode::KeyA) => {
+                            self.adaptive_enabled = !self.adaptive_enabled;
+                            println!(
+                                "Mode: {}",
+                                if self.adaptive_enabled { "ADAPTIVE" } else { "STANDARD" }
+                            );
+                        }
+
+                        // Quality presets
+                        PhysicalKey::Code(KeyCode::Digit1) => {
+                            self.quality = MaterialQuality::Performance;
+                            println!("Quality: Performance (fast, lower quality)");
+                        }
+                        PhysicalKey::Code(KeyCode::Digit2) => {
+                            self.quality = MaterialQuality::Balanced;
+                            println!("Quality: Balanced (default)");
+                        }
+                        PhysicalKey::Code(KeyCode::Digit3) => {
+                            self.quality = MaterialQuality::Quality;
+                            println!("Quality: Quality (higher fidelity)");
+                        }
+                        PhysicalKey::Code(KeyCode::Digit4) => {
+                            self.quality = MaterialQuality::Ultra;
+                            println!("Quality: Ultra (maximum quality)");
+                        }
+
+                        // Temporal blend
+                        PhysicalKey::Code(KeyCode::ArrowUp) => {
+                            self.temporal_blend = (self.temporal_blend + 0.05).min(0.5);
+                            println!("Temporal blend: {:.2}", self.temporal_blend);
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowDown) => {
+                            self.temporal_blend = (self.temporal_blend - 0.05).max(0.0);
+                            println!("Temporal blend: {:.2}", self.temporal_blend);
+                        }
+
+                        // Sample radius
+                        PhysicalKey::Code(KeyCode::ArrowRight) => {
+                            self.sample_radius = (self.sample_radius + 0.5).min(3.0);
+                            println!("Sample radius: {:.1}", self.sample_radius);
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowLeft) => {
+                            self.sample_radius = (self.sample_radius - 0.5).max(1.0);
+                            println!("Sample radius: {:.1}", self.sample_radius);
+                        }
+
+                        // Print status
+                        PhysicalKey::Code(KeyCode::KeyS) => {
+                            self.print_status();
+                        }
+
+                        _ => {}
+                    }
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
+                    gpu.resize(size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let frame_start = Instant::now();
+
+                let time = if self.paused {
+                    self.pause_time
+                } else {
+                    self.start_time.elapsed().as_secs_f32()
+                };
+
+                // Update notification animation
+                self.notification_timer += 0.016; // ~60fps
+                if self.notification_timer > 5.0 {
+                    self.notification_visible = !self.notification_visible;
+                    self.notification_timer = 0.0;
+                }
+                let notification_slide = if self.notification_visible {
+                    (self.notification_timer * 3.0).min(1.0)
+                } else {
+                    0.0
+                };
+
+                // Compute adaptive config before borrowing gpu/compositor
+                let adaptive = if self.adaptive_enabled {
+                    Some(self.adaptive_config())
+                } else {
+                    None
+                };
+                let notification_visible = self.notification_visible;
+
+                let Some(gpu) = &mut self.gpu else {
+                    return;
+                };
+                let Some(compositor) = &mut self.compositor else {
+                    return;
+                };
+
+                let (width, height) = compositor.logical_size();
+
+                // Create game scene
+                let background = create_game_background(width, height, time);
+                let foreground = create_hud_foreground(width, height, notification_visible, notification_slide);
+
+                // Get surface texture
+                let output = match gpu.surface.get_current_texture() {
+                    Ok(tex) => tex,
+                    Err(wgpu::SurfaceError::Lost) => {
+                        let (pw, ph) = (gpu.surface_config.width, gpu.surface_config.height);
+                        gpu.resize(pw, ph);
+                        return;
+                    }
+                    Err(wgpu::SurfaceError::OutOfMemory) => {
+                        eprintln!("Out of GPU memory!");
+                        event_loop.exit();
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("Surface error: {e}");
+                        return;
+                    }
+                };
+
+                let view = output
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+
+                let mut encoder = gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Render Encoder"),
+                    });
+
+                let clear_color = wgpu::Color {
+                    r: 0.02,
+                    g: 0.02,
+                    b: 0.05,
+                    a: 1.0,
+                };
+
+                let hud_config = BackdropConfig {
+                    blur_radius: 20.0,
+                    algorithm: BlurAlgorithm::Kawase,
+                    vibrancy: 1.4,
+                    brightness: 0.05,
+                    noise_intensity: 0.02,
+                    linear_space: true,
+                    adaptive,
+                    ..Default::default()
+                };
+
+                // HUD regions
+                let health_region = BackdropRegion::new(30.0, 30.0, 300.0, 40.0, hud_config)
+                    .with_corner_radii([8.0; 4]);
+
+                let minimap_region = BackdropRegion::new(
+                    width - 180.0 - 30.0,
+                    30.0,
+                    180.0,
+                    180.0,
+                    hud_config,
+                )
+                .with_corner_radii([12.0; 4]);
+
+                let mut regions = vec![health_region, minimap_region];
+
+                // Notification region (if visible)
+                if self.notification_visible && notification_slide > 0.5 {
+                    let notif_x = width - 350.0 - 30.0 + (1.0 - notification_slide) * 400.0;
+                    let notif_region = BackdropRegion::new(
+                        notif_x,
+                        height - 80.0 - 30.0,
+                        350.0,
+                        80.0,
+                        hud_config,
+                    )
+                    .with_corner_radii([16.0; 4]);
+                    regions.push(notif_region);
+                }
+
+                compositor
+                    .render(
+                        &gpu.device,
+                        &gpu.queue,
+                        RenderRequest {
+                            encoder: &mut encoder,
+                            output: &view,
+                            quads: &background,
+                            clear_color,
+                            time,
+                            damage: None,
+                            texture: None,
+                            backdrop: Some(BackdropRequest {
+                                regions: &regions,
+                                foreground: &foreground,
+                            }),
+                        },
+                    )
+                    .expect("render failed");
+
+                gpu.queue.submit(std::iter::once(encoder.finish()));
+                output.present();
+
+                // Track frame time
+                let frame_time = frame_start.elapsed().as_secs_f64();
+                if self.frame_times.len() >= FPS_SAMPLE_COUNT {
+                    self.frame_times.pop_front();
+                }
+                self.frame_times.push_back(frame_time);
+                self.frame_count += 1;
+
+                // Print stats every 180 frames
+                if self.frame_count % 180 == 0 {
+                    println!(
+                        "FPS: {:.1} | {} | {} | Temporal: {:.2}",
+                        self.avg_fps(),
+                        if self.adaptive_enabled { "ADAPTIVE" } else { "STANDARD" },
+                        self.quality_name(),
+                        self.temporal_blend
+                    );
+                }
+
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    env_logger::init();
+
+    let event_loop = EventLoop::new().unwrap();
+    event_loop.set_control_flow(ControlFlow::Poll);
+
+    let mut app = GameHudApp::new();
+    event_loop.run_app(&mut app).unwrap();
+}

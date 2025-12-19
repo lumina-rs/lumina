@@ -194,7 +194,7 @@ impl From<f32> for Dimension {
     /// # Example
     ///
     /// ```
-    /// use lumina::style::Dimension;
+    /// use lumina::Dimension;
     ///
     /// let dim: Dimension = 16.0.into();
     /// assert_eq!(dim, Dimension::Px(16.0));
