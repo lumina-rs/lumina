@@ -305,6 +305,12 @@ fn create_texture_array(
 /// Uses an internal [`TextureArrayPool`] to reuse texture arrays across window
 /// resizes. This eliminates allocation stutter during window dragging while
 /// bounding memory usage with LRU eviction.
+///
+/// # Temporal History
+///
+/// For adaptive vibrancy with temporal blending, the pool maintains optional
+/// history textures that store the previous frame's composited output per region.
+/// History textures are created on-demand only for regions that need temporal blending.
 pub struct RegionBlurPool {
     /// Texture array for blur pass A (all regions)
     blur_a_array: wgpu::Texture,
@@ -330,6 +336,15 @@ pub struct RegionBlurPool {
     format: wgpu::TextureFormat,
     /// Texture array pool for reuse across resizes
     pool: TextureArrayPool,
+
+    // === Temporal History ===
+    /// History textures for temporal blending (one per region, created on-demand).
+    /// `None` entries indicate regions that don't use temporal blending.
+    history_textures: Vec<Option<wgpu::Texture>>,
+    /// Views for history textures (parallel to history_textures).
+    history_views: Vec<Option<wgpu::TextureView>>,
+    /// Tracks which regions have valid history (set after first frame renders).
+    history_valid: Vec<bool>,
 }
 
 impl RegionBlurPool {
@@ -364,6 +379,11 @@ impl RegionBlurPool {
         let (blur_a_array, blur_b_array, blur_a_views, blur_b_views, actual_w, actual_h, actual_cap) =
             pool.acquire(device, width, height, requested_capacity, format);
 
+        // Initialize history vectors with None (created on-demand)
+        let history_textures = vec![None; actual_cap];
+        let history_views = vec![None; actual_cap];
+        let history_valid = vec![false; actual_cap];
+
         Self {
             blur_a_array,
             blur_b_array,
@@ -377,6 +397,9 @@ impl RegionBlurPool {
             requested_height: height,
             format,
             pool,
+            history_textures,
+            history_views,
+            history_valid,
         }
     }
 
@@ -471,6 +494,12 @@ impl RegionBlurPool {
             self.width = actual_w;
             self.height = actual_h;
             self.capacity = actual_cap;
+
+            // Invalidate and resize history vectors
+            // History textures are dropped (recreated on-demand at new size)
+            self.history_textures = vec![None; actual_cap];
+            self.history_views = vec![None; actual_cap];
+            self.history_valid = vec![false; actual_cap];
         }
     }
 
@@ -542,6 +571,180 @@ impl RegionBlurPool {
     #[inline]
     pub fn requested_size(&self) -> (u32, u32) {
         (self.requested_width, self.requested_height)
+    }
+
+    // ========================================================================
+    // Temporal History Methods
+    // ========================================================================
+
+    /// Ensures a history texture exists for the given region index.
+    ///
+    /// Creates the texture on-demand if it doesn't exist. Call this before
+    /// rendering a region that uses temporal blending.
+    ///
+    /// Returns `false` if `region_index >= capacity` (no-op in that case).
+    /// Returns `true` if the texture exists or was successfully created.
+    pub fn ensure_history_texture(&mut self, device: &wgpu::Device, region_index: usize) -> bool {
+        if region_index >= self.capacity {
+            return false;
+        }
+
+        // Already exists
+        if self.history_textures[region_index].is_some() {
+            return true;
+        }
+
+        // Create history texture at current blur target dimensions
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(&format!("Region {} History", region_index)),
+            size: wgpu::Extent3d {
+                width: self.width.max(1),
+                height: self.height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some(&format!("Region {} History View", region_index)),
+            ..Default::default()
+        });
+
+        self.history_textures[region_index] = Some(texture);
+        self.history_views[region_index] = Some(view);
+        // history_valid remains false until store_history is called
+        true
+    }
+
+    /// Returns the history texture view for a region, if it exists and has valid data.
+    ///
+    /// Returns `None` if:
+    /// - The region doesn't have a history texture (never called ensure_history_texture)
+    /// - The history hasn't been written to yet (first frame)
+    /// - The history was invalidated by a resize
+    #[inline]
+    pub fn history_view(&self, region_index: usize) -> Option<&wgpu::TextureView> {
+        if region_index >= self.capacity {
+            return None;
+        }
+        if !self.history_valid[region_index] {
+            return None;
+        }
+        self.history_views[region_index].as_ref()
+    }
+
+    /// Returns the history texture view even if not yet valid.
+    ///
+    /// Use this when you need the texture view to bind for the first frame
+    /// (where temporal blend will effectively be 0 since there's no valid history).
+    #[inline]
+    pub fn history_view_unchecked(&self, region_index: usize) -> Option<&wgpu::TextureView> {
+        if region_index >= self.capacity {
+            return None;
+        }
+        self.history_views[region_index].as_ref()
+    }
+
+    /// Copies the current composited output to the history texture for a region.
+    ///
+    /// Call this after compositing a region to store its output for the next frame's
+    /// temporal blending. This also marks the history as valid.
+    ///
+    /// Returns `false` if:
+    /// - `region_index >= capacity`
+    /// - History texture doesn't exist (call `ensure_history_texture` first)
+    /// - Copy size is zero
+    ///
+    /// Returns `true` if the copy was successfully encoded.
+    pub fn store_history(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        region_index: usize,
+        source: &wgpu::Texture,
+        source_origin: (u32, u32),
+        copy_size: (u32, u32),
+    ) -> bool {
+        if region_index >= self.capacity {
+            return false;
+        }
+
+        let Some(history_texture) = self.history_textures[region_index].as_ref() else {
+            return false;
+        };
+
+        // Clamp copy size to history texture dimensions
+        let copy_width = copy_size.0.min(self.width);
+        let copy_height = copy_size.1.min(self.height);
+
+        if copy_width == 0 || copy_height == 0 {
+            return false;
+        }
+
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: source,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: source_origin.0,
+                    y: source_origin.1,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: history_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: copy_width,
+                height: copy_height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        self.history_valid[region_index] = true;
+        true
+    }
+
+    /// Invalidates the history for a specific region.
+    ///
+    /// Call this when a region's content changes significantly (e.g., region moved,
+    /// backdrop content changed dramatically). The next frame will render without
+    /// temporal blending for this region.
+    #[inline]
+    pub fn invalidate_history(&mut self, region_index: usize) {
+        if region_index < self.capacity {
+            self.history_valid[region_index] = false;
+        }
+    }
+
+    /// Invalidates history for all regions.
+    ///
+    /// Call this on scene changes that affect all regions.
+    #[inline]
+    pub fn invalidate_all_history(&mut self) {
+        self.history_valid.fill(false);
+    }
+
+    /// Returns whether the history for a region is valid.
+    #[inline]
+    pub fn is_history_valid(&self, region_index: usize) -> bool {
+        region_index < self.capacity && self.history_valid[region_index]
+    }
+
+    /// Returns whether a history texture has been allocated for a region.
+    #[inline]
+    pub fn has_history_texture(&self, region_index: usize) -> bool {
+        region_index < self.capacity && self.history_textures[region_index].is_some()
     }
 }
 
