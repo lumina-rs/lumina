@@ -49,6 +49,7 @@ mod render;
 mod request;
 mod resources;
 mod state;
+mod text_builder;
 
 // Re-export all public types
 pub use backdrop::BackdropRegion;
@@ -63,3 +64,4 @@ pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;
 pub use region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};
 pub use request::{BackdropRequest, RenderRequest};
+pub use text_builder::TextBuilder;

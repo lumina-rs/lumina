@@ -27,6 +27,7 @@ use std::path::Path;
 
 use crate::backend::buffers::QuadInstance;
 use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
+use crate::backend::pipelines::PipelineSet;
 use crate::backend::readback::TextureReadback;
 use crate::compositor::{BackdropRegion, BackdropRequest, Compositor, CompositorError, RenderRequest};
 use crate::testing::golden::{ComparisonResult, GoldenTest, GoldenTestError};
@@ -109,14 +110,14 @@ impl CompositorTestHarness {
 
         let ctx = HeadlessContext::new(config).await?;
 
-        let compositor = Compositor::new(
-            ctx.device(),
-            ctx.queue(),
-            width,
-            height,
-            format,
-            1.0, // Tests use scale factor 1.0 for predictable results
-        )?;
+        // Use rich pipeline set to include Material pipeline for backdrop blur
+        // and increase max backdrop regions for multi-region tests
+        let compositor = Compositor::builder()
+            .size(width, height)
+            .scale(1.0) // Tests use scale factor 1.0 for predictable results
+            .prewarm(PipelineSet::rich())
+            .max_backdrop_regions(16)
+            .build(ctx.device(), ctx.queue(), format)?;
 
         let golden = GoldenTest::new(golden_dir)
             .with_tolerance(2)

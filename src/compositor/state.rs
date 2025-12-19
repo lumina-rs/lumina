@@ -6,9 +6,38 @@
 
 use std::sync::Arc;
 
+use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::occlusion::OcclusionTracker;
+
+/// Text queued for rendering via the high-level `text()` API.
+#[derive(Clone)]
+pub struct QueuedText {
+    /// The text content to render.
+    pub content: String,
+    /// Position [x, y] in logical pixels.
+    pub position: [f32; 2],
+    /// Font size in logical pixels.
+    pub font_size: f32,
+    /// Line height in logical pixels.
+    pub line_height: f32,
+    /// Text color.
+    pub color: Color,
+    /// Maximum width for text wrapping (None = no wrapping).
+    pub max_width: Option<f32>,
+    /// Whether to use SDF rendering for resolution-independent scaling.
+    ///
+    /// When true, text is rendered using MTSDF (Multi-channel Signed Distance Fields),
+    /// which remains sharp at any size. Ideal for:
+    /// - Animated text with size changes
+    /// - Zoom features
+    /// - Headlines and titles
+    ///
+    /// When false (default), text uses raster rendering which is more memory-efficient
+    /// but requires caching each unique size.
+    pub scalable: bool,
+}
 
 /// Default buffer capacity for quad instances
 pub const DEFAULT_BUFFER_CAPACITY: usize = 1024;
@@ -58,6 +87,10 @@ pub struct CompositorState {
 
     /// Occlusion tracker for render culling optimization
     pub occlusion_tracker: Option<OcclusionTracker>,
+
+    /// Queued text for high-level text API.
+    /// Text is added via `compositor.text().queue()` and rendered in `render()`.
+    pub queued_text: Vec<QueuedText>,
 }
 
 impl CompositorState {
@@ -80,6 +113,7 @@ impl CompositorState {
             stored_device: None,
             stored_queue: None,
             occlusion_tracker: None,
+            queued_text: Vec::new(),
         }
     }
 

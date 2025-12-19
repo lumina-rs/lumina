@@ -252,13 +252,24 @@ Lumina focuses on rendering infrastructure. For the declarative UI framework wit
 | `a11y/` | AccessKit + ARIA bridge | Platform-specific |
 | `web/` | WASM/Browser integration | wasm32 only |
 
-### Performance Characteristics
+### Performance Targets
 
-- **10,000+ quads at 60fps** on integrated graphics
-- **Single draw call** for all shapes via instance batching
-- **Damage tracking** — only re-render what changed
-- **Downsample-before-blur** for efficient backdrop blur effects
-- **Zero allocations** in the hot render path
+| Metric | Target | How |
+|--------|--------|-----|
+| **Quad throughput** | 50,000+ at 60fps | GPU instancing — one draw call for all shapes |
+| **Frame render time** | <4ms (60Hz), <2ms (120Hz) | SDF rendering, no tessellation overhead |
+| **Input latency** | <8ms | Direct surface rendering |
+| **Memory per element** | 176 bytes | Compact QuadInstance with full feature set |
+| **Full-screen blur** | <2ms (1080p) | Dual-filter downsampling |
+| **Hot path allocations** | Zero | Pre-allocated buffers, no per-frame allocations |
+
+**What this enables:**
+- Complex animated dashboards with thousands of elements
+- 12ms of headroom for your application logic at 60Hz
+- Responsive enough for music software and games
+- Consistent frame timing without GC pauses
+
+Verify on your hardware: `cargo run --release --example benchmark`
 
 ## Roadmap
 

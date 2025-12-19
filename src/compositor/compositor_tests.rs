@@ -329,3 +329,79 @@ fn compositor_physical_size_unchanged_after_scale() {
     // Logical size should change
     assert_eq!(compositor.logical_size(), (960.0, 540.0));
 }
+
+// ========================================================================
+// High-Level Text API Tests
+// ========================================================================
+
+#[test]
+fn compositor_has_text_support_false_when_uninitialized() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(!compositor.has_text_support());
+}
+
+#[test]
+fn compositor_queued_text_count_initially_zero() {
+    let compositor = Compositor::create_empty(800, 600, 1.0);
+    assert_eq!(compositor.queued_text_count(), 0);
+}
+
+#[test]
+fn compositor_text_queues_correctly() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+    compositor.text("Hello").queue();
+    assert_eq!(compositor.queued_text_count(), 1);
+
+    compositor.text("World").queue();
+    assert_eq!(compositor.queued_text_count(), 2);
+}
+
+#[test]
+fn compositor_clear_text_queue() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+    compositor.text("Test 1").queue();
+    compositor.text("Test 2").queue();
+    assert_eq!(compositor.queued_text_count(), 2);
+
+    compositor.clear_text_queue();
+    assert_eq!(compositor.queued_text_count(), 0);
+}
+
+#[test]
+fn compositor_text_renderer_mut_none_when_not_enabled() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(compositor.text_renderer_mut().is_none());
+}
+
+#[test]
+fn compositor_glyph_atlas_mut_none_when_not_enabled() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(compositor.glyph_atlas_mut().is_none());
+}
+
+#[test]
+fn compositor_text_with_all_builder_options() {
+    use crate::api::Color;
+
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+    compositor
+        .text("Styled text")
+        .at(100.0, 200.0)
+        .size(24.0)
+        .line_height(30.0)
+        .color(Color::from_rgba(1.0, 0.5, 0.0, 0.9))
+        .max_width(400.0)
+        .queue();
+
+    assert_eq!(compositor.queued_text_count(), 1);
+    let queued = &compositor.state.queued_text[0];
+    assert_eq!(queued.content, "Styled text");
+    assert_eq!(queued.position, [100.0, 200.0]);
+    assert_eq!(queued.font_size, 24.0);
+    assert_eq!(queued.line_height, 30.0);
+    assert_eq!(queued.color, Color::from_rgba(1.0, 0.5, 0.0, 0.9));
+    assert_eq!(queued.max_width, Some(400.0));
+}

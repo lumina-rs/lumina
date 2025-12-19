@@ -7,7 +7,7 @@
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{
     BlitCopyParams, BlurPassParams, KawasePipeline, MaterialCompositeParams,
-    TemporalCompositeParams, Uniforms,
+    TemporalCompositeParams, TextUniforms, Uniforms,
 };
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
@@ -65,7 +65,7 @@ impl Compositor {
     /// Fast-path rendering without backdrop effects.
     fn render_simple(
         &mut self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
@@ -89,56 +89,60 @@ impl Compositor {
         }
 
         // Create render pass
-        let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Simple Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: request.output,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(request.clear_color),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
+        {
+            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Simple Render Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: request.output,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(request.clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
 
-        // Apply damage-aware scissor if provided
-        if let Some(damage) = request.damage {
-            let physical_damage = damage.to_physical(scale);
-            if !physical_damage.is_full_viewport(width, height) {
-                let (x, y, w, h) = physical_damage.as_scissor_rect();
-                let w = w.min(width.saturating_sub(x));
-                let h = h.min(height.saturating_sub(y));
-                if w > 0 && h > 0 {
-                    render_pass.set_scissor_rect(x, y, w, h);
+            // Apply damage-aware scissor if provided
+            if let Some(damage) = request.damage {
+                let physical_damage = damage.to_physical(scale);
+                if !physical_damage.is_full_viewport(width, height) {
+                    let (x, y, w, h) = physical_damage.as_scissor_rect();
+                    let w = w.min(width.saturating_sub(x));
+                    let h = h.min(height.saturating_sub(y));
+                    if w > 0 && h > 0 {
+                        render_pass.set_scissor_rect(x, y, w, h);
+                    }
                 }
             }
-        }
 
-        // Draw quads
-        if count > 0 {
-            let tex_bind_group = request
-                .texture
-                .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
-            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-            render_pass.set_bind_group(1, tex_bind_group, &[]);
-            render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
-            render_pass.draw(0..6, 0..count as u32);
-        }
+            // Draw quads
+            if count > 0 {
+                let tex_bind_group = request
+                    .texture
+                    .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, tex_bind_group, &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+                render_pass.draw(0..6, 0..count as u32);
+            }
+        } // render_pass is dropped here
 
         // Also render foreground if present (even in "simple" mode)
         if let Some(ref backdrop) = request.backdrop
             && !backdrop.foreground.is_empty()
         {
-            drop(render_pass);
             self.render_foreground(queue, request.encoder, request.output, backdrop.foreground, request.time)?;
         }
+
+        // Render queued text (high-level text API)
+        self.render_queued_text(device, queue, request.encoder, request.output)?;
 
         Ok(())
     }
@@ -393,7 +397,9 @@ impl Compositor {
         // =========================================================================
         // Phase 3: Composite each region to the output
         // =========================================================================
-        for (i, region) in backdrop.regions.iter().enumerate() {
+
+        // Pre-compute all region data for uniform preparation
+        let region_data: Vec<_> = backdrop.regions.iter().enumerate().map(|(i, region)| {
             let config = &region.config;
             let expanded = &expanded_rects[i];
 
@@ -419,6 +425,52 @@ impl Compositor {
                 region.corner_radii[2] * scale,
                 region.corner_radii[3] * scale,
             ];
+
+            (config.clone(), physical_rect, adjusted_source_rect, physical_corner_radii)
+        }).collect();
+
+        // Prepare all region uniforms upfront to avoid race condition
+        // (All uniform writes must complete before any render passes execute)
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            if let Some(ref material_pipeline) = resources.material_pipeline {
+                use crate::backend::pipelines::MaterialUniforms;
+
+                let uniforms: Vec<_> = region_data.iter().map(|(config, physical_rect, adjusted_source_rect, physical_corner_radii)| {
+                    let mut uniform = MaterialUniforms::from_config(
+                        config.tint.into(),
+                        config.vibrancy,
+                        config.brightness,
+                        config.noise_intensity,
+                        config.linear_space,
+                        config.noise_stable,
+                        config.blue_noise,
+                        time,
+                    );
+                    uniform.source_rect = *adjusted_source_rect;
+                    uniform.clip_rect = [
+                        physical_rect[0] as f32,
+                        physical_rect[1] as f32,
+                        physical_rect[2] as f32,
+                        physical_rect[3] as f32,
+                    ];
+                    uniform.corner_radii = *physical_corner_radii;
+                    uniform
+                }).collect();
+
+                // This writes all uniforms to the dynamic buffer with proper offsets
+                if let Err(e) = material_pipeline.prepare_region_uniforms(queue, &uniforms) {
+                    return Err(CompositorError::TooManyBackdropRegions {
+                        requested: e.requested,
+                        capacity: e.capacity,
+                    });
+                }
+            }
+        }
+
+        // Now composite each region using the pre-prepared uniforms
+        for (i, _region) in backdrop.regions.iter().enumerate() {
+            let (ref config, physical_rect, adjusted_source_rect, physical_corner_radii) = region_data[i];
 
             // Check if this region uses adaptive vibrancy
             if let Some(ref adaptive_config) = config.adaptive {
@@ -461,6 +513,11 @@ impl Compositor {
         if !backdrop.foreground.is_empty() {
             self.render_foreground(queue, request.encoder, request.output, backdrop.foreground, time)?;
         }
+
+        // =========================================================================
+        // Pass 5: Render queued text (high-level text API)
+        // =========================================================================
+        self.render_queued_text(device, queue, request.encoder, request.output)?;
 
         Ok(())
     }
@@ -518,11 +575,13 @@ impl Compositor {
     }
 
     /// Composites a region using the standard (non-adaptive) path.
+    ///
+    /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
     #[allow(clippy::too_many_arguments)]
     fn composite_region_standard(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
         region_index: usize,
@@ -531,7 +590,7 @@ impl Compositor {
         source_rect: [f32; 4],
         physical_rect: [u32; 4],
         physical_corner_radii: [f32; 4],
-        time: f32,
+        _time: f32,
     ) -> Result<(), CompositorError> {
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -549,10 +608,12 @@ impl Compositor {
 
         if has_material_effects {
             if let Some(ref material_pipeline) = resources.material_pipeline {
-                material_pipeline.encode_composite_with_source_rect(
+                // Use dynamic uniform method to avoid race condition
+                // Uniforms were prepared via prepare_region_uniforms() before this loop
+                material_pipeline.encode_composite_with_region_index(
                     encoder,
-                    queue,
                     device,
+                    region_index,
                     &MaterialCompositeParams {
                         source: blur_result_view,
                         target: output,
@@ -564,18 +625,18 @@ impl Compositor {
                         linear_space: config.linear_space,
                         stable_noise: config.noise_stable,
                         blue_noise: config.blue_noise,
-                        time,
+                        time: 0.0, // Not used - already baked into uniforms
                         scissor_rect: Some(physical_rect),
                         corner_radii: physical_corner_radii,
                     },
-                    source_rect,
+                    source_rect, // Not used - already baked into uniforms
                 );
             }
         } else {
             // Simple blit with scissor rect and adjusted source_rect UV mapping
             resources.blit_pipeline.encode_copy_isolated(
                 encoder,
-                queue,
+                _queue,
                 device,
                 &BlitCopyParams {
                     source: blur_result_view,
@@ -596,6 +657,8 @@ impl Compositor {
     ///
     /// This path uses multi-scale sampling and temporal blending for
     /// flicker-free vibrancy over dynamic backdrops.
+    ///
+    /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
     #[allow(clippy::too_many_arguments)]
     fn composite_region_adaptive(
         &mut self,
@@ -610,7 +673,7 @@ impl Compositor {
         source_rect: [f32; 4],
         physical_rect: [u32; 4],
         physical_corner_radii: [f32; 4],
-        time: f32,
+        _time: f32,
     ) -> Result<(), CompositorError> {
         // Ensure history texture exists for this region
         {
@@ -648,12 +711,14 @@ impl Compositor {
             ..*adaptive_config
         };
 
-        // Use temporal composite pipeline
+        // Use temporal composite pipeline with dynamic uniform method
+        // Uniforms were prepared via prepare_region_uniforms() before this loop
         if let Some(ref material_pipeline) = resources.material_pipeline {
-            material_pipeline.encode_composite_temporal_with_source_rect(
+            material_pipeline.encode_composite_temporal_with_region_index(
                 encoder,
                 queue,
                 device,
+                region_index,
                 &TemporalCompositeParams {
                     base: MaterialCompositeParams {
                         source: blur_result_view,
@@ -666,14 +731,14 @@ impl Compositor {
                         linear_space: config.linear_space,
                         stable_noise: config.noise_stable,
                         blue_noise: config.blue_noise,
-                        time,
+                        time: 0.0, // Not used - already baked into uniforms
                         scissor_rect: Some(physical_rect),
                         corner_radii: physical_corner_radii,
                     },
                     previous_frame: history_view,
                     adaptive_config: &effective_adaptive,
                 },
-                source_rect,
+                source_rect, // Not used - already baked into uniforms
             );
         }
 
@@ -714,6 +779,345 @@ impl Compositor {
             let pool = resources.region_blur_pool.as_mut().ok_or(CompositorError::NotInitialized)?;
             pool.mark_history_valid(region_index);
         }
+
+        Ok(())
+    }
+
+    /// Renders text queued via the high-level `text()` API.
+    ///
+    /// This processes all text queued with `compositor.text().queue()` and renders
+    /// it on top of the current frame. The queue is automatically cleared after rendering.
+    ///
+    /// Text marked with `.scalable()` is rendered using the SDF pipeline for resolution-
+    /// independent scaling. Regular text uses the raster pipeline which is more memory-efficient
+    /// for fixed-size text.
+    ///
+    /// If high-level text support is not enabled (via `CompositorBuilder::with_text()`),
+    /// this method returns Ok(()) immediately without doing anything.
+    fn render_queued_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+    ) -> Result<(), CompositorError> {
+        // Early exit if no queued text
+        if self.state.queued_text.is_empty() {
+            return Ok(());
+        }
+
+        // Check if high-level text support is enabled
+        let has_text_support = self.resources.as_ref()
+            .is_some_and(|r| r.has_text_support());
+        if !has_text_support {
+            // Text was queued but support not enabled - clear queue and return
+            self.state.queued_text.clear();
+            return Ok(());
+        }
+
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+
+        // Take queued text to process (clears the queue)
+        let queued = std::mem::take(&mut self.state.queued_text);
+
+        // Separate into raster (non-scalable) and SDF (scalable) text
+        let (raster_text, sdf_text): (Vec<_>, Vec<_>) = queued.into_iter().partition(|t| !t.scalable);
+
+        // =========================================================================
+        // Render raster text (non-scalable)
+        // =========================================================================
+        if !raster_text.is_empty() {
+            self.render_raster_text(device, queue, encoder, output, &raster_text, width, height, scale)?;
+        }
+
+        // =========================================================================
+        // Render SDF text (scalable)
+        // =========================================================================
+        #[cfg(feature = "text-sdf")]
+        if !sdf_text.is_empty() {
+            self.render_sdf_text(device, queue, encoder, output, &sdf_text, width, height, scale)?;
+        }
+
+        // If text-sdf feature is not enabled, scalable text falls back to raster
+        #[cfg(not(feature = "text-sdf"))]
+        if !sdf_text.is_empty() {
+            self.render_raster_text(device, queue, encoder, output, &sdf_text, width, height, scale)?;
+        }
+
+        Ok(())
+    }
+
+    /// Renders raster (non-SDF) text using the standard TextPipeline.
+    fn render_raster_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        text_items: &[crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        // Prepare text instances
+        self.state.scaled_text_buffer.clear();
+
+        for text in text_items {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+
+            // Create buffer for this text
+            let buffer = if let Some(max_width) = text.max_width {
+                text_renderer.create_buffer_with_width(
+                    &text.content,
+                    text.font_size,
+                    text.line_height,
+                    max_width,
+                )
+            } else {
+                text_renderer.create_buffer(
+                    &text.content,
+                    text.font_size,
+                    text.line_height,
+                )
+            };
+
+            // Prepare instances - these are in logical coordinates
+            let instances = text_renderer.prepare_buffer(
+                &buffer,
+                glyph_atlas,
+                queue,
+                text.position,
+                text.color.into(),
+            );
+
+            // Scale to physical coordinates and accumulate
+            if (scale - 1.0).abs() >= 0.001 {
+                self.state.scaled_text_buffer.extend(instances.iter().map(|i| i.scaled(scale)));
+            } else {
+                self.state.scaled_text_buffer.extend(instances);
+            }
+        }
+
+        // Early exit if no text instances were generated
+        if self.state.scaled_text_buffer.is_empty() {
+            return Ok(());
+        }
+
+        // Get resources for rendering
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let text_pipeline = resources.text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+
+        // Update text uniforms
+        let text_uniforms = TextUniforms {
+            viewport_size: [width as f32, height as f32],
+            _padding: [0.0, 0.0],
+        };
+        text_pipeline.update_uniforms(queue, &text_uniforms);
+
+        // Check buffer capacity and clamp if needed
+        let buffer_capacity = self.state.buffer_capacity;
+        let instance_count = self.state.scaled_text_buffer.len().min(buffer_capacity);
+
+        if self.state.scaled_text_buffer.len() > buffer_capacity {
+            log::warn!(
+                "[lumina::compositor] Text instance buffer overflow: {} instances but only {} capacity. \
+                Some text may not render. Use CompositorBuilder::buffer_capacity() to increase.",
+                self.state.scaled_text_buffer.len(),
+                buffer_capacity
+            );
+        }
+
+        // Upload instances to GPU buffer
+        queue.write_buffer(
+            text_instance_buffer,
+            0,
+            bytemuck::cast_slice(&self.state.scaled_text_buffer[..instance_count]),
+        );
+
+        // Get or create atlas bind group
+        let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
+            device,
+            glyph_atlas.texture_view(),
+        );
+        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+
+        // Render pass for text (blend on top of existing content)
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Raster Text Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(text_pipeline.pipeline());
+        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+        render_pass.draw(0..6, 0..instance_count as u32);
+
+        Ok(())
+    }
+
+    /// Renders SDF (scalable) text using the SdfTextPipeline.
+    ///
+    /// SDF text is resolution-independent and can scale to any size without
+    /// exhausting the glyph atlas. Each glyph is cached only once regardless
+    /// of the render size.
+    #[cfg(feature = "text-sdf")]
+    fn render_sdf_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        text_items: &[crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        use crate::backend::buffers::SdfTextInstance;
+        use crate::backend::pipelines::SdfTextUniforms;
+
+        // Check if SDF text support is available
+        let has_sdf_support = self.resources.as_ref()
+            .is_some_and(|r| r.has_sdf_text_support());
+        if !has_sdf_support {
+            // Fall back to raster rendering if SDF not available
+            return self.render_raster_text(device, queue, encoder, output, text_items, width, height, scale);
+        }
+
+        // Collect SDF instances
+        let mut sdf_instances: Vec<SdfTextInstance> = Vec::new();
+
+        for text in text_items {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+            let sdf_atlas = resources.sdf_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+            let sdf_generator = resources.sdf_generator.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+
+            // Create buffer with a base font size (layout size)
+            // The actual render size is passed to prepare_buffer_sdf
+            let base_size = 24.0; // Fixed layout size for metric calculation
+            let buffer = if let Some(max_width) = text.max_width {
+                // Scale max_width to match the layout size ratio
+                let layout_max_width = max_width * (base_size / text.font_size);
+                text_renderer.create_buffer_with_width(
+                    &text.content,
+                    base_size,
+                    base_size * 1.25,
+                    layout_max_width,
+                )
+            } else {
+                text_renderer.create_buffer(
+                    &text.content,
+                    base_size,
+                    base_size * 1.25,
+                )
+            };
+
+            // Prepare SDF instances at the target font size
+            let instances = text_renderer.prepare_buffer_sdf(
+                &buffer,
+                sdf_atlas,
+                sdf_generator,
+                queue,
+                text.position,
+                text.color.into(),
+                text.font_size, // Target render size
+            );
+
+            // Scale to physical coordinates
+            if (scale - 1.0).abs() >= 0.001 {
+                sdf_instances.extend(instances.iter().map(|i| i.scaled(scale)));
+            } else {
+                sdf_instances.extend(instances);
+            }
+        }
+
+        // Early exit if no instances
+        if sdf_instances.is_empty() {
+            return Ok(());
+        }
+
+        // Get resources for rendering
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let sdf_text_pipeline = resources.sdf_text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let sdf_atlas = resources.sdf_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        // Use dedicated SDF instance buffer (SdfTextInstance is 160 bytes vs TextInstance's 80)
+        let sdf_instance_buffer = resources.sdf_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+
+        // Update SDF text uniforms
+        let sdf_uniforms = SdfTextUniforms::new(
+            [width as f32, height as f32],
+            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
+            4.0, // SDF range - should match generator config
+        );
+        sdf_text_pipeline.update_uniforms(queue, &sdf_uniforms);
+
+        // Check buffer capacity
+        let buffer_capacity = self.state.buffer_capacity;
+        let instance_count = sdf_instances.len().min(buffer_capacity);
+
+        if sdf_instances.len() > buffer_capacity {
+            log::warn!(
+                "[lumina::compositor] SDF text instance buffer overflow: {} instances but only {} capacity.",
+                sdf_instances.len(),
+                buffer_capacity
+            );
+        }
+
+        // Upload instances to dedicated SDF GPU buffer
+        queue.write_buffer(
+            sdf_instance_buffer,
+            0,
+            bytemuck::cast_slice(&sdf_instances[..instance_count]),
+        );
+
+        // Get or create atlas bind group
+        let atlas_bind_group_key = sdf_text_pipeline.ensure_atlas_bind_group_cached(
+            device,
+            sdf_atlas.texture_view(),
+        );
+        let atlas_bind_group = sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+
+        // Render pass for SDF text
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina SDF Text Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+        render_pass.set_bind_group(0, sdf_text_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
+        render_pass.draw(0..6, 0..instance_count as u32);
 
         Ok(())
     }

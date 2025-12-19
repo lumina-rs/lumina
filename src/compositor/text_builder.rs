@@ -1,0 +1,319 @@
+//! Builder for queuing text via the high-level text API.
+//!
+//! The [`TextBuilder`] provides a fluent API for configuring text before
+//! adding it to the compositor's render queue.
+//!
+//! # Example
+//!
+//! ```ignore
+//! compositor.text("Hello, World!")
+//!     .at(10.0, 10.0)
+//!     .size(24.0)
+//!     .color(Color::WHITE)
+//!     .queue();
+//!
+//! compositor.render(...)?;  // Text is rendered automatically
+//! ```
+
+use crate::api::Color;
+use crate::compositor::state::QueuedText;
+use crate::compositor::Compositor;
+
+/// Builder for configuring text to be queued for rendering.
+///
+/// Created by [`Compositor::text()`]. Call `.queue()` to add the text
+/// to the render queue.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::api::Color;
+///
+/// compositor.text("Score: 100")
+///     .at(10.0, 10.0)
+///     .size(32.0)
+///     .color(Color::from_rgb(1.0, 0.8, 0.0))
+///     .queue();
+/// ```
+pub struct TextBuilder<'c> {
+    compositor: &'c mut Compositor,
+    content: String,
+    position: [f32; 2],
+    font_size: f32,
+    line_height: f32,
+    color: Color,
+    max_width: Option<f32>,
+    scalable: bool,
+}
+
+impl<'c> TextBuilder<'c> {
+    /// Creates a new text builder.
+    ///
+    /// This is called internally by [`Compositor::text()`].
+    pub(crate) fn new(compositor: &'c mut Compositor, content: String) -> Self {
+        Self {
+            compositor,
+            content,
+            position: [0.0, 0.0],
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+            scalable: false,
+        }
+    }
+
+    /// Sets the position for the text (top-left corner).
+    ///
+    /// Coordinates are in logical pixels. HiDPI scaling is handled automatically.
+    #[inline]
+    #[must_use]
+    pub fn at(mut self, x: f32, y: f32) -> Self {
+        self.position = [x, y];
+        self
+    }
+
+    /// Sets the font size in logical pixels.
+    ///
+    /// Default is 16.0. Line height is automatically adjusted to 1.25x font size.
+    #[inline]
+    #[must_use]
+    pub fn size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        // Update line height to match if not explicitly set
+        self.line_height = font_size * 1.25;
+        self
+    }
+
+    /// Sets the line height in logical pixels.
+    ///
+    /// Default is 1.25x the font size. Call this after [`size()`](Self::size)
+    /// if you want a custom line height.
+    #[inline]
+    #[must_use]
+    pub fn line_height(mut self, height: f32) -> Self {
+        self.line_height = height;
+        self
+    }
+
+    /// Sets the text color.
+    ///
+    /// Default is white.
+    #[inline]
+    #[must_use]
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Sets maximum width for text wrapping.
+    ///
+    /// If not set, text will not wrap and will render as a single line.
+    #[inline]
+    #[must_use]
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    /// Enables resolution-independent SDF rendering for this text.
+    ///
+    /// When enabled, text is rendered using Multi-channel Signed Distance Fields
+    /// (MTSDF), which remains sharp at any size. This is ideal for:
+    ///
+    /// - **Animated text** with dynamic size changes
+    /// - **Zoom features** for accessibility
+    /// - **Headlines and titles** that may appear at various sizes
+    /// - **Game UI** with floating damage numbers
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Size animation works correctly with .scalable()
+    /// let animated_size = 20.0 + (time * 4.0).sin() * 8.0;
+    /// compositor.text("Pulsing!")
+    ///     .at(100.0, 100.0)
+    ///     .size(animated_size)
+    ///     .scalable()  // Won't exhaust atlas with unique sizes
+    ///     .queue();
+    /// ```
+    ///
+    /// # Trade-offs
+    ///
+    /// SDF text uses more GPU memory (~16MB for the atlas vs ~1MB for raster)
+    /// but only caches each glyph once regardless of size. Use `.scalable()`
+    /// for text that changes size, and leave it off for static body text.
+    ///
+    /// # Feature Requirement
+    ///
+    /// Requires the `text-sdf` feature to be enabled. If not enabled, this
+    /// method still compiles but the text will fall back to raster rendering.
+    #[inline]
+    #[must_use]
+    pub fn scalable(mut self) -> Self {
+        self.scalable = true;
+        self
+    }
+
+    /// Queues this text for rendering.
+    ///
+    /// The text will be rendered when [`Compositor::render()`] is called.
+    /// Queued text is automatically cleared after rendering.
+    ///
+    /// If high-level text support is not enabled (via [`CompositorBuilder::with_text()`]),
+    /// the text is silently ignored during rendering. Use [`Compositor::has_text_support()`]
+    /// to check if text support is available.
+    pub fn queue(self) {
+        self.compositor.state.queued_text.push(QueuedText {
+            content: self.content,
+            position: self.position,
+            font_size: self.font_size,
+            line_height: self.line_height,
+            color: self.color,
+            max_width: self.max_width,
+            scalable: self.scalable,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_builder_default_values() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+        let builder = TextBuilder::new(&mut compositor, "Hello".to_string());
+
+        // Check defaults through the queued text
+        builder.queue();
+
+        assert_eq!(compositor.queued_text_count(), 1);
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.content, "Hello");
+        assert_eq!(queued.position, [0.0, 0.0]);
+        assert_eq!(queued.font_size, 16.0);
+        assert_eq!(queued.line_height, 20.0);
+        assert_eq!(queued.color, Color::WHITE);
+        assert!(queued.max_width.is_none());
+        assert!(!queued.scalable);
+    }
+
+    #[test]
+    fn text_builder_at_sets_position() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Test").at(100.0, 200.0).queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.position, [100.0, 200.0]);
+    }
+
+    #[test]
+    fn text_builder_size_sets_font_size_and_line_height() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Test").size(24.0).queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.font_size, 24.0);
+        assert_eq!(queued.line_height, 30.0); // 24.0 * 1.25
+    }
+
+    #[test]
+    fn text_builder_line_height_overrides_auto() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Test").size(24.0).line_height(32.0).queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.font_size, 24.0);
+        assert_eq!(queued.line_height, 32.0);
+    }
+
+    #[test]
+    fn text_builder_color_sets_color() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Test")
+            .color(Color::from_rgb(1.0, 0.0, 0.0))
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.color, Color::from_rgb(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn text_builder_max_width_sets_wrapping() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Test").max_width(200.0).queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.max_width, Some(200.0));
+    }
+
+    #[test]
+    fn text_builder_fluent_chain() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Hello, World!")
+            .at(50.0, 100.0)
+            .size(32.0)
+            .line_height(40.0)
+            .color(Color::from_rgba(0.0, 1.0, 0.0, 0.8))
+            .max_width(300.0)
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.content, "Hello, World!");
+        assert_eq!(queued.position, [50.0, 100.0]);
+        assert_eq!(queued.font_size, 32.0);
+        assert_eq!(queued.line_height, 40.0);
+        assert_eq!(queued.color, Color::from_rgba(0.0, 1.0, 0.0, 0.8));
+        assert_eq!(queued.max_width, Some(300.0));
+    }
+
+    #[test]
+    fn text_builder_multiple_queues() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("First").at(0.0, 0.0).queue();
+        compositor.text("Second").at(0.0, 50.0).queue();
+        compositor.text("Third").at(0.0, 100.0).queue();
+
+        assert_eq!(compositor.queued_text_count(), 3);
+        assert_eq!(compositor.state.queued_text[0].content, "First");
+        assert_eq!(compositor.state.queued_text[1].content, "Second");
+        assert_eq!(compositor.state.queued_text[2].content, "Third");
+    }
+
+    #[test]
+    fn text_builder_scalable() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Scalable").scalable().queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert!(queued.scalable);
+    }
+
+    #[test]
+    fn text_builder_scalable_with_size() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        // This is the pattern for animated text sizes
+        compositor
+            .text("Animated")
+            .at(100.0, 100.0)
+            .size(24.0)
+            .scalable()
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.font_size, 24.0);
+        assert!(queued.scalable);
+    }
+}

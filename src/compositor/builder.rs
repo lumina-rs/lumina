@@ -61,6 +61,11 @@ pub struct CompositorBuilder {
     scale: f32,
     prewarm_set: Option<PipelineSet>,
     buffer_capacity: usize,
+    max_backdrop_regions: Option<usize>,
+    /// Whether to enable high-level text support.
+    enable_text: bool,
+    /// Size of the glyph atlas (default 1024).
+    glyph_atlas_size: u32,
 }
 
 /// Default buffer capacity for quad instances (1024 quads)
@@ -74,6 +79,8 @@ impl CompositorBuilder {
     /// - Scale: 1.0
     /// - Pre-warm: [`PipelineSet::STANDARD`]
     /// - Buffer capacity: 1024 quads
+    /// - Text: disabled (use `with_text()` to enable)
+    /// - Glyph atlas size: 1024
     pub fn new() -> Self {
         Self {
             width: 800,
@@ -81,6 +88,9 @@ impl CompositorBuilder {
             scale: 1.0,
             prewarm_set: Some(PipelineSet::standard()),
             buffer_capacity: DEFAULT_BUFFER_CAPACITY,
+            max_backdrop_regions: None,
+            enable_text: false,
+            glyph_atlas_size: 1024,
         }
     }
 
@@ -185,6 +195,105 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the maximum number of simultaneous backdrop blur regions.
+    ///
+    /// Each backdrop region (frosted glass panel, vibrancy effect, etc.) requires
+    /// its own blur texture pair to prevent bleeding artifacts at boundaries.
+    /// The default is 8 regions, which is sufficient for most UIs.
+    ///
+    /// Increase this for applications with many simultaneous glass panels
+    /// (e.g., material galleries, complex dashboards with multiple blur regions).
+    ///
+    /// # Limits
+    ///
+    /// - Minimum: 1
+    /// - Maximum: 16 (practical limit for typical UI layouts)
+    /// - Default: 8 (matches Apple's typical maximum)
+    ///
+    /// # Memory Usage
+    ///
+    /// Each region uses a pair of blur textures at downsampled resolution.
+    /// At 1080p with 0.5x downsample: ~2MB per region.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Material gallery with many glass panels
+    /// let compositor = Compositor::builder()
+    ///     .size(width, height)
+    ///     .max_backdrop_regions(16)
+    ///     .build(&device, &queue, format)?;
+    /// ```
+    #[must_use]
+    pub fn max_backdrop_regions(mut self, max_regions: usize) -> Self {
+        self.max_backdrop_regions = Some(max_regions.max(1));
+        self
+    }
+
+    /// Enables high-level text rendering support.
+    ///
+    /// When enabled, you can use `compositor.text("Hello").at(x, y).queue()`
+    /// and text will be automatically rendered when `render()` is called.
+    ///
+    /// This initializes a [`TextRenderer`], [`GlyphAtlas`], and text instance buffer
+    /// internally. The text renderer will use the same scale factor as the compositor.
+    ///
+    /// If you need manual control (e.g., sharing TextRenderer with a game engine),
+    /// leave this disabled and use [`Compositor::render_text()`] directly.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let compositor = Compositor::builder()
+    ///     .size(width, height)
+    ///     .scale(scale)
+    ///     .with_text()  // Enable high-level text API
+    ///     .build(&device, &queue, format)?;
+    ///
+    /// // Now you can queue text
+    /// compositor.text("Hello, World!")
+    ///     .at(10.0, 10.0)
+    ///     .size(24.0)
+    ///     .color(Color::WHITE)
+    ///     .queue();
+    ///
+    /// compositor.render(...)?;  // Text is rendered automatically
+    /// ```
+    ///
+    /// [`TextRenderer`]: crate::text::TextRenderer
+    /// [`GlyphAtlas`]: crate::text::GlyphAtlas
+    #[must_use]
+    pub fn with_text(mut self) -> Self {
+        self.enable_text = true;
+        self
+    }
+
+    /// Sets the glyph atlas size for text rendering.
+    ///
+    /// The atlas is a square texture that caches rasterized glyphs. Larger sizes
+    /// can cache more glyphs but use more VRAM.
+    ///
+    /// Default is 1024x1024 (~1MB for R8 format). For text-heavy applications
+    /// with many font sizes, consider 2048x2048 (~4MB).
+    ///
+    /// This only has effect if [`with_text()`](Self::with_text) is also called.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Large atlas for text-heavy application
+    /// let compositor = Compositor::builder()
+    ///     .size(width, height)
+    ///     .with_text()
+    ///     .glyph_atlas_size(2048)
+    ///     .build(&device, &queue, format)?;
+    /// ```
+    #[must_use]
+    pub fn glyph_atlas_size(mut self, size: u32) -> Self {
+        self.glyph_atlas_size = size.max(256);  // Minimum 256x256
+        self
+    }
+
     /// Builds the compositor with the configured settings.
     ///
     /// This compiles the specified pipelines (unless [`skip_prewarm()`](Self::skip_prewarm)
@@ -215,7 +324,15 @@ impl CompositorBuilder {
             self.scale,
             self.prewarm_set,
             self.buffer_capacity,
+            self.max_backdrop_regions,
+            self.enable_text,
+            self.glyph_atlas_size,
         )
+    }
+
+    /// Returns whether text support will be enabled.
+    pub fn text_enabled(&self) -> bool {
+        self.enable_text
     }
 }
 
@@ -275,5 +392,80 @@ mod tests {
         assert_eq!(builder.height, 1080);
         assert_eq!(builder.scale, 2.0);
         assert!(builder.prewarm_set.is_some());
+    }
+
+    #[test]
+    fn builder_max_backdrop_regions() {
+        let builder = CompositorBuilder::new().max_backdrop_regions(12);
+        assert_eq!(builder.max_backdrop_regions, Some(12));
+    }
+
+    #[test]
+    fn builder_max_backdrop_regions_clamped_min() {
+        let builder = CompositorBuilder::new().max_backdrop_regions(0);
+        assert_eq!(builder.max_backdrop_regions, Some(1)); // Clamped to min
+    }
+
+    #[test]
+    fn builder_max_backdrop_regions_large_value() {
+        let builder = CompositorBuilder::new().max_backdrop_regions(100);
+        assert_eq!(builder.max_backdrop_regions, Some(100)); // No artificial max
+    }
+
+    #[test]
+    fn builder_defaults_no_max_backdrop_regions() {
+        let builder = CompositorBuilder::new();
+        assert!(builder.max_backdrop_regions.is_none());
+    }
+
+    // ========================================================================
+    // High-Level Text API Builder Tests
+    // ========================================================================
+
+    #[test]
+    fn builder_text_disabled_by_default() {
+        let builder = CompositorBuilder::new();
+        assert!(!builder.enable_text);
+        assert!(!builder.text_enabled());
+    }
+
+    #[test]
+    fn builder_with_text_enables_text() {
+        let builder = CompositorBuilder::new().with_text();
+        assert!(builder.enable_text);
+        assert!(builder.text_enabled());
+    }
+
+    #[test]
+    fn builder_default_glyph_atlas_size() {
+        let builder = CompositorBuilder::new();
+        assert_eq!(builder.glyph_atlas_size, 1024);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_size_sets_value() {
+        let builder = CompositorBuilder::new().glyph_atlas_size(2048);
+        assert_eq!(builder.glyph_atlas_size, 2048);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_size_clamped_min() {
+        let builder = CompositorBuilder::new().glyph_atlas_size(100);
+        assert_eq!(builder.glyph_atlas_size, 256); // Clamped to min
+    }
+
+    #[test]
+    fn builder_text_chaining() {
+        let builder = CompositorBuilder::new()
+            .size(1920, 1080)
+            .scale(2.0)
+            .with_text()
+            .glyph_atlas_size(2048);
+
+        assert_eq!(builder.width, 1920);
+        assert_eq!(builder.height, 1080);
+        assert_eq!(builder.scale, 2.0);
+        assert!(builder.text_enabled());
+        assert_eq!(builder.glyph_atlas_size, 2048);
     }
 }

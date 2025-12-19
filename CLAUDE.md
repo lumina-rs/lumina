@@ -338,7 +338,50 @@ When you notice a smell:
 
 #### Known Technical Debt
 
-- *(None currently tracked)*
+*None currently tracked.*
+
+### No Workarounds for Architectural Issues
+
+**Never implement a "quick fix" that masks an architectural problem.** When debugging reveals a design flaw, stop and document it rather than papering over it.
+
+#### Signs You're About to Create a Workaround
+
+1. **Unused parameters** - Adding `_queue` or `_device` because the "fix" changes how resources are managed
+2. **Per-frame allocations** - Creating temporary buffers/bind groups to avoid shared state issues
+3. **Special-case branches** - `if region_count > 1 { /* different path */ }`
+4. **Copy-paste with modifications** - Duplicating a function to add "isolated" behavior
+
+#### What to Do Instead
+
+1. **Stop implementing** - Don't commit a workaround
+2. **Document the issue** - Create a handover doc in `docs/` explaining:
+   - The bug and reproduction steps
+   - Root cause analysis
+   - Design options with pros/cons
+   - Your recommendation
+3. **Ask the user** - Present the architectural decision that needs to be made
+4. **Track it** - Add to Known Technical Debt above
+
+#### Example: What NOT to Do
+
+```rust
+// BAD: "Quick fix" that creates per-call allocations
+pub fn encode_composite_with_source_rect(&self, ...) {
+    // Create temporary buffer to avoid race condition
+    let temp_buffer = device.create_buffer_init(...);  // Per-frame allocation!
+    let temp_bind_group = device.create_bind_group(...);
+    // ...
+}
+```
+
+#### Example: What TO Do
+
+1. Identify the root cause (shared uniform buffer + multiple encodes)
+2. Document design options (dynamic uniforms, push constants, instance buffer, etc.)
+3. Create handover doc with recommendation
+4. Let user decide the architectural direction
+
+This ensures we fix problems properly rather than accumulating hidden complexity.
 
 ### Providing Recommendations
 
@@ -407,13 +450,69 @@ The `testing` feature flag is required because:
 - The testing module is gated behind `#[cfg(any(test, feature = "testing"))]`
 - Without `--features testing`, integration tests fail to compile
 
+### Debugging Visual Issues
+
+**Always create golden image tests to reproduce visual bugs.** Don't rely on user screenshots or verbal descriptions—create automated tests that capture the exact issue.
+
+#### Why Golden Tests for Debugging
+
+1. **Faster iteration**: Run tests repeatedly without asking user to take screenshots
+2. **Exact reproduction**: Test captures the precise rendering conditions
+3. **Verification**: Confirms fix actually works before claiming success
+4. **Regression prevention**: Test remains to catch future regressions
+
+#### Debugging Workflow
+
+1. **Reproduce first**: Create a minimal test case that exhibits the bug
+   ```rust
+   #[test]
+   #[ignore]
+   fn repro_visual_bug_xyz() {
+       let mut harness = CompositorTestHarness::new(400, 300);
+       // ... exact setup that triggers the bug
+       harness.save_png("tests/golden/debug/bug_xyz.png", &pixels);
+   }
+   ```
+
+2. **Examine the output**: Read the PNG with the Read tool to see exactly what's rendered
+
+3. **Iterate on hypotheses**: Modify the test, re-run, check output—without user involvement
+
+4. **Verify the fix**: After fixing, the test output should show correct rendering
+
+#### Example: Corner Radii Bug
+
+The corner radii bug was found by:
+1. Creating `material_gallery_rose_gold_replica` test that exactly replicated the card structure
+2. Examining the PNG output to see which corners were square vs rounded
+3. Tracing through the shader logic to find the inverted quadrant selection
+4. Fixing the shader and re-running the test to verify
+
+**Key lesson**: The test revealed that only top-left corners were rendering correctly—a pattern that immediately pointed to the quadrant selection logic in `sd_rounded_box()`.
+
 ### Performance Targets
 
-- 10,000+ quads at 60fps baseline
-- Instance batching, avoid per-shape draw calls
-- Downsample before blur operations
-- Damage tracking for partial redraws
-- Zero allocations in the hot render path
+**For full competitive analysis and testing strategy, see `docs/PERFORMANCE_TARGETS_HANDOVER.md`.**
+
+Lumina aims to match or exceed platform-native compositors (Core Animation, DWM).
+
+| Metric | Target | Comparison |
+|--------|--------|------------|
+| Quad throughput (60Hz) | 50,000+ | Core Animation struggles at 400+ layers |
+| Frame render time | <4ms (60Hz), <2ms (120Hz) | Flutter/Impeller: 6.57ms avg |
+| Input-to-pixel latency | <8ms | Windows DWM adds 7-16ms |
+| Memory per element | <200 bytes | Current QuadInstance: 176 bytes |
+| Draw calls (shapes) | 1 | Single instanced draw for all quads |
+| Full-screen blur (1080p) | <2ms | Dual-filter downsampling |
+| Hot path allocations | 0 | No GC pauses, predictable timing |
+
+**Architectural advantages:**
+- Single draw call via GPU instancing (no IPC per element like Core Animation)
+- SDF rendering avoids tessellation (unlike Flutter's path rendering)
+- Precompiled shaders eliminate runtime compilation stutter
+- Direct surface rendering bypasses OS compositor latency
+
+Run `cargo run --release --example benchmark` to verify on your hardware.
 
 ## Key Dependencies
 

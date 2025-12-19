@@ -5,14 +5,57 @@
 //! - Brightness: Pre-blur brightness adjustment
 //! - Noise: Dithering for anti-banding
 //! - Linear space: Proper color blending
+//!
+//! # Multi-Region Support
+//!
+//! When rendering multiple backdrop regions, each region needs its own uniform
+//! data (clip_rect, corner_radii, source_rect, etc.). This pipeline supports
+//! two modes:
+//!
+//! - **Single-region mode**: Uses the legacy `encode_composite_*` methods with
+//!   shared uniform buffer. Suitable for single-region or full-screen blurs.
+//!
+//! - **Multi-region mode**: Uses `prepare_region_uniforms()` to batch-write all
+//!   region uniforms upfront, then `encode_composite_with_region_index()` to
+//!   render each region with dynamic buffer offsets. This avoids the uniform
+//!   race condition where all regions would use the last-written values.
 
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::backend::blue_noise;
 use crate::compositor::{AdaptiveVibrancyConfig, VibrancyBlendMode};
+
+/// Uniform buffer offset alignment (256 bytes is the common minimum).
+/// wgpu requires dynamic offsets to be aligned to `min_uniform_buffer_offset_alignment`.
+const UNIFORM_ALIGNMENT: u64 = 256;
+
+/// Size of MaterialUniforms padded to alignment boundary.
+const ALIGNED_UNIFORM_SIZE: u64 = UNIFORM_ALIGNMENT; // 96 bytes padded to 256
+
+/// Error returned when too many regions are requested.
+#[derive(Debug, Clone)]
+pub struct RegionCapacityError {
+    /// Number of regions requested.
+    pub requested: usize,
+    /// Maximum capacity configured for this pipeline.
+    pub capacity: usize,
+}
+
+impl std::fmt::Display for RegionCapacityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "too many regions: requested {}, capacity {}",
+            self.requested, self.capacity
+        )
+    }
+}
+
+impl std::error::Error for RegionCapacityError {}
 
 /// Uniform data for material composite operations.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -208,6 +251,16 @@ pub struct TemporalCompositeParams<'a> {
 /// This pipeline caches bind groups keyed by texture view pointer address.
 /// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
 /// render targets are resized/recreated.
+///
+/// # Multi-Region Rendering
+///
+/// For multi-region backdrop rendering, use the dynamic uniform mode:
+/// 1. Call [`prepare_region_uniforms`](Self::prepare_region_uniforms) with all region uniforms
+/// 2. Call [`encode_composite_with_region_index`](Self::encode_composite_with_region_index)
+///    for each region
+///
+/// This avoids the uniform race condition that occurs when encoding multiple
+/// render passes that all write to the same uniform buffer.
 pub struct MaterialPipeline {
     material_pipeline: wgpu::RenderPipeline,
     copy_pipeline: wgpu::RenderPipeline,
@@ -227,6 +280,19 @@ pub struct MaterialPipeline {
     cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
     /// Cached temporal bind groups keyed by (source, previous) texture view pointer addresses.
     cached_temporal_bind_groups: RefCell<HashMap<(usize, usize), wgpu::BindGroup>>,
+
+    // === Multi-region dynamic uniform support ===
+    /// Dynamic uniform buffer for multi-region rendering.
+    /// Sized for `max_regions * ALIGNED_UNIFORM_SIZE` bytes.
+    dynamic_uniform_buffer: wgpu::Buffer,
+    /// Bind group for dynamic uniform buffer (uses dynamic offsets).
+    dynamic_uniform_bind_group: wgpu::BindGroup,
+    /// Maximum number of regions this pipeline supports.
+    max_regions: usize,
+    /// Pipelines using dynamic uniform layout.
+    dynamic_material_pipeline: wgpu::RenderPipeline,
+    dynamic_copy_pipeline: wgpu::RenderPipeline,
+    dynamic_temporal_pipeline: wgpu::RenderPipeline,
 }
 
 impl MaterialPipeline {
@@ -237,17 +303,19 @@ impl MaterialPipeline {
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue (needed to upload blue noise texture)
     /// * `target_format` - The target texture format
+    /// * `max_regions` - Maximum number of backdrop regions for multi-region rendering
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
+        max_regions: usize,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Material Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/material.wgsl").into()),
         });
 
-        // Create uniform bind group layout (group 0)
+        // Create uniform bind group layout (group 0) - static version for single-region mode
         let uniform_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Material Uniform Bind Group Layout"),
@@ -258,6 +326,22 @@ impl MaterialPipeline {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+        // Create dynamic uniform bind group layout (group 0) - for multi-region mode
+        let dynamic_uniform_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Material Dynamic Uniform Bind Group Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: NonZeroU64::new(std::mem::size_of::<MaterialUniforms>() as u64),
                     },
                     count: None,
                 }],
@@ -393,6 +477,31 @@ impl MaterialPipeline {
                 push_constant_ranges: &[],
             });
 
+        // Dynamic pipeline layout: same as above but with dynamic uniform offset support
+        let dynamic_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Material Dynamic Pipeline Layout"),
+                bind_group_layouts: &[
+                    &dynamic_uniform_bind_group_layout,
+                    &texture_bind_group_layout,
+                    &blue_noise_bind_group_layout,
+                ],
+                push_constant_ranges: &[],
+            });
+
+        // Dynamic temporal pipeline layout
+        let dynamic_temporal_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Material Dynamic Temporal Pipeline Layout"),
+                bind_group_layouts: &[
+                    &dynamic_uniform_bind_group_layout,
+                    &texture_bind_group_layout,
+                    &blue_noise_bind_group_layout,
+                    &temporal_bind_group_layout,
+                ],
+                push_constant_ranges: &[],
+            });
+
         // Material composite pipeline (with vibrancy, brightness, noise)
         let material_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Material Composite Pipeline"),
@@ -498,12 +607,145 @@ impl MaterialPipeline {
             cache: None,
         });
 
-        // Create uniform buffer
+        // === Dynamic pipelines for multi-region rendering ===
+
+        // Dynamic material composite pipeline
+        let dynamic_material_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Material Dynamic Composite Pipeline"),
+                layout: Some(&dynamic_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_material"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
+        // Dynamic copy pipeline
+        let dynamic_copy_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Material Dynamic Copy Pipeline"),
+                layout: Some(&dynamic_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_copy"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
+        // Dynamic temporal pipeline
+        let dynamic_temporal_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Material Dynamic Temporal Pipeline"),
+                layout: Some(&dynamic_temporal_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_material_temporal"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
+        // Create uniform buffer (single-region mode)
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Material Uniform Buffer"),
             size: std::mem::size_of::<MaterialUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+
+        // Create dynamic uniform buffer for multi-region mode
+        let max_regions = max_regions.max(1);
+        let dynamic_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Material Dynamic Uniform Buffer"),
+            size: (max_regions as u64) * ALIGNED_UNIFORM_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Create dynamic uniform bind group
+        let dynamic_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material Dynamic Uniform Bind Group"),
+            layout: &dynamic_uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &dynamic_uniform_buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(std::mem::size_of::<MaterialUniforms>() as u64),
+                }),
+            }],
         });
 
         // Create uniform bind group
@@ -549,6 +791,13 @@ impl MaterialPipeline {
             blue_noise_bind_group,
             cached_bind_groups: RefCell::new(HashMap::new()),
             cached_temporal_bind_groups: RefCell::new(HashMap::new()),
+            // Multi-region support
+            dynamic_uniform_buffer,
+            dynamic_uniform_bind_group,
+            max_regions,
+            dynamic_material_pipeline,
+            dynamic_copy_pipeline,
+            dynamic_temporal_pipeline,
         }
     }
 
@@ -987,6 +1236,173 @@ impl MaterialPipeline {
         render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
 
         render_pass.draw(0..3, 0..1);
+    }
+
+    // =========================================================================
+    // Multi-Region Mode (Dynamic Uniform Offsets)
+    // =========================================================================
+
+    /// Returns the maximum number of regions this pipeline supports.
+    pub fn max_regions(&self) -> usize {
+        self.max_regions
+    }
+
+    /// Prepares uniform data for multiple regions in a single batch write.
+    ///
+    /// Call this once before encoding multiple region composites. Each uniform
+    /// is written at an aligned offset in the dynamic uniform buffer.
+    ///
+    /// Returns `Err` if `uniforms.len() > max_regions()`.
+    pub fn prepare_region_uniforms(
+        &self,
+        queue: &wgpu::Queue,
+        uniforms: &[MaterialUniforms],
+    ) -> Result<(), RegionCapacityError> {
+        if uniforms.len() > self.max_regions {
+            return Err(RegionCapacityError {
+                requested: uniforms.len(),
+                capacity: self.max_regions,
+            });
+        }
+        for (i, uniform) in uniforms.iter().enumerate() {
+            let offset = (i as u64) * ALIGNED_UNIFORM_SIZE;
+            queue.write_buffer(&self.dynamic_uniform_buffer, offset, bytemuck::bytes_of(uniform));
+        }
+        Ok(())
+    }
+
+    /// Encodes a composite pass for a specific region using dynamic uniform offsets.
+    ///
+    /// Must call `prepare_region_uniforms()` first to populate the uniform buffer.
+    ///
+    /// # Arguments
+    ///
+    /// * `encoder` - Command encoder for recording GPU commands
+    /// * `device` - Device for creating bind groups
+    /// * `region_index` - Index of this region (0-based, must match index in `prepare_region_uniforms`)
+    /// * `params` - Composite parameters (source, target, material settings)
+    /// * `source_rect` - UV rect to sample from the source texture
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_composite_with_region_index(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        region_index: usize,
+        params: &MaterialCompositeParams<'_>,
+        source_rect: [f32; 4],
+    ) {
+        let bind_group = self.get_or_create_bind_group(device, params.source);
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Material Composite Pass (Dynamic)"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        if let Some(rect) = params.scissor_rect {
+            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+        }
+
+        // Select pipeline based on whether effects are needed
+        let pipeline = if Self::needs_material_effects(params) {
+            &self.dynamic_material_pipeline
+        } else {
+            &self.dynamic_copy_pipeline
+        };
+
+        // Calculate dynamic offset for this region
+        let dynamic_offset = (region_index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
+
+        render_pass.set_pipeline(pipeline);
+        render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+
+        // Note: source_rect is already baked into the uniforms via prepare_region_uniforms
+        let _ = source_rect; // Consumed during prepare_region_uniforms
+    }
+
+    /// Encodes a temporal composite pass for a specific region using dynamic uniform offsets.
+    ///
+    /// Must call `prepare_region_uniforms()` first to populate the uniform buffer.
+    /// Also requires `update_adaptive_uniforms()` to be called for temporal settings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_composite_temporal_with_region_index(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        region_index: usize,
+        params: &TemporalCompositeParams<'_>,
+        source_rect: [f32; 4],
+    ) {
+        let base = &params.base;
+
+        // Update adaptive uniforms (these are shared, not per-region)
+        let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
+        self.update_adaptive_uniforms(queue, &adaptive_uniforms);
+
+        // Get or create cached bind groups
+        let source_bind_group = self.get_or_create_bind_group(device, base.source);
+        let temporal_bind_group = self.get_or_create_temporal_bind_group(device, params.previous_frame);
+
+        let load_op = if base.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Material Temporal Composite Pass (Dynamic)"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: base.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        // Set scissor rect if provided
+        if let Some(rect) = base.scissor_rect {
+            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+        }
+
+        // Calculate dynamic offset for this region
+        let dynamic_offset = (region_index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
+
+        render_pass.set_pipeline(&self.dynamic_temporal_pipeline);
+        render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
+        render_pass.set_bind_group(1, &*source_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
+
+        render_pass.draw(0..3, 0..1);
+
+        // Note: source_rect is already baked into the uniforms via prepare_region_uniforms
+        let _ = source_rect; // Consumed during prepare_region_uniforms
     }
 }
 

@@ -48,6 +48,13 @@ pub enum CompositorError {
     #[error("Text pipeline not initialized - call initialize() first")]
     TextPipelineNotInitialized,
 
+    /// High-level text support is not enabled.
+    ///
+    /// Use [`CompositorBuilder::with_text()`] to enable the high-level text API,
+    /// or use [`Compositor::render_text()`] for manual text rendering.
+    #[error("High-level text support not enabled - use CompositorBuilder::with_text() or render_text() for manual control")]
+    TextNotEnabled,
+
     /// Too many backdrop regions requested.
     ///
     /// Call [`Compositor::set_max_backdrop_regions`] to increase capacity,
@@ -147,5 +154,13 @@ mod tests {
         assert!(msg.contains("frosted_glass()"));
         assert!(msg.contains("Hint:"));
         assert!(msg.contains("PipelineSet::rich()"));
+    }
+
+    #[test]
+    fn compositor_error_text_not_enabled_display() {
+        let error = CompositorError::TextNotEnabled;
+        let msg = format!("{}", error);
+        assert!(msg.contains("text support not enabled"));
+        assert!(msg.contains("with_text()"));
     }
 }

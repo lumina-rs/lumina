@@ -171,20 +171,19 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 // b: half-size of rectangle
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
 fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
-    var radius = r;
-
     // Select corner radius based on quadrant
-    if p.x < 0.0 {
-        radius = vec4<f32>(radius.x, radius.w, radius.z, radius.y);
+    // r = [top-left, top-right, bottom-right, bottom-left]
+    var radii = r;
+    if p.x > 0.0 {
+        radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z); // swap left/right
     }
-    if p.y < 0.0 {
-        radius = vec4<f32>(radius.w, radius.z, radius.y, radius.x);
+    if p.y > 0.0 {
+        radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x); // swap top/bottom
     }
+    let radius = radii.x;
 
-    let corner_radius = radius.x;
-    let q = abs(p) - b + vec2<f32>(corner_radius);
-
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - corner_radius;
+    let q = abs(p) - b + vec2<f32>(radius);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
 }
 
 // Simple hash function for procedural noise

@@ -11,18 +11,26 @@ use std::sync::Arc;
 
 use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, TextInstance};
+#[cfg(feature = "text-sdf")]
+use crate::backend::buffers::SdfTextInstance;
 use crate::backend::cursors::LateUniforms;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, KawasePipeline, MaterialPipeline, Pipeline,
     PipelineSet, SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, Uniforms,
     VibrantTextPipeline,
 };
+use crate::text::{GlyphAtlas, TextRenderer};
+#[cfg(feature = "text-sdf")]
+use crate::text::{SdfAtlas, SdfGenerator};
+#[cfg(feature = "text-sdf")]
+use crate::backend::pipelines::SdfTextPipeline;
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::builder::CompositorBuilder;
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::error::CompositorError;
+use crate::compositor::text_builder::TextBuilder;
 use crate::compositor::occlusion::OcclusionTracker;
-use crate::compositor::region_blur_pool::RegionBlurPool;
+use crate::compositor::region_blur_pool::{RegionBlurPool, DEFAULT_MAX_REGIONS};
 use crate::compositor::resources::CompositorResources;
 use crate::compositor::state::CompositorState;
 use crate::engine::DamageRegion;
@@ -169,6 +177,7 @@ impl Compositor {
     /// Internal: creates a compositor with specified pre-warming options.
     ///
     /// This is the implementation used by [`CompositorBuilder::build`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_with_options(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -178,6 +187,9 @@ impl Compositor {
         scale_factor: f32,
         prewarm_set: Option<PipelineSet>,
         buffer_capacity: usize,
+        max_backdrop_regions: Option<usize>,
+        enable_text: bool,
+        glyph_atlas_size: u32,
     ) -> Result<Self, CompositorError> {
         let mut state = CompositorState::with_capacity(width, height, scale_factor, buffer_capacity);
         state.surface_format = Some(surface_format);
@@ -225,7 +237,8 @@ impl Compositor {
             };
 
             let material_pipeline = if set.contains(Pipeline::Material) {
-                Some(MaterialPipeline::new(device, queue, surface_format))
+                let regions = max_backdrop_regions.unwrap_or(DEFAULT_MAX_REGIONS);
+                Some(MaterialPipeline::new(device, queue, surface_format, regions))
             } else {
                 None
             };
@@ -248,6 +261,50 @@ impl Compositor {
                 None
             };
 
+            // Pre-create region blur pool if max_backdrop_regions was specified
+            let region_blur_pool = max_backdrop_regions.map(|max_regions| {
+                let (blur_w, blur_h) = render_targets.blur_size();
+                RegionBlurPool::new(device, max_regions, blur_w, blur_h, surface_format)
+            });
+
+            // High-level text resources (if enabled)
+            let (text_renderer, glyph_atlas, text_instance_buffer) = if enable_text {
+                let mut tr = TextRenderer::new();
+                tr.set_scale_factor(scale_factor);
+
+                let atlas = GlyphAtlas::new(device, glyph_atlas_size);
+
+                // Create text instance buffer (same capacity as quad buffer)
+                let text_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Lumina Text Instance Buffer"),
+                    size: (buffer_capacity * std::mem::size_of::<TextInstance>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+
+                (Some(tr), Some(atlas), Some(text_buffer))
+            } else {
+                (None, None, None)
+            };
+
+            // SDF text resources (when feature enabled and text is enabled)
+            #[cfg(feature = "text-sdf")]
+            let (sdf_text_pipeline, sdf_atlas, sdf_generator, sdf_text_instance_buffer) = if enable_text {
+                let sdf_text_pipeline = SdfTextPipeline::new(device, queue, surface_format);
+                let sdf_atlas = SdfAtlas::new(device, SdfAtlas::DEFAULT_SIZE);
+                let sdf_generator = SdfGenerator::new();
+                // Create SDF text instance buffer (SdfTextInstance is 160 bytes vs TextInstance's 80)
+                let sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Lumina SDF Text Instance Buffer"),
+                    size: (buffer_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (Some(sdf_text_pipeline), Some(sdf_atlas), Some(sdf_generator), Some(sdf_buffer))
+            } else {
+                (None, None, None, None)
+            };
+
             Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
@@ -260,7 +317,18 @@ impl Compositor {
                 text_pipeline,
                 styled_text_pipeline,
                 vibrant_text_pipeline,
-                region_blur_pool: None, // Lazily initialized on first backdrop render
+                region_blur_pool,
+                text_renderer,
+                glyph_atlas,
+                text_instance_buffer,
+                #[cfg(feature = "text-sdf")]
+                sdf_text_pipeline,
+                #[cfg(feature = "text-sdf")]
+                sdf_atlas,
+                #[cfg(feature = "text-sdf")]
+                sdf_generator,
+                #[cfg(feature = "text-sdf")]
+                sdf_text_instance_buffer,
             })
         } else {
             None
@@ -327,6 +395,19 @@ impl Compositor {
                 styled_text_pipeline: None,
                 vibrant_text_pipeline: None,
                 region_blur_pool: None,
+                // High-level text API not enabled via prewarm_pipelines
+                text_renderer: None,
+                glyph_atlas: None,
+                text_instance_buffer: None,
+                // SDF text not enabled via prewarm_pipelines
+                #[cfg(feature = "text-sdf")]
+                sdf_text_pipeline: None,
+                #[cfg(feature = "text-sdf")]
+                sdf_atlas: None,
+                #[cfg(feature = "text-sdf")]
+                sdf_generator: None,
+                #[cfg(feature = "text-sdf")]
+                sdf_text_instance_buffer: None,
             });
         }
 
@@ -367,8 +448,13 @@ impl Compositor {
                 }
                 Pipeline::Material => {
                     if resources.material_pipeline.is_none() {
+                        let regions = resources
+                            .region_blur_pool
+                            .as_ref()
+                            .map(|p| p.capacity())
+                            .unwrap_or(DEFAULT_MAX_REGIONS);
                         resources.material_pipeline =
-                            Some(MaterialPipeline::new(device, queue, format));
+                            Some(MaterialPipeline::new(device, queue, format, regions));
                     }
                 }
                 Pipeline::VibrantText => {
@@ -479,7 +565,7 @@ impl Compositor {
         let blur_pipeline = Some(BlurPipeline::new(&device, format));
         let kawase_pipeline = Some(KawasePipeline::new(&device, format));
         let dual_filter_pipeline = Some(DualFilterPipeline::new(&device, format));
-        let material_pipeline = Some(MaterialPipeline::new(&device, &queue, format));
+        let material_pipeline = Some(MaterialPipeline::new(&device, &queue, format, DEFAULT_MAX_REGIONS));
         let text_pipeline = Some(TextPipeline::new(&device, &queue, format));
 
         let resources = CompositorResources {
@@ -495,6 +581,20 @@ impl Compositor {
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,
             region_blur_pool: None,
+            // High-level text API not enabled via from_device
+            // (game engines typically provide their own text management)
+            text_renderer: None,
+            glyph_atlas: None,
+            text_instance_buffer: None,
+            // SDF text not enabled via from_device
+            #[cfg(feature = "text-sdf")]
+            sdf_text_pipeline: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_atlas: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_generator: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_text_instance_buffer: None,
         };
 
         Self {
@@ -668,11 +768,25 @@ impl Compositor {
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
-            material_pipeline: Some(MaterialPipeline::new(device, queue, surface_format)),
+            material_pipeline: Some(MaterialPipeline::new(device, queue, surface_format, DEFAULT_MAX_REGIONS)),
             text_pipeline: Some(TextPipeline::new(device, queue, surface_format)),
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,
             region_blur_pool: None,
+            // High-level text API not enabled via initialize
+            // Use CompositorBuilder::with_text() for the high-level text API
+            text_renderer: None,
+            glyph_atlas: None,
+            text_instance_buffer: None,
+            // SDF text not enabled via initialize
+            #[cfg(feature = "text-sdf")]
+            sdf_text_pipeline: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_atlas: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_generator: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_text_instance_buffer: None,
         });
     }
 
@@ -1045,6 +1159,80 @@ impl Compositor {
 
         queue.submit(std::iter::once(encoder.finish()));
         Ok(())
+    }
+
+    // ==============================
+    // High-level text API
+    // ==============================
+
+    /// Returns whether high-level text support is enabled.
+    ///
+    /// When enabled, you can use `compositor.text("Hello").at(x, y).queue()`
+    /// and text will be automatically rendered in `render()`.
+    ///
+    /// Text support is enabled by calling [`CompositorBuilder::with_text()`].
+    pub fn has_text_support(&self) -> bool {
+        self.resources.as_ref().is_some_and(|r| r.has_text_support())
+    }
+
+    /// Queues text for rendering via the high-level text API.
+    ///
+    /// Returns a [`TextBuilder`] for configuring the text. Call `.queue()` to
+    /// add the text to the render queue, which will be automatically rendered
+    /// when [`render()`](Self::render) is called.
+    ///
+    /// # Requirements
+    ///
+    /// This requires high-level text support to be enabled via
+    /// [`CompositorBuilder::with_text()`]. If not enabled, queued text
+    /// is silently ignored.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::api::Color;
+    ///
+    /// compositor.text("Hello, World!")
+    ///     .at(100.0, 50.0)
+    ///     .size(24.0)
+    ///     .color(Color::WHITE)
+    ///     .queue();
+    ///
+    /// compositor.render(...)?;  // Queued text is automatically rendered
+    /// ```
+    ///
+    /// [`TextBuilder`]: crate::compositor::TextBuilder
+    pub fn text(&mut self, content: &str) -> TextBuilder<'_> {
+        TextBuilder::new(self, content.to_string())
+    }
+
+    /// Clears all queued text.
+    ///
+    /// This is called automatically after `render()`, but can be called
+    /// manually if you want to discard queued text without rendering.
+    pub fn clear_text_queue(&mut self) {
+        self.state.queued_text.clear();
+    }
+
+    /// Returns the number of text items currently queued.
+    pub fn queued_text_count(&self) -> usize {
+        self.state.queued_text.len()
+    }
+
+    /// Returns a mutable reference to the internal TextRenderer.
+    ///
+    /// This is only available when high-level text support is enabled.
+    /// Use this for advanced text operations like loading custom fonts.
+    pub fn text_renderer_mut(&mut self) -> Option<&mut crate::text::TextRenderer> {
+        self.resources.as_mut().and_then(|r| r.text_renderer.as_mut())
+    }
+
+    /// Returns a mutable reference to the internal GlyphAtlas.
+    ///
+    /// This is only available when high-level text support is enabled.
+    /// Use this for advanced operations like checking atlas usage or clearing the cache.
+    pub fn glyph_atlas_mut(&mut self) -> Option<&mut crate::text::GlyphAtlas> {
+        self.resources.as_mut().and_then(|r| r.glyph_atlas.as_mut())
     }
 
     /// Renders text on top of existing content.
