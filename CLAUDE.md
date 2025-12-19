@@ -185,12 +185,13 @@ compositor/
 ### Code Standards
 
 1. **No unsafe in public API** - `#![deny(unsafe_code)]`
-2. **Testable math** - Pure logic in `math/` module
-3. **Minimal dependencies** - Justify each dependency
-4. **Document public items** - `#![warn(missing_docs)]`
-5. **No unused code** - Never leave unused fields/variables/functions
-6. **No shortcuts** - If something feels hacky, it probably is
-7. **Keep modules focused** - Follow the file size guidelines above
+2. **No panics** - Return `Result` or `Option`, never `panic!`, `unwrap()`, `expect()`, or `assert!` in library code. Panics are acceptable only in tests and examples.
+3. **Testable math** - Pure logic in `math/` module
+4. **Minimal dependencies** - Justify each dependency
+5. **Document public items** - `#![warn(missing_docs)]`
+6. **No unused code** - Never leave unused fields/variables/functions
+7. **No shortcuts** - If something feels hacky, it probably is
+8. **Keep modules focused** - Follow the file size guidelines above
 
 ### API Design Standards
 
