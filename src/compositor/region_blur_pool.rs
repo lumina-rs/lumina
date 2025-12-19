@@ -135,22 +135,22 @@ impl TextureArrayPool {
         self.touch_bucket(key);
 
         // Try to get from pool
-        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key) {
-            if let Some(pooled) = self.available[idx].1.pop() {
-                // Remove bucket entry if now empty
-                if self.available[idx].1.is_empty() {
-                    self.available.remove(idx);
-                }
-                return (
-                    pooled.blur_a_array,
-                    pooled.blur_b_array,
-                    pooled.blur_a_views,
-                    pooled.blur_b_views,
-                    pooled.width,
-                    pooled.height,
-                    pooled.capacity,
-                );
+        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key)
+            && let Some(pooled) = self.available[idx].1.pop()
+        {
+            // Remove bucket entry if now empty
+            if self.available[idx].1.is_empty() {
+                self.available.remove(idx);
             }
+            return (
+                pooled.blur_a_array,
+                pooled.blur_b_array,
+                pooled.blur_a_views,
+                pooled.blur_b_views,
+                pooled.width,
+                pooled.height,
+                pooled.capacity,
+            );
         }
 
         // Create new texture arrays at bucket sizes

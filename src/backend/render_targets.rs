@@ -299,20 +299,20 @@ impl TexturePool {
         self.touch_bucket(key);
 
         // Try to get from pool
-        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key) {
-            if let Some(pooled) = self.available[idx].1.pop() {
-                // Remove bucket entry if now empty
-                if self.available[idx].1.is_empty() {
-                    self.available.remove(idx);
-                }
-                return RenderTarget {
-                    texture: pooled.texture,
-                    view: pooled.view,
-                    format: pooled.format,
-                    width: pooled.width,
-                    height: pooled.height,
-                };
+        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key)
+            && let Some(pooled) = self.available[idx].1.pop()
+        {
+            // Remove bucket entry if now empty
+            if self.available[idx].1.is_empty() {
+                self.available.remove(idx);
             }
+            return RenderTarget {
+                texture: pooled.texture,
+                view: pooled.view,
+                format: pooled.format,
+                width: pooled.width,
+                height: pooled.height,
+            };
         }
 
         // Create new texture at bucket size
@@ -593,17 +593,17 @@ impl RenderTargetManager {
         }
 
         // Resize depth/stencil buffer if it exists and dimensions changed
-        if let Some(ref ds) = self.depth_stencil {
-            if ds.width != new_scene_bucket.0 || ds.height != new_scene_bucket.1 {
-                let mode = ds.mode;
-                self.depth_stencil = Some(DepthStencilBuffer::new(
-                    device,
-                    new_scene_bucket.0,
-                    new_scene_bucket.1,
-                    mode,
-                    Some("Depth/Stencil Buffer"),
-                ));
-            }
+        if let Some(ref ds) = self.depth_stencil
+            && (ds.width != new_scene_bucket.0 || ds.height != new_scene_bucket.1)
+        {
+            let mode = ds.mode;
+            self.depth_stencil = Some(DepthStencilBuffer::new(
+                device,
+                new_scene_bucket.0,
+                new_scene_bucket.1,
+                mode,
+                Some("Depth/Stencil Buffer"),
+            ));
         }
     }
 
@@ -680,11 +680,12 @@ impl RenderTargetManager {
             }
             _ => {
                 // Check if we already have the right buffer
-                if let Some(ref ds) = self.depth_stencil {
-                    if ds.mode == mode && ds.width == self.scene.width && ds.height == self.scene.height
-                    {
-                        return; // Already have the right buffer
-                    }
+                if let Some(ref ds) = self.depth_stencil
+                    && ds.mode == mode
+                    && ds.width == self.scene.width
+                    && ds.height == self.scene.height
+                {
+                    return; // Already have the right buffer
                 }
 
                 // Create new buffer at scene dimensions (bucket-rounded)

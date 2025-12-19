@@ -132,11 +132,11 @@ impl Compositor {
         }
 
         // Also render foreground if present (even in "simple" mode)
-        if let Some(ref backdrop) = request.backdrop {
-            if !backdrop.foreground.is_empty() {
-                drop(render_pass);
-                self.render_foreground(queue, request.encoder, request.output, backdrop.foreground, request.time)?;
-            }
+        if let Some(ref backdrop) = request.backdrop
+            && !backdrop.foreground.is_empty()
+        {
+            drop(render_pass);
+            self.render_foreground(queue, request.encoder, request.output, backdrop.foreground, request.time)?;
         }
 
         Ok(())
@@ -294,7 +294,7 @@ impl Compositor {
                 config.blur_radius,
                 (logical_width, logical_height),
             );
-            expanded_rects.push(expanded.clone());
+            expanded_rects.push(expanded);
 
             // Source UV rect: sample just this region from the scene texture
             let source_uv = expanded.source_uv_rect((logical_width, logical_height));

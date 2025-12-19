@@ -122,6 +122,10 @@ For implementation details, see:
 
 This avoids the "file not found → search → found in docs/" cycle that wastes time every session.
 
+### Gitignored Directories
+
+The `docs/` directory is **gitignored**. Do not attempt to `git add` or commit files from `docs/`. These are internal planning documents, not versioned with the codebase.
+
 ### Rust Code Organization
 
 **Keep modules focused and reasonably sized.** Monolithic files are hard to navigate, slow to compile incrementally, and make it harder to understand code structure.

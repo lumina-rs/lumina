@@ -93,7 +93,7 @@ impl StencilMode {
     }
 
     /// Returns the wgpu stencil state for this mode.
-    fn to_wgpu_state(&self) -> Option<wgpu::DepthStencilState> {
+    fn to_wgpu_state(self) -> Option<wgpu::DepthStencilState> {
         match self {
             Self::Disabled => None,
             Self::Write { reference: _ } => Some(wgpu::DepthStencilState {
@@ -175,7 +175,7 @@ pub enum StencilCompare {
 }
 
 impl StencilCompare {
-    fn to_wgpu(&self) -> wgpu::CompareFunction {
+    fn to_wgpu(self) -> wgpu::CompareFunction {
         match self {
             Self::Always => wgpu::CompareFunction::Always,
             Self::Never => wgpu::CompareFunction::Never,
