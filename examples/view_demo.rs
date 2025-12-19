@@ -7,7 +7,8 @@
 //! - **ViewTree**: Automatic layout computation and quad generation
 //! - **Text Rendering**: TextRenderer with GlyphAtlas
 //! - **Reactive State**: Signal/Computed for data binding
-//! - **Mouse Interaction**: Buttons with hover states
+//! - **Mouse Interaction**: Buttons with hover states and cursor changes
+//! - **Cursor Styles**: `CursorStyle::Pointer` for clickable elements
 //! - **HiDPI Support**: Automatic scaling via `set_scale_factor()`
 //!
 //! ## Key Difference from app_demo.rs
@@ -49,7 +50,7 @@ use std::time::Instant;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, Computed, Signal, TextInstance, View, ViewTree};
+use lumina::{Color, Computed, CursorStyle, Signal, TextInstance, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -256,6 +257,7 @@ fn build_task_card(theme: &Theme, w: f32, is_hovered: bool, is_completed: bool) 
                 .height(CARD_H)
                 .background(bg)
                 .corner_radius(10.0)
+                .cursor(CursorStyle::Pointer) // Hand cursor for clickable cards
                 .shadow(
                     shadow_size,
                     Color::new(0.0, 0.0, 0.0, 0.12),
@@ -741,6 +743,16 @@ impl ApplicationHandler for App {
                 if let Some(ref compositor) = self.compositor {
                     self.mouse_pos = compositor.to_logical(position.x as f32, position.y as f32);
                     self.update_hover();
+
+                    // Update cursor based on hover state
+                    if let Some(ref window) = self.window {
+                        let cursor = if self.hovered_task.is_some() {
+                            CursorStyle::Pointer
+                        } else {
+                            CursorStyle::Default
+                        };
+                        window.set_cursor(cursor.to_winit());
+                    }
                 }
             }
 

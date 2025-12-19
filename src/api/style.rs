@@ -1,5 +1,6 @@
 //! Declarative styling for views.
 
+use crate::api::cursor::CursorStyle;
 use crate::api::Color;
 
 /// Texture identifier for material system.
@@ -405,6 +406,13 @@ pub struct Style {
     /// SDF distortion strength for wobbly/hand-painted edges.
     /// 0.0 = crisp edges, higher values = more organic wobble.
     pub distortion: f32,
+
+    // === Interaction Properties ===
+
+    /// Cursor style when hovering over this view.
+    /// The application event loop should call `window.set_cursor()` based on
+    /// the hovered view's cursor style.
+    pub cursor: CursorStyle,
 }
 
 impl Style {
@@ -460,6 +468,8 @@ impl Style {
             texture_scale: [1.0, 1.0],
             // Distortion default
             distortion: 0.0,
+            // Interaction defaults
+            cursor: CursorStyle::Default,
         }
     }
 
@@ -1002,6 +1012,35 @@ impl Style {
     #[inline]
     pub const fn wobbly_edges(mut self, strength: f32) -> Self {
         self.distortion = strength;
+        self
+    }
+
+    // === Interaction Builders ===
+
+    /// Sets the cursor style when hovering over this view.
+    ///
+    /// The cursor changes when the pointer hovers over a view, providing
+    /// visual feedback about interactive elements.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Clickable button
+    /// Style::new()
+    ///     .cursor(CursorStyle::Pointer)
+    ///     .background(Color::BLUE);
+    ///
+    /// // Text input field
+    /// Style::new()
+    ///     .cursor(CursorStyle::Text);
+    ///
+    /// // Resize handle
+    /// Style::new()
+    ///     .cursor(CursorStyle::EwResize);
+    /// ```
+    #[inline]
+    pub const fn cursor(mut self, cursor: CursorStyle) -> Self {
+        self.cursor = cursor;
         self
     }
 }

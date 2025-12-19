@@ -14,6 +14,7 @@
 //! - [`EventResult`]: Event propagation control
 
 mod color;
+mod cursor;
 mod display;
 pub mod drag_drop;
 pub mod events;
@@ -26,6 +27,7 @@ pub mod text_decoration;
 mod view;
 
 pub use color::Color;
+pub use cursor::CursorStyle;
 pub use display::DisplayConfig;
 pub use drag_drop::{DragDropHandler, DragState, FileFilter};
 pub use events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};

@@ -1165,6 +1165,29 @@ impl ViewTree {
         self.hovered_view
     }
 
+    /// Returns the cursor style for the currently hovered view.
+    ///
+    /// If no view is hovered, returns the default cursor style.
+    /// Use this in your event loop to update the window cursor.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// match event {
+    ///     WindowEvent::CursorMoved { position, .. } => {
+    ///         let cursor = view_tree.hovered_cursor();
+    ///         window.set_cursor(cursor.to_winit());
+    ///     }
+    ///     // ...
+    /// }
+    /// ```
+    pub fn hovered_cursor(&self) -> crate::api::CursorStyle {
+        self.hovered_view
+            .and_then(|id| self.find_view_recursive(&self.root, id))
+            .map(|view| view.style.cursor)
+            .unwrap_or_default()
+    }
+
     /// Captures pointer events to a specific view (for drag operations).
     pub fn capture_pointer(&mut self, view_id: ViewId) {
         self.captured_view = Some(view_id);

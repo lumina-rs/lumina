@@ -67,11 +67,11 @@ pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 
 // Core API re-exports (always available)
 pub use api::{
-    batch, effect, memo, AlignItems, BlendMode, Color, Computed, Dimension, DisplayConfig,
-    DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection, JustifyContent,
-    Key, KeyEvent, Modifier, Modifiers, Overflow, PointerEvent, PointerEventKind, PointerType,
-    Position, ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, TextureId, View,
-    ViewId,
+    batch, effect, memo, AlignItems, BlendMode, Color, Computed, CursorStyle, Dimension,
+    DisplayConfig, DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection,
+    JustifyContent, Key, KeyEvent, Modifier, Modifiers, Overflow, PointerEvent, PointerEventKind,
+    PointerType, Position, ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style,
+    TextureId, View, ViewId,
     // Text content types
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
     // IME (Input Method Editor) types
