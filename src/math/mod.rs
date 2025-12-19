@@ -4,12 +4,15 @@
 //! - Gaussian blur weight calculation
 //! - Color space conversions
 //! - Spring physics simulation (1D and 2D)
+//! - Timing functions (easing curves, cubic bezier)
 //! - 3D to 2D projection for game UI
 
 mod blur;
 pub mod projection;
 mod spring;
+pub mod timing;
 
 pub use blur::calculate_gaussian_weights;
 pub use projection::{distance_scale, world_to_screen};
 pub use spring::{spring_step, Spring, Spring1D};
+pub use timing::{lerp_with_timing, CubicBezier, TimedAnimation, TimingFunction};
