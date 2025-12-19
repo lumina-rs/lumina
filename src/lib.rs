@@ -111,7 +111,7 @@ pub use a11y::{
 #[cfg(target_arch = "wasm32")]
 pub use web::{
     cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
-    StringSignal,
+    StringSignal, WebColorScheme, WebMotionPreference, WebPreferences,
 };
 
 // Compositor re-exports (always available)
@@ -165,9 +165,9 @@ pub use platform::GbmBuffer;
 // Desktop integration re-exports (non-WASM with desktop feature)
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
-    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog, FileDialogConfig,
-    FileFilter, MenuEntry, MenuError, MenuItemDef, SubmenuDef, SystemTray, TrayConfig, TrayError,
-    TrayMenuEntry, TrayMenuItem,
+    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, ColorScheme, FileDialog,
+    FileDialogConfig, FileFilter, MenuEntry, MenuError, MenuItemDef, MotionPreference,
+    SubmenuDef, SystemPreferences, SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };
 
 // Developer tooling re-exports (requires dev-tools feature)

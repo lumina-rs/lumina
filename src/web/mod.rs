@@ -53,12 +53,16 @@
 
 mod bridge;
 mod ime;
+mod preferences;
 
 pub use bridge::{
     cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
     StringSignal,
 };
 pub use ime::{WebIme, WebImeError, WebImeResult};
+pub use preferences::{
+    ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,
+};
 
 // Re-export accessibility bridge for convenience
 pub use crate::a11y::{

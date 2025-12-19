@@ -99,6 +99,8 @@ web-sys = { version = "0.3.83", features = [
     # For IME support
     "HtmlInputElement",
     "CompositionEvent",
+    # For system preferences detection
+    "MediaQueryList",
 ] }
 
 # WASM testing dependencies

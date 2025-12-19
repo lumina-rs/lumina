@@ -39,9 +39,11 @@
 mod clipboard;
 mod dialogs;
 mod menu;
+mod preferences;
 mod tray;
 
 pub use clipboard::{Clipboard, ClipboardError, ClipboardImage};
 pub use dialogs::{FileDialog, FileDialogConfig, FileFilter};
 pub use menu::{AppMenuBar, MenuEntry, MenuError, MenuItemDef, SubmenuDef};
+pub use preferences::{ColorScheme, MotionPreference, SystemPreferences};
 pub use tray::{SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem};
