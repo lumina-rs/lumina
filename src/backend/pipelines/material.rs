@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::backend::blue_noise;
 use crate::compositor::{AdaptiveVibrancyConfig, VibrancyBlendMode};
 
 /// Uniform data for material composite operations.
@@ -25,7 +26,7 @@ pub struct MaterialUniforms {
     /// x: vibrancy (0.0-2.0, 1.0 = neutral)
     /// y: brightness (-1.0 to 1.0, 0.0 = neutral)
     /// z: noise_intensity (0.0-0.15)
-    /// w: flags (bit 0 = linear_space, bit 1 = stable_noise)
+    /// w: flags (bit 0 = linear_space, bit 1 = stable_noise, bit 2 = blue_noise)
     pub material: [f32; 4],
     /// Screen offset for animated noise
     pub screen_offset: [f32; 2],
@@ -55,6 +56,17 @@ impl Default for MaterialUniforms {
 
 impl MaterialUniforms {
     /// Creates uniforms from material configuration.
+    ///
+    /// # Arguments
+    ///
+    /// * `tint` - RGBA tint color
+    /// * `vibrancy` - Vibrancy adjustment (0.0-2.0, 1.0 = neutral)
+    /// * `brightness` - Brightness adjustment (-1.0 to 1.0, 0.0 = neutral)
+    /// * `noise_intensity` - Dithering intensity (0.0-0.15)
+    /// * `linear_space` - Process in linear color space
+    /// * `stable_noise` - Use temporally stable noise
+    /// * `blue_noise` - Use blue noise texture instead of procedural white noise
+    /// * `time` - Current time for animated noise offset
     pub fn from_config(
         tint: [f32; 4],
         vibrancy: f32,
@@ -62,6 +74,7 @@ impl MaterialUniforms {
         noise_intensity: f32,
         linear_space: bool,
         stable_noise: bool,
+        blue_noise: bool,
         time: f32,
     ) -> Self {
         let mut flags = 0.0f32;
@@ -70,6 +83,9 @@ impl MaterialUniforms {
         }
         if stable_noise {
             flags += 2.0;
+        }
+        if blue_noise {
+            flags += 4.0;
         }
 
         Self {
@@ -162,6 +178,9 @@ pub struct MaterialCompositeParams<'a> {
     pub linear_space: bool,
     /// Use temporally stable noise.
     pub stable_noise: bool,
+    /// Use blue noise texture instead of procedural white noise.
+    /// Blue noise has better perceptual quality for dithering.
+    pub blue_noise: bool,
     /// Current time for animated noise.
     pub time: f32,
     /// Optional scissor rect for per-element rendering (x, y, width, height in physical pixels).
@@ -199,6 +218,11 @@ pub struct MaterialPipeline {
     temporal_bind_group_layout: wgpu::BindGroupLayout,
     adaptive_uniform_buffer: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    /// Blue noise texture for high-quality dithering (64x64 R8Unorm).
+    /// Stored to keep alive since `blue_noise_bind_group` references its view.
+    blue_noise_texture: wgpu::Texture,
+    /// Blue noise bind group (group 3).
+    blue_noise_bind_group: wgpu::BindGroup,
     /// Cached bind groups keyed by texture view pointer address.
     cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
     /// Cached temporal bind groups keyed by (source, previous) texture view pointer addresses.
@@ -207,7 +231,17 @@ pub struct MaterialPipeline {
 
 impl MaterialPipeline {
     /// Creates a new material pipeline.
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `queue` - The WGPU queue (needed to upload blue noise texture)
+    /// * `target_format` - The target texture format
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Material Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/material.wgsl").into()),
@@ -290,19 +324,70 @@ impl MaterialPipeline {
                 ],
             });
 
+        // Create blue noise bind group layout (group 3)
+        let blue_noise_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Material Blue Noise Bind Group Layout"),
+                entries: &[
+                    // Blue noise texture (64x64 R8Unorm)
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    // Sampler for blue noise (uses repeat addressing)
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                        count: None,
+                    },
+                ],
+            });
+
+        // Create blue noise texture and bind group
+        let (blue_noise_texture, blue_noise_view) =
+            blue_noise::create_blue_noise_texture(device, queue);
+        let blue_noise_sampler = blue_noise::create_blue_noise_sampler(device);
+        let blue_noise_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material Blue Noise Bind Group"),
+            layout: &blue_noise_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&blue_noise_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&blue_noise_sampler),
+                },
+            ],
+        });
+
+        // Pipeline layout: groups 0 (uniforms), 1 (source), 2 (blue noise)
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Material Pipeline Layout"),
-            bind_group_layouts: &[&uniform_bind_group_layout, &texture_bind_group_layout],
+            bind_group_layouts: &[
+                &uniform_bind_group_layout,
+                &texture_bind_group_layout,
+                &blue_noise_bind_group_layout,
+            ],
             push_constant_ranges: &[],
         });
 
-        // Temporal pipeline layout with 3 bind groups
+        // Temporal pipeline layout: groups 0 (uniforms), 1 (source), 2 (blue noise), 3 (temporal)
         let temporal_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Material Temporal Pipeline Layout"),
                 bind_group_layouts: &[
                     &uniform_bind_group_layout,
                     &texture_bind_group_layout,
+                    &blue_noise_bind_group_layout,
                     &temporal_bind_group_layout,
                 ],
                 push_constant_ranges: &[],
@@ -460,6 +545,8 @@ impl MaterialPipeline {
             temporal_bind_group_layout,
             adaptive_uniform_buffer,
             sampler,
+            blue_noise_texture,
+            blue_noise_bind_group,
             cached_bind_groups: RefCell::new(HashMap::new()),
             cached_temporal_bind_groups: RefCell::new(HashMap::new()),
         }
@@ -517,6 +604,14 @@ impl MaterialPipeline {
     /// Returns the number of cached temporal bind groups.
     pub fn cached_temporal_bind_group_count(&self) -> usize {
         self.cached_temporal_bind_groups.borrow().len()
+    }
+
+    /// Returns a reference to the blue noise texture.
+    ///
+    /// The blue noise texture is a 64x64 R8Unorm texture used for
+    /// high-quality dithering in material compositing.
+    pub fn blue_noise_texture(&self) -> &wgpu::Texture {
+        &self.blue_noise_texture
     }
 
     /// Updates the uniform buffer.
@@ -601,6 +696,7 @@ impl MaterialPipeline {
             params.noise_intensity,
             params.linear_space,
             params.stable_noise,
+            params.blue_noise,
             params.time,
         );
 
@@ -651,6 +747,7 @@ impl MaterialPipeline {
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -673,6 +770,7 @@ impl MaterialPipeline {
             params.noise_intensity,
             params.linear_space,
             params.stable_noise,
+            params.blue_noise,
             params.time,
         );
         uniforms.source_rect = source_rect;
@@ -722,6 +820,7 @@ impl MaterialPipeline {
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -755,6 +854,7 @@ impl MaterialPipeline {
             base.noise_intensity,
             base.linear_space,
             base.stable_noise,
+            base.blue_noise,
             base.time,
         );
 
@@ -804,7 +904,8 @@ impl MaterialPipeline {
         render_pass.set_pipeline(&self.temporal_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*source_bind_group, &[]);
-        render_pass.set_bind_group(2, &*temporal_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
 
         render_pass.draw(0..3, 0..1);
     }
@@ -831,6 +932,7 @@ impl MaterialPipeline {
             base.noise_intensity,
             base.linear_space,
             base.stable_noise,
+            base.blue_noise,
             base.time,
         );
         uniforms.source_rect = source_rect;
@@ -881,7 +983,8 @@ impl MaterialPipeline {
         render_pass.set_pipeline(&self.temporal_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*source_bind_group, &[]);
-        render_pass.set_bind_group(2, &*temporal_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
 
         render_pass.draw(0..3, 0..1);
     }
@@ -915,8 +1018,9 @@ mod tests {
             1.4,
             -0.1,
             0.025,
-            true,
-            true,
+            true,  // linear_space
+            true,  // stable_noise
+            false, // blue_noise
             0.5,
         );
         assert_eq!(uniforms.tint, [1.0, 0.5, 0.0, 0.8]);
@@ -924,6 +1028,22 @@ mod tests {
         assert!((uniforms.material[1] - -0.1).abs() < 0.001); // brightness
         assert!((uniforms.material[2] - 0.025).abs() < 0.001); // noise
         assert!((uniforms.material[3] - 3.0).abs() < 0.001); // flags (linear + stable)
+    }
+
+    #[test]
+    fn material_uniforms_blue_noise_flag() {
+        let uniforms = MaterialUniforms::from_config(
+            [1.0, 1.0, 1.0, 1.0],
+            1.0,
+            0.0,
+            0.03,
+            true,  // linear_space
+            true,  // stable_noise
+            true,  // blue_noise
+            0.0,
+        );
+        // flags = 1 (linear) + 2 (stable) + 4 (blue_noise) = 7
+        assert!((uniforms.material[3] - 7.0).abs() < 0.001);
     }
 
     #[test]

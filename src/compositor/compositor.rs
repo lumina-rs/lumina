@@ -225,7 +225,7 @@ impl Compositor {
             };
 
             let material_pipeline = if set.contains(Pipeline::Material) {
-                Some(MaterialPipeline::new(device, surface_format))
+                Some(MaterialPipeline::new(device, queue, surface_format))
             } else {
                 None
             };
@@ -367,7 +367,8 @@ impl Compositor {
                 }
                 Pipeline::Material => {
                     if resources.material_pipeline.is_none() {
-                        resources.material_pipeline = Some(MaterialPipeline::new(device, format));
+                        resources.material_pipeline =
+                            Some(MaterialPipeline::new(device, queue, format));
                     }
                 }
                 Pipeline::VibrantText => {
@@ -478,7 +479,7 @@ impl Compositor {
         let blur_pipeline = Some(BlurPipeline::new(&device, format));
         let kawase_pipeline = Some(KawasePipeline::new(&device, format));
         let dual_filter_pipeline = Some(DualFilterPipeline::new(&device, format));
-        let material_pipeline = Some(MaterialPipeline::new(&device, format));
+        let material_pipeline = Some(MaterialPipeline::new(&device, &queue, format));
         let text_pipeline = Some(TextPipeline::new(&device, &queue, format));
 
         let resources = CompositorResources {
@@ -667,7 +668,7 @@ impl Compositor {
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
-            material_pipeline: Some(MaterialPipeline::new(device, surface_format)),
+            material_pipeline: Some(MaterialPipeline::new(device, queue, surface_format)),
             text_pipeline: Some(TextPipeline::new(device, queue, surface_format)),
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,

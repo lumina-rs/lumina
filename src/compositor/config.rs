@@ -291,6 +291,25 @@ pub struct BackdropConfig {
     /// Default: true
     pub noise_stable: bool,
 
+    /// Use blue noise instead of white noise for dithering.
+    ///
+    /// Blue noise has a specific frequency distribution where energy is
+    /// concentrated at high frequencies. This makes it perceptually smoother
+    /// than white noise, especially at higher dithering intensities.
+    ///
+    /// Trade-offs:
+    /// - Pro: Smoother, less grainy appearance on gradients
+    /// - Pro: Better anti-banding for subtle color transitions
+    /// - Con: Requires an extra texture sample (~0.1ms overhead)
+    ///
+    /// Recommended for:
+    /// - Material effects with `noise_intensity > 0.02`
+    /// - Large blur regions where banding is more visible
+    /// - High-quality rendering (Ultra quality preset)
+    ///
+    /// Default: false
+    pub blue_noise: bool,
+
     // === Layering ===
 
     /// Backdrop layer for stacking order.
@@ -353,6 +372,7 @@ impl Default for BackdropConfig {
             tint: Color::new(1.0, 1.0, 1.0, 0.78),
             noise_intensity: 0.0,
             noise_stable: true,
+            blue_noise: false,
             layer: 0,
             linear_space: true,
             reduced_transparency: false,
@@ -388,6 +408,7 @@ impl BackdropConfig {
                 algorithm: BlurAlgorithm::Gaussian,
                 blur_radius: 24.0,
                 noise_intensity: 0.03,
+                blue_noise: true, // Blue noise enabled for maximum quality
                 ..Default::default()
             },
         }
@@ -587,6 +608,25 @@ impl BackdropConfig {
     /// ```
     pub fn with_adaptive_config(mut self, config: AdaptiveVibrancyConfig) -> Self {
         self.adaptive = Some(config);
+        self
+    }
+
+    /// Enable blue noise dithering for smoother gradients.
+    ///
+    /// Blue noise produces perceptually smoother dithering than the default
+    /// white noise, especially at higher noise intensities. Recommended for:
+    /// - Large blur regions where banding is more visible
+    /// - Material effects with `noise_intensity > 0.02`
+    /// - High-quality rendering where visual smoothness matters
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let config = BackdropConfig::frosted_glass()
+    ///     .with_blue_noise(true);
+    /// ```
+    pub fn with_blue_noise(mut self, enable: bool) -> Self {
+        self.blue_noise = enable;
         self
     }
 

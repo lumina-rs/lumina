@@ -14,6 +14,7 @@
 //! - **Web/WASM**: Uses [`WebContext`] with HTML canvas integration
 //! - **Custom platforms**: Implement [`PlatformBackend`] trait (requires `platform-trait` feature)
 
+pub mod blue_noise;
 pub mod buffers;
 pub mod cursors;
 pub mod headless;

@@ -39,7 +39,15 @@ var source_texture: texture_2d<f32>;
 @group(1) @binding(1)
 var source_sampler: sampler;
 
-// Adaptive vibrancy uniforms (bind group 2, only when using temporal/adaptive path)
+// Blue noise texture for high-quality dithering (bind group 2)
+// 64x64 R8Unorm texture, tiles seamlessly
+@group(2) @binding(0)
+var blue_noise_texture: texture_2d<f32>;
+
+@group(2) @binding(1)
+var blue_noise_sampler: sampler;
+
+// Adaptive vibrancy uniforms (bind group 3, only when using temporal/adaptive path)
 struct AdaptiveUniforms {
     // x: sample_radius (1.0 = 3x3, 2.0 = 5x5)
     // y: vibrancy_boost (additive to base vibrancy)
@@ -52,14 +60,14 @@ struct AdaptiveUniforms {
     flags: vec4<u32>,
 }
 
-// Bind group 2: Previous frame and adaptive uniforms (only bound for temporal path)
-@group(2) @binding(0)
+// Bind group 3: Previous frame and adaptive uniforms (only bound for temporal path)
+@group(3) @binding(0)
 var previous_texture: texture_2d<f32>;
 
-@group(2) @binding(1)
+@group(3) @binding(1)
 var previous_sampler: sampler;
 
-@group(2) @binding(2)
+@group(3) @binding(2)
 var<uniform> adaptive: AdaptiveUniforms;
 
 // Backdrop analysis results from multi-scale sampling
@@ -148,17 +156,35 @@ fn triangular_noise(p: vec2<f32>) -> f32 {
     return (r1 + r2) - 1.0;  // Range: -1 to 1, triangular distribution
 }
 
-// Apply noise for anti-banding
-fn apply_noise(color: vec3<f32>, screen_pos: vec2<f32>, intensity: f32, stable: bool) -> vec3<f32> {
-    // Scale screen position for noise frequency
-    var noise_pos = screen_pos * 1000.0;
+// Sample blue noise from texture
+// Blue noise has energy concentrated at high frequencies, producing
+// perceptually smoother dithering than white noise.
+fn sample_blue_noise(screen_pos: vec2<f32>) -> f32 {
+    // Use repeat sampler for seamless tiling
+    // Divide by 64 to convert pixel coords to 0-1 UV range for the 64x64 texture
+    let uv = screen_pos / 64.0;
+    let value = textureSample(blue_noise_texture, blue_noise_sampler, uv).r;
+    // Convert from 0-1 to -1 to 1 range, centered at 0
+    return value * 2.0 - 1.0;
+}
 
-    // Add offset if not using stable noise (for per-frame animation)
-    if !stable {
-        noise_pos += uniforms.screen_offset * 100.0;
+// Apply noise for anti-banding
+// Supports both procedural white noise and blue noise texture
+fn apply_noise(color: vec3<f32>, screen_pos: vec2<f32>, intensity: f32, stable: bool, use_blue_noise: bool) -> vec3<f32> {
+    var noise: f32;
+
+    if use_blue_noise {
+        // Blue noise from texture - always stable (no temporal animation)
+        noise = sample_blue_noise(screen_pos);
+    } else {
+        // Procedural white noise (triangular distribution)
+        var noise_pos = screen_pos * 1000.0;
+        if !stable {
+            noise_pos += uniforms.screen_offset * 100.0;
+        }
+        noise = triangular_noise(noise_pos);
     }
 
-    let noise = triangular_noise(noise_pos);
     return color + vec3<f32>(noise * intensity);
 }
 
@@ -427,6 +453,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     let flags = u32(uniforms.material.w);
     let use_linear = (flags & 1u) != 0u;
     let stable_noise = (flags & 2u) != 0u;
+    let use_blue_noise = (flags & 4u) != 0u;
 
     // Sample source texture
     var color = textureSample(source_texture, source_sampler, in.uv);
@@ -456,7 +483,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Apply noise for anti-banding (always in sRGB)
     if noise_intensity > 0.001 {
-        color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise), color.a);
+        color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise, use_blue_noise), color.a);
     }
 
     // Apply mask alpha for anti-aliased edges and clamp to valid range
@@ -495,6 +522,7 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
     let flags = u32(uniforms.material.w);
     let use_linear = (flags & 1u) != 0u;
     let stable_noise = (flags & 2u) != 0u;
+    let use_blue_noise = (flags & 4u) != 0u;
 
     // Unpack adaptive parameters
     let sample_radius = adaptive.params.x;
@@ -547,7 +575,7 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Apply noise for anti-banding
     if noise_intensity > 0.001 {
-        color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise), color.a);
+        color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise, use_blue_noise), color.a);
     }
 
     // Apply border alpha and clamp to valid range

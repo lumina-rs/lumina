@@ -453,7 +453,7 @@ impl ApplicationHandler for MaterialsApp {
                         PhysicalKey::Code(KeyCode::Digit4) => {
                             self.quality = MaterialQuality::Ultra;
                             self.update_config();
-                            println!("Quality: Ultra (Gaussian blur, maximum quality)");
+                            println!("Quality: Ultra (Gaussian blur + blue noise dithering)");
                         }
 
                         // Algorithm selection
