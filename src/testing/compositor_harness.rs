@@ -265,7 +265,7 @@ impl CompositorTestHarness {
         });
         readback.copy_texture_to_buffer(&mut encoder, &render_target.texture);
         queue.submit(std::iter::once(encoder.finish()));
-        readback.read_pixels_blocking(device)
+        readback.read_pixels_blocking(device).expect("Failed to read pixels from GPU")
     }
 
     /// Compares pixels against a golden image.

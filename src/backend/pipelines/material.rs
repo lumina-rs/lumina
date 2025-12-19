@@ -6,7 +6,7 @@
 //! - Noise: Dithering for anti-banding
 //! - Linear space: Proper color blending
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -465,31 +465,42 @@ impl MaterialPipeline {
         }
     }
 
-    /// Ensures a bind group for the texture view is cached, creating one if needed.
-    fn ensure_bind_group_cached(
+    /// Gets or creates a cached bind group for the texture view.
+    ///
+    /// Returns a `Ref` to the bind group that must be held during the render pass.
+    fn get_or_create_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> usize {
+    ) -> Ref<'_, wgpu::BindGroup> {
         let key = texture_view as *const _ as usize;
-        let mut cache = self.cached_bind_groups.borrow_mut();
-        cache.entry(key).or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Material Texture Bind Group (Cached)"),
-                layout: &self.texture_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        });
-        key
+
+        // Ensure the bind group exists (mutable borrow scope)
+        {
+            let mut cache = self.cached_bind_groups.borrow_mut();
+            cache.entry(key).or_insert_with(|| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Material Texture Bind Group (Cached)"),
+                    layout: &self.texture_bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(texture_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                })
+            });
+        }
+
+        // Return a mapped Ref to the bind group
+        Ref::map(self.cached_bind_groups.borrow(), |cache| {
+            // Invariant: we just inserted this key above
+            cache.get(&key).expect("bind group was just inserted")
+        })
     }
 
     /// Clears the bind group cache.
@@ -518,37 +529,48 @@ impl MaterialPipeline {
         queue.write_buffer(&self.adaptive_uniform_buffer, 0, bytemuck::bytes_of(uniforms));
     }
 
-    /// Ensures a temporal bind group is cached, creating one if needed.
-    fn ensure_temporal_bind_group_cached(
+    /// Gets or creates a cached temporal bind group.
+    ///
+    /// Returns a `Ref` to the bind group that must be held during the render pass.
+    fn get_or_create_temporal_bind_group(
         &self,
         device: &wgpu::Device,
         previous_frame: &wgpu::TextureView,
-    ) -> (usize, usize) {
+    ) -> Ref<'_, wgpu::BindGroup> {
         let prev_key = previous_frame as *const _ as usize;
         // Use a dummy source key since we're only binding the previous frame in group 2
         let key = (0, prev_key);
-        let mut cache = self.cached_temporal_bind_groups.borrow_mut();
-        cache.entry(key).or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Material Temporal Bind Group (Cached)"),
-                layout: &self.temporal_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(previous_frame),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: self.adaptive_uniform_buffer.as_entire_binding(),
-                    },
-                ],
-            })
-        });
-        key
+
+        // Ensure the bind group exists (mutable borrow scope)
+        {
+            let mut cache = self.cached_temporal_bind_groups.borrow_mut();
+            cache.entry(key).or_insert_with(|| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Material Temporal Bind Group (Cached)"),
+                    layout: &self.temporal_bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(previous_frame),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.adaptive_uniform_buffer.as_entire_binding(),
+                        },
+                    ],
+                })
+            });
+        }
+
+        // Return a mapped Ref to the bind group
+        Ref::map(self.cached_temporal_bind_groups.borrow(), |cache| {
+            // Invariant: we just inserted this key above
+            cache.get(&key).expect("bind group was just inserted")
+        })
     }
 
     /// Checks if material effects are needed based on parameters.
@@ -590,7 +612,7 @@ impl MaterialPipeline {
 
         self.update_uniforms(queue, &uniforms);
 
-        let cache_key = self.ensure_bind_group_cached(device, params.source);
+        let bind_group = self.get_or_create_bind_group(device, params.source);
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -628,8 +650,7 @@ impl MaterialPipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        let cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -664,7 +685,7 @@ impl MaterialPipeline {
 
         self.update_uniforms(queue, &uniforms);
 
-        let cache_key = self.ensure_bind_group_cached(device, params.source);
+        let bind_group = self.get_or_create_bind_group(device, params.source);
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -700,8 +721,7 @@ impl MaterialPipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        let cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -750,9 +770,9 @@ impl MaterialPipeline {
         let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
         self.update_adaptive_uniforms(queue, &adaptive_uniforms);
 
-        // Ensure bind groups are cached
-        let source_cache_key = self.ensure_bind_group_cached(device, base.source);
-        let temporal_cache_key = self.ensure_temporal_bind_group_cached(device, params.previous_frame);
+        // Get or create cached bind groups
+        let source_bind_group = self.get_or_create_bind_group(device, base.source);
+        let temporal_bind_group = self.get_or_create_temporal_bind_group(device, params.previous_frame);
 
         let load_op = if base.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -783,12 +803,8 @@ impl MaterialPipeline {
 
         render_pass.set_pipeline(&self.temporal_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-
-        let source_cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, source_cache.get(&source_cache_key).unwrap(), &[]);
-
-        let temporal_cache = self.cached_temporal_bind_groups.borrow();
-        render_pass.set_bind_group(2, temporal_cache.get(&temporal_cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*source_bind_group, &[]);
+        render_pass.set_bind_group(2, &*temporal_bind_group, &[]);
 
         render_pass.draw(0..3, 0..1);
     }
@@ -831,9 +847,9 @@ impl MaterialPipeline {
         let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
         self.update_adaptive_uniforms(queue, &adaptive_uniforms);
 
-        // Ensure bind groups are cached
-        let source_cache_key = self.ensure_bind_group_cached(device, base.source);
-        let temporal_cache_key = self.ensure_temporal_bind_group_cached(device, params.previous_frame);
+        // Get or create cached bind groups
+        let source_bind_group = self.get_or_create_bind_group(device, base.source);
+        let temporal_bind_group = self.get_or_create_temporal_bind_group(device, params.previous_frame);
 
         let load_op = if base.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -864,12 +880,8 @@ impl MaterialPipeline {
 
         render_pass.set_pipeline(&self.temporal_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-
-        let source_cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, source_cache.get(&source_cache_key).unwrap(), &[]);
-
-        let temporal_cache = self.cached_temporal_bind_groups.borrow();
-        render_pass.set_bind_group(2, temporal_cache.get(&temporal_cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*source_bind_group, &[]);
+        render_pass.set_bind_group(2, &*temporal_bind_group, &[]);
 
         render_pass.draw(0..3, 0..1);
     }

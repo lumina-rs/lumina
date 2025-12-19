@@ -4,7 +4,7 @@
 //! - [`TextPipeline`] - Basic text rendering from glyph atlas
 //! - [`StyledTextPipeline`] - Extended with outline and shadow effects
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -217,6 +217,8 @@ impl TextPipeline {
     /// This avoids per-frame bind group allocations by caching based on the
     /// texture view pointer address. The atlas texture rarely changes, so
     /// cache hit rate is very high. Uses interior mutability for ergonomic API.
+    ///
+    /// Returns a cache key that can be passed to [`get_cached_atlas_bind_group`].
     pub fn ensure_atlas_bind_group_cached(
         &self,
         device: &wgpu::Device,
@@ -247,9 +249,12 @@ impl TextPipeline {
     ///
     /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
     /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> std::cell::Ref<'_, wgpu::BindGroup> {
-        std::cell::Ref::map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&cache_key).unwrap()
+    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Ref<'_, wgpu::BindGroup> {
+        Ref::map(self.cached_bind_groups.borrow(), |cache| {
+            // Invariant: caller must have called ensure_atlas_bind_group_cached first
+            cache
+                .get(&cache_key)
+                .expect("bind group key from ensure_atlas_bind_group_cached")
         })
     }
 
@@ -482,6 +487,8 @@ impl StyledTextPipeline {
     /// This avoids per-frame bind group allocations by caching based on the
     /// texture view pointer address. The atlas texture rarely changes, so
     /// cache hit rate is very high. Uses interior mutability for ergonomic API.
+    ///
+    /// Returns a cache key that can be passed to [`get_cached_atlas_bind_group`].
     pub fn ensure_atlas_bind_group_cached(
         &self,
         device: &wgpu::Device,
@@ -512,9 +519,12 @@ impl StyledTextPipeline {
     ///
     /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
     /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> std::cell::Ref<'_, wgpu::BindGroup> {
-        std::cell::Ref::map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&cache_key).unwrap()
+    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Ref<'_, wgpu::BindGroup> {
+        Ref::map(self.cached_bind_groups.borrow(), |cache| {
+            // Invariant: caller must have called ensure_atlas_bind_group_cached first
+            cache
+                .get(&cache_key)
+                .expect("bind group key from ensure_atlas_bind_group_cached")
         })
     }
 

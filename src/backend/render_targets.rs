@@ -74,6 +74,11 @@ impl DepthStencilMode {
     }
 }
 
+/// Error when creating a depth/stencil buffer with `DepthStencilMode::None`.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("DepthStencilBuffer requires a non-None mode")]
+pub struct DepthStencilModeError;
+
 /// A depth/stencil buffer with its associated texture and view.
 pub struct DepthStencilBuffer {
     /// The underlying texture.
@@ -101,19 +106,19 @@ impl DepthStencilBuffer {
     /// * `mode` - The depth/stencil mode (must not be `None`)
     /// * `label` - Optional debug label
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `mode` is `DepthStencilMode::None`.
+    /// Returns [`DepthStencilModeError`] if `mode` is `DepthStencilMode::None`.
     pub fn new(
         device: &wgpu::Device,
         width: u32,
         height: u32,
         mode: DepthStencilMode,
         label: Option<&str>,
-    ) -> Self {
+    ) -> Result<Self, DepthStencilModeError> {
         let format = mode
             .format()
-            .expect("DepthStencilBuffer requires a non-None mode");
+            .ok_or(DepthStencilModeError)?;
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label,
@@ -132,14 +137,14 @@ impl DepthStencilBuffer {
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        Self {
+        Ok(Self {
             texture,
             view,
             format,
             width,
             height,
             mode,
-        }
+        })
     }
 
     /// Creates a wgpu depth/stencil attachment for a render pass.
@@ -597,13 +602,14 @@ impl RenderTargetManager {
             && (ds.width != new_scene_bucket.0 || ds.height != new_scene_bucket.1)
         {
             let mode = ds.mode;
+            // Mode is from existing buffer, guaranteed non-None
             self.depth_stencil = Some(DepthStencilBuffer::new(
                 device,
                 new_scene_bucket.0,
                 new_scene_bucket.1,
                 mode,
                 Some("Depth/Stencil Buffer"),
-            ));
+            ).expect("existing depth/stencil buffer has valid mode"));
         }
     }
 
@@ -689,13 +695,14 @@ impl RenderTargetManager {
                 }
 
                 // Create new buffer at scene dimensions (bucket-rounded)
+                // Mode is guaranteed non-None (handled in first match arm)
                 self.depth_stencil = Some(DepthStencilBuffer::new(
                     device,
                     self.scene.width,
                     self.scene.height,
                     mode,
                     Some("Depth/Stencil Buffer"),
-                ));
+                ).expect("mode is non-None in this branch"));
             }
         }
     }

@@ -26,7 +26,7 @@
 //!
 //! SIGGRAPH 2015 - ARM "Bandwidth-efficient rendering"
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -407,26 +407,41 @@ impl DualFilterPipeline {
     }
 
     /// Gets or creates a bind group for the given texture view.
-    fn get_bind_group(&self, device: &wgpu::Device, texture_view: &wgpu::TextureView) -> usize {
+    ///
+    /// Returns a `Ref` to the bind group that must be held during the render pass.
+    fn get_or_create_bind_group(
+        &self,
+        device: &wgpu::Device,
+        texture_view: &wgpu::TextureView,
+    ) -> Ref<'_, wgpu::BindGroup> {
         let key = texture_view as *const _ as usize;
-        let mut cache = self.cached_bind_groups.borrow_mut();
-        cache.entry(key).or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("DualFilter Texture Bind Group"),
-                layout: &self.texture_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        });
-        key
+
+        // Ensure the bind group exists (mutable borrow scope)
+        {
+            let mut cache = self.cached_bind_groups.borrow_mut();
+            cache.entry(key).or_insert_with(|| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("DualFilter Texture Bind Group"),
+                    layout: &self.texture_bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(texture_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                })
+            });
+        }
+
+        // Return a mapped Ref to the bind group
+        Ref::map(self.cached_bind_groups.borrow(), |cache| {
+            // Invariant: we just inserted this key above
+            cache.get(&key).expect("bind group was just inserted")
+        })
     }
 
     /// Clears the bind group cache.
@@ -572,7 +587,7 @@ impl DualFilterPipeline {
         };
         self.update_uniforms(queue, &uniforms);
 
-        let cache_key = self.get_bind_group(device, source);
+        let bind_group = self.get_or_create_bind_group(device, source);
         let target = &self.mip_levels[dst_mip].view;
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -593,8 +608,7 @@ impl DualFilterPipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        let cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -627,7 +641,7 @@ impl DualFilterPipeline {
 
         // Get bind group for source before borrowing mip_levels mutably
         let src_view = &self.mip_levels[src_mip].view;
-        let cache_key = self.get_bind_group(device, src_view);
+        let bind_group = self.get_or_create_bind_group(device, src_view);
 
         let target = &self.mip_levels[dst_mip].view;
 
@@ -649,8 +663,7 @@ impl DualFilterPipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        let cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -682,7 +695,7 @@ impl DualFilterPipeline {
         self.update_uniforms(queue, &uniforms);
 
         let src_view = &self.mip_levels[src_mip].view;
-        let cache_key = self.get_bind_group(device, src_view);
+        let bind_group = self.get_or_create_bind_group(device, src_view);
 
         let target = &self.mip_levels[dst_mip].view;
 
@@ -704,8 +717,7 @@ impl DualFilterPipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        let cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -737,7 +749,7 @@ impl DualFilterPipeline {
         self.update_uniforms(queue, &uniforms);
 
         let src_view = &self.mip_levels[src_mip].view;
-        let cache_key = self.get_bind_group(device, src_view);
+        let bind_group = self.get_or_create_bind_group(device, src_view);
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("DualFilter Upsample to Target Pass"),
@@ -757,8 +769,7 @@ impl DualFilterPipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        let cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 

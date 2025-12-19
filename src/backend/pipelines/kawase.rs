@@ -24,7 +24,7 @@
 //! GDC 2003 - Kawase, "Frame Buffer Postprocessing Effects in
 //! DOUBLE-S.T.E.A.L (Wreckless)"
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -250,31 +250,42 @@ impl KawasePipeline {
         }
     }
 
-    /// Ensures a bind group for the texture view is cached, creating one if needed.
-    fn ensure_bind_group_cached(
+    /// Gets or creates a cached bind group for the texture view.
+    ///
+    /// Returns a `Ref` to the bind group that must be held during the render pass.
+    fn get_or_create_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> usize {
+    ) -> Ref<'_, wgpu::BindGroup> {
         let key = texture_view as *const _ as usize;
-        let mut cache = self.cached_bind_groups.borrow_mut();
-        cache.entry(key).or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Kawase Texture Bind Group (Cached)"),
-                layout: &self.texture_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        });
-        key
+
+        // Ensure the bind group exists (mutable borrow scope)
+        {
+            let mut cache = self.cached_bind_groups.borrow_mut();
+            cache.entry(key).or_insert_with(|| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Kawase Texture Bind Group (Cached)"),
+                    layout: &self.texture_bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(texture_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                })
+            });
+        }
+
+        // Return a mapped Ref to the bind group
+        Ref::map(self.cached_bind_groups.borrow(), |cache| {
+            // Invariant: we just inserted this key above
+            cache.get(&key).expect("bind group was just inserted")
+        })
     }
 
     /// Clears the bind group cache.
@@ -318,7 +329,7 @@ impl KawasePipeline {
         };
         self.update_uniforms(queue, &uniforms);
 
-        let cache_key = self.ensure_bind_group_cached(device, source);
+        let bind_group = self.get_or_create_bind_group(device, source);
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Kawase Blur Pass"),
@@ -344,8 +355,7 @@ impl KawasePipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        let cache = self.cached_bind_groups.borrow();
-        render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -467,8 +477,8 @@ impl KawasePipeline {
                 (blur_b, blur_a)
             };
 
-            // Ensure source texture bind group is cached
-            let cache_key = self.ensure_bind_group_cached(device, source);
+            // Get or create cached bind group for source texture
+            let bind_group = self.get_or_create_bind_group(device, source);
 
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Kawase Blur Pass (Isolated)"),
@@ -494,8 +504,7 @@ impl KawasePipeline {
 
             render_pass.set_pipeline(pipeline);
             render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
-            let cache = self.cached_bind_groups.borrow();
-            render_pass.set_bind_group(1, cache.get(&cache_key).unwrap(), &[]);
+            render_pass.set_bind_group(1, &*bind_group, &[]);
             render_pass.draw(0..3, 0..1);
 
             result_in_a = i % 2 == 1;

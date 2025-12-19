@@ -231,7 +231,7 @@ impl App {
 
         // Build UI and compute layout
         let ui = build_ui(width, height, &theme);
-        let mut tree = ViewTree::new(ui);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
         tree.compute_layout(width, height)
             .expect("layout computation failed");
 

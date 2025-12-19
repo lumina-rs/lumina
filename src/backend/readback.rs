@@ -5,6 +5,18 @@
 
 use std::sync::mpsc;
 
+/// Errors that can occur during texture readback.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadbackError {
+    /// Failed to map the staging buffer for reading.
+    #[error("Buffer mapping failed: {0}")]
+    BufferMapFailed(#[from] wgpu::BufferAsyncError),
+
+    /// The internal channel was closed unexpectedly.
+    #[error("Internal channel closed before mapping completed")]
+    ChannelClosed,
+}
+
 /// Reads texture contents back to CPU memory.
 ///
 /// This struct manages a staging buffer for efficient texture readback.
@@ -86,22 +98,27 @@ impl TextureReadback {
     ///
     /// This is a blocking operation that waits for the GPU to complete.
     /// Call this after submitting the command buffer with `copy_texture_to_buffer`.
-    pub fn read_pixels_blocking(&self, device: &wgpu::Device) -> Vec<u8> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadbackError::BufferMapFailed`] if the GPU buffer mapping fails.
+    /// Returns [`ReadbackError::ChannelClosed`] if the internal synchronization fails.
+    pub fn read_pixels_blocking(&self, device: &wgpu::Device) -> Result<Vec<u8>, ReadbackError> {
         let buffer_slice = self.staging_buffer.slice(..);
 
         // Use a channel to wait for the mapping
         let (tx, rx) = mpsc::channel();
         buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
-            tx.send(result).unwrap();
+            // Ignore send error - receiver might have been dropped if caller gave up
+            let _ = tx.send(result);
         });
 
         // Poll the device until mapping completes
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
 
         // Wait for the result
-        rx.recv()
-            .expect("Channel closed")
-            .expect("Buffer mapping failed");
+        let map_result = rx.recv().map_err(|_| ReadbackError::ChannelClosed)?;
+        map_result?;
 
         // Read the data
         let data = buffer_slice.get_mapped_range();
@@ -117,7 +134,7 @@ impl TextureReadback {
         drop(data);
         self.staging_buffer.unmap();
 
-        pixels
+        Ok(pixels)
     }
 
     /// Returns the dimensions this readback was created for.

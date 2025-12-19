@@ -366,7 +366,7 @@ impl HeadlessContext {
 
         self.queue.submit(std::iter::once(encoder.finish()));
 
-        readback.read_pixels_blocking(&self.device)
+        readback.read_pixels_blocking(&self.device).expect("Failed to read pixels from GPU")
     }
 
 

@@ -78,7 +78,12 @@ impl ViewTree {
     // ==========================================================================
 
     /// Creates a new ViewTree with the given root view.
-    pub fn new(root: View) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError`] if the layout tree cannot be built (e.g., node
+    /// creation fails due to capacity limits).
+    pub fn new(root: View) -> Result<Self, LayoutError> {
         let now = Instant::now();
         let mut tree = Self {
             root,
@@ -100,19 +105,20 @@ impl ViewTree {
             double_click_interval: Duration::from_millis(500),
             double_click_distance: 4.0,
         };
-        tree.build_layout_tree();
-        tree
+        tree.build_layout_tree()?;
+        Ok(tree)
     }
 
     /// Rebuilds the layout tree from the view hierarchy.
-    fn build_layout_tree(&mut self) {
+    fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
         self.view_to_node.clear();
         let root_node = build_node_recursive(
             &self.root,
             &mut self.layout,
             &mut self.view_to_node,
-        );
+        )?;
         self.root_node = Some(root_node);
+        Ok(())
     }
 
     /// Returns a reference to the root view.
@@ -121,9 +127,13 @@ impl ViewTree {
     }
 
     /// Updates the root view and rebuilds the layout tree.
-    pub fn set_root(&mut self, root: View) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
+    pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
         self.root = root;
-        self.build_layout_tree();
+        self.build_layout_tree()
     }
 
     // ==========================================================================
@@ -179,7 +189,7 @@ impl ViewTree {
         }
 
         // Rebuild layout tree with text measurements applied as min_size
-        self.rebuild_layout_tree_with_text();
+        self.rebuild_layout_tree_with_text()?;
 
         // Compute layout
         if let Some(root) = self.root_node {
@@ -195,15 +205,16 @@ impl ViewTree {
     }
 
     /// Rebuilds the layout tree, applying text measurements as intrinsic sizes.
-    fn rebuild_layout_tree_with_text(&mut self) {
+    fn rebuild_layout_tree_with_text(&mut self) -> Result<(), LayoutError> {
         self.view_to_node.clear();
         let root_node = build_node_with_text_recursive(
             &self.root,
             &mut self.layout,
             &mut self.view_to_node,
             &self.text_measurements,
-        );
+        )?;
         self.root_node = Some(root_node);
+        Ok(())
     }
 
     // ==========================================================================

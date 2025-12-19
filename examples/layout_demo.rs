@@ -359,7 +359,7 @@ impl ApplicationHandler for App {
             .expect("Failed to create GPU state");
 
         // Create the view tree with our UI
-        let view_tree = ViewTree::new(create_ui());
+        let view_tree = ViewTree::new(create_ui()).expect("failed to create view tree");
 
         self.window = Some(window);
         self.gpu = Some(gpu);

@@ -334,7 +334,7 @@ fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
         .child(central_panel)
         .child(status_indicator);
 
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(width, height).unwrap();
     tree
 }

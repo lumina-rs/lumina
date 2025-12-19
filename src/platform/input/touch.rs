@@ -459,8 +459,12 @@ impl GestureRecognizer {
                 return None;
             }
 
-            let initial_dist = self.initial_distance.unwrap();
-            let initial_ang = self.initial_angle.unwrap();
+            let Some(initial_dist) = self.initial_distance else {
+                return None;
+            };
+            let Some(initial_ang) = self.initial_angle else {
+                return None;
+            };
 
             let scale = current_distance / initial_dist;
             let angle_delta = current_angle - initial_ang;

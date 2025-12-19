@@ -36,9 +36,9 @@ pub use cursors::{CursorPosition, LateUniforms};
 pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 #[cfg(feature = "text")]
 pub use headless::HeadlessTextRenderer;
-pub use readback::TextureReadback;
+pub use readback::{ReadbackError, TextureReadback};
 pub use render_targets::{
-    DepthStencilBuffer, DepthStencilMode, RenderTarget, RenderTargetManager, TexturePool,
+    DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager, TexturePool,
 };
 pub use renderer::{Frame, PresentationMode, RenderError, Renderer};
 pub use textures::{TextureError, TextureInfo, TextureManager};

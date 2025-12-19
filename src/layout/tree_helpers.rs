@@ -11,47 +11,51 @@ use crate::api::{Dimension, View, ViewId};
 
 use super::style_convert::convert_style_to_taffy;
 use super::taffy_layout::Layout;
+use super::LayoutError;
 
 /// Recursively builds Taffy nodes from a View.
 ///
 /// This is a free function to avoid borrow conflicts in ViewTree::build_layout_tree.
+///
+/// # Errors
+///
+/// Returns [`LayoutError`] if node creation fails (e.g., capacity limits).
 pub fn build_node_recursive(
     view: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
-) -> NodeId {
+) -> Result<NodeId, LayoutError> {
     let taffy_style = convert_style_to_taffy(&view.style);
 
-    let child_nodes: Vec<NodeId> = view
-        .children
-        .iter()
-        .map(|child| build_node_recursive(child, layout, view_to_node))
-        .collect();
+    let mut child_nodes = Vec::with_capacity(view.children.len());
+    for child in &view.children {
+        child_nodes.push(build_node_recursive(child, layout, view_to_node)?);
+    }
 
     let node = if child_nodes.is_empty() {
-        layout
-            .create_node(taffy_style)
-            .expect("failed to create layout node - this is a Lumina bug")
+        layout.create_node(taffy_style)?
     } else {
-        layout
-            .create_node_with_children(taffy_style, &child_nodes)
-            .expect("failed to create layout node with children - this is a Lumina bug")
+        layout.create_node_with_children(taffy_style, &child_nodes)?
     };
 
     view_to_node.insert(view.id(), node);
-    node
+    Ok(node)
 }
 
 /// Recursively builds Taffy nodes from a View, applying text measurements as intrinsic sizes.
 ///
 /// This variant of `build_node_recursive` uses cached text measurements to set
 /// minimum sizes for Views with text content.
+///
+/// # Errors
+///
+/// Returns [`LayoutError`] if node creation fails (e.g., capacity limits).
 pub fn build_node_with_text_recursive(
     view: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
     text_measurements: &HashMap<ViewId, (f32, f32)>,
-) -> NodeId {
+) -> Result<NodeId, LayoutError> {
     let mut taffy_style = convert_style_to_taffy(&view.style);
 
     // If this view has measured text content, use it to set min_size
@@ -70,24 +74,19 @@ pub fn build_node_with_text_recursive(
         }
     }
 
-    let child_nodes: Vec<NodeId> = view
-        .children
-        .iter()
-        .map(|child| build_node_with_text_recursive(child, layout, view_to_node, text_measurements))
-        .collect();
+    let mut child_nodes = Vec::with_capacity(view.children.len());
+    for child in &view.children {
+        child_nodes.push(build_node_with_text_recursive(child, layout, view_to_node, text_measurements)?);
+    }
 
     let node = if child_nodes.is_empty() {
-        layout
-            .create_node(taffy_style)
-            .expect("failed to create layout node - this is a Lumina bug")
+        layout.create_node(taffy_style)?
     } else {
-        layout
-            .create_node_with_children(taffy_style, &child_nodes)
-            .expect("failed to create layout node with children - this is a Lumina bug")
+        layout.create_node_with_children(taffy_style, &child_nodes)?
     };
 
     view_to_node.insert(view.id(), node);
-    node
+    Ok(node)
 }
 
 /// Collects text measurement info from the view tree.

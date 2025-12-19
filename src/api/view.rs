@@ -817,10 +817,7 @@ impl View {
 
     /// Ensures the handlers struct exists and returns a mutable reference.
     fn ensure_handlers(&mut self) -> &mut EventHandlers {
-        if self.handlers.is_none() {
-            self.handlers = Some(Box::default());
-        }
-        self.handlers.as_mut().unwrap()
+        self.handlers.get_or_insert_with(Box::default)
     }
 }
 

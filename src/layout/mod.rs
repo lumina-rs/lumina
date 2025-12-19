@@ -24,7 +24,7 @@
 //!     .text("Click me")
 //!     .font_size(14.0);
 //!
-//! let mut tree = ViewTree::new(button);
+//! let mut tree = ViewTree::new(button).expect("failed to create view tree");
 //! tree.compute_layout_with_text(800.0, 600.0, &mut text_renderer)?;
 //!
 //! let quads = tree.generate_quads();
@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn view_tree_compute_layout_succeeds() {
         let view = View::new();
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         let result = tree.compute_layout(800.0, 600.0);
         assert!(result.is_ok());
     }
@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn view_tree_generate_quads_empty_view() {
         let view = View::new();
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
         let quads = tree.generate_quads();
         assert!(quads.is_empty());
@@ -80,7 +80,7 @@ mod tests {
             s.height = 50.0.into();
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
         let quads = tree.generate_quads();
         assert_eq!(quads.len(), 1);
@@ -94,7 +94,7 @@ mod tests {
             s.height = 100.0.into();
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         assert!(tree.node_at(150.0, 150.0).is_none());
@@ -109,7 +109,7 @@ mod tests {
             s
         });
         let view_id = view.id();
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         assert_eq!(tree.node_at(50.0, 50.0), Some(view_id));
@@ -132,7 +132,7 @@ mod tests {
             })
             .children([child]);
 
-        let mut tree = ViewTree::new(parent);
+        let mut tree = ViewTree::new(parent).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         assert_eq!(tree.node_at(25.0, 25.0), Some(child_id));
@@ -146,7 +146,7 @@ mod tests {
             s
         });
         let view_id = view.id();
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let bounds = tree.get_bounds(view_id).unwrap();
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn view_tree_get_bounds_returns_none_for_unknown_id() {
         let view = View::new();
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let unknown_id = crate::api::ViewId(999999);
@@ -173,7 +173,7 @@ mod tests {
             s
         });
         let view_id = view.id();
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let padding = tree.get_padding(view_id).unwrap();
@@ -187,7 +187,7 @@ mod tests {
             s
         });
         let view_id = view.id();
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let margin = tree.get_margin(view_id).unwrap();
@@ -204,7 +204,7 @@ mod tests {
             s
         });
         let view_id = view.id();
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         assert_eq!(tree.node_at_pos(Vec2::new(50.0, 50.0)), Some(view_id));
@@ -219,7 +219,7 @@ mod tests {
             s.height = 100.0.into();
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         assert!(tree.node_at_pos(Vec2::new(200.0, 200.0)).is_none());
@@ -234,7 +234,7 @@ mod tests {
             s.height = 100.0.into();
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         assert!(tree.is_point_over_ui(Vec2::new(50.0, 50.0)));
@@ -249,7 +249,7 @@ mod tests {
             s.height = 100.0.into();
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         assert!(!tree.is_point_over_ui(Vec2::new(200.0, 200.0)));
@@ -292,7 +292,7 @@ mod tests {
             })
             .children([child]);
 
-        let mut tree = ViewTree::new(parent);
+        let mut tree = ViewTree::new(parent).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let groups = tree.generate_clipped_quads();
@@ -320,7 +320,7 @@ mod tests {
             })
             .children([child]);
 
-        let mut tree = ViewTree::new(parent);
+        let mut tree = ViewTree::new(parent).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let groups = tree.generate_clipped_quads();
@@ -388,7 +388,7 @@ mod tests {
             })
             .children([front, back]);
 
-        let mut tree = ViewTree::new(container);
+        let mut tree = ViewTree::new(container).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
@@ -432,7 +432,7 @@ mod tests {
             })
             .children([first, second, third]);
 
-        let mut tree = ViewTree::new(container);
+        let mut tree = ViewTree::new(container).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
@@ -454,7 +454,7 @@ mod tests {
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
@@ -471,7 +471,7 @@ mod tests {
             s.transform_origin = [0.0, 0.0];
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
@@ -488,7 +488,7 @@ mod tests {
             s
         });
 
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
@@ -507,7 +507,7 @@ mod tests {
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
@@ -525,7 +525,7 @@ mod tests {
             s.gradient_end = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
@@ -544,7 +544,7 @@ mod tests {
             s.gradient_angle = 45.0;
             s
         });
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
@@ -563,7 +563,7 @@ mod tests {
             s
         });
 
-        let mut tree = ViewTree::new(view);
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();

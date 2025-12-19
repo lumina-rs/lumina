@@ -113,9 +113,12 @@ impl<T: Clone> Signal<T> {
             if let Some(weak_effect) = current.borrow().as_ref() {
                 let mut observers = self.inner.observers.borrow_mut();
                 // Check if already tracking (avoid duplicates)
-                let already_tracked = observers
-                    .iter()
-                    .any(|w| w.upgrade().is_some_and(|e| Rc::ptr_eq(&e, &weak_effect.upgrade().unwrap())));
+                let already_tracked = observers.iter().any(|w| {
+                    match (w.upgrade(), weak_effect.upgrade()) {
+                        (Some(existing), Some(current)) => Rc::ptr_eq(&existing, &current),
+                        _ => false,
+                    }
+                });
                 if !already_tracked {
                     observers.push(weak_effect.clone());
                 }

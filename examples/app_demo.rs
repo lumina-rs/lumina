@@ -490,7 +490,7 @@ impl App {
         // Build UI with View/Style, compute layout with ViewTree
         // =====================================================================
         let ui = build_ui(&theme, w, h, &tasks, self.hovered_task);
-        let mut tree = ViewTree::new(ui);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
         tree.compute_layout(w, h).expect("layout computation failed");
 
         // =====================================================================

@@ -200,7 +200,7 @@ impl Compositor {
         // Validate capacity
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_ref().unwrap();
+            let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
             if !pool.has_capacity_for(backdrop.regions.len()) {
                 return Err(CompositorError::TooManyBackdropRegions {
                     requested: backdrop.regions.len(),
@@ -303,7 +303,7 @@ impl Compositor {
             // Blit scene[expanded_rect] → pool.blur_a[i]
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let scene_view = &resources.render_targets.scene.view;
-            let pool = resources.region_blur_pool.as_ref().unwrap();
+            let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
 
             resources.blit_pipeline.encode_copy_isolated(
                 request.encoder,
@@ -329,7 +329,7 @@ impl Compositor {
             let config = &region.config;
 
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_ref().unwrap();
+            let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
             let blur_a = pool.blur_a_view(i);
             let blur_b = pool.blur_b_view(i);
 
@@ -534,7 +534,7 @@ impl Compositor {
         time: f32,
     ) -> Result<(), CompositorError> {
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let pool = resources.region_blur_pool.as_ref().unwrap();
+        let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
 
         let blur_result_view = if blur_result_in_a {
             pool.blur_a_view(region_index)
@@ -614,12 +614,12 @@ impl Compositor {
         // Ensure history texture exists for this region
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_mut().unwrap();
+            let pool = resources.region_blur_pool.as_mut().ok_or(CompositorError::NotInitialized)?;
             pool.ensure_history_texture(device, region_index);
         }
 
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let pool = resources.region_blur_pool.as_ref().unwrap();
+        let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
 
         let blur_result_view = if blur_result_in_a {
             pool.blur_a_view(region_index)
@@ -679,7 +679,7 @@ impl Compositor {
         // (separate scope to avoid borrow conflicts)
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_ref().unwrap();
+            let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
 
             // Re-acquire blur_result_view in this scope
             let blur_result_view = if blur_result_in_a {
@@ -709,7 +709,7 @@ impl Compositor {
         // Mark history as valid (separate mutable scope)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_mut().unwrap();
+            let pool = resources.region_blur_pool.as_mut().ok_or(CompositorError::NotInitialized)?;
             pool.mark_history_valid(region_index);
         }
 

@@ -11,7 +11,7 @@ use std::time::Duration;
 #[test]
 fn view_tree_new_creates_tree() {
     let root = View::new().background(Color::WHITE);
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     assert!(tree.root_node.is_some());
 }
@@ -20,7 +20,7 @@ fn view_tree_new_creates_tree() {
 fn view_tree_root_returns_reference() {
     let root = View::new().background(Color::WHITE);
     let root_id = root.id();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     assert_eq!(tree.root().id(), root_id);
 }
@@ -29,13 +29,13 @@ fn view_tree_root_returns_reference() {
 fn view_tree_set_root_updates_tree() {
     let root1 = View::new();
     let root1_id = root1.id();
-    let mut tree = ViewTree::new(root1);
+    let mut tree = ViewTree::new(root1).expect("failed to create view tree");
 
     assert_eq!(tree.root().id(), root1_id);
 
     let root2 = View::new();
     let root2_id = root2.id();
-    tree.set_root(root2);
+    tree.set_root(root2).expect("failed to set root");
 
     assert_eq!(tree.root().id(), root2_id);
     assert_ne!(root1_id, root2_id);
@@ -47,7 +47,7 @@ fn view_tree_builds_node_mapping() {
     let child_id = child.id();
     let root = View::new().child(child);
     let root_id = root.id();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     assert!(tree.view_to_node_id(root_id).is_some());
     assert!(tree.view_to_node_id(child_id).is_some());
@@ -58,7 +58,7 @@ fn view_tree_builds_node_mapping() {
 #[test]
 fn view_tree_compute_layout() {
     let root = View::new().style(Style::new().width(100.0).height(100.0));
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
 
     let result = tree.compute_layout(800.0, 600.0);
     assert!(result.is_ok());
@@ -71,7 +71,7 @@ fn view_tree_compute_layout_with_children() {
         .child(View::new().style(Style::new().height(50.0)))
         .child(View::new().style(Style::new().height(50.0)));
 
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     let result = tree.compute_layout(800.0, 600.0);
     assert!(result.is_ok());
 }
@@ -81,7 +81,7 @@ fn view_tree_compute_layout_with_children() {
 #[test]
 fn view_tree_generate_quads_empty_for_transparent() {
     let root = View::new(); // No background = transparent
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(100.0, 100.0).unwrap();
 
     let quads = tree.generate_quads();
@@ -92,7 +92,7 @@ fn view_tree_generate_quads_empty_for_transparent() {
 fn view_tree_generate_quads_with_background() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0).background(Color::WHITE));
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let quads = tree.generate_quads();
@@ -104,7 +104,7 @@ fn view_tree_generate_quads_with_background() {
 fn view_tree_generate_quads_with_border() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0).border(2.0, Color::BLACK));
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let quads = tree.generate_quads();
@@ -119,7 +119,7 @@ fn view_tree_generate_quads_sorted_by_z_index() {
         .child(View::new().style(Style::new().width(50.0).height(50.0).background(Color::BLACK).z_index(2.0)))
         .child(View::new().style(Style::new().width(50.0).height(50.0).background(Color::BLACK).z_index(1.0)));
 
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let quads = tree.generate_quads();
@@ -132,7 +132,7 @@ fn view_tree_generate_clipped_quads() {
     let root = View::new()
         .style(Style::new().width(200.0).height(200.0).background(Color::WHITE));
 
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let groups = tree.generate_clipped_quads();
@@ -146,7 +146,7 @@ fn view_tree_node_at_finds_root() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0));
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let found = tree.node_at(50.0, 50.0);
@@ -157,7 +157,7 @@ fn view_tree_node_at_finds_root() {
 fn view_tree_node_at_returns_none_outside_bounds() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0));
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let found = tree.node_at(200.0, 200.0);
@@ -174,7 +174,7 @@ fn view_tree_node_at_finds_deepest_child() {
         .style(Style::new().width(200.0).height(200.0).padding(25.0))
         .child(inner_child);
 
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Click in the inner child area
@@ -187,7 +187,7 @@ fn view_tree_node_at_pos() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0));
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let found = tree.node_at_pos(Vec2::new(50.0, 50.0));
@@ -198,7 +198,7 @@ fn view_tree_node_at_pos() {
 fn view_tree_is_point_over_ui() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0));
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     assert!(tree.is_point_over_ui(Vec2::new(50.0, 50.0)));
@@ -212,7 +212,7 @@ fn view_tree_get_bounds() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0));
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let bounds = tree.get_bounds(root_id);
@@ -232,7 +232,7 @@ fn view_tree_get_bounds_for_child() {
         .style(Style::new().width(200.0).height(200.0).padding(10.0))
         .child(child);
 
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let bounds = tree.get_bounds(child_id);
@@ -250,7 +250,7 @@ fn view_tree_get_padding() {
     let root = View::new()
         .style(Style::new().padding(16.0));
     let root_id = root.id();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     let padding = tree.get_padding(root_id);
     assert!(padding.is_some());
@@ -262,7 +262,7 @@ fn view_tree_get_margin() {
     let root = View::new()
         .style(Style::new().margin(8.0));
     let root_id = root.id();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     let margin = tree.get_margin(root_id);
     assert!(margin.is_some());
@@ -274,7 +274,7 @@ fn view_tree_get_margin() {
 #[test]
 fn view_tree_focus_initially_none() {
     let root = View::new();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
     assert!(tree.focused().is_none());
 }
 
@@ -282,7 +282,7 @@ fn view_tree_focus_initially_none() {
 fn view_tree_set_focus() {
     let root = View::new();
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
 
     tree.set_focus(Some(root_id));
     assert_eq!(tree.focused(), Some(root_id));
@@ -292,7 +292,7 @@ fn view_tree_set_focus() {
 fn view_tree_set_focus_none_clears_focus() {
     let root = View::new();
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
 
     tree.set_focus(Some(root_id));
     assert_eq!(tree.focused(), Some(root_id));
@@ -304,7 +304,7 @@ fn view_tree_set_focus_none_clears_focus() {
 #[test]
 fn view_tree_focus_visible() {
     let root = View::new();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
 
     assert!(!tree.is_focus_visible());
 
@@ -318,7 +318,7 @@ fn view_tree_focus_visible() {
 #[test]
 fn view_tree_hovered_initially_none() {
     let root = View::new();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
     assert!(tree.hovered().is_none());
 }
 
@@ -327,7 +327,7 @@ fn view_tree_hovered_initially_none() {
 #[test]
 fn view_tree_captured_initially_none() {
     let root = View::new();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
     assert!(tree.captured().is_none());
 }
 
@@ -335,7 +335,7 @@ fn view_tree_captured_initially_none() {
 fn view_tree_capture_pointer() {
     let root = View::new();
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
 
     tree.capture_pointer(root_id);
     assert_eq!(tree.captured(), Some(root_id));
@@ -345,7 +345,7 @@ fn view_tree_capture_pointer() {
 fn view_tree_release_pointer() {
     let root = View::new();
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
 
     tree.capture_pointer(root_id);
     assert_eq!(tree.captured(), Some(root_id));
@@ -359,7 +359,7 @@ fn view_tree_release_pointer() {
 #[test]
 fn view_tree_set_double_click_interval() {
     let root = View::new();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
 
     tree.set_double_click_interval(Duration::from_millis(300));
     // Can't directly read the value, but it shouldn't panic
@@ -368,7 +368,7 @@ fn view_tree_set_double_click_interval() {
 #[test]
 fn view_tree_set_double_click_distance() {
     let root = View::new();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
 
     tree.set_double_click_distance(8.0);
     // Can't directly read the value, but it shouldn't panic
@@ -380,7 +380,7 @@ fn view_tree_set_double_click_distance() {
 fn view_tree_view_node_pairs() {
     let child = View::new();
     let root = View::new().child(child);
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     let pairs: Vec<_> = tree.view_node_pairs().collect();
     assert_eq!(pairs.len(), 2); // root + child
@@ -390,7 +390,7 @@ fn view_tree_view_node_pairs() {
 fn view_tree_view_to_node_id() {
     let root = View::new();
     let root_id = root.id();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     let node_id = tree.view_to_node_id(root_id);
     assert!(node_id.is_some());
@@ -399,7 +399,7 @@ fn view_tree_view_to_node_id() {
 #[test]
 fn view_tree_view_to_node_id_nonexistent() {
     let root = View::new();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     // Create a view that's not in the tree
     let other = View::new();
@@ -413,7 +413,7 @@ fn view_tree_view_to_node_id_nonexistent() {
 fn view_tree_generate_render_data() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0).background(Color::WHITE));
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let (quads, text) = tree.generate_render_data();
@@ -456,7 +456,7 @@ fn view_tree_get_style_summary() {
     let root = View::new()
         .style(Style::new().width(100.0).height(50.0).background(Color::WHITE));
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let summary = tree.get_style_summary(root_id);
@@ -467,7 +467,7 @@ fn view_tree_get_style_summary() {
 #[test]
 fn view_tree_get_style_summary_nonexistent() {
     let root = View::new();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     let other = View::new();
     let summary = tree.get_style_summary(other.id());
@@ -481,7 +481,7 @@ fn view_tree_get_display_label() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0).background(Color::WHITE));
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let label = tree.get_display_label(root_id);
@@ -494,7 +494,7 @@ fn view_tree_get_display_label() {
 fn view_tree_get_view_path_root() {
     let root = View::new();
     let root_id = root.id();
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     let path = tree.get_view_path(root_id);
     assert!(path.is_some());
@@ -506,7 +506,7 @@ fn view_tree_get_view_path_child() {
     let child = View::new();
     let child_id = child.id();
     let root = View::new().child(child);
-    let tree = ViewTree::new(root);
+    let tree = ViewTree::new(root).expect("failed to create view tree");
 
     let path = tree.get_view_path(child_id);
     assert!(path.is_some());
@@ -520,7 +520,7 @@ fn view_tree_get_computed_padding() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0).padding(10.0));
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let padding = tree.get_computed_padding(root_id);
@@ -538,7 +538,7 @@ fn view_tree_get_computed_margin() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0).margin(5.0));
     let root_id = root.id();
-    let mut tree = ViewTree::new(root);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let margin = tree.get_computed_margin(root_id);

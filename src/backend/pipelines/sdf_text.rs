@@ -16,7 +16,7 @@
 //! | Effects | Limited (raster effects) | Outline, glow, shadow |
 //! | Best for | Body text, fixed-size labels | Headlines, animated text |
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -267,12 +267,15 @@ impl SdfTextPipeline {
     }
 
     /// Returns a borrowed reference to a cached bind group.
-    pub fn get_cached_atlas_bind_group(
-        &self,
-        cache_key: usize,
-    ) -> std::cell::Ref<'_, wgpu::BindGroup> {
-        std::cell::Ref::map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&cache_key).unwrap()
+    ///
+    /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
+    /// to ensure the bind group exists in the cache.
+    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Ref<'_, wgpu::BindGroup> {
+        Ref::map(self.cached_bind_groups.borrow(), |cache| {
+            // Invariant: caller must have called ensure_atlas_bind_group_cached first
+            cache
+                .get(&cache_key)
+                .expect("bind group key from ensure_atlas_bind_group_cached")
         })
     }
 

@@ -679,7 +679,7 @@ mod tests {
             })
             .child(child);
 
-        let mut tree = ViewTree::new(parent);
+        let mut tree = ViewTree::new(parent).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
         tree
     }

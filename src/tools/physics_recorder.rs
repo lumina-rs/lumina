@@ -308,11 +308,12 @@ impl PhysicsRecorder {
     pub fn with_config(config: RecorderConfig) -> Self {
         // Allocate frames directly on the heap to avoid stack overflow
         // (PhysicsFrame is large, MAX_FRAMES is 2400, total ~4.3MB)
+        // The try_into cannot fail: we create exactly MAX_FRAMES elements.
         let frames: Vec<PhysicsFrame> = (0..MAX_FRAMES).map(|_| PhysicsFrame::default()).collect();
         let frames: Box<[PhysicsFrame; MAX_FRAMES]> = frames
             .into_boxed_slice()
             .try_into()
-            .expect("Vec size matches MAX_FRAMES");
+            .expect("invariant: Vec has exactly MAX_FRAMES elements by construction");
 
         Self {
             registry: Vec::new(),

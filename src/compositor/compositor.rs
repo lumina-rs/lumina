@@ -331,7 +331,8 @@ impl Compositor {
         }
 
         // Now add optional pipelines from the set
-        let resources = self.resources.as_mut().unwrap();
+        // Safety: resources were just created above if they didn't exist, so this is always Some
+        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
         for pipeline in set.iter() {
             match pipeline {
                 Pipeline::Sdf | Pipeline::Blit => {
@@ -732,15 +733,16 @@ impl Compositor {
     /// * `device` - The WGPU device
     /// * `max_regions` - Maximum number of simultaneous regions (1-16)
     ///
-    /// # Panics
-    /// Panics if `max_regions` exceeds `MAX_REGIONS_LIMIT` (16) or if
-    /// the compositor hasn't been initialized.
-    pub fn set_max_backdrop_regions(&mut self, device: &wgpu::Device, max_regions: usize) {
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::NotInitialized`] if the compositor hasn't
+    /// been initialized.
+    pub fn set_max_backdrop_regions(&mut self, device: &wgpu::Device, max_regions: usize) -> Result<(), CompositorError> {
         let resources = self
             .resources
             .as_mut()
-            .expect("Compositor must be initialized before setting max backdrop regions");
-        let format = self.state.surface_format.expect("Surface format must be set");
+            .ok_or(CompositorError::NotInitialized)?;
+        let format = self.state.surface_format.ok_or(CompositorError::NotInitialized)?;
         let (blur_w, blur_h) = resources.render_targets.blur_size();
 
         resources.region_blur_pool = Some(RegionBlurPool::new(
@@ -750,6 +752,7 @@ impl Compositor {
             blur_h,
             format,
         ));
+        Ok(())
     }
 
     /// Returns the maximum number of backdrop regions, or None if not initialized.
