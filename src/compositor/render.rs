@@ -11,7 +11,7 @@ use crate::backend::pipelines::{
 };
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
-use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS};
+use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
 use crate::compositor::request::RenderRequest;
 use crate::compositor::Compositor;
 
@@ -201,11 +201,12 @@ impl Compositor {
         // Lazy-initialize region blur pool if needed
         {
             let format = self.state.surface_format.ok_or(CompositorError::NotInitialized)?;
+            let max_regions = self.state.max_backdrop_regions;
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
             if resources.region_blur_pool.is_none() {
                 resources.region_blur_pool = Some(RegionBlurPool::new(
                     device,
-                    DEFAULT_MAX_REGIONS,
+                    max_regions,
                     blur_width,
                     blur_height,
                     format,

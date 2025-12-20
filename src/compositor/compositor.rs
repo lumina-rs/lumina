@@ -193,6 +193,10 @@ impl Compositor {
     ) -> Result<Self, CompositorError> {
         let mut state = CompositorState::with_capacity(width, height, scale_factor, buffer_capacity);
         state.surface_format = Some(surface_format);
+        // Store configured max_backdrop_regions for lazy pool initialization
+        if let Some(regions) = max_backdrop_regions {
+            state.set_max_backdrop_regions(regions);
+        }
 
         // Build resources if prewarm set is provided
         let resources = if let Some(set) = prewarm_set {
@@ -565,7 +569,7 @@ impl Compositor {
         let blur_pipeline = Some(BlurPipeline::new(&device, format));
         let kawase_pipeline = Some(KawasePipeline::new(&device, format));
         let dual_filter_pipeline = Some(DualFilterPipeline::new(&device, format));
-        let material_pipeline = Some(MaterialPipeline::new(&device, &queue, format, DEFAULT_MAX_REGIONS));
+        let material_pipeline = Some(MaterialPipeline::new(&device, &queue, format, state.max_backdrop_regions));
         let text_pipeline = Some(TextPipeline::new(&device, &queue, format));
 
         let resources = CompositorResources {
@@ -768,7 +772,7 @@ impl Compositor {
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
-            material_pipeline: Some(MaterialPipeline::new(device, queue, surface_format, DEFAULT_MAX_REGIONS)),
+            material_pipeline: Some(MaterialPipeline::new(device, queue, surface_format, self.state.max_backdrop_regions)),
             text_pipeline: Some(TextPipeline::new(device, queue, surface_format)),
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,

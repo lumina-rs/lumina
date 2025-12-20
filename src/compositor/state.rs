@@ -10,6 +10,7 @@ use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::occlusion::OcclusionTracker;
+use crate::compositor::region_blur_pool::DEFAULT_MAX_REGIONS;
 
 /// Text queued for rendering via the high-level `text()` API.
 #[derive(Clone)]
@@ -91,6 +92,10 @@ pub struct CompositorState {
     /// Queued text for high-level text API.
     /// Text is added via `compositor.text().queue()` and rendered in `render()`.
     pub queued_text: Vec<QueuedText>,
+
+    /// Maximum number of backdrop regions for lazy pool initialization.
+    /// This stores the configured value so lazy init uses the right capacity.
+    pub max_backdrop_regions: usize,
 }
 
 impl CompositorState {
@@ -114,7 +119,13 @@ impl CompositorState {
             stored_queue: None,
             occlusion_tracker: None,
             queued_text: Vec::new(),
+            max_backdrop_regions: DEFAULT_MAX_REGIONS,
         }
+    }
+
+    /// Sets the maximum number of backdrop regions for lazy pool initialization.
+    pub fn set_max_backdrop_regions(&mut self, max_regions: usize) {
+        self.max_backdrop_regions = max_regions;
     }
 
     /// Scales quad instances for HiDPI and uploads to the GPU buffer.
