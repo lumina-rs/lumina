@@ -108,6 +108,58 @@ Current allocation in `QuadInstance`:
 
 When planning features that need per-instance GPU data, always check the location budget first.
 
+### Rendering Layer Architecture
+
+Lumina has three rendering APIs layered for different use cases:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        Renderer                              │
+│              (convenience wrapper - owns GPU)                │
+│                                                              │
+│  • Owns: device, queue, surface, Compositor                 │
+│  • API: frame().quads().backdrop().present()                │
+│  • API: text("Hello").at(x,y).queue()                       │
+│  • For: Apps that want "just works"                         │
+└─────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                       Compositor                             │
+│              (universal foundation - borrows GPU)            │
+│                                                              │
+│  • Owns: Pipelines, render targets, text infrastructure     │
+│  • Borrows: device, queue (passed to methods)               │
+│  • API: render(RenderRequest) with backdrop support         │
+│  • API: text("Hello").at(x,y).queue()                       │
+│  • For: Game engines, OS shells, advanced users             │
+└─────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    wgpu (GPU abstraction)                    │
+└─────────────────────────────────────────────────────────────┘
+```
+
+**ViewTree** is orthogonal—it generates quads and positioned text, which can be consumed by either layer:
+
+```rust
+// ViewTree generates data, Compositor renders it
+let quads = tree.generate_quads();
+let text = tree.generate_positioned_text();
+compositor.queue_positioned_text(&text);
+compositor.render(&device, &queue, RenderRequest { quads: &quads, ... })?;
+```
+
+**When to use which:**
+
+| Persona | Uses | Why |
+|---------|------|-----|
+| Simple app | Renderer | Owns window, wants convenience |
+| Game engine | Compositor | Shares wgpu context with Bevy/etc |
+| OS compositor | Compositor | DRM/KMS, custom window management |
+| Widget toolkit | Compositor | Framework needs full control |
+
 ## Implementation Status
 
 ### Complete (Phases 1-6, 8-10, 8.5)
@@ -407,7 +459,7 @@ This ensures we fix problems properly rather than accumulating hidden complexity
 
 When analyzing plans, reviewing designs, or answering questions with multiple approaches:
 
-1. **Always provide a recommendation** - Don't present options without stating which you recommend and why. The user can always choose differently, but presenting options without guidance wastes time.
+1. **Always provide a recommendation** - Don't present options without stating which you recommend and why. The user can always choose differently, but presenting options without guidance wastes time. Don't include options that are obviously bad like "smallest footprint, most work for users". That's not helpful and wastes time.
 
 2. **Examine reference implementations first** - Before recommending a structure or pattern, check how Apple (CALayer, SwiftUI), CSS, or the dominant framework in the domain solves the same problem. If they all use a flat structure, that's a strong signal.
 
