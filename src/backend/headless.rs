@@ -382,6 +382,14 @@ impl HeadlessContext {
         &self.queue
     }
 
+    /// Returns the texture bind group layout for creating texture bind groups.
+    ///
+    /// Use this with [`TextureManager`](crate::TextureManager) to load textures.
+    #[inline]
+    pub fn texture_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        self.sdf_pipeline.texture_bind_group_layout()
+    }
+
     /// Returns the render target dimensions.
     #[inline]
     pub fn dimensions(&self) -> (u32, u32) {

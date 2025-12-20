@@ -647,6 +647,33 @@ impl Compositor {
         self.resources.is_some()
     }
 
+    /// Returns the texture bind group layout for creating texture bind groups.
+    ///
+    /// Use this with [`TextureManager`](crate::TextureManager) to load textures
+    /// that can be rendered by the compositor.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let layout = compositor.texture_bind_group_layout()
+    ///     .expect("Compositor not initialized");
+    ///
+    /// let texture_id = textures.load_png(
+    ///     &device,
+    ///     &queue,
+    ///     layout,
+    ///     include_bytes!("image.png"),
+    ///     Some("My Image"),
+    /// )?;
+    /// ```
+    ///
+    /// # Returns
+    ///
+    /// Returns `None` if the compositor is not initialized.
+    pub fn texture_bind_group_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.resources.as_ref().map(|r| r.sdf_pipeline.texture_bind_group_layout())
+    }
+
     /// Updates the late-latching uniforms for cursor position.
     ///
     /// This enables low-latency cursor tracking by updating the cursor position

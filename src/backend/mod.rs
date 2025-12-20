@@ -42,7 +42,7 @@ pub use render_targets::{
     DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager, TexturePool,
 };
 pub use renderer::{Frame, PresentationMode, RenderError, Renderer};
-pub use textures::{TextureError, TextureInfo, TextureManager};
+pub use textures::{TextureError, TextureInfo, TextureManager, TextureOptions};
 
 // Web-specific exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]
