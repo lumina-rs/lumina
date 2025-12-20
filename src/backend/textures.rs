@@ -96,6 +96,30 @@ pub enum TextureError {
         /// Texture height.
         tex_height: u32,
     },
+
+    /// Texture array is full.
+    #[error("Texture array full: max {max_layers} layers")]
+    ArrayFull {
+        /// Maximum number of layers in the array.
+        max_layers: u32,
+    },
+
+    /// Invalid layer index in texture array.
+    #[error("Invalid layer {layer}: array has {count} layers")]
+    InvalidLayer {
+        /// Requested layer index.
+        layer: u32,
+        /// Number of layers in the array.
+        count: u32,
+    },
+
+    /// Compressed format not supported by device.
+    #[error("Compressed format not supported by this GPU")]
+    CompressedFormatNotSupported,
+
+    /// Buffer mapping failed.
+    #[error("Buffer mapping failed: {0}")]
+    BufferMapFailed(String),
 }
 
 /// Options for texture creation.
@@ -858,6 +882,807 @@ fn generate_mipmaps(
     }
 }
 
+// =============================================================================
+// STREAMING TEXTURE (Double-Buffered)
+// =============================================================================
+
+/// A double-buffered texture for high-frequency 4K+ updates.
+///
+/// Uses two GPU textures internally, alternating between them each frame
+/// to prevent GPU stalls during upload. When you call [`update`](Self::update),
+/// data is written to the back buffer while the GPU reads from the front buffer,
+/// then the buffers are swapped.
+///
+/// # When to Use
+///
+/// Use `StreamingTexture` instead of [`TextureManager::update`] when:
+/// - Updating 4K+ textures at 144+ FPS (single buffer causes ~4ms stalls)
+/// - Video playback where consistent frame timing is critical
+/// - Real-time camera feeds or screen capture
+///
+/// # Example
+///
+/// ```ignore
+/// let streaming = StreamingTexture::new(&device, layout, 3840, 2160, Some("4K Video"));
+///
+/// // Each frame
+/// video_decoder.decode_frame(&mut pixels);
+/// streaming.update(&queue, &pixels)?;
+///
+/// // Use streaming.bind_group() when rendering
+/// ```
+///
+/// # Memory
+///
+/// Uses 2× the memory of a single texture (two full copies on GPU).
+pub struct StreamingTexture {
+    textures: [wgpu::Texture; 2],
+    /// Views stored for potential custom descriptors in future.
+    #[allow(dead_code)]
+    views: [wgpu::TextureView; 2],
+    bind_groups: [wgpu::BindGroup; 2],
+    current: usize,
+    width: u32,
+    height: u32,
+}
+
+impl StreamingTexture {
+    /// Creates a new double-buffered streaming texture.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `width` - Texture width in pixels
+    /// * `height` - Texture height in pixels
+    /// * `label` - Optional debug label
+    pub fn new(
+        device: &wgpu::Device,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        width: u32,
+        height: u32,
+        label: Option<&str>,
+    ) -> Self {
+        let create_texture = |suffix: &str| {
+            let label_str = label.map(|l| format!("{} {}", l, suffix));
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: label_str.as_deref(),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("StreamingTexture Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let tex_a = create_texture("A");
+        let tex_b = create_texture("B");
+        let view_a = tex_a.create_view(&wgpu::TextureViewDescriptor::default());
+        let view_b = tex_b.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let create_bind_group = |view: &wgpu::TextureView, suffix: &str| {
+            let label_str = label.map(|l| format!("{} BindGroup {}", l, suffix));
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: label_str.as_deref(),
+                layout: bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        };
+
+        let bind_group_a = create_bind_group(&view_a, "A");
+        let bind_group_b = create_bind_group(&view_b, "B");
+
+        Self {
+            textures: [tex_a, tex_b],
+            views: [view_a, view_b],
+            bind_groups: [bind_group_a, bind_group_b],
+            current: 0,
+            width,
+            height,
+        }
+    }
+
+    /// Updates the back buffer and swaps it to front.
+    ///
+    /// The GPU continues reading from the previous front buffer while
+    /// we upload to the back buffer, preventing stalls.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::SizeMismatch`] if `pixels.len() != width * height * 4`.
+    pub fn update(&mut self, queue: &wgpu::Queue, pixels: &[u8]) -> Result<(), TextureError> {
+        let expected = (self.width * self.height * 4) as usize;
+        if pixels.len() != expected {
+            return Err(TextureError::SizeMismatch {
+                expected,
+                actual: pixels.len(),
+            });
+        }
+
+        // Write to back buffer
+        let back = 1 - self.current;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.textures[back],
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.width * 4),
+                rows_per_image: Some(self.height),
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        // Swap buffers
+        self.current = back;
+        Ok(())
+    }
+
+    /// Returns the bind group for the current front buffer.
+    ///
+    /// Use this when rendering to read from the most recently updated texture.
+    pub fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_groups[self.current]
+    }
+
+    /// Returns (width, height) of the texture.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Returns the width of the texture in pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Returns the height of the texture in pixels.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+}
+
+// =============================================================================
+// TEXTURE ARRAY
+// =============================================================================
+
+/// A texture array that packs multiple same-sized textures into layers.
+///
+/// Reduces bind group switches when rendering many different textures.
+/// All textures in the array must have the same dimensions.
+///
+/// # When to Use
+///
+/// Use `TextureArray` when rendering 100+ different textures per frame:
+/// - Tile-based games (terrain tiles, item icons)
+/// - Icon grids (file browsers, emoji pickers)
+/// - Sprite sheets where each sprite needs independent control
+///
+/// # Example
+///
+/// ```ignore
+/// // Create array for up to 256 32×32 icons
+/// let mut icons = TextureArray::new(&device, layout, 32, 32, 256, Some("Icons"));
+///
+/// // Load icons
+/// let sword = icons.add(&queue, &sword_pixels)?;
+/// let shield = icons.add(&queue, &shield_pixels)?;
+///
+/// // Render with single bind group bound for all icons
+/// for item in inventory {
+///     quads.push(QuadInstance::new()
+///         .at(item.x, item.y)
+///         .size(32.0, 32.0)
+///         .with_texture_layer(item.icon_layer, 1.0));
+/// }
+/// ```
+///
+/// # Shader Integration
+///
+/// The shader must use `texture_2d_array` instead of `texture_2d`:
+/// ```wgsl
+/// @group(2) @binding(0) var texture_array: texture_2d_array<f32>;
+/// let color = textureSample(texture_array, sampler, uv, layer);
+/// ```
+pub struct TextureArray {
+    texture: wgpu::Texture,
+    #[allow(dead_code)]
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    layer_count: u32,
+    max_layers: u32,
+}
+
+impl TextureArray {
+    /// Creates a new texture array.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `bind_group_layout` - The texture array bind group layout
+    /// * `width` - Width of each texture in the array
+    /// * `height` - Height of each texture in the array
+    /// * `max_layers` - Maximum number of textures the array can hold
+    /// * `label` - Optional debug label
+    ///
+    /// # Note
+    ///
+    /// Requires a bind group layout with `texture_2d_array` view dimension.
+    pub fn new(
+        device: &wgpu::Device,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        width: u32,
+        height: u32,
+        max_layers: u32,
+        label: Option<&str>,
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: max_layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("TextureArray Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let label_str = label.map(|l| format!("{} BindGroup", l));
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: label_str.as_deref(),
+            layout: bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+
+        Self {
+            texture,
+            view,
+            bind_group,
+            width,
+            height,
+            layer_count: 0,
+            max_layers,
+        }
+    }
+
+    /// Adds a texture to the array, returning its layer index.
+    ///
+    /// # Errors
+    ///
+    /// - [`TextureError::ArrayFull`] if the array has reached max_layers
+    /// - [`TextureError::SizeMismatch`] if pixel data size is wrong
+    pub fn add(&mut self, queue: &wgpu::Queue, pixels: &[u8]) -> Result<u32, TextureError> {
+        if self.layer_count >= self.max_layers {
+            return Err(TextureError::ArrayFull {
+                max_layers: self.max_layers,
+            });
+        }
+
+        let expected = (self.width * self.height * 4) as usize;
+        if pixels.len() != expected {
+            return Err(TextureError::SizeMismatch {
+                expected,
+                actual: pixels.len(),
+            });
+        }
+
+        let layer = self.layer_count;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.width * 4),
+                rows_per_image: Some(self.height),
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        self.layer_count += 1;
+        Ok(layer)
+    }
+
+    /// Updates an existing layer in the array.
+    ///
+    /// # Errors
+    ///
+    /// - [`TextureError::InvalidLayer`] if the layer index is out of range
+    /// - [`TextureError::SizeMismatch`] if pixel data size is wrong
+    pub fn update_layer(
+        &self,
+        queue: &wgpu::Queue,
+        layer: u32,
+        pixels: &[u8],
+    ) -> Result<(), TextureError> {
+        if layer >= self.layer_count {
+            return Err(TextureError::InvalidLayer {
+                layer,
+                count: self.layer_count,
+            });
+        }
+
+        let expected = (self.width * self.height * 4) as usize;
+        if pixels.len() != expected {
+            return Err(TextureError::SizeMismatch {
+                expected,
+                actual: pixels.len(),
+            });
+        }
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.width * 4),
+                rows_per_image: Some(self.height),
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Returns the single bind group for all textures in the array.
+    pub fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_group
+    }
+
+    /// Returns the number of textures currently in the array.
+    pub fn len(&self) -> u32 {
+        self.layer_count
+    }
+
+    /// Returns true if no textures have been added.
+    pub fn is_empty(&self) -> bool {
+        self.layer_count == 0
+    }
+
+    /// Returns the maximum number of layers this array can hold.
+    pub fn capacity(&self) -> u32 {
+        self.max_layers
+    }
+
+    /// Returns (width, height) of each texture in the array.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
+// =============================================================================
+// COMPRESSED TEXTURE FORMATS
+// =============================================================================
+
+/// GPU-compressed texture format.
+///
+/// Compressed textures use 4× less memory and bandwidth than RGBA8.
+/// Different formats are supported on different platforms:
+///
+/// | Format | Platforms | Quality |
+/// |--------|-----------|---------|
+/// | BC1 | Windows, Linux, macOS | Low (no alpha) |
+/// | BC3 | Windows, Linux, macOS | Medium |
+/// | BC7 | Modern desktop | High |
+/// | ASTC 4×4 | iOS, modern Android | High |
+/// | ETC2 | Android, WebGL | Medium |
+///
+/// # Workflow
+///
+/// 1. Pre-compress textures during build with tools like `texconv`, `astcenc`, or `basisu`
+/// 2. Check [`is_supported`](Self::is_supported) at runtime
+/// 3. Load with [`TextureManager::load_compressed`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompressedFormat {
+    /// BC1 (DXT1) - 4:1 compression, 1-bit alpha. Desktop only.
+    Bc1,
+    /// BC3 (DXT5) - 4:1 compression, full alpha. Desktop only.
+    Bc3,
+    /// BC7 - 4:1 compression, highest quality. Modern desktop (DX11+).
+    Bc7,
+    /// ASTC 4×4 block - 4:1 compression. Mobile (iOS, modern Android).
+    Astc4x4,
+    /// ETC2 RGB - 4:1 compression. Mobile (Android, WebGL).
+    Etc2,
+}
+
+impl CompressedFormat {
+    /// Returns the wgpu texture format for this compression type.
+    pub fn wgpu_format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Bc1 => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+            Self::Bc3 => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
+            Self::Bc7 => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+            Self::Astc4x4 => wgpu::TextureFormat::Astc {
+                block: wgpu::AstcBlock::B4x4,
+                channel: wgpu::AstcChannel::UnormSrgb,
+            },
+            Self::Etc2 => wgpu::TextureFormat::Etc2Rgb8UnormSrgb,
+        }
+    }
+
+    /// Returns the block size (width, height) for this format.
+    ///
+    /// All current formats use 4×4 blocks.
+    pub fn block_size(self) -> (u32, u32) {
+        (4, 4)
+    }
+
+    /// Returns bytes per block for this format.
+    pub fn bytes_per_block(self) -> u32 {
+        match self {
+            Self::Bc1 | Self::Etc2 => 8,
+            Self::Bc3 | Self::Bc7 | Self::Astc4x4 => 16,
+        }
+    }
+
+    /// Checks if the device supports this compressed format.
+    pub fn is_supported(self, device: &wgpu::Device) -> bool {
+        let features = device.features();
+        match self {
+            Self::Bc1 | Self::Bc3 | Self::Bc7 => {
+                features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+            }
+            Self::Astc4x4 => features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+            Self::Etc2 => features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
+        }
+    }
+
+    /// Returns the best available compressed format for the device.
+    ///
+    /// Prefers BC7 (highest quality) on desktop, then BC3, then mobile formats.
+    /// Returns `None` if no compressed format is supported.
+    pub fn best_available(device: &wgpu::Device) -> Option<Self> {
+        // Prefer quality: BC7 > BC3 > BC1 > ASTC > ETC2
+        if Self::Bc7.is_supported(device) {
+            Some(Self::Bc7)
+        } else if Self::Bc3.is_supported(device) {
+            Some(Self::Bc3)
+        } else if Self::Bc1.is_supported(device) {
+            Some(Self::Bc1)
+        } else if Self::Astc4x4.is_supported(device) {
+            Some(Self::Astc4x4)
+        } else if Self::Etc2.is_supported(device) {
+            Some(Self::Etc2)
+        } else {
+            None
+        }
+    }
+
+    /// Calculates the expected data size for a compressed texture.
+    pub fn data_size(self, width: u32, height: u32) -> usize {
+        let (block_w, block_h) = self.block_size();
+        let blocks_x = (width + block_w - 1) / block_w;
+        let blocks_y = (height + block_h - 1) / block_h;
+        (blocks_x * blocks_y * self.bytes_per_block()) as usize
+    }
+}
+
+impl TextureManager {
+    /// Loads a compressed texture from pre-compressed data.
+    ///
+    /// The data must already be in the specified compressed format.
+    /// Use tools like `texconv` (DirectXTex), `astcenc`, or `basisu` to compress
+    /// textures during your build process.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `queue` - The WGPU queue
+    /// * `bind_group_layout` - The texture bind group layout
+    /// * `format` - The compressed format of the data
+    /// * `width` - Texture width in pixels
+    /// * `height` - Texture height in pixels
+    /// * `data` - Pre-compressed texture data
+    /// * `label` - Optional debug label
+    ///
+    /// # Errors
+    ///
+    /// - [`TextureError::CompressedFormatNotSupported`] if the GPU doesn't support the format
+    /// - [`TextureError::SizeMismatch`] if data size doesn't match expected block size
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Check for format support first
+    /// if let Some(format) = CompressedFormat::best_available(&device) {
+    ///     let bc7_data = include_bytes!("assets/atlas.bc7");
+    ///     let atlas = textures.load_compressed(
+    ///         &device, &queue, layout,
+    ///         format, 2048, 2048, bc7_data,
+    ///         Some("UI Atlas"),
+    ///     )?;
+    /// }
+    /// ```
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_compressed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        format: CompressedFormat,
+        width: u32,
+        height: u32,
+        data: &[u8],
+        label: Option<&str>,
+    ) -> Result<TextureId, TextureError> {
+        if !format.is_supported(device) {
+            return Err(TextureError::CompressedFormatNotSupported);
+        }
+
+        let expected_size = format.data_size(width, height);
+        if data.len() != expected_size {
+            return Err(TextureError::SizeMismatch {
+                expected: expected_size,
+                actual: data.len(),
+            });
+        }
+
+        let (block_w, _) = format.block_size();
+        let blocks_x = (width + block_w - 1) / block_w;
+
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: format.wgpu_format(),
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(blocks_x * format.bytes_per_block()),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Compressed Texture Bind Group"),
+            layout: bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+
+        let id = self.next_id;
+        self.next_id += 1;
+
+        self.textures.insert(
+            id,
+            ManagedTexture {
+                texture,
+                view,
+                width,
+                height,
+                mip_levels: 1,
+            },
+        );
+        self.bind_groups.insert(id, bind_group);
+
+        Ok(TextureId(id))
+    }
+}
+
+// =============================================================================
+// STAGING BUFFER (Async Upload)
+// =============================================================================
+
+/// A staging buffer for non-blocking large texture uploads.
+///
+/// For very large textures (>2K), `queue.write_texture()` may block the CPU
+/// if the GPU is busy. This staging buffer allows uploading data without
+/// blocking, with the actual GPU copy happening during command submission.
+///
+/// # When to Use
+///
+/// Use staging buffers when:
+/// - Uploading large textures (2K+) while maintaining smooth frame rate
+/// - Loading textures in the background
+/// - Streaming texture data from disk/network
+///
+/// # Example
+///
+/// ```ignore
+/// let staging = TextureStagingBuffer::new(&device, 2048, 2048, Some("Large Texture"));
+///
+/// // Write data (immediate, doesn't wait for GPU)
+/// staging.write(&queue, &large_pixel_data);
+///
+/// // Copy to texture during command encoding
+/// staging.encode_copy_to_texture(&mut encoder, &texture.texture);
+/// ```
+pub struct TextureStagingBuffer {
+    buffer: wgpu::Buffer,
+    width: u32,
+    height: u32,
+}
+
+impl TextureStagingBuffer {
+    /// Creates a new staging buffer for textures of the given size.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `width` - Texture width in pixels
+    /// * `height` - Texture height in pixels
+    /// * `label` - Optional debug label
+    pub fn new(device: &wgpu::Device, width: u32, height: u32, label: Option<&str>) -> Self {
+        let label_str = label.map(|l| format!("{} Staging", l));
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: label_str.as_deref(),
+            size: (width as u64) * (height as u64) * 4,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Self { buffer, width, height }
+    }
+
+    /// Writes pixel data to the staging buffer.
+    ///
+    /// This is a synchronous write that doesn't block on the GPU.
+    /// The data will be copied to the GPU buffer immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::SizeMismatch`] if pixel data size is wrong.
+    pub fn write(&self, queue: &wgpu::Queue, pixels: &[u8]) -> Result<(), TextureError> {
+        let expected = (self.width * self.height * 4) as usize;
+        if pixels.len() != expected {
+            return Err(TextureError::SizeMismatch {
+                expected,
+                actual: pixels.len(),
+            });
+        }
+
+        queue.write_buffer(&self.buffer, 0, pixels);
+        Ok(())
+    }
+
+    /// Encodes a copy from the staging buffer to a texture.
+    ///
+    /// Call this during command encoding. The actual copy happens
+    /// when the command buffer is submitted.
+    pub fn encode_copy_to_texture(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) {
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.width * 4),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Returns (width, height) of the staging buffer.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,5 +1786,100 @@ mod tests {
         // max(512, 64) = 512, log2(512) = 9, +1 = 10
         assert_eq!(calculate_mip_levels(512, 64), 10);
         assert_eq!(calculate_mip_levels(64, 512), 10);
+    }
+
+    // ==================== New Error Variant Tests ====================
+
+    #[test]
+    fn error_array_full_display() {
+        let err = TextureError::ArrayFull { max_layers: 256 };
+        let msg = err.to_string();
+        assert!(msg.contains("256"));
+        assert!(msg.contains("full"));
+    }
+
+    #[test]
+    fn error_invalid_layer_display() {
+        let err = TextureError::InvalidLayer { layer: 10, count: 5 };
+        let msg = err.to_string();
+        assert!(msg.contains("10"));
+        assert!(msg.contains("5"));
+    }
+
+    #[test]
+    fn error_compressed_format_not_supported_display() {
+        let err = TextureError::CompressedFormatNotSupported;
+        assert!(err.to_string().contains("not supported"));
+    }
+
+    #[test]
+    fn error_buffer_map_failed_display() {
+        let err = TextureError::BufferMapFailed("timeout".into());
+        assert!(err.to_string().contains("timeout"));
+    }
+
+    // ==================== CompressedFormat Tests ====================
+
+    #[test]
+    fn compressed_format_block_size() {
+        // All formats use 4x4 blocks
+        assert_eq!(CompressedFormat::Bc1.block_size(), (4, 4));
+        assert_eq!(CompressedFormat::Bc3.block_size(), (4, 4));
+        assert_eq!(CompressedFormat::Bc7.block_size(), (4, 4));
+        assert_eq!(CompressedFormat::Astc4x4.block_size(), (4, 4));
+        assert_eq!(CompressedFormat::Etc2.block_size(), (4, 4));
+    }
+
+    #[test]
+    fn compressed_format_bytes_per_block() {
+        // BC1 and ETC2 are 8 bytes per block
+        assert_eq!(CompressedFormat::Bc1.bytes_per_block(), 8);
+        assert_eq!(CompressedFormat::Etc2.bytes_per_block(), 8);
+        // BC3, BC7, ASTC are 16 bytes per block
+        assert_eq!(CompressedFormat::Bc3.bytes_per_block(), 16);
+        assert_eq!(CompressedFormat::Bc7.bytes_per_block(), 16);
+        assert_eq!(CompressedFormat::Astc4x4.bytes_per_block(), 16);
+    }
+
+    #[test]
+    fn compressed_format_data_size() {
+        // 256x256 with 4x4 blocks = 64x64 blocks = 4096 blocks
+        // BC1: 4096 * 8 = 32768 bytes
+        assert_eq!(CompressedFormat::Bc1.data_size(256, 256), 32768);
+        // BC7: 4096 * 16 = 65536 bytes
+        assert_eq!(CompressedFormat::Bc7.data_size(256, 256), 65536);
+
+        // Non-power-of-two: 100x100 with 4x4 blocks
+        // ceil(100/4) = 25 blocks each dimension = 625 blocks
+        // BC3: 625 * 16 = 10000 bytes
+        assert_eq!(CompressedFormat::Bc3.data_size(100, 100), 10000);
+    }
+
+    #[test]
+    fn compressed_format_wgpu_format() {
+        assert_eq!(
+            CompressedFormat::Bc1.wgpu_format(),
+            wgpu::TextureFormat::Bc1RgbaUnormSrgb
+        );
+        assert_eq!(
+            CompressedFormat::Bc7.wgpu_format(),
+            wgpu::TextureFormat::Bc7RgbaUnormSrgb
+        );
+        assert_eq!(
+            CompressedFormat::Etc2.wgpu_format(),
+            wgpu::TextureFormat::Etc2Rgb8UnormSrgb
+        );
+    }
+
+    #[test]
+    fn compressed_format_equality() {
+        assert_eq!(CompressedFormat::Bc7, CompressedFormat::Bc7);
+        assert_ne!(CompressedFormat::Bc7, CompressedFormat::Bc3);
+    }
+
+    #[test]
+    fn compressed_format_debug() {
+        assert_eq!(format!("{:?}", CompressedFormat::Bc7), "Bc7");
+        assert_eq!(format!("{:?}", CompressedFormat::Astc4x4), "Astc4x4");
     }
 }

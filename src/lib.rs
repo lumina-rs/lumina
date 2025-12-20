@@ -89,6 +89,8 @@ pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 
 // Backend re-exports - core types
 pub use backend::{Frame, HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError, TextureInfo, TextureManager, TextureOptions};
+// Backend re-exports - advanced texture types
+pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagingBuffer};
 #[cfg(feature = "text")]
 pub use backend::HeadlessTextRenderer;
 
