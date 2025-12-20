@@ -159,6 +159,18 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
 
+        // Accessibility: Check if any region has reduced_transparency enabled.
+        // When enabled, we skip blur effects and use solid colors instead.
+        // This respects platform preferences like macOS "Reduce transparency".
+        let any_reduced_transparency = backdrop
+            .regions
+            .iter()
+            .any(|r| r.config.reduced_transparency);
+
+        if any_reduced_transparency {
+            return self.render_with_solid_backdrop_impl(device, queue, request);
+        }
+
         // Validate blur pipeline availability
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -214,8 +226,10 @@ impl Compositor {
         }
 
         // =========================================================================
-        // Pass 1: Render background to scene target
+        // Pass 1a: Render background directly to OUTPUT (visible to user)
         // =========================================================================
+        // NOTE: We render to output first because blitting scene→swapchain doesn't
+        // work reliably on all platforms. This ensures the background is visible.
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
 
@@ -227,16 +241,14 @@ impl Compositor {
             };
             resources.sdf_pipeline.update_uniforms(queue, &uniforms);
 
-            let scene_view = &resources.render_targets.scene.view;
-
             // Scale and upload background instances
             self.state.scale_and_upload_quads(queue, &resources.instance_buffer, request.quads);
             let count = request.quads.len();
 
             let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Background Pass"),
+                label: Some("Lumina Background to Output"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
+                    view: request.output,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(request.clear_color),
@@ -264,26 +276,43 @@ impl Compositor {
         }
 
         // =========================================================================
-        // Blit the sharp background to the output
+        // Pass 1b: Render background to scene texture (for blur regions to sample)
         // =========================================================================
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let scene_view = &resources.render_targets.scene.view;
 
-            resources.blit_pipeline.encode_copy_isolated(
-                request.encoder,
-                queue,
-                device,
-                &BlitCopyParams {
-                    source: scene_view,
-                    target: request.output,
-                    tint: [1.0, 1.0, 1.0, 1.0],
-                    clear: true,
-                    scissor_rect: None,
-                    source_rect: None,
-                    corner_radii: [0.0; 4],
-                },
-            );
+            // Quads are already uploaded, uniforms already set
+            let count = request.quads.len();
+
+            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Background to Scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: scene_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(request.clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            if count > 0 {
+                let tex_bind_group = request
+                    .texture
+                    .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, tex_bind_group, &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+                render_pass.draw(0..6, 0..count as u32);
+            }
         }
 
         // =========================================================================
@@ -570,6 +599,134 @@ impl Compositor {
         render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
         render_pass.draw(0..6, 0..count as u32);
+
+        Ok(())
+    }
+
+    /// Accessibility: Renders backdrop regions as solid colors instead of blur effects.
+    ///
+    /// This method is used when `reduced_transparency` is enabled on any backdrop region.
+    /// It provides an accessible alternative for users who have motion sensitivity or
+    /// prefer reduced visual effects (e.g., macOS "Reduce transparency" setting).
+    ///
+    /// Instead of blur effects, each region is rendered as a solid color quad using
+    /// the region's `solid_fallback_color`.
+    fn render_with_solid_backdrop_impl(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: RenderRequest,
+    ) -> Result<(), CompositorError> {
+        let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+        let (width, height) = self.state.physical_size;
+        let time = request.time;
+
+        // Update SDF uniforms
+        let uniforms = Uniforms {
+            viewport_size: [width as f32, height as f32],
+            time,
+            _padding: 0.0,
+        };
+        resources.sdf_pipeline.update_uniforms(queue, &uniforms);
+
+        // =========================================================================
+        // Pass 1: Render background to output
+        // =========================================================================
+        {
+            self.state.scale_and_upload_quads(queue, &resources.instance_buffer, request.quads);
+            let count = request.quads.len();
+
+            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Background Pass (Solid Backdrop)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: request.output,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(request.clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            if count > 0 {
+                let tex_bind_group = request
+                    .texture
+                    .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, tex_bind_group, &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+                render_pass.draw(0..6, 0..count as u32);
+            }
+        }
+
+        // =========================================================================
+        // Pass 2: Render solid color quads for each backdrop region
+        // =========================================================================
+        // Create solid color quads for regions with reduced_transparency
+        let solid_quads: Vec<QuadInstance> = backdrop
+            .regions
+            .iter()
+            .filter(|r| r.config.reduced_transparency)
+            .map(|region| {
+                let (x, y, w, h) = region.bounds();
+                QuadInstance::new()
+                    .at(x, y)
+                    .size(w, h)
+                    .color(region.config.solid_fallback_color)
+                    .corner_radii(region.corner_radii)
+            })
+            .collect();
+
+        if !solid_quads.is_empty() {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_quads(queue, &resources.instance_buffer, &solid_quads);
+            let count = solid_quads.len();
+
+            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Solid Backdrop Regions"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: request.output,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load, // Blend on top
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+            render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+            render_pass.draw(0..6, 0..count as u32);
+        }
+
+        // =========================================================================
+        // Pass 3: Render foreground on top
+        // =========================================================================
+        if !backdrop.foreground.is_empty() {
+            self.render_foreground(queue, request.encoder, request.output, backdrop.foreground, time)?;
+        }
+
+        // =========================================================================
+        // Pass 4: Render queued text (high-level text API)
+        // =========================================================================
+        self.render_queued_text(device, queue, request.encoder, request.output)?;
 
         Ok(())
     }
