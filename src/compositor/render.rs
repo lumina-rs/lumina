@@ -69,27 +69,39 @@ impl Compositor {
         queue: &wgpu::Queue,
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
         // Update SDF uniforms
-        let uniforms = Uniforms {
-            viewport_size: [width as f32, height as f32],
-            time: request.time,
-            _padding: 0.0,
-        };
-        resources.sdf_pipeline.update_uniforms(queue, &uniforms);
-
-        // Scale and upload quad instances
-        let count = request.quads.len();
-        if count > 0 {
-            self.state.scale_and_upload_quads(queue, &resources.instance_buffer, request.quads);
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let uniforms = Uniforms {
+                viewport_size: [width as f32, height as f32],
+                time: request.time,
+                _padding: 0.0,
+            };
+            resources.sdf_pipeline.update_uniforms(queue, &uniforms);
         }
 
-        // Create render pass
+        // Upload background quads to dedicated buffer
         {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, request.quads);
+        }
+
+        // Upload foreground quads if present
+        let foreground_count = if let Some(ref backdrop) = request.backdrop {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, backdrop.foreground)
+        } else {
+            0
+        };
+
+        // Create render pass for background
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let count = resources.background_buffer.len();
+
             let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lumina Simple Render Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -119,7 +131,7 @@ impl Compositor {
                 }
             }
 
-            // Draw quads
+            // Draw background quads
             if count > 0 {
                 let tex_bind_group = request
                     .texture
@@ -129,16 +141,38 @@ impl Compositor {
                 render_pass.set_bind_group(1, tex_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
             }
-        } // render_pass is dropped here
+        }
 
-        // Also render foreground if present (even in "simple" mode)
-        if let Some(ref backdrop) = request.backdrop
-            && !backdrop.foreground.is_empty()
-        {
-            self.render_foreground(queue, request.encoder, request.output, backdrop.foreground, request.time)?;
+        // Render foreground if present
+        if foreground_count > 0 {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Simple Foreground Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: request.output,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+            render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
+            render_pass.draw(0..6, 0..foreground_count as u32);
         }
 
         // Render queued text (high-level text API)
@@ -227,24 +261,42 @@ impl Compositor {
         }
 
         // =========================================================================
-        // Pass 1a: Render background directly to OUTPUT (visible to user)
+        // BUFFER UPLOAD: Each render stage uses its own buffer
         // =========================================================================
-        // NOTE: We render to output first because blitting scene→swapchain doesn't
-        // work reliably on all platforms. This ensures the background is visible.
+        // Using separate buffers eliminates the timing-dependent overwrite bug
+        // that occurred when background and foreground shared a single buffer.
+
+        // Update SDF uniforms
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-
-            // Update SDF uniforms
             let uniforms = Uniforms {
                 viewport_size: [width as f32, height as f32],
                 time,
                 _padding: 0.0,
             };
             resources.sdf_pipeline.update_uniforms(queue, &uniforms);
+        }
 
-            // Scale and upload background instances
-            self.state.scale_and_upload_quads(queue, &resources.instance_buffer, request.quads);
-            let count = request.quads.len();
+        // Upload background quads to dedicated buffer
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, request.quads);
+        }
+
+        // Upload foreground quads to dedicated buffer
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, backdrop.foreground);
+        }
+
+        // =========================================================================
+        // Pass 1a: Render background directly to OUTPUT (visible to user)
+        // =========================================================================
+        // NOTE: We render to output first because blitting scene→swapchain doesn't
+        // work reliably on all platforms. This ensures the background is visible.
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let count = resources.background_buffer.len();
 
             let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lumina Background to Output"),
@@ -271,7 +323,7 @@ impl Compositor {
                 render_pass.set_bind_group(1, tex_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
             }
         }
@@ -282,9 +334,7 @@ impl Compositor {
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let scene_view = &resources.render_targets.scene.view;
-
-            // Quads are already uploaded, uniforms already set
-            let count = request.quads.len();
+            let count = resources.background_buffer.len();
 
             let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lumina Background to Scene"),
@@ -311,7 +361,7 @@ impl Compositor {
                 render_pass.set_bind_group(1, tex_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
             }
         }
@@ -538,68 +588,43 @@ impl Compositor {
         }
 
         // =========================================================================
-        // Pass 4: Render foreground on top
+        // Pass 4: Render foreground on top (from dedicated foreground buffer)
         // =========================================================================
-        if !backdrop.foreground.is_empty() {
-            self.render_foreground(queue, request.encoder, request.output, backdrop.foreground, time)?;
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let count = resources.foreground_buffer.len();
+
+            if count > 0 {
+                let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Foreground Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: request.output,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
+                render_pass.draw(0..6, 0..count as u32);
+            }
         }
 
         // =========================================================================
         // Pass 5: Render queued text (high-level text API)
         // =========================================================================
         self.render_queued_text(device, queue, request.encoder, request.output)?;
-
-        Ok(())
-    }
-
-    /// Renders foreground quads on top of existing content.
-    fn render_foreground(
-        &mut self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        foreground: &[QuadInstance],
-        time: f32,
-    ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let (width, height) = self.state.physical_size;
-
-        // Update uniforms
-        let uniforms = Uniforms {
-            viewport_size: [width as f32, height as f32],
-            time,
-            _padding: 0.0,
-        };
-        resources.sdf_pipeline.update_uniforms(queue, &uniforms);
-
-        // Upload foreground instances
-        self.state.scale_and_upload_quads(queue, &resources.instance_buffer, foreground);
-        let count = foreground.len();
-
-        // Render pass (blend on top)
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Foreground Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-        render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-        render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..count as u32);
 
         Ok(())
     }
@@ -619,25 +644,64 @@ impl Compositor {
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
         let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
 
         let (width, height) = self.state.physical_size;
         let time = request.time;
 
         // Update SDF uniforms
-        let uniforms = Uniforms {
-            viewport_size: [width as f32, height as f32],
-            time,
-            _padding: 0.0,
-        };
-        resources.sdf_pipeline.update_uniforms(queue, &uniforms);
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let uniforms = Uniforms {
+                viewport_size: [width as f32, height as f32],
+                time,
+                _padding: 0.0,
+            };
+            resources.sdf_pipeline.update_uniforms(queue, &uniforms);
+        }
+
+        // =========================================================================
+        // BUFFER UPLOAD: Each render stage uses its own buffer
+        // =========================================================================
+
+        // Create solid color quads for regions with reduced_transparency
+        let solid_quads: Vec<QuadInstance> = backdrop
+            .regions
+            .iter()
+            .filter(|r| r.config.reduced_transparency)
+            .map(|region| {
+                let (x, y, w, h) = region.bounds();
+                QuadInstance::new()
+                    .at(x, y)
+                    .size(w, h)
+                    .color(region.config.solid_fallback_color)
+                    .corner_radii(region.corner_radii)
+            })
+            .collect();
+
+        // Upload background to dedicated buffer
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, request.quads);
+        }
+
+        // Upload solid regions to dedicated buffer
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads);
+        }
+
+        // Upload foreground to dedicated buffer
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, backdrop.foreground);
+        }
 
         // =========================================================================
         // Pass 1: Render background to output
         // =========================================================================
         {
-            self.state.scale_and_upload_quads(queue, &resources.instance_buffer, request.quads);
-            let count = request.quads.len();
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let count = resources.background_buffer.len();
 
             let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lumina Background Pass (Solid Backdrop)"),
@@ -664,7 +728,7 @@ impl Compositor {
                 render_pass.set_bind_group(1, tex_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
             }
         }
@@ -672,56 +736,69 @@ impl Compositor {
         // =========================================================================
         // Pass 2: Render solid color quads for each backdrop region
         // =========================================================================
-        // Create solid color quads for regions with reduced_transparency
-        let solid_quads: Vec<QuadInstance> = backdrop
-            .regions
-            .iter()
-            .filter(|r| r.config.reduced_transparency)
-            .map(|region| {
-                let (x, y, w, h) = region.bounds();
-                QuadInstance::new()
-                    .at(x, y)
-                    .size(w, h)
-                    .color(region.config.solid_fallback_color)
-                    .corner_radii(region.corner_radii)
-            })
-            .collect();
-
-        if !solid_quads.is_empty() {
+        {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_quads(queue, &resources.instance_buffer, &solid_quads);
-            let count = solid_quads.len();
+            let count = resources.solid_region_buffer.len();
 
-            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Solid Backdrop Regions"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: request.output,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load, // Blend on top
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
+            if count > 0 {
+                let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Solid Backdrop Regions"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: request.output,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
 
-            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-            render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
-            render_pass.draw(0..6, 0..count as u32);
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
+                render_pass.draw(0..6, 0..count as u32);
+            }
         }
 
         // =========================================================================
         // Pass 3: Render foreground on top
         // =========================================================================
-        if !backdrop.foreground.is_empty() {
-            self.render_foreground(queue, request.encoder, request.output, backdrop.foreground, time)?;
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let count = resources.foreground_buffer.len();
+
+            if count > 0 {
+                let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Foreground Pass (Solid Backdrop)"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: request.output,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
+                render_pass.draw(0..6, 0..count as u32);
+            }
         }
 
         // =========================================================================

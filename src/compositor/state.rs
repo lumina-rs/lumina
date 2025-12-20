@@ -11,6 +11,7 @@ use crate::backend::buffers::{QuadInstance, TextInstance};
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::DEFAULT_MAX_REGIONS;
+use crate::compositor::resources::{InstanceBuffer, DEFAULT_SOLID_REGION_CAPACITY};
 
 /// Text queued for rendering via the high-level `text()` API.
 #[derive(Clone)]
@@ -71,8 +72,11 @@ pub struct CompositorState {
     /// Whether backdrop blur effects are enabled
     pub backdrop_enabled: bool,
 
-    /// GPU instance buffer capacity (number of quads)
+    /// GPU instance buffer capacity for background/foreground (number of quads)
     pub buffer_capacity: usize,
+
+    /// GPU instance buffer capacity for solid regions (accessibility fallback)
+    pub solid_region_capacity: usize,
 
     /// Reusable buffer for scaled quad instances (avoids per-frame allocations)
     pub scaled_quad_buffer: Vec<QuadInstance>,
@@ -113,6 +117,7 @@ impl CompositorState {
             backdrop_config: BackdropConfig::default(),
             backdrop_enabled: true,
             buffer_capacity,
+            solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             scaled_text_buffer: Vec::with_capacity(256),
             stored_device: None,
@@ -128,30 +133,31 @@ impl CompositorState {
         self.max_backdrop_regions = max_regions;
     }
 
-    /// Scales quad instances for HiDPI and uploads to the GPU buffer.
+    /// Scales quad instances for HiDPI and uploads to an InstanceBuffer.
+    ///
+    /// This is the preferred method for uploading quads - each render stage
+    /// should use its own InstanceBuffer to prevent buffer overwrites.
     ///
     /// Returns the number of instances uploaded.
-    pub fn scale_and_upload_quads(
+    pub fn scale_and_upload_to_buffer(
         &mut self,
         queue: &wgpu::Queue,
-        buffer: &wgpu::Buffer,
+        buffer: &mut InstanceBuffer,
         quads: &[QuadInstance],
     ) -> usize {
-        let count = quads.len();
-        if count == 0 {
+        if quads.is_empty() {
+            buffer.clear();
             return 0;
         }
 
         if self.needs_scaling() {
             self.scaled_quad_buffer.clear();
             self.scaled_quad_buffer
-                .extend(quads.iter().map(|i| i.scaled(self.scale_factor)));
-            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.scaled_quad_buffer));
+                .extend(quads.iter().map(|q| q.scaled(self.scale_factor)));
+            buffer.upload(queue, &self.scaled_quad_buffer)
         } else {
-            queue.write_buffer(buffer, 0, bytemuck::cast_slice(quads));
+            buffer.upload(queue, quads)
         }
-
-        count
     }
 
     /// Scales text instances for HiDPI and uploads to the GPU buffer.

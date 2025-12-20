@@ -21,9 +21,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
+use lumina::backend::PresentationMode;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::PipelineSet;
-use lumina::backend::PresentationMode;
 use lumina::compositor::{
     BackdropConfig, BackdropRegion, BackdropRequest, Compositor, RenderRequest,
 };
@@ -108,7 +108,6 @@ impl MaterialDef {
         self.gradient = Some((top, bottom));
         self
     }
-
 }
 
 fn create_material_definitions() -> Vec<MaterialDef> {
@@ -125,38 +124,30 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             BackdropConfig::vibrant_dark(),
         )
         .with_border(Color::new(1.0, 1.0, 1.0, 0.15)),
-        MaterialDef::glass(
-            "Black Glass",
-            "Luxury dark material with subtle depth",
-            {
-                let mut config = BackdropConfig::default();
-                config.blur_radius = 16.0;
-                config.vibrancy = 1.2;
-                config.brightness = -0.25;
-                config.tint = Color::new(0.05, 0.05, 0.08, 0.92);
-                config.noise_intensity = 0.03;
-                config
-            },
-        )
+        MaterialDef::glass("Black Glass", "Luxury dark material with subtle depth", {
+            let mut config = BackdropConfig::default();
+            config.blur_radius = 16.0;
+            config.vibrancy = 1.2;
+            config.brightness = -0.25;
+            config.tint = Color::new(0.05, 0.05, 0.08, 0.92);
+            config.noise_intensity = 0.03;
+            config
+        })
         .with_border(Color::new(1.0, 1.0, 1.0, 0.12))
         .with_shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), 0.0, 10.0)
         .with_gradient(
             Color::new(1.0, 1.0, 1.0, 0.08),
             Color::new(1.0, 1.0, 1.0, 0.0),
         ),
-        MaterialDef::glass(
-            "Smoked Glass",
-            "Warm tinted glass with depth gradient",
-            {
-                let mut config = BackdropConfig::default();
-                config.blur_radius = 22.0;
-                config.vibrancy = 1.1;
-                config.brightness = -0.1;
-                config.tint = Color::new(0.12, 0.1, 0.08, 0.85);
-                config.noise_intensity = 0.025;
-                config
-            },
-        )
+        MaterialDef::glass("Smoked Glass", "Warm tinted glass with depth gradient", {
+            let mut config = BackdropConfig::default();
+            config.blur_radius = 22.0;
+            config.vibrancy = 1.1;
+            config.brightness = -0.1;
+            config.tint = Color::new(0.12, 0.1, 0.08, 0.85);
+            config.noise_intensity = 0.025;
+            config
+        })
         .with_border(Color::new(0.8, 0.7, 0.6, 0.25))
         .with_gradient(
             Color::new(1.0, 0.95, 0.9, 0.1),
@@ -170,18 +161,14 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         .with_border(Color::new(1.0, 1.0, 1.0, 0.2))
         .with_shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.15), 0.0, 2.0),
         // === Neon / Sci-Fi ===
-        MaterialDef::glass(
-            "Neon Cyan",
-            "Cyberpunk glowing panel with cyan edge",
-            {
-                let mut config = BackdropConfig::default();
-                config.blur_radius = 16.0;
-                config.vibrancy = 1.0;
-                config.brightness = -0.3;
-                config.tint = Color::new(0.02, 0.08, 0.12, 0.9);
-                config
-            },
-        )
+        MaterialDef::glass("Neon Cyan", "Cyberpunk glowing panel with cyan edge", {
+            let mut config = BackdropConfig::default();
+            config.blur_radius = 16.0;
+            config.vibrancy = 1.0;
+            config.brightness = -0.3;
+            config.tint = Color::new(0.02, 0.08, 0.12, 0.9);
+            config
+        })
         .with_border(Color::new(0.0, 0.9, 1.0, 0.8))
         .with_shadow(20.0, Color::new(0.0, 0.9, 1.0, 0.4), 0.0, 0.0)
         .with_gradient(
@@ -206,18 +193,14 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             Color::new(1.0, 0.0, 0.8, 0.2),
             Color::new(0.5, 0.0, 0.4, 0.05),
         ),
-        MaterialDef::glass(
-            "Hologram",
-            "Translucent sci-fi display panel",
-            {
-                let mut config = BackdropConfig::default();
-                config.blur_radius = 8.0;
-                config.vibrancy = 1.3;
-                config.brightness = 0.0;
-                config.tint = Color::new(0.0, 0.3, 0.4, 0.4);
-                config
-            },
-        )
+        MaterialDef::glass("Hologram", "Translucent sci-fi display panel", {
+            let mut config = BackdropConfig::default();
+            config.blur_radius = 8.0;
+            config.vibrancy = 1.3;
+            config.brightness = 0.0;
+            config.tint = Color::new(0.0, 0.3, 0.4, 0.4);
+            config
+        })
         .with_border(Color::new(0.0, 0.8, 1.0, 0.5))
         .with_shadow(12.0, Color::new(0.0, 0.5, 0.7, 0.3), 0.0, 0.0)
         .with_gradient(
@@ -293,17 +276,13 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         )
         .with_border(Color::new(0.0, 0.0, 0.0, 0.0)) // No visible border
         .with_shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.12), 4.0, 4.0),
-        MaterialDef::glass(
-            "Glass Card",
-            "Frosted glass with card-like elevation",
-            {
-                let mut config = BackdropConfig::frosted_glass();
-                config.blur_radius = 24.0;
-                config.tint = Color::new(1.0, 1.0, 1.0, 0.7);
-                config.noise_intensity = 0.04;
-                config
-            },
-        )
+        MaterialDef::glass("Glass Card", "Frosted glass with card-like elevation", {
+            let mut config = BackdropConfig::frosted_glass();
+            config.blur_radius = 24.0;
+            config.tint = Color::new(1.0, 1.0, 1.0, 0.7);
+            config.noise_intensity = 0.04;
+            config
+        })
         .with_border(Color::new(1.0, 1.0, 1.0, 0.4))
         .with_shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.2), 0.0, 8.0),
     ]
@@ -427,11 +406,7 @@ impl MaterialGalleryApp {
             return 0.0;
         }
         let avg: f64 = self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
-        if avg > 0.0 {
-            1.0 / avg
-        } else {
-            0.0
-        }
+        if avg > 0.0 { 1.0 / avg } else { 0.0 }
     }
 
     fn card_position(&self, index: usize) -> (f32, f32) {
@@ -492,68 +467,24 @@ impl MaterialGalleryApp {
 // Rendering
 // ============================================================================
 
-/// Creates a subtle animated background
+/// Creates a subtle animated gradient background.
 fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
-    let mut instances = Vec::with_capacity(30);
+    let mut instances = Vec::with_capacity(12);
 
-    // Base gradient background
-    let gradient_steps = 8;
+    // Animated gradient background (blue-purple, shifts over time)
+    let gradient_steps = 12;
     let step_height = height / gradient_steps as f32;
     for i in 0..gradient_steps {
         let t = i as f32 / gradient_steps as f32;
-        // Subtle blue-purple gradient
-        let r = 0.08 + t * 0.04;
-        let g = 0.08 + t * 0.02;
-        let b = 0.14 + t * 0.06;
+        // Animated hue shift for the gradient
+        let hue = 220.0 + t * 40.0 + (time * 0.1).sin() * 15.0;
+        let (r, g, b) = hsl_to_rgb(hue, 0.6, 0.35 + t * 0.1);
+
         instances.push(
             QuadInstance::new()
                 .at(0.0, i as f32 * step_height)
                 .size(width, step_height + 1.0)
                 .color(Color::new(r, g, b, 1.0)),
-        );
-    }
-
-    // Slow-moving ambient shapes
-    for i in 0..12 {
-        let phase = i as f32 * 0.5 + time * 0.08;
-        let x = (phase.sin() * 0.4 + 0.5) * width;
-        let y = ((phase * 0.7).cos() * 0.4 + 0.5) * height;
-
-        // Muted colors that complement the background
-        let hue_offset = i as f32 / 12.0;
-        let (r, g, b) = hsl_to_rgb((200.0 + hue_offset * 60.0) % 360.0, 0.3, 0.25);
-
-        let size = 120.0 + (i as f32 * 0.3).sin() * 40.0;
-        instances.push(
-            QuadInstance::new()
-                .at(x - size / 2.0, y - size / 2.0)
-                .size(size, size)
-                .color(Color::new(r, g, b, 0.4))
-                .corner_radii([size / 2.0; 4]),
-        );
-    }
-
-    // Accent color blobs (for vibrancy testing)
-    let accent_colors = [
-        (0.9, 0.3, 0.4), // Red
-        (0.3, 0.8, 0.5), // Green
-        (0.3, 0.5, 0.9), // Blue
-        (0.9, 0.7, 0.2), // Yellow
-        (0.7, 0.3, 0.9), // Purple
-    ];
-
-    for (i, (r, g, b)) in accent_colors.iter().enumerate() {
-        let angle = time * 0.05 + i as f32 * std::f32::consts::TAU / 5.0;
-        let radius = 250.0;
-        let cx = width / 2.0 + angle.cos() * radius;
-        let cy = height / 2.0 + angle.sin() * radius;
-
-        instances.push(
-            QuadInstance::new()
-                .at(cx - 80.0, cy - 80.0)
-                .size(160.0, 160.0)
-                .color(Color::new(*r, *g, *b, 0.35))
-                .corner_radii([80.0; 4]),
         );
     }
 
@@ -904,10 +835,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                             }
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            let next = self
-                                .selected_index
-                                .map(|i| i + GRID_COLS)
-                                .unwrap_or(0);
+                            let next = self.selected_index.map(|i| i + GRID_COLS).unwrap_or(0);
                             if next < self.materials.len() {
                                 self.select_material(next);
                             }
@@ -946,10 +874,9 @@ impl ApplicationHandler for MaterialGalleryApp {
                     winit::event::MouseScrollDelta::PixelDelta(pos) => -pos.y as f32,
                 };
                 let rows = (self.materials.len() + GRID_COLS - 1) / GRID_COLS;
-                let max_scroll =
-                    (rows as f32 * (CARD_HEIGHT + CARD_SPACING) + GRID_MARGIN_Y * 2.0
-                        - WINDOW_HEIGHT as f32)
-                        .max(0.0);
+                let max_scroll = (rows as f32 * (CARD_HEIGHT + CARD_SPACING) + GRID_MARGIN_Y * 2.0
+                    - WINDOW_HEIGHT as f32)
+                    .max(0.0);
                 self.scroll_offset = (self.scroll_offset + scroll_amount).clamp(0.0, max_scroll);
             }
 
@@ -990,12 +917,25 @@ impl ApplicationHandler for MaterialGalleryApp {
 
                 // Create scene
                 let background = create_background(width, height, time);
-                let foreground_cards =
-                    create_foreground_cards(&self.materials, hovered_index, selected_index, scroll_offset);
-                let backdrop_regions =
-                    create_backdrop_regions(&self.materials, hovered_index, selected_index, scroll_offset);
-                let blur_overlays =
-                    create_blur_card_overlays(&self.materials, hovered_index, selected_index, scroll_offset);
+                let foreground_cards = create_foreground_cards(
+                    &self.materials,
+                    hovered_index,
+                    selected_index,
+                    scroll_offset,
+                );
+                let backdrop_regions = create_backdrop_regions(
+                    &self.materials,
+                    hovered_index,
+                    selected_index,
+                    scroll_offset,
+                );
+
+                let blur_overlays = create_blur_card_overlays(
+                    &self.materials,
+                    hovered_index,
+                    selected_index,
+                    scroll_offset,
+                );
 
                 // Combine foreground elements
                 let mut foreground = foreground_cards;
@@ -1074,8 +1014,27 @@ impl ApplicationHandler for MaterialGalleryApp {
                 };
 
                 // Render with backdrop blur
-                compositor
-                    .render(
+                // DEBUG: Try combining all quads to test simple render path
+                let debug_simple = false;
+                if debug_simple {
+                    let mut all_quads = background.clone();
+                    all_quads.extend(foreground.iter().cloned());
+                    compositor.render(
+                        &gpu.device,
+                        &gpu.queue,
+                        RenderRequest {
+                            encoder: &mut encoder,
+                            output: &view,
+                            quads: &all_quads,
+                            clear_color,
+                            time,
+                            damage: None,
+                            texture: None,
+                            backdrop: None,
+                        },
+                    )
+                } else {
+                    compositor.render(
                         &gpu.device,
                         &gpu.queue,
                         RenderRequest {
@@ -1092,7 +1051,8 @@ impl ApplicationHandler for MaterialGalleryApp {
                             }),
                         },
                     )
-                    .expect("render failed");
+                }
+                .expect("render failed");
 
                 gpu.queue.submit(std::iter::once(encoder.finish()));
                 output.present();

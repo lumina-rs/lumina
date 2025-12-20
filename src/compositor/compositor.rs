@@ -31,7 +31,7 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::text_builder::TextBuilder;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{RegionBlurPool, DEFAULT_MAX_REGIONS};
-use crate::compositor::resources::CompositorResources;
+use crate::compositor::resources::{CompositorResources, InstanceBuffer};
 use crate::compositor::state::CompositorState;
 use crate::engine::DamageRegion;
 
@@ -204,13 +204,11 @@ impl Compositor {
             let sdf_pipeline = SdfPipeline::new(device, queue, surface_format);
             let blit_pipeline = BlitPipeline::new(device, surface_format);
 
-            // Instance buffer for quad uploads
-            let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Lumina Instance Buffer"),
-                size: (buffer_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            // Separate instance buffers for each render stage
+            // This prevents buffer overwrites between passes (see InstanceBuffer docs)
+            let background_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_background");
+            let foreground_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_foreground");
+            let solid_region_buffer = InstanceBuffer::new(device, state.solid_region_capacity, "lumina_solid_regions");
 
             // Render targets for backdrop blur
             let render_targets = RenderTargetManager::new(
@@ -313,7 +311,9 @@ impl Compositor {
                 sdf_pipeline,
                 blit_pipeline,
                 render_targets,
-                instance_buffer,
+                background_buffer,
+                foreground_buffer,
+                solid_region_buffer,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -372,12 +372,13 @@ impl Compositor {
             let (width, height) = self.state.physical_size;
             let sdf_pipeline = SdfPipeline::new(device, queue, format);
             let blit_pipeline = BlitPipeline::new(device, format);
-            let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Lumina Instance Buffer"),
-                size: (self.state.buffer_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+
+            // Separate instance buffers for each render stage
+            let buffer_capacity = self.state.buffer_capacity;
+            let background_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_background");
+            let foreground_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_foreground");
+            let solid_region_buffer = InstanceBuffer::new(device, self.state.solid_region_capacity, "lumina_solid_regions");
+
             let render_targets = RenderTargetManager::new(
                 device,
                 width,
@@ -390,7 +391,9 @@ impl Compositor {
                 sdf_pipeline,
                 blit_pipeline,
                 render_targets,
-                instance_buffer,
+                background_buffer,
+                foreground_buffer,
+                solid_region_buffer,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -551,12 +554,12 @@ impl Compositor {
         // Initialize all core pipelines
         let sdf_pipeline = SdfPipeline::new(&device, &queue, format);
         let blit_pipeline = BlitPipeline::new(&device, format);
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Lumina Overlay Instance Buffer"),
-            size: (state.buffer_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+
+        // Separate instance buffers for each render stage
+        let background_buffer = InstanceBuffer::new(&device, state.buffer_capacity, "lumina_background");
+        let foreground_buffer = InstanceBuffer::new(&device, state.buffer_capacity, "lumina_foreground");
+        let solid_region_buffer = InstanceBuffer::new(&device, state.solid_region_capacity, "lumina_solid_regions");
+
         let render_targets = RenderTargetManager::new(
             &device,
             width,
@@ -576,7 +579,9 @@ impl Compositor {
             sdf_pipeline,
             blit_pipeline,
             render_targets,
-            instance_buffer,
+            background_buffer,
+            foreground_buffer,
+            solid_region_buffer,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -750,12 +755,12 @@ impl Compositor {
         // Build all resources
         let sdf_pipeline = SdfPipeline::new(device, queue, surface_format);
         let blit_pipeline = BlitPipeline::new(device, surface_format);
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Lumina Instance Buffer"),
-            size: (self.state.buffer_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+
+        // Separate instance buffers for each render stage
+        let background_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_background");
+        let foreground_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_foreground");
+        let solid_region_buffer = InstanceBuffer::new(device, self.state.solid_region_capacity, "lumina_solid_regions");
+
         let render_targets = RenderTargetManager::new(
             device,
             width,
@@ -768,7 +773,9 @@ impl Compositor {
             sdf_pipeline,
             blit_pipeline,
             render_targets,
-            instance_buffer,
+            background_buffer,
+            foreground_buffer,
+            solid_region_buffer,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
@@ -964,12 +971,12 @@ impl Compositor {
                 self.state.scaled_quad_buffer
                     .extend(quads.iter().map(|i| i.scaled(scale)));
                 queue.write_buffer(
-                    &resources.instance_buffer,
+                    resources.background_buffer.raw_buffer(),
                     0,
                     bytemuck::cast_slice(&self.state.scaled_quad_buffer),
                 );
             } else {
-                queue.write_buffer(&resources.instance_buffer, 0, bytemuck::cast_slice(quads));
+                queue.write_buffer(resources.background_buffer.raw_buffer(), 0, bytemuck::cast_slice(quads));
             }
         }
 
@@ -1006,7 +1013,7 @@ impl Compositor {
             render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
             render_pass.draw(0..6, 0..count as u32);
         }
 
@@ -1095,12 +1102,12 @@ impl Compositor {
                 self.state.scaled_quad_buffer
                     .extend(quads.iter().map(|i| i.scaled(scale)));
                 queue.write_buffer(
-                    &resources.instance_buffer,
+                    resources.background_buffer.raw_buffer(),
                     0,
                     bytemuck::cast_slice(&self.state.scaled_quad_buffer),
                 );
             } else {
-                queue.write_buffer(&resources.instance_buffer, 0, bytemuck::cast_slice(quads));
+                queue.write_buffer(resources.background_buffer.raw_buffer(), 0, bytemuck::cast_slice(quads));
             }
 
             // Set scissor rect if clipping is enabled
@@ -1127,7 +1134,7 @@ impl Compositor {
             render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
             render_pass.draw(0..6, 0..count as u32);
         }
 
