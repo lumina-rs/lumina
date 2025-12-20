@@ -340,6 +340,10 @@ cargo test --lib                      # Quick: unit tests only
 cargo test --features testing --lib   # Full: includes test harness
 cargo test --features testing         # All: includes integration tests
 
+# Golden image tests (GPU required)
+cargo test --features testing -- --ignored           # Run golden tests
+UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Create/update baselines
+
 # Run examples
 cargo run --example hello_sdf        # Basic SDF rendering
 cargo run --example backdrop_demo    # Backdrop blur effects

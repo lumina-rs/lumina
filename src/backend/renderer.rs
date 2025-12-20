@@ -691,4 +691,157 @@ mod tests {
     fn presentation_mode_default_is_vsync() {
         assert_eq!(PresentationMode::default(), PresentationMode::Vsync);
     }
+
+    #[test]
+    fn presentation_mode_select_best_when_supported() {
+        // When the desired mode is supported, it should be selected
+        let caps = wgpu::SurfaceCapabilities {
+            present_modes: vec![
+                wgpu::PresentMode::Fifo,
+                wgpu::PresentMode::Mailbox,
+                wgpu::PresentMode::Immediate,
+            ],
+            formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+
+        assert_eq!(
+            PresentationMode::Mailbox.select_best(&caps),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            PresentationMode::Immediate.select_best(&caps),
+            wgpu::PresentMode::Immediate
+        );
+    }
+
+    #[test]
+    fn presentation_mode_mailbox_fallback() {
+        // Mailbox falls back to FifoRelaxed, then Fifo
+        let caps_fifo_relaxed = wgpu::SurfaceCapabilities {
+            present_modes: vec![wgpu::PresentMode::Fifo, wgpu::PresentMode::FifoRelaxed],
+            formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+
+        assert_eq!(
+            PresentationMode::Mailbox.select_best(&caps_fifo_relaxed),
+            wgpu::PresentMode::FifoRelaxed
+        );
+
+        let caps_fifo_only = wgpu::SurfaceCapabilities {
+            present_modes: vec![wgpu::PresentMode::Fifo],
+            formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+
+        assert_eq!(
+            PresentationMode::Mailbox.select_best(&caps_fifo_only),
+            wgpu::PresentMode::Fifo
+        );
+    }
+
+    #[test]
+    fn presentation_mode_immediate_fallback() {
+        // Immediate falls back to Mailbox, then Fifo
+        let caps_mailbox = wgpu::SurfaceCapabilities {
+            present_modes: vec![wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox],
+            formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+
+        assert_eq!(
+            PresentationMode::Immediate.select_best(&caps_mailbox),
+            wgpu::PresentMode::Mailbox
+        );
+
+        let caps_fifo_only = wgpu::SurfaceCapabilities {
+            present_modes: vec![wgpu::PresentMode::Fifo],
+            formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+
+        assert_eq!(
+            PresentationMode::Immediate.select_best(&caps_fifo_only),
+            wgpu::PresentMode::Fifo
+        );
+    }
+
+    #[test]
+    fn presentation_mode_fifo_relaxed_fallback() {
+        // FifoRelaxed falls back to Fifo
+        let caps = wgpu::SurfaceCapabilities {
+            present_modes: vec![wgpu::PresentMode::Fifo],
+            formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+
+        assert_eq!(
+            PresentationMode::FifoRelaxed.select_best(&caps),
+            wgpu::PresentMode::Fifo
+        );
+    }
+
+    #[test]
+    fn presentation_mode_vsync_always_to_fifo() {
+        // Vsync always selects Fifo as fallback
+        let caps = wgpu::SurfaceCapabilities {
+            present_modes: vec![wgpu::PresentMode::Fifo],
+            formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+
+        assert_eq!(
+            PresentationMode::Vsync.select_best(&caps),
+            wgpu::PresentMode::Fifo
+        );
+    }
+
+    #[test]
+    fn presentation_mode_equality() {
+        assert_eq!(PresentationMode::Vsync, PresentationMode::Vsync);
+        assert_ne!(PresentationMode::Vsync, PresentationMode::Mailbox);
+        assert_ne!(PresentationMode::Immediate, PresentationMode::FifoRelaxed);
+    }
+
+    #[test]
+    fn presentation_mode_clone() {
+        let mode = PresentationMode::Mailbox;
+        let cloned = mode;
+        assert_eq!(mode, cloned);
+    }
+
+    #[test]
+    fn presentation_mode_debug() {
+        let debug_str = format!("{:?}", PresentationMode::Vsync);
+        assert!(debug_str.contains("Vsync"));
+
+        let debug_str = format!("{:?}", PresentationMode::Mailbox);
+        assert!(debug_str.contains("Mailbox"));
+    }
+
+    #[test]
+    fn render_error_display() {
+        let err = RenderError::AdapterRequest;
+        let msg = format!("{}", err);
+        assert!(msg.contains("adapter"));
+
+        let err = RenderError::Compositor(CompositorError::NotInitialized);
+        let msg = format!("{}", err);
+        assert!(msg.contains("compositor"));
+    }
+
+    #[test]
+    fn render_error_from_compositor_error() {
+        let compositor_err = CompositorError::NotInitialized;
+        let render_err: RenderError = compositor_err.into();
+        assert!(matches!(render_err, RenderError::Compositor(_)));
+    }
 }

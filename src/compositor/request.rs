@@ -120,14 +120,13 @@ impl<'a> RenderRequest<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compositor::config::BackdropConfig;
 
     // Note: Full integration tests require GPU context and are in tests/
     // These tests verify the request type logic only.
 
     #[test]
-    fn needs_backdrop_empty_regions() {
-        // Can't easily test RenderRequest without wgpu types, but we can
-        // verify BackdropRequest logic works
+    fn backdrop_request_empty_regions() {
         let regions: &[BackdropRegion] = &[];
         let backdrop = BackdropRequest {
             regions,
@@ -137,14 +136,141 @@ mod tests {
     }
 
     #[test]
-    fn needs_backdrop_with_regions() {
-        use crate::compositor::config::BackdropConfig;
-
+    fn backdrop_request_with_regions() {
         let region = BackdropRegion::new(0.0, 0.0, 100.0, 100.0, BackdropConfig::default());
         let backdrop = BackdropRequest {
             regions: &[region],
             foreground: &[],
         };
         assert!(!backdrop.regions.is_empty());
+        assert_eq!(backdrop.regions.len(), 1);
+    }
+
+    #[test]
+    fn backdrop_request_multiple_regions() {
+        let regions = [
+            BackdropRegion::frosted_glass(0.0, 0.0, 100.0, 100.0),
+            BackdropRegion::vibrant_dark(200.0, 0.0, 100.0, 100.0),
+            BackdropRegion::default_at(400.0, 0.0, 100.0, 100.0),
+        ];
+        let backdrop = BackdropRequest {
+            regions: &regions,
+            foreground: &[],
+        };
+        assert_eq!(backdrop.regions.len(), 3);
+    }
+
+    #[test]
+    fn backdrop_request_with_foreground() {
+        let quads = [
+            QuadInstance::new().at(10.0, 10.0).size(50.0, 50.0),
+            QuadInstance::new().at(100.0, 100.0).size(30.0, 30.0),
+        ];
+        let backdrop = BackdropRequest {
+            regions: &[],
+            foreground: &quads,
+        };
+        assert_eq!(backdrop.foreground.len(), 2);
+    }
+
+    #[test]
+    fn backdrop_request_empty_foreground() {
+        let region = BackdropRegion::frosted_glass(0.0, 0.0, 100.0, 100.0);
+        let backdrop = BackdropRequest {
+            regions: &[region],
+            foreground: &[],
+        };
+        assert!(backdrop.foreground.is_empty());
+    }
+
+    #[test]
+    fn backdrop_request_regions_with_different_configs() {
+        use crate::compositor::config::BlurAlgorithm;
+
+        let mut config1 = BackdropConfig::default();
+        config1.blur_radius = 10.0;
+        config1.algorithm = BlurAlgorithm::Gaussian;
+
+        let mut config2 = BackdropConfig::default();
+        config2.blur_radius = 30.0;
+        config2.algorithm = BlurAlgorithm::Kawase;
+
+        let regions = [
+            BackdropRegion::new(0.0, 0.0, 100.0, 100.0, config1),
+            BackdropRegion::new(200.0, 0.0, 100.0, 100.0, config2),
+        ];
+
+        let backdrop = BackdropRequest {
+            regions: &regions,
+            foreground: &[],
+        };
+
+        assert!((backdrop.regions[0].config.blur_radius - 10.0).abs() < 0.001);
+        assert!((backdrop.regions[1].config.blur_radius - 30.0).abs() < 0.001);
+    }
+
+    // Tests for RenderRequest path selection logic
+    // These use a helper to simulate the is_simple/needs_backdrop logic
+    // without needing actual wgpu types
+
+    /// Helper function that mimics RenderRequest::needs_backdrop logic
+    fn simulated_needs_backdrop(backdrop: Option<&BackdropRequest>) -> bool {
+        backdrop
+            .map(|b| !b.regions.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Helper function that mimics RenderRequest::is_simple logic
+    fn simulated_is_simple(backdrop: Option<&BackdropRequest>) -> bool {
+        !simulated_needs_backdrop(backdrop)
+    }
+
+    #[test]
+    fn is_simple_no_backdrop() {
+        assert!(simulated_is_simple(None));
+    }
+
+    #[test]
+    fn is_simple_empty_regions() {
+        let backdrop = BackdropRequest {
+            regions: &[],
+            foreground: &[],
+        };
+        assert!(simulated_is_simple(Some(&backdrop)));
+    }
+
+    #[test]
+    fn is_simple_with_foreground_but_no_regions() {
+        let quads = [QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0)];
+        let backdrop = BackdropRequest {
+            regions: &[],
+            foreground: &quads,
+        };
+        // Still simple because regions are empty (foreground doesn't trigger backdrop path)
+        assert!(simulated_is_simple(Some(&backdrop)));
+    }
+
+    #[test]
+    fn needs_backdrop_with_regions() {
+        let region = BackdropRegion::frosted_glass(0.0, 0.0, 100.0, 100.0);
+        let backdrop = BackdropRequest {
+            regions: &[region],
+            foreground: &[],
+        };
+        assert!(!simulated_is_simple(Some(&backdrop)));
+        assert!(simulated_needs_backdrop(Some(&backdrop)));
+    }
+
+    #[test]
+    fn needs_backdrop_multiple_regions() {
+        let regions = [
+            BackdropRegion::frosted_glass(0.0, 0.0, 100.0, 100.0),
+            BackdropRegion::vibrant_dark(200.0, 200.0, 150.0, 150.0),
+        ];
+        let backdrop = BackdropRequest {
+            regions: &regions,
+            foreground: &[],
+        };
+        assert!(simulated_needs_backdrop(Some(&backdrop)));
     }
 }

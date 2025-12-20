@@ -91,3 +91,102 @@ impl BackdropRegion {
         self.corner_radii.iter().any(|&r| r > 0.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backdrop_region_new() {
+        let region = BackdropRegion::new(10.0, 20.0, 100.0, 50.0, BackdropConfig::default());
+        assert_eq!(region.rect, [10.0, 20.0, 100.0, 50.0]);
+        assert_eq!(region.corner_radii, [0.0; 4]);
+    }
+
+    #[test]
+    fn backdrop_region_new_rounded() {
+        let radii = [5.0, 10.0, 15.0, 20.0];
+        let region = BackdropRegion::new_rounded(0.0, 0.0, 200.0, 100.0, radii, BackdropConfig::default());
+        assert_eq!(region.corner_radii, radii);
+    }
+
+    #[test]
+    fn backdrop_region_bounds() {
+        let region = BackdropRegion::new(15.0, 25.0, 300.0, 150.0, BackdropConfig::default());
+        let (x, y, w, h) = region.bounds();
+        assert!((x - 15.0).abs() < 0.001);
+        assert!((y - 25.0).abs() < 0.001);
+        assert!((w - 300.0).abs() < 0.001);
+        assert!((h - 150.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn backdrop_region_has_rounded_corners_false() {
+        let region = BackdropRegion::new(0.0, 0.0, 100.0, 100.0, BackdropConfig::default());
+        assert!(!region.has_rounded_corners());
+    }
+
+    #[test]
+    fn backdrop_region_has_rounded_corners_true() {
+        let region = BackdropRegion::new(0.0, 0.0, 100.0, 100.0, BackdropConfig::default())
+            .with_corner_radius(10.0);
+        assert!(region.has_rounded_corners());
+    }
+
+    #[test]
+    fn backdrop_region_has_rounded_corners_single_corner() {
+        let region = BackdropRegion::new_rounded(
+            0.0, 0.0, 100.0, 100.0,
+            [5.0, 0.0, 0.0, 0.0], // Only top-left
+            BackdropConfig::default(),
+        );
+        assert!(region.has_rounded_corners());
+    }
+
+    #[test]
+    fn backdrop_region_with_corner_radius() {
+        let region = BackdropRegion::new(0.0, 0.0, 100.0, 100.0, BackdropConfig::default())
+            .with_corner_radius(8.0);
+        assert_eq!(region.corner_radii, [8.0, 8.0, 8.0, 8.0]);
+    }
+
+    #[test]
+    fn backdrop_region_with_corner_radii() {
+        let radii = [1.0, 2.0, 3.0, 4.0];
+        let region = BackdropRegion::new(0.0, 0.0, 100.0, 100.0, BackdropConfig::default())
+            .with_corner_radii(radii);
+        assert_eq!(region.corner_radii, radii);
+    }
+
+    #[test]
+    fn backdrop_region_default_at() {
+        let region = BackdropRegion::default_at(50.0, 60.0, 200.0, 100.0);
+        assert_eq!(region.rect, [50.0, 60.0, 200.0, 100.0]);
+        assert_eq!(region.corner_radii, [0.0; 4]);
+    }
+
+    #[test]
+    fn backdrop_region_frosted_glass() {
+        let region = BackdropRegion::frosted_glass(0.0, 0.0, 100.0, 100.0);
+        // frosted_glass config should have specific values
+        assert!(region.config.blur_radius > 0.0);
+    }
+
+    #[test]
+    fn backdrop_region_vibrant_dark() {
+        let region = BackdropRegion::vibrant_dark(0.0, 0.0, 100.0, 100.0);
+        // vibrant_dark should have vibrancy > 1.0
+        assert!(region.config.vibrancy > 1.0);
+    }
+
+    #[test]
+    fn backdrop_region_builder_chain() {
+        let region = BackdropRegion::frosted_glass(10.0, 20.0, 300.0, 200.0)
+            .with_corner_radius(12.0)
+            .with_corner_radii([5.0, 10.0, 15.0, 20.0]);
+
+        // Last call wins
+        assert_eq!(region.corner_radii, [5.0, 10.0, 15.0, 20.0]);
+        assert_eq!(region.rect, [10.0, 20.0, 300.0, 200.0]);
+    }
+}

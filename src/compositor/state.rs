@@ -223,3 +223,157 @@ impl Default for CompositorState {
         Self::new(800, 600, 1.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_new_sets_physical_size() {
+        let state = CompositorState::new(1920, 1080, 1.0);
+        assert_eq!(state.physical_size, (1920, 1080));
+    }
+
+    #[test]
+    fn state_new_sets_scale_factor() {
+        let state = CompositorState::new(800, 600, 2.0);
+        assert!((state.scale_factor - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn state_scale_factor_clamped_to_positive() {
+        let state = CompositorState::new(800, 600, 0.0);
+        assert!(state.scale_factor > 0.0);
+
+        let state = CompositorState::new(800, 600, -1.0);
+        assert!(state.scale_factor > 0.0);
+    }
+
+    #[test]
+    fn state_with_capacity() {
+        let state = CompositorState::with_capacity(800, 600, 1.0, 2048);
+        assert_eq!(state.buffer_capacity, 2048);
+    }
+
+    #[test]
+    fn state_default() {
+        let state = CompositorState::default();
+        assert_eq!(state.physical_size, (800, 600));
+        assert!((state.scale_factor - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn state_width_height_accessors() {
+        let state = CompositorState::new(1280, 720, 1.0);
+        assert_eq!(state.width(), 1280);
+        assert_eq!(state.height(), 720);
+    }
+
+    #[test]
+    fn state_needs_scaling_at_1_0() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert!(!state.needs_scaling());
+    }
+
+    #[test]
+    fn state_needs_scaling_at_2_0() {
+        let state = CompositorState::new(800, 600, 2.0);
+        assert!(state.needs_scaling());
+    }
+
+    #[test]
+    fn state_needs_scaling_at_0_5() {
+        let state = CompositorState::new(800, 600, 0.5);
+        assert!(state.needs_scaling());
+    }
+
+    #[test]
+    fn state_needs_scaling_at_1_001() {
+        // Just above threshold
+        let state = CompositorState::new(800, 600, 1.001);
+        assert!(state.needs_scaling());
+    }
+
+    #[test]
+    fn state_needs_scaling_at_0_998() {
+        // Below threshold - should need scaling
+        let state = CompositorState::new(800, 600, 0.998);
+        assert!(state.needs_scaling());
+    }
+
+    #[test]
+    fn state_needs_scaling_at_0_999() {
+        // 0.999 is exactly at the epsilon boundary (|0.999 - 1.0| = 0.001)
+        // This is considered "close enough" to 1.0, so no scaling needed
+        let state = CompositorState::new(800, 600, 0.999);
+        assert!(!state.needs_scaling());
+    }
+
+    #[test]
+    fn state_needs_scaling_at_1_0005() {
+        // Within epsilon - should NOT need scaling
+        let state = CompositorState::new(800, 600, 1.0005);
+        assert!(!state.needs_scaling());
+    }
+
+    #[test]
+    fn state_backdrop_enabled_by_default() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert!(state.backdrop_enabled);
+    }
+
+    #[test]
+    fn state_occlusion_tracker_none_by_default() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert!(state.occlusion_tracker.is_none());
+    }
+
+    #[test]
+    fn state_max_backdrop_regions_default() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert_eq!(state.max_backdrop_regions, DEFAULT_MAX_REGIONS);
+    }
+
+    #[test]
+    fn state_set_max_backdrop_regions() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+        state.set_max_backdrop_regions(16);
+        assert_eq!(state.max_backdrop_regions, 16);
+    }
+
+    #[test]
+    fn state_surface_format_none_initially() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert!(state.surface_format.is_none());
+    }
+
+    #[test]
+    fn state_stored_device_queue_none_initially() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert!(state.stored_device.is_none());
+        assert!(state.stored_queue.is_none());
+    }
+
+    #[test]
+    fn state_scaled_quad_buffer_preallocated() {
+        let state = CompositorState::with_capacity(800, 600, 1.0, 1024);
+        // Buffer should be pre-allocated but empty
+        assert!(state.scaled_quad_buffer.is_empty());
+        assert!(state.scaled_quad_buffer.capacity() > 0);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn state_queued_text_empty_initially() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert!(state.queued_text.is_empty());
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn state_scaled_text_buffer_preallocated() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert!(state.scaled_text_buffer.is_empty());
+        assert!(state.scaled_text_buffer.capacity() > 0);
+    }
+}

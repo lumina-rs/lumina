@@ -1,5 +1,5 @@
 # Claude Code Context for Lumina
-
+The year is 2025.
 This file provides context for AI assistants working on the Lumina project.
 
 ## Why Lumina Exists
@@ -515,7 +515,20 @@ cargo test --features testing
 
 # Quick check without GPU tests
 cargo test --lib
+
+# Golden image tests (require GPU, marked #[ignore])
+cargo test --features testing -- --ignored
+
+# Create/update golden baselines (run when adding new visual tests)
+UPDATE_GOLDEN=1 cargo test --features testing -- --ignored
 ```
+
+**Golden Test Workflow:**
+1. New golden tests start with no baseline images
+2. First run with `UPDATE_GOLDEN=1` creates the baseline PNGs in `tests/golden/`
+3. Subsequent runs compare rendered output against baselines
+4. If a test fails, examine the diff to determine if it's a regression or intentional change
+5. Re-run with `UPDATE_GOLDEN=1` to accept new baselines after intentional changes
 
 The `testing` feature flag is required because:
 - Integration tests in `tests/` import `lumina::testing` module

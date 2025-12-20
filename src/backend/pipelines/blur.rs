@@ -437,4 +437,80 @@ mod tests {
         // Verify uniform struct is 24 bytes (6 x f32)
         assert_eq!(std::mem::size_of::<BlurUniforms>(), 24);
     }
+
+    #[test]
+    fn blur_uniforms_direction_horizontal() {
+        let uniforms = BlurUniforms {
+            direction: [1.0, 0.0],
+            ..Default::default()
+        };
+        // Horizontal: x=1, y=0
+        assert_eq!(uniforms.direction[0], 1.0);
+        assert_eq!(uniforms.direction[1], 0.0);
+    }
+
+    #[test]
+    fn blur_uniforms_direction_vertical() {
+        let uniforms = BlurUniforms {
+            direction: [0.0, 1.0],
+            ..Default::default()
+        };
+        // Vertical: x=0, y=1
+        assert_eq!(uniforms.direction[0], 0.0);
+        assert_eq!(uniforms.direction[1], 1.0);
+    }
+
+    #[test]
+    fn blur_uniforms_texel_size_800x600() {
+        let uniforms = BlurUniforms::default();
+        // Default is 1/800 x 1/600
+        assert!((uniforms.texel_size[0] - 1.0 / 800.0).abs() < 0.0001);
+        assert!((uniforms.texel_size[1] - 1.0 / 600.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn blur_uniforms_texel_size_1920x1080() {
+        let uniforms = BlurUniforms {
+            texel_size: [1.0 / 1920.0, 1.0 / 1080.0],
+            ..Default::default()
+        };
+        assert!((uniforms.texel_size[0] - 1.0 / 1920.0).abs() < 0.00001);
+        assert!((uniforms.texel_size[1] - 1.0 / 1080.0).abs() < 0.00001);
+    }
+
+    #[test]
+    fn blur_uniforms_texel_size_4k() {
+        let uniforms = BlurUniforms {
+            texel_size: [1.0 / 3840.0, 1.0 / 2160.0],
+            ..Default::default()
+        };
+        assert!((uniforms.texel_size[0] - 1.0 / 3840.0).abs() < 0.000001);
+        assert!((uniforms.texel_size[1] - 1.0 / 2160.0).abs() < 0.000001);
+    }
+
+    #[test]
+    fn blur_uniforms_sigma_small() {
+        let uniforms = BlurUniforms {
+            sigma: 2.0,
+            ..Default::default()
+        };
+        assert!((uniforms.sigma - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn blur_uniforms_sigma_large() {
+        let uniforms = BlurUniforms {
+            sigma: 50.0,
+            ..Default::default()
+        };
+        assert!((uniforms.sigma - 50.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn blur_uniforms_pod_zeroable() {
+        let zeroed: BlurUniforms = bytemuck::Zeroable::zeroed();
+        assert_eq!(zeroed.direction, [0.0, 0.0]);
+        assert_eq!(zeroed.texel_size, [0.0, 0.0]);
+        assert_eq!(zeroed.sigma, 0.0);
+    }
 }

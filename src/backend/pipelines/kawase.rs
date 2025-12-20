@@ -553,6 +553,74 @@ mod tests {
     }
 
     #[test]
+    fn kawase_uniforms_texel_size_default() {
+        let uniforms = KawaseUniforms::default();
+        // Default is 1/800 x 1/600
+        assert!((uniforms.texel_size[0] - 1.0 / 800.0).abs() < 0.0001);
+        assert!((uniforms.texel_size[1] - 1.0 / 600.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn kawase_uniforms_texel_size_1920x1080() {
+        let uniforms = KawaseUniforms {
+            texel_size: [1.0 / 1920.0, 1.0 / 1080.0],
+            ..Default::default()
+        };
+        assert!((uniforms.texel_size[0] - 1.0 / 1920.0).abs() < 0.00001);
+        assert!((uniforms.texel_size[1] - 1.0 / 1080.0).abs() < 0.00001);
+    }
+
+    #[test]
+    fn kawase_uniforms_offset_iteration_0() {
+        // First iteration uses offset 0.5
+        let uniforms = KawaseUniforms {
+            offset: 0.5,
+            ..Default::default()
+        };
+        assert!((uniforms.offset - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn kawase_uniforms_offset_iteration_1() {
+        // Second iteration uses offset 1.5
+        let uniforms = KawaseUniforms {
+            offset: 1.5,
+            ..Default::default()
+        };
+        assert!((uniforms.offset - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn kawase_uniforms_offset_iteration_2() {
+        // Third iteration uses offset 2.5
+        let uniforms = KawaseUniforms {
+            offset: 2.5,
+            ..Default::default()
+        };
+        assert!((uniforms.offset - 2.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn kawase_uniforms_offset_progression() {
+        // Offset follows pattern: 0.5, 1.5, 2.5, 3.5, ...
+        for i in 0..8u32 {
+            let expected_offset = i as f32 + 0.5;
+            let uniforms = KawaseUniforms {
+                offset: expected_offset,
+                ..Default::default()
+            };
+            assert!((uniforms.offset - expected_offset).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn kawase_uniforms_pod_zeroable() {
+        let zeroed: KawaseUniforms = bytemuck::Zeroable::zeroed();
+        assert_eq!(zeroed.texel_size, [0.0, 0.0]);
+        assert_eq!(zeroed.offset, 0.0);
+    }
+
+    #[test]
     fn radius_to_iterations_mapping() {
         // Small radius
         assert_eq!(KawasePipeline::radius_to_iterations(5.0), 1);
@@ -562,5 +630,35 @@ mod tests {
         assert_eq!(KawasePipeline::radius_to_iterations(40.0), 8);
         // Very large radius (clamped)
         assert_eq!(KawasePipeline::radius_to_iterations(100.0), 8);
+    }
+
+    #[test]
+    fn radius_to_iterations_minimum() {
+        // Very small radius still gives at least 1 iteration
+        assert_eq!(KawasePipeline::radius_to_iterations(0.0), 1);
+        assert_eq!(KawasePipeline::radius_to_iterations(1.0), 1);
+        assert_eq!(KawasePipeline::radius_to_iterations(2.5), 1);
+    }
+
+    #[test]
+    fn radius_to_iterations_boundary_values() {
+        // Test boundary between iteration counts
+        assert_eq!(KawasePipeline::radius_to_iterations(7.5), 2);
+        assert_eq!(KawasePipeline::radius_to_iterations(12.5), 3);
+        assert_eq!(KawasePipeline::radius_to_iterations(17.5), 4);
+    }
+
+    #[test]
+    fn radius_to_iterations_clamped_maximum() {
+        // Very large values are clamped to 8
+        assert_eq!(KawasePipeline::radius_to_iterations(50.0), 8);
+        assert_eq!(KawasePipeline::radius_to_iterations(1000.0), 8);
+        assert_eq!(KawasePipeline::radius_to_iterations(f32::MAX), 8);
+    }
+
+    #[test]
+    fn radius_to_iterations_negative_clamped() {
+        // Negative radius should clamp to minimum
+        assert_eq!(KawasePipeline::radius_to_iterations(-5.0), 1);
     }
 }

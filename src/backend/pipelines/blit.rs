@@ -468,4 +468,95 @@ mod tests {
         // tint(4) + source_rect(4) + clip_rect(4) + corner_radii(4)
         assert_eq!(std::mem::size_of::<BlitUniforms>(), 64);
     }
+
+    #[test]
+    fn blit_uniforms_default_clip_rect_disabled() {
+        let uniforms = BlitUniforms::default();
+        // (0, 0, 0, 0) means masking is disabled
+        assert_eq!(uniforms.clip_rect, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn blit_uniforms_default_corner_radii_sharp() {
+        let uniforms = BlitUniforms::default();
+        assert_eq!(uniforms.corner_radii, [0.0; 4]);
+    }
+
+    #[test]
+    fn blit_uniforms_source_rect_full_texture() {
+        let uniforms = BlitUniforms::default();
+        // [0, 0, 1, 1] samples the entire texture in UV space
+        assert_eq!(uniforms.source_rect[0], 0.0); // x
+        assert_eq!(uniforms.source_rect[1], 0.0); // y
+        assert_eq!(uniforms.source_rect[2], 1.0); // width
+        assert_eq!(uniforms.source_rect[3], 1.0); // height
+    }
+
+    #[test]
+    fn blit_uniforms_custom_source_rect() {
+        let uniforms = BlitUniforms {
+            source_rect: [0.25, 0.25, 0.5, 0.5], // Center quarter
+            ..Default::default()
+        };
+        assert!((uniforms.source_rect[0] - 0.25).abs() < 0.001);
+        assert!((uniforms.source_rect[2] - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn blit_uniforms_custom_clip_rect() {
+        let uniforms = BlitUniforms {
+            clip_rect: [100.0, 50.0, 200.0, 150.0],
+            ..Default::default()
+        };
+        assert!((uniforms.clip_rect[0] - 100.0).abs() < 0.001);
+        assert!((uniforms.clip_rect[1] - 50.0).abs() < 0.001);
+        assert!((uniforms.clip_rect[2] - 200.0).abs() < 0.001);
+        assert!((uniforms.clip_rect[3] - 150.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn blit_uniforms_custom_corner_radii() {
+        let uniforms = BlitUniforms {
+            corner_radii: [5.0, 10.0, 15.0, 20.0],
+            ..Default::default()
+        };
+        assert!((uniforms.corner_radii[0] - 5.0).abs() < 0.001); // top-left
+        assert!((uniforms.corner_radii[1] - 10.0).abs() < 0.001); // top-right
+        assert!((uniforms.corner_radii[2] - 15.0).abs() < 0.001); // bottom-right
+        assert!((uniforms.corner_radii[3] - 20.0).abs() < 0.001); // bottom-left
+    }
+
+    #[test]
+    fn blit_uniforms_tint_opaque_white() {
+        let uniforms = BlitUniforms::default();
+        assert_eq!(uniforms.tint[3], 1.0); // Alpha is 1.0
+    }
+
+    #[test]
+    fn blit_uniforms_tint_semi_transparent() {
+        let uniforms = BlitUniforms {
+            tint: [1.0, 1.0, 1.0, 0.5],
+            ..Default::default()
+        };
+        assert!((uniforms.tint[3] - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn blit_uniforms_tint_colored() {
+        let uniforms = BlitUniforms {
+            tint: [1.0, 0.5, 0.0, 1.0], // Orange
+            ..Default::default()
+        };
+        assert!((uniforms.tint[0] - 1.0).abs() < 0.001); // R
+        assert!((uniforms.tint[1] - 0.5).abs() < 0.001); // G
+        assert!((uniforms.tint[2] - 0.0).abs() < 0.001); // B
+    }
+
+    #[test]
+    fn blit_uniforms_pod_zeroable() {
+        // Verify the struct can be safely zeroed (for bytemuck)
+        let zeroed: BlitUniforms = bytemuck::Zeroable::zeroed();
+        assert_eq!(zeroed.tint, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(zeroed.source_rect, [0.0, 0.0, 0.0, 0.0]);
+    }
 }
