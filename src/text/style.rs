@@ -129,3 +129,132 @@ impl TextStyle {
             || self.transform.scale != (1.0, 1.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_style_new_defaults() {
+        let style = TextStyle::new();
+        assert_eq!(style.fill, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(style.outline_color, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(style.outline_width, 0.0);
+        assert_eq!(style.shadow_color, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(style.shadow_offset, [0.0, 0.0]);
+        assert_eq!(style.shadow_blur, 0.0);
+    }
+
+    #[test]
+    fn text_style_default_trait() {
+        let style = TextStyle::default();
+        assert_eq!(style.fill, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn text_style_fill_builder() {
+        let style = TextStyle::new().fill([1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(style.fill, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn text_style_outline_builder() {
+        let style = TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 2.5);
+        assert_eq!(style.outline_color, [0.0, 0.0, 0.0, 1.0]);
+        assert!((style.outline_width - 2.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_style_shadow_builder() {
+        let style = TextStyle::new().shadow([0.0, 0.0, 0.0, 0.5], [3.0, 4.0]);
+        assert_eq!(style.shadow_color, [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(style.shadow_offset, [3.0, 4.0]);
+        assert_eq!(style.shadow_blur, 0.0); // shadow() sets blur to 0
+    }
+
+    #[test]
+    fn text_style_shadow_blur_builder() {
+        let style = TextStyle::new().shadow_blur([0.0, 0.0, 0.0, 0.5], [2.0, 2.0], 5.0);
+        assert_eq!(style.shadow_color, [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(style.shadow_offset, [2.0, 2.0]);
+        assert!((style.shadow_blur - 5.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_style_transform_builder() {
+        let transform = TextTransform::italic(-0.3);
+        let style = TextStyle::new().transform(transform);
+        assert!((style.transform.skew + 0.3).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_style_italic_builder() {
+        let style = TextStyle::new().italic(-0.25);
+        assert!((style.transform.skew + 0.25).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_style_has_effects_no_effects() {
+        let style = TextStyle::new();
+        assert!(!style.has_effects());
+    }
+
+    #[test]
+    fn text_style_has_effects_with_outline() {
+        let style = TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 1.0);
+        assert!(style.has_effects());
+    }
+
+    #[test]
+    fn text_style_has_effects_with_shadow() {
+        let style = TextStyle::new().shadow([0.0, 0.0, 0.0, 0.5], [2.0, 2.0]);
+        assert!(style.has_effects());
+    }
+
+    #[test]
+    fn text_style_has_effects_with_transparent_shadow() {
+        // Shadow with 0 alpha should not count as an effect
+        let style = TextStyle::new().shadow([0.0, 0.0, 0.0, 0.0], [2.0, 2.0]);
+        assert!(!style.has_effects());
+    }
+
+    #[test]
+    fn text_style_has_effects_with_skew() {
+        let style = TextStyle::new().italic(-0.2);
+        assert!(style.has_effects());
+    }
+
+    #[test]
+    fn text_style_has_effects_with_rotation() {
+        let style = TextStyle::new().transform(TextTransform::rotated(0.5));
+        assert!(style.has_effects());
+    }
+
+    #[test]
+    fn text_style_has_effects_with_scale() {
+        let style = TextStyle::new().transform(TextTransform::scaled(1.5, 1.0));
+        assert!(style.has_effects());
+    }
+
+    #[test]
+    fn text_style_has_effects_identity_scale_no_effect() {
+        let style = TextStyle::new().transform(TextTransform::scaled(1.0, 1.0));
+        assert!(!style.has_effects());
+    }
+
+    #[test]
+    fn text_style_builder_chain() {
+        let style = TextStyle::new()
+            .fill([1.0, 0.5, 0.0, 1.0])
+            .outline([0.0, 0.0, 0.0, 1.0], 1.5)
+            .shadow_blur([0.0, 0.0, 0.0, 0.4], [2.0, 3.0], 4.0)
+            .italic(-0.2);
+
+        assert_eq!(style.fill, [1.0, 0.5, 0.0, 1.0]);
+        assert!((style.outline_width - 1.5).abs() < 0.001);
+        assert_eq!(style.shadow_offset, [2.0, 3.0]);
+        assert!((style.shadow_blur - 4.0).abs() < 0.001);
+        assert!(style.transform.skew < 0.0);
+        assert!(style.has_effects());
+    }
+}

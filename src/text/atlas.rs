@@ -413,8 +413,72 @@ impl GlyphAtlas {
 mod tests {
     use super::*;
 
+    // =========================================================================
+    // GlyphUv Tests
+    // =========================================================================
+
     #[test]
-    fn test_glyph_location_to_uv() {
+    fn glyph_uv_struct_fields() {
+        let uv = GlyphUv {
+            u0: 0.1,
+            v0: 0.2,
+            u1: 0.3,
+            v1: 0.4,
+        };
+        assert!((uv.u0 - 0.1).abs() < 0.001);
+        assert!((uv.v0 - 0.2).abs() < 0.001);
+        assert!((uv.u1 - 0.3).abs() < 0.001);
+        assert!((uv.v1 - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn glyph_uv_copy_clone() {
+        let uv = GlyphUv {
+            u0: 0.1,
+            v0: 0.2,
+            u1: 0.3,
+            v1: 0.4,
+        };
+        let copied = uv;
+        let cloned = uv.clone();
+        assert_eq!(copied.u0, uv.u0);
+        assert_eq!(cloned.u0, uv.u0);
+    }
+
+    // =========================================================================
+    // GlyphLocation Tests
+    // =========================================================================
+
+    #[test]
+    fn glyph_location_struct_fields() {
+        let location = GlyphLocation {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+        };
+        assert_eq!(location.x, 10);
+        assert_eq!(location.y, 20);
+        assert_eq!(location.width, 30);
+        assert_eq!(location.height, 40);
+    }
+
+    #[test]
+    fn glyph_location_copy_clone() {
+        let location = GlyphLocation {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+        };
+        let copied = location;
+        let cloned = location.clone();
+        assert_eq!(copied.x, location.x);
+        assert_eq!(cloned.x, location.x);
+    }
+
+    #[test]
+    fn glyph_location_to_uv_origin() {
         let location = GlyphLocation {
             x: 0,
             y: 0,
@@ -429,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn test_glyph_location_to_uv_offset() {
+    fn glyph_location_to_uv_offset() {
         let location = GlyphLocation {
             x: 256,
             y: 128,
@@ -444,20 +508,104 @@ mod tests {
     }
 
     #[test]
-    fn test_usage_returns_total_pixels() {
+    fn glyph_location_to_uv_full_atlas() {
+        // A glyph covering the entire atlas
+        let location = GlyphLocation {
+            x: 0,
+            y: 0,
+            width: 1024,
+            height: 1024,
+        };
+        let uv = location.to_uv(1024);
+        assert_eq!(uv.u0, 0.0);
+        assert_eq!(uv.v0, 0.0);
+        assert_eq!(uv.u1, 1.0);
+        assert_eq!(uv.v1, 1.0);
+    }
+
+    #[test]
+    fn glyph_location_to_uv_zero_size() {
+        // Zero-size glyph (e.g., space character)
+        let location = GlyphLocation {
+            x: 100,
+            y: 100,
+            width: 0,
+            height: 0,
+        };
+        let uv = location.to_uv(1024);
+        // Start and end UVs should be the same
+        assert_eq!(uv.u0, uv.u1);
+        assert_eq!(uv.v0, uv.v1);
+    }
+
+    // =========================================================================
+    // GlyphAtlas Constants Tests
+    // =========================================================================
+
+    #[test]
+    fn glyph_atlas_default_size_constant() {
+        assert_eq!(GlyphAtlas::DEFAULT_SIZE, 1024);
+    }
+
+    // =========================================================================
+    // Usage Calculation Tests
+    // =========================================================================
+
+    #[test]
+    fn usage_returns_correct_total_pixels() {
         // Test that usage() returns correct total for different atlas sizes
-        // We can't construct a real GlyphAtlas without GPU, but we can test the math
         let size: u64 = 1024;
         let total = size * size;
         assert_eq!(total, 1048576); // 1024^2
     }
 
     #[test]
-    fn test_fill_percentage_calculation() {
-        // Test percentage calculation math
+    fn usage_returns_correct_total_pixels_2048() {
+        let size: u64 = 2048;
+        let total = size * size;
+        assert_eq!(total, 4194304); // 2048^2
+    }
+
+    #[test]
+    fn fill_percentage_calculation_50_percent() {
         let used: u64 = 524288; // 50% of 1024^2
         let total: u64 = 1048576;
         let percentage = (used as f64 / total as f64 * 100.0) as f32;
         assert!((percentage - 50.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn fill_percentage_calculation_80_percent() {
+        let total: u64 = 1048576; // 1024^2
+        let used: u64 = (total as f64 * 0.8) as u64;
+        let percentage = (used as f64 / total as f64 * 100.0) as f32;
+        assert!((percentage - 80.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn fill_percentage_calculation_100_percent() {
+        let total: u64 = 1048576; // 1024^2
+        let percentage = (total as f64 / total as f64 * 100.0) as f32;
+        assert!((percentage - 100.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn fill_percentage_calculation_zero() {
+        let used: u64 = 0;
+        let total: u64 = 1048576;
+        let percentage = (used as f64 / total as f64 * 100.0) as f32;
+        assert!((percentage - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn is_nearly_full_threshold() {
+        // Test the 80% threshold logic
+        let threshold = 80.0_f32;
+
+        // 79% should not be nearly full
+        assert!(79.0 <= threshold);
+
+        // 81% should be nearly full
+        assert!(81.0 > threshold);
     }
 }

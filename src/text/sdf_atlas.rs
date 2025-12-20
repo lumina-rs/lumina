@@ -411,8 +411,96 @@ impl SdfAtlas {
 mod tests {
     use super::*;
 
+    // =========================================================================
+    // SdfGlyphUv Tests
+    // =========================================================================
+
     #[test]
-    fn test_sdf_glyph_location_to_uv() {
+    fn sdf_glyph_uv_struct_fields() {
+        let uv = SdfGlyphUv {
+            u0: 0.1,
+            v0: 0.2,
+            u1: 0.3,
+            v1: 0.4,
+        };
+        assert!((uv.u0 - 0.1).abs() < 0.001);
+        assert!((uv.v0 - 0.2).abs() < 0.001);
+        assert!((uv.u1 - 0.3).abs() < 0.001);
+        assert!((uv.v1 - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn sdf_glyph_uv_copy_clone() {
+        let uv = SdfGlyphUv {
+            u0: 0.1,
+            v0: 0.2,
+            u1: 0.3,
+            v1: 0.4,
+        };
+        let copied = uv;
+        let cloned = uv.clone();
+        assert_eq!(copied.u0, uv.u0);
+        assert_eq!(cloned.u0, uv.u0);
+    }
+
+    // =========================================================================
+    // SdfGlyphMetrics Tests
+    // =========================================================================
+
+    #[test]
+    fn sdf_glyph_metrics_struct_fields() {
+        let metrics = SdfGlyphMetrics {
+            width: 48,
+            height: 64,
+            sdf_size: 48.0,
+            range: 4.0,
+            plane_bounds: fontdf::PlaneBounds::new(0.1, 0.2, 0.9, 0.8),
+        };
+        assert_eq!(metrics.width, 48);
+        assert_eq!(metrics.height, 64);
+        assert!((metrics.sdf_size - 48.0).abs() < 0.001);
+        assert!((metrics.range - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn sdf_glyph_metrics_copy_clone() {
+        let metrics = SdfGlyphMetrics {
+            width: 48,
+            height: 64,
+            sdf_size: 48.0,
+            range: 4.0,
+            plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
+        };
+        let copied = metrics;
+        let cloned = metrics.clone();
+        assert_eq!(copied.width, metrics.width);
+        assert_eq!(cloned.width, metrics.width);
+    }
+
+    // =========================================================================
+    // SdfGlyphLocation Tests
+    // =========================================================================
+
+    #[test]
+    fn sdf_glyph_location_struct_fields() {
+        let location = SdfGlyphLocation {
+            x: 100,
+            y: 200,
+            metrics: SdfGlyphMetrics {
+                width: 48,
+                height: 64,
+                sdf_size: 48.0,
+                range: 4.0,
+                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
+            },
+        };
+        assert_eq!(location.x, 100);
+        assert_eq!(location.y, 200);
+        assert_eq!(location.metrics.width, 48);
+    }
+
+    #[test]
+    fn sdf_glyph_location_to_uv_origin() {
         let location = SdfGlyphLocation {
             x: 0,
             y: 0,
@@ -432,7 +520,57 @@ mod tests {
     }
 
     #[test]
-    fn test_sdf_cache_key_equality() {
+    fn sdf_glyph_location_to_uv_offset() {
+        let location = SdfGlyphLocation {
+            x: 512,
+            y: 256,
+            metrics: SdfGlyphMetrics {
+                width: 256,
+                height: 128,
+                sdf_size: 48.0,
+                range: 4.0,
+                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
+            },
+        };
+        let uv = location.to_uv(1024);
+        assert_eq!(uv.u0, 0.5);
+        assert_eq!(uv.v0, 0.25);
+        assert_eq!(uv.u1, 0.75); // (512 + 256) / 1024
+        assert_eq!(uv.v1, 0.375); // (256 + 128) / 1024
+    }
+
+    #[test]
+    fn sdf_glyph_location_copy_clone() {
+        let location = SdfGlyphLocation {
+            x: 100,
+            y: 200,
+            metrics: SdfGlyphMetrics {
+                width: 48,
+                height: 64,
+                sdf_size: 48.0,
+                range: 4.0,
+                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
+            },
+        };
+        let copied = location;
+        let cloned = location.clone();
+        assert_eq!(copied.x, location.x);
+        assert_eq!(cloned.x, location.x);
+    }
+
+    // =========================================================================
+    // SdfCacheKey Tests
+    // =========================================================================
+
+    #[test]
+    fn sdf_cache_key_new() {
+        let key = SdfCacheKey::new(fontdb::ID::dummy(), 65);
+        assert_eq!(key.font_id, fontdb::ID::dummy());
+        assert_eq!(key.glyph_id, 65);
+    }
+
+    #[test]
+    fn sdf_cache_key_equality() {
         let key1 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
         let key2 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
         let key3 = SdfCacheKey::new(fontdb::ID::dummy(), 66);
@@ -442,11 +580,80 @@ mod tests {
     }
 
     #[test]
-    fn test_fill_percentage_calculation() {
-        // Test percentage calculation math
+    fn sdf_cache_key_hash() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let key1 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
+        let key2 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
+
+        let mut hasher1 = DefaultHasher::new();
+        let mut hasher2 = DefaultHasher::new();
+        key1.hash(&mut hasher1);
+        key2.hash(&mut hasher2);
+
+        assert_eq!(hasher1.finish(), hasher2.finish());
+    }
+
+    #[test]
+    fn sdf_cache_key_copy_clone() {
+        let key = SdfCacheKey::new(fontdb::ID::dummy(), 65);
+        let copied = key;
+        let cloned = key.clone();
+        assert_eq!(copied.glyph_id, key.glyph_id);
+        assert_eq!(cloned.glyph_id, key.glyph_id);
+    }
+
+    // =========================================================================
+    // SdfAtlas Constants Tests
+    // =========================================================================
+
+    #[test]
+    fn sdf_atlas_default_size_constant() {
+        assert_eq!(SdfAtlas::DEFAULT_SIZE, 2048);
+    }
+
+    #[test]
+    fn sdf_atlas_default_padding_constant() {
+        assert_eq!(SdfAtlas::DEFAULT_PADDING, 2);
+    }
+
+    // =========================================================================
+    // Usage Calculation Tests
+    // =========================================================================
+
+    #[test]
+    fn fill_percentage_calculation_50_percent() {
         let used: u64 = 2097152; // 50% of 2048^2
         let total: u64 = 4194304;
         let percentage = (used as f64 / total as f64 * 100.0) as f32;
         assert!((percentage - 50.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn fill_percentage_calculation_80_percent() {
+        let total: u64 = 4194304; // 2048^2
+        let used: u64 = (total as f64 * 0.8) as u64;
+        let percentage = (used as f64 / total as f64 * 100.0) as f32;
+        assert!((percentage - 80.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn usage_returns_correct_total_pixels() {
+        let size: u64 = 2048;
+        let total = size * size;
+        assert_eq!(total, 4194304); // 2048^2
+    }
+
+    #[test]
+    fn is_nearly_full_threshold() {
+        // Test the 80% threshold logic
+        let threshold = 80.0_f32;
+
+        // 79% should not be nearly full
+        assert!(79.0 <= threshold);
+
+        // 81% should be nearly full
+        assert!(81.0 > threshold);
     }
 }

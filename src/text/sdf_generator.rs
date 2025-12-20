@@ -221,29 +221,284 @@ fn scale_edge(edge: &EdgeSegment, scale: f32) -> EdgeSegment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fontdf::EdgeColor;
+
+    // =========================================================================
+    // SdfGeneratorConfig Tests
+    // =========================================================================
 
     #[test]
-    fn test_config_default() {
+    fn config_default() {
         let config = SdfGeneratorConfig::default();
         assert_eq!(config.glyph_size, 48);
-        assert_eq!(config.range, 4.0);
+        assert!((config.range - 4.0).abs() < 0.001);
     }
 
     #[test]
-    fn test_generator_new() {
+    fn config_struct_fields() {
+        let config = SdfGeneratorConfig {
+            glyph_size: 64,
+            range: 8.0,
+        };
+        assert_eq!(config.glyph_size, 64);
+        assert!((config.range - 8.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn config_clone() {
+        let config = SdfGeneratorConfig {
+            glyph_size: 32,
+            range: 2.0,
+        };
+        let cloned = config.clone();
+        assert_eq!(cloned.glyph_size, config.glyph_size);
+        assert!((cloned.range - config.range).abs() < 0.001);
+    }
+
+    // =========================================================================
+    // SdfGenerator Tests
+    // =========================================================================
+
+    #[test]
+    fn generator_new() {
         let generator = SdfGenerator::new();
         assert_eq!(generator.glyph_size(), 48);
-        assert_eq!(generator.range(), 4.0);
+        assert!((generator.range() - 4.0).abs() < 0.001);
     }
 
     #[test]
-    fn test_generator_with_config() {
+    fn generator_default_trait() {
+        let generator = SdfGenerator::default();
+        assert_eq!(generator.glyph_size(), 48);
+        assert!((generator.range() - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn generator_new_equals_default() {
+        let new = SdfGenerator::new();
+        let default = SdfGenerator::default();
+        assert_eq!(new.glyph_size(), default.glyph_size());
+        assert!((new.range() - default.range()).abs() < 0.001);
+    }
+
+    #[test]
+    fn generator_with_config() {
         let config = SdfGeneratorConfig {
             glyph_size: 64,
             range: 8.0,
         };
         let generator = SdfGenerator::with_config(config);
         assert_eq!(generator.glyph_size(), 64);
-        assert_eq!(generator.range(), 8.0);
+        assert!((generator.range() - 8.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn generator_with_small_config() {
+        let config = SdfGeneratorConfig {
+            glyph_size: 16,
+            range: 2.0,
+        };
+        let generator = SdfGenerator::with_config(config);
+        assert_eq!(generator.glyph_size(), 16);
+        assert!((generator.range() - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn generator_with_large_config() {
+        let config = SdfGeneratorConfig {
+            glyph_size: 128,
+            range: 16.0,
+        };
+        let generator = SdfGenerator::with_config(config);
+        assert_eq!(generator.glyph_size(), 128);
+        assert!((generator.range() - 16.0).abs() < 0.001);
+    }
+
+    // =========================================================================
+    // Edge Scaling Tests
+    // =========================================================================
+
+    #[test]
+    fn scale_edge_line() {
+        let line = EdgeSegment::Line(LineSegment::with_color(
+            Point2::new(0.0, 0.0),
+            Point2::new(100.0, 100.0),
+            EdgeColor::WHITE,
+        ));
+
+        let scaled = scale_edge(&line, 0.5);
+        if let EdgeSegment::Line(l) = scaled {
+            assert!((l.p0.x - 0.0).abs() < 0.001);
+            assert!((l.p0.y - 0.0).abs() < 0.001);
+            assert!((l.p1.x - 50.0).abs() < 0.001);
+            assert!((l.p1.y - 50.0).abs() < 0.001);
+        } else {
+            panic!("Expected LineSegment");
+        }
+    }
+
+    #[test]
+    fn scale_edge_quadratic() {
+        let quad = EdgeSegment::Quadratic(QuadraticSegment::with_color(
+            Point2::new(0.0, 0.0),
+            Point2::new(50.0, 100.0),
+            Point2::new(100.0, 0.0),
+            EdgeColor::WHITE,
+        ));
+
+        let scaled = scale_edge(&quad, 2.0);
+        if let EdgeSegment::Quadratic(q) = scaled {
+            assert!((q.p0.x - 0.0).abs() < 0.001);
+            assert!((q.p0.y - 0.0).abs() < 0.001);
+            assert!((q.p1.x - 100.0).abs() < 0.001);
+            assert!((q.p1.y - 200.0).abs() < 0.001);
+            assert!((q.p2.x - 200.0).abs() < 0.001);
+            assert!((q.p2.y - 0.0).abs() < 0.001);
+        } else {
+            panic!("Expected QuadraticSegment");
+        }
+    }
+
+    #[test]
+    fn scale_edge_cubic() {
+        let cubic = EdgeSegment::Cubic(CubicSegment::with_color(
+            Point2::new(0.0, 0.0),
+            Point2::new(33.0, 100.0),
+            Point2::new(66.0, 100.0),
+            Point2::new(100.0, 0.0),
+            EdgeColor::WHITE,
+        ));
+
+        let scaled = scale_edge(&cubic, 0.5);
+        if let EdgeSegment::Cubic(c) = scaled {
+            assert!((c.p0.x - 0.0).abs() < 0.001);
+            assert!((c.p0.y - 0.0).abs() < 0.001);
+            assert!((c.p1.x - 16.5).abs() < 0.001);
+            assert!((c.p1.y - 50.0).abs() < 0.001);
+            assert!((c.p2.x - 33.0).abs() < 0.001);
+            assert!((c.p2.y - 50.0).abs() < 0.001);
+            assert!((c.p3.x - 50.0).abs() < 0.001);
+            assert!((c.p3.y - 0.0).abs() < 0.001);
+        } else {
+            panic!("Expected CubicSegment");
+        }
+    }
+
+    #[test]
+    fn scale_edge_identity() {
+        let line = EdgeSegment::Line(LineSegment::with_color(
+            Point2::new(10.0, 20.0),
+            Point2::new(30.0, 40.0),
+            EdgeColor::WHITE,
+        ));
+
+        let scaled = scale_edge(&line, 1.0);
+        if let EdgeSegment::Line(l) = scaled {
+            assert!((l.p0.x - 10.0).abs() < 0.001);
+            assert!((l.p0.y - 20.0).abs() < 0.001);
+            assert!((l.p1.x - 30.0).abs() < 0.001);
+            assert!((l.p1.y - 40.0).abs() < 0.001);
+        } else {
+            panic!("Expected LineSegment");
+        }
+    }
+
+    // =========================================================================
+    // Shape Scaling Tests
+    // =========================================================================
+
+    /// Helper to create a shape with a single contour containing one line
+    fn make_shape_with_line(x0: f32, y0: f32, x1: f32, y1: f32) -> Shape {
+        let mut shape = Shape::new();
+        let mut contour = fontdf::Contour::new();
+        contour.add_line(Point2::new(x0, y0), Point2::new(x1, y1));
+        shape.contours.push(contour);
+        shape
+    }
+
+    /// Helper to create a shape with a single contour containing two lines
+    fn make_shape_with_two_lines() -> Shape {
+        let mut shape = Shape::new();
+        let mut contour = fontdf::Contour::new();
+        contour.add_line(Point2::new(0.0, 0.0), Point2::new(100.0, 0.0));
+        contour.add_line(Point2::new(100.0, 0.0), Point2::new(100.0, 100.0));
+        shape.contours.push(contour);
+        shape
+    }
+
+    #[test]
+    fn scale_shape_empty() {
+        let mut shape = Shape::new();
+        scale_shape(&mut shape, 2.0);
+        assert!(shape.contours.is_empty());
+    }
+
+    #[test]
+    fn scale_shape_single_contour() {
+        let mut shape = make_shape_with_line(0.0, 0.0, 100.0, 100.0);
+
+        scale_shape(&mut shape, 0.1);
+
+        if let EdgeSegment::Line(l) = &shape.contours[0].edges[0] {
+            assert!((l.p1.x - 10.0).abs() < 0.001);
+            assert!((l.p1.y - 10.0).abs() < 0.001);
+        } else {
+            panic!("Expected LineSegment");
+        }
+    }
+
+    #[test]
+    fn scale_shape_multiple_edges() {
+        let mut shape = make_shape_with_two_lines();
+
+        scale_shape(&mut shape, 0.5);
+
+        if let EdgeSegment::Line(l) = &shape.contours[0].edges[0] {
+            assert!((l.p1.x - 50.0).abs() < 0.001);
+        } else {
+            panic!("Expected LineSegment");
+        }
+
+        if let EdgeSegment::Line(l) = &shape.contours[0].edges[1] {
+            assert!((l.p0.x - 50.0).abs() < 0.001);
+            assert!((l.p1.x - 50.0).abs() < 0.001);
+            assert!((l.p1.y - 50.0).abs() < 0.001);
+        } else {
+            panic!("Expected LineSegment");
+        }
+    }
+
+    // =========================================================================
+    // GeneratedSdfGlyph Tests
+    // =========================================================================
+
+    #[test]
+    fn generated_sdf_glyph_struct_fields() {
+        let glyph = GeneratedSdfGlyph {
+            data: vec![0, 1, 2, 3],
+            width: 32,
+            height: 48,
+            plane_bounds: fontdf::PlaneBounds::new(0.1, 0.2, 0.9, 0.8),
+        };
+
+        assert_eq!(glyph.data.len(), 4);
+        assert_eq!(glyph.width, 32);
+        assert_eq!(glyph.height, 48);
+    }
+
+    #[test]
+    fn generated_sdf_glyph_plane_bounds() {
+        let bounds = fontdf::PlaneBounds::new(0.1, 0.2, 0.9, 0.8);
+        let glyph = GeneratedSdfGlyph {
+            data: Vec::new(),
+            width: 48,
+            height: 64,
+            plane_bounds: bounds,
+        };
+
+        assert!((glyph.plane_bounds.left - 0.1).abs() < 0.001);
+        assert!((glyph.plane_bounds.bottom - 0.2).abs() < 0.001);
+        assert!((glyph.plane_bounds.right - 0.9).abs() < 0.001);
+        assert!((glyph.plane_bounds.top - 0.8).abs() < 0.001);
     }
 }

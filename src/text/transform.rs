@@ -134,8 +134,12 @@ impl TextTransform {
 mod tests {
     use super::*;
 
+    // =========================================================================
+    // Construction Tests
+    // =========================================================================
+
     #[test]
-    fn text_transform_default() {
+    fn text_transform_new() {
         let t = TextTransform::new();
         assert_eq!(t.skew, 0.0);
         assert_eq!(t.rotation, 0.0);
@@ -144,11 +148,41 @@ mod tests {
     }
 
     #[test]
+    fn text_transform_default_trait() {
+        let t = TextTransform::default();
+        assert_eq!(t.skew, 0.0);
+        assert_eq!(t.rotation, 0.0);
+        assert_eq!(t.scale, (1.0, 1.0));
+        assert_eq!(t.origin, (0.0, 0.0));
+    }
+
+    #[test]
+    fn text_transform_new_equals_default() {
+        let new = TextTransform::new();
+        let default = TextTransform::default();
+        assert_eq!(new.skew, default.skew);
+        assert_eq!(new.rotation, default.rotation);
+        assert_eq!(new.scale, default.scale);
+        assert_eq!(new.origin, default.origin);
+    }
+
+    // =========================================================================
+    // Factory Method Tests
+    // =========================================================================
+
+    #[test]
     fn text_transform_italic() {
         let t = TextTransform::italic(-0.3);
         assert_eq!(t.skew, -0.3);
         assert_eq!(t.rotation, 0.0);
         assert_eq!(t.scale, (1.0, 1.0));
+        assert_eq!(t.origin, (0.0, 0.0));
+    }
+
+    #[test]
+    fn text_transform_italic_positive() {
+        let t = TextTransform::italic(0.2);
+        assert_eq!(t.skew, 0.2);
     }
 
     #[test]
@@ -157,6 +191,13 @@ mod tests {
         assert_eq!(t.skew, 0.0);
         assert!((t.rotation - std::f32::consts::FRAC_PI_4).abs() < 0.001);
         assert_eq!(t.scale, (1.0, 1.0));
+        assert_eq!(t.origin, (0.0, 0.0));
+    }
+
+    #[test]
+    fn text_transform_rotated_negative() {
+        let t = TextTransform::rotated(-std::f32::consts::PI);
+        assert!((t.rotation + std::f32::consts::PI).abs() < 0.001);
     }
 
     #[test]
@@ -165,6 +206,53 @@ mod tests {
         assert_eq!(t.skew, 0.0);
         assert_eq!(t.rotation, 0.0);
         assert_eq!(t.scale, (1.5, 2.0));
+        assert_eq!(t.origin, (0.0, 0.0));
+    }
+
+    #[test]
+    fn text_transform_scaled_uniform() {
+        let t = TextTransform::scaled(2.0, 2.0);
+        assert_eq!(t.scale, (2.0, 2.0));
+    }
+
+    #[test]
+    fn text_transform_scaled_non_uniform() {
+        let t = TextTransform::scaled(0.5, 3.0);
+        assert_eq!(t.scale, (0.5, 3.0));
+    }
+
+    // =========================================================================
+    // Builder Method Tests
+    // =========================================================================
+
+    #[test]
+    fn text_transform_with_skew() {
+        let t = TextTransform::new().with_skew(-0.25);
+        assert!((t.skew + 0.25).abs() < 0.001);
+        assert_eq!(t.rotation, 0.0);
+        assert_eq!(t.scale, (1.0, 1.0));
+    }
+
+    #[test]
+    fn text_transform_with_rotation() {
+        let t = TextTransform::new().with_rotation(0.5);
+        assert_eq!(t.skew, 0.0);
+        assert!((t.rotation - 0.5).abs() < 0.001);
+        assert_eq!(t.scale, (1.0, 1.0));
+    }
+
+    #[test]
+    fn text_transform_with_scale() {
+        let t = TextTransform::new().with_scale(1.5, 0.8);
+        assert_eq!(t.skew, 0.0);
+        assert_eq!(t.rotation, 0.0);
+        assert_eq!(t.scale, (1.5, 0.8));
+    }
+
+    #[test]
+    fn text_transform_with_origin() {
+        let t = TextTransform::new().with_origin(10.0, 20.0);
+        assert_eq!(t.origin, (10.0, 20.0));
     }
 
     #[test]
@@ -179,5 +267,34 @@ mod tests {
         assert!((t.rotation - 0.1).abs() < 0.001);
         assert_eq!(t.scale, (1.2, 0.8));
         assert_eq!(t.origin, (10.0, 20.0));
+    }
+
+    #[test]
+    fn text_transform_builder_chain_from_factory() {
+        let t = TextTransform::italic(-0.3)
+            .with_rotation(0.1)
+            .with_origin(5.0, 10.0);
+
+        assert_eq!(t.skew, -0.3);
+        assert!((t.rotation - 0.1).abs() < 0.001);
+        assert_eq!(t.origin, (5.0, 10.0));
+    }
+
+    // =========================================================================
+    // Copy/Clone Tests
+    // =========================================================================
+
+    #[test]
+    fn text_transform_copy() {
+        let t = TextTransform::italic(-0.3);
+        let copied = t;
+        assert_eq!(copied.skew, t.skew);
+    }
+
+    #[test]
+    fn text_transform_clone() {
+        let t = TextTransform::scaled(2.0, 3.0);
+        let cloned = t.clone();
+        assert_eq!(cloned.scale, t.scale);
     }
 }
