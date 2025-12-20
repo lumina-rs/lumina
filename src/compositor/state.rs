@@ -6,14 +6,20 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "text")]
 use crate::api::Color;
-use crate::backend::buffers::{QuadInstance, TextInstance};
+use crate::backend::buffers::QuadInstance;
+#[cfg(feature = "text")]
+use crate::backend::buffers::TextInstance;
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::DEFAULT_MAX_REGIONS;
 use crate::compositor::resources::{InstanceBuffer, DEFAULT_SOLID_REGION_CAPACITY};
 
 /// Text queued for rendering via the high-level `text()` API.
+///
+/// Requires the `text` feature.
+#[cfg(feature = "text")]
 #[derive(Clone)]
 pub struct QueuedText {
     /// The text content to render.
@@ -82,6 +88,7 @@ pub struct CompositorState {
     pub scaled_quad_buffer: Vec<QuadInstance>,
 
     /// Reusable buffer for scaled text instances (avoids per-frame allocations)
+    #[cfg(feature = "text")]
     pub scaled_text_buffer: Vec<TextInstance>,
 
     /// Stored device reference (for game engine integration)
@@ -95,6 +102,7 @@ pub struct CompositorState {
 
     /// Queued text for high-level text API.
     /// Text is added via `compositor.text().queue()` and rendered in `render()`.
+    #[cfg(feature = "text")]
     pub queued_text: Vec<QueuedText>,
 
     /// Maximum number of backdrop regions for lazy pool initialization.
@@ -119,10 +127,12 @@ impl CompositorState {
             buffer_capacity,
             solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
+            #[cfg(feature = "text")]
             scaled_text_buffer: Vec::with_capacity(256),
             stored_device: None,
             stored_queue: None,
             occlusion_tracker: None,
+            #[cfg(feature = "text")]
             queued_text: Vec::new(),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,
         }
@@ -163,6 +173,9 @@ impl CompositorState {
     /// Scales text instances for HiDPI and uploads to the GPU buffer.
     ///
     /// Returns the number of instances uploaded.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
     pub fn scale_and_upload_text(
         &mut self,
         queue: &wgpu::Queue,

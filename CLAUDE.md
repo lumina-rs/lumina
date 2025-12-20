@@ -88,6 +88,26 @@ AccessKit on desktop, ARIA on web. Screen reader tested. If it's not accessible,
 
 All shapes use Signed Distance Fields (SDFs) with a single unit quad instanced for all rendering. Shadows computed analytically in shader. Shaders in `src/backend/shaders/`.
 
+### GPU Constraints
+
+**Vertex Attribute Limit:** wgpu enforces a maximum of 16 vertex attribute locations (0-15). This is the lowest common denominator across D3D11, Vulkan, and Metal.
+
+Current allocation in `QuadInstance`:
+- Locations 0-1: Reserved for `QuadVertex` (position, uv)
+- Locations 2-15: Used by `QuadInstance` (14 attributes total)
+
+**All 16 locations are currently in use.** Adding new per-instance fields to `QuadInstance` requires one of:
+
+1. **Separate instance type + pipeline** - New struct (e.g., `MaskedQuadInstance`) with its own pipeline. Clean separation, no packing hacks. Use when the feature is optional and distinct.
+
+2. **Storage buffer for extended data** - Keep `QuadInstance` as-is, put additional data in a separate GPU buffer indexed by instance ID. Adds shader complexity but preserves batching.
+
+3. **Pack into existing unused slots** - **Avoid this.** Repurposing fields like `gradient_params[2,3]` for unrelated data violates API design standards (creates "field X ignored when Y" guardrails).
+
+4. **Reduce existing fields** - Combine or remove fields to free locations. Only if the removed functionality is truly obsolete.
+
+When planning features that need per-instance GPU data, always check the location budget first.
+
 ## Implementation Status
 
 ### Complete (Phases 1-6, 8-10, 8.5)

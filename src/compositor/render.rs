@@ -1029,6 +1029,9 @@ impl Compositor {
     ///
     /// If high-level text support is not enabled (via `CompositorBuilder::with_text()`),
     /// this method returns Ok(()) immediately without doing anything.
+    ///
+    /// Requires the `text` feature. When disabled, this is a no-op.
+    #[cfg(feature = "text")]
     fn render_queued_text(
         &mut self,
         device: &wgpu::Device,
@@ -1084,6 +1087,9 @@ impl Compositor {
     }
 
     /// Renders raster (non-SDF) text using the standard TextPipeline.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
     fn render_raster_text(
         &mut self,
         device: &wgpu::Device,
@@ -1205,6 +1211,19 @@ impl Compositor {
         render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
         render_pass.draw(0..6, 0..instance_count as u32);
 
+        Ok(())
+    }
+
+    /// No-op version of render_queued_text when text feature is disabled.
+    #[cfg(not(feature = "text"))]
+    #[allow(unused_variables)]
+    fn render_queued_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+    ) -> Result<(), CompositorError> {
         Ok(())
     }
 

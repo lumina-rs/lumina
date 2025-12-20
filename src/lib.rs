@@ -116,9 +116,12 @@ pub use web::{
 
 // Compositor re-exports (always available)
 pub use compositor::{
-    AdaptiveVibrancyConfig, BackdropConfig, Compositor, CompositorBuilder, CompositorError,
-    OverlayCompositor, OverlayConfig, TextBuilder, VibrancyBlendMode,
+    AdaptiveVibrancyConfig, BackdropConfig, BackdropRegion, BackdropRequest, Compositor,
+    CompositorBuilder, CompositorError, OverlayCompositor, OverlayConfig, RenderRequest,
+    VibrancyBlendMode,
 };
+#[cfg(feature = "text")]
+pub use compositor::TextBuilder;
 
 // Pipeline pre-warming (always available)
 pub use backend::pipelines::{Pipeline, PipelineSet, PipelineSetBuilder};

@@ -11,6 +11,8 @@ use crate::backend::pipelines::{
 };
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::region_blur_pool::RegionBlurPool;
+
+#[cfg(feature = "text")]
 use crate::text::{GlyphAtlas, TextRenderer};
 
 #[cfg(feature = "text-sdf")]
@@ -225,14 +227,18 @@ pub struct CompositorResources {
 
     // === High-level text API resources ===
     // These are initialized when CompositorBuilder::with_text() is used.
+    // Requires the `text` feature.
 
     /// Text renderer for shaping and glyph rasterization (high-level text API)
+    #[cfg(feature = "text")]
     pub text_renderer: Option<TextRenderer>,
 
     /// Glyph atlas for texture caching (high-level text API)
+    #[cfg(feature = "text")]
     pub glyph_atlas: Option<GlyphAtlas>,
 
     /// Instance buffer for text rendering (high-level text API)
+    #[cfg(feature = "text")]
     pub text_instance_buffer: Option<wgpu::Buffer>,
 
     // === SDF text resources (feature: text-sdf) ===
@@ -307,7 +313,16 @@ impl CompositorResources {
     ///
     /// When enabled, you can use `compositor.text("Hello").at(x, y).queue()`
     /// and text will be automatically rendered in `render()`.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
     pub fn has_text_support(&self) -> bool {
         self.text_renderer.is_some() && self.glyph_atlas.is_some() && self.text_instance_buffer.is_some()
+    }
+
+    /// Returns false when the `text` feature is not enabled.
+    #[cfg(not(feature = "text"))]
+    pub fn has_text_support(&self) -> bool {
+        false
     }
 }

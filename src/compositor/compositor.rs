@@ -10,7 +10,9 @@
 use std::sync::Arc;
 
 use crate::api::Color;
-use crate::backend::buffers::{QuadInstance, TextInstance};
+use crate::backend::buffers::QuadInstance;
+#[cfg(feature = "text")]
+use crate::backend::buffers::TextInstance;
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
 use crate::backend::cursors::LateUniforms;
@@ -19,6 +21,7 @@ use crate::backend::pipelines::{
     PipelineSet, SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, Uniforms,
     VibrantTextPipeline,
 };
+#[cfg(feature = "text")]
 use crate::text::{GlyphAtlas, TextRenderer};
 #[cfg(feature = "text-sdf")]
 use crate::text::{SdfAtlas, SdfGenerator};
@@ -28,6 +31,7 @@ use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::builder::CompositorBuilder;
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::error::CompositorError;
+#[cfg(feature = "text")]
 use crate::compositor::text_builder::TextBuilder;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{RegionBlurPool, DEFAULT_MAX_REGIONS};
@@ -269,7 +273,8 @@ impl Compositor {
                 RegionBlurPool::new(device, max_regions, blur_w, blur_h, surface_format)
             });
 
-            // High-level text resources (if enabled)
+            // High-level text resources (if enabled and text feature available)
+            #[cfg(feature = "text")]
             let (text_renderer, glyph_atlas, text_instance_buffer) = if enable_text {
                 let mut tr = TextRenderer::new();
                 tr.set_scale_factor(scale_factor);
@@ -322,8 +327,11 @@ impl Compositor {
                 styled_text_pipeline,
                 vibrant_text_pipeline,
                 region_blur_pool,
+                #[cfg(feature = "text")]
                 text_renderer,
+                #[cfg(feature = "text")]
                 glyph_atlas,
+                #[cfg(feature = "text")]
                 text_instance_buffer,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline,
@@ -403,8 +411,11 @@ impl Compositor {
                 vibrant_text_pipeline: None,
                 region_blur_pool: None,
                 // High-level text API not enabled via prewarm_pipelines
+                #[cfg(feature = "text")]
                 text_renderer: None,
+                #[cfg(feature = "text")]
                 glyph_atlas: None,
+                #[cfg(feature = "text")]
                 text_instance_buffer: None,
                 // SDF text not enabled via prewarm_pipelines
                 #[cfg(feature = "text-sdf")]
@@ -592,8 +603,11 @@ impl Compositor {
             region_blur_pool: None,
             // High-level text API not enabled via from_device
             // (game engines typically provide their own text management)
+            #[cfg(feature = "text")]
             text_renderer: None,
+            #[cfg(feature = "text")]
             glyph_atlas: None,
+            #[cfg(feature = "text")]
             text_instance_buffer: None,
             // SDF text not enabled via from_device
             #[cfg(feature = "text-sdf")]
@@ -786,8 +800,11 @@ impl Compositor {
             region_blur_pool: None,
             // High-level text API not enabled via initialize
             // Use CompositorBuilder::with_text() for the high-level text API
+            #[cfg(feature = "text")]
             text_renderer: None,
+            #[cfg(feature = "text")]
             glyph_atlas: None,
+            #[cfg(feature = "text")]
             text_instance_buffer: None,
             // SDF text not enabled via initialize
             #[cfg(feature = "text-sdf")]
@@ -1182,6 +1199,7 @@ impl Compositor {
     /// and text will be automatically rendered in `render()`.
     ///
     /// Text support is enabled by calling [`CompositorBuilder::with_text()`].
+    /// Returns `false` if the `text` feature is not enabled.
     pub fn has_text_support(&self) -> bool {
         self.resources.as_ref().is_some_and(|r| r.has_text_support())
     }
@@ -1198,6 +1216,8 @@ impl Compositor {
     /// [`CompositorBuilder::with_text()`]. If not enabled, queued text
     /// is silently ignored.
     ///
+    /// Requires the `text` feature.
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -1213,6 +1233,7 @@ impl Compositor {
     /// ```
     ///
     /// [`TextBuilder`]: crate::compositor::TextBuilder
+    #[cfg(feature = "text")]
     pub fn text(&mut self, content: &str) -> TextBuilder<'_> {
         TextBuilder::new(self, content.to_string())
     }
@@ -1221,11 +1242,17 @@ impl Compositor {
     ///
     /// This is called automatically after `render()`, but can be called
     /// manually if you want to discard queued text without rendering.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
     pub fn clear_text_queue(&mut self) {
         self.state.queued_text.clear();
     }
 
     /// Returns the number of text items currently queued.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
     pub fn queued_text_count(&self) -> usize {
         self.state.queued_text.len()
     }
@@ -1234,6 +1261,9 @@ impl Compositor {
     ///
     /// This is only available when high-level text support is enabled.
     /// Use this for advanced text operations like loading custom fonts.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
     pub fn text_renderer_mut(&mut self) -> Option<&mut crate::text::TextRenderer> {
         self.resources.as_mut().and_then(|r| r.text_renderer.as_mut())
     }
@@ -1242,6 +1272,9 @@ impl Compositor {
     ///
     /// This is only available when high-level text support is enabled.
     /// Use this for advanced operations like checking atlas usage or clearing the cache.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
     pub fn glyph_atlas_mut(&mut self) -> Option<&mut crate::text::GlyphAtlas> {
         self.resources.as_mut().and_then(|r| r.glyph_atlas.as_mut())
     }
@@ -1267,6 +1300,9 @@ impl Compositor {
     ///
     /// Returns [`CompositorError::TextPipelineNotInitialized`] if
     /// [`initialize`](Self::initialize) has not been called.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
     pub fn render_text(
         &mut self,

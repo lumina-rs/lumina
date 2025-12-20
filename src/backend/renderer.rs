@@ -1,20 +1,75 @@
 //! Core renderer implementation.
+//!
+//! The [`Renderer`] provides a high-level, "just works" API for applications
+//! that want convenient GPU management. It owns the wgpu device, queue, and
+//! surface, and delegates all rendering to an internal [`Compositor`].
+//!
+//! # Architecture
+//!
+//! ```text
+//! ┌─────────────────────────────────────────────────────────────┐
+//! │                        Renderer                              │
+//! │              (convenience wrapper - owns GPU)                │
+//! │                                                              │
+//! │  • Owns: device, queue, surface, Compositor                 │
+//! │  • API: frame().quads().backdrop().present()                │
+//! │  • API: text("Hello").at(x,y).queue()                       │
+//! │  • For: Apps that want "just works"                         │
+//! └─────────────────────────────────────────────────────────────┘
+//!                               │
+//!                               ▼
+//! ┌─────────────────────────────────────────────────────────────┐
+//! │                       Compositor                             │
+//! │              (universal foundation - borrows GPU)            │
+//! │                                                              │
+//! │  • Owns: Pipelines, render targets, text infrastructure     │
+//! │  • Borrows: device, queue (passed to methods)               │
+//! │  • For: Game engines, OS shells, advanced users             │
+//! └─────────────────────────────────────────────────────────────┘
+//! ```
+//!
+//! # When to Use Renderer vs Compositor
+//!
+//! Use **Renderer** when:
+//! - You want the simplest possible API
+//! - Your app owns the window and GPU context
+//! - You don't need to share wgpu state with other libraries
+//!
+//! Use **Compositor** directly when:
+//! - You're integrating with a game engine (Bevy, etc.)
+//! - You need custom render passes or shared GPU state
+//! - You're building an OS compositor or window manager
+//!
+//! # Example
+//!
+//! ```no_run
+//! # use lumina::Renderer;
+//! # fn example(renderer: &mut Renderer, quads: &[lumina::QuadInstance]) -> Result<(), lumina::backend::RenderError> {
+//! // Queue text for rendering
+//! renderer.text("Score: 100")
+//!     .at(10.0, 10.0)
+//!     .size(24.0)
+//!     .queue();
+//!
+//! // Render frame
+//! renderer.frame(wgpu::Color::BLACK, 0.0)?
+//!     .quads(quads)
+//!     .present()?;
+//! # Ok(())
+//! # }
+//! ```
 
 use std::sync::Arc;
 
 use thiserror::Error;
 
 use crate::backend::buffers::QuadInstance;
-use crate::backend::pipelines::{SdfPipeline, Uniforms};
-
+use crate::compositor::{
+    BackdropRegion, BackdropRequest, Compositor, CompositorBuilder, CompositorError,
+    RenderRequest,
+};
 #[cfg(feature = "text")]
-use crate::api::Color;
-#[cfg(feature = "text")]
-use crate::backend::buffers::TextInstance;
-#[cfg(feature = "text")]
-use crate::backend::pipelines::{TextPipeline, TextUniforms};
-#[cfg(feature = "text")]
-use crate::text::{GlyphAtlas, TextRenderer};
+use crate::compositor::TextBuilder as CompositorTextBuilder;
 
 /// Errors that can occur during rendering.
 #[derive(Debug, Error)]
@@ -31,6 +86,9 @@ pub enum RenderError {
     /// Failed to create surface
     #[error("failed to create surface: {0}")]
     CreateSurface(#[from] wgpu::CreateSurfaceError),
+    /// Compositor error
+    #[error("compositor error: {0}")]
+    Compositor(#[from] CompositorError),
 }
 
 /// Presentation mode for frame display.
@@ -107,7 +165,37 @@ impl PresentationMode {
 }
 
 /// The main renderer that manages GPU state and rendering.
+///
+/// Renderer is a convenience wrapper that owns the GPU context (device, queue,
+/// surface) and delegates all rendering to an internal [`Compositor`]. Use this
+/// when you want the simplest possible API and your app owns the window.
+///
+/// For advanced use cases (game engine integration, custom render passes), use
+/// [`Compositor`] directly.
+///
+/// # Example
+///
+/// ```no_run
+/// # use lumina::Renderer;
+/// # async fn example() -> Result<(), lumina::backend::RenderError> {
+/// # let window = todo!();
+/// let mut renderer = Renderer::new(window, 800, 600).await?;
+///
+/// // Queue text (rendered automatically in present())
+/// renderer.text("Hello, World!")
+///     .at(100.0, 50.0)
+///     .size(24.0)
+///     .queue();
+///
+/// // Render frame
+/// renderer.frame(wgpu::Color::BLACK, 0.0)?
+///     .quads(&[])
+///     .present()?;
+/// # Ok(())
+/// # }
+/// ```
 pub struct Renderer<'window> {
+    // GPU ownership
     #[allow(dead_code)]
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -116,42 +204,13 @@ pub struct Renderer<'window> {
     surface: wgpu::Surface<'window>,
     surface_config: wgpu::SurfaceConfiguration,
     surface_caps: wgpu::SurfaceCapabilities,
-    sdf_pipeline: SdfPipeline,
-    instance_buffer: wgpu::Buffer,
-    instance_capacity: usize,
-    presentation_mode: PresentationMode,
-    /// HiDPI scale factor for logical to physical coordinate conversion.
-    scale_factor: f32,
-    /// Text rendering pipeline (requires `text` feature).
-    #[cfg(feature = "text")]
-    text_pipeline: TextPipeline,
-    /// Text instance buffer for batched glyph rendering.
-    #[cfg(feature = "text")]
-    text_instance_buffer: wgpu::Buffer,
-    /// Current capacity of the text instance buffer.
-    #[cfg(feature = "text")]
-    text_instance_capacity: usize,
-    /// Text renderer for shaping and glyph rasterization.
-    #[cfg(feature = "text")]
-    text_renderer: TextRenderer,
-    /// Glyph atlas for texture caching.
-    #[cfg(feature = "text")]
-    glyph_atlas: GlyphAtlas,
-    /// Queued text to render in the next frame.
-    #[cfg(feature = "text")]
-    queued_text: Vec<QueuedText>,
-}
 
-/// Text queued for rendering via the simple `text()` API.
-#[cfg(feature = "text")]
-#[derive(Clone)]
-struct QueuedText {
-    content: String,
-    position: [f32; 2],
-    font_size: f32,
-    line_height: f32,
-    color: Color,
-    max_width: Option<f32>,
+    // Delegate all rendering to Compositor
+    compositor: Compositor,
+
+    // Renderer-specific state
+    presentation_mode: PresentationMode,
+    scale_factor: f32,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -159,6 +218,8 @@ const INITIAL_INSTANCE_CAPACITY: usize = 1024;
 
 impl<'window> Renderer<'window> {
     /// Creates a new renderer attached to a window.
+    ///
+    /// The renderer is created with text support enabled by default.
     ///
     /// # Errors
     /// Returns an error if GPU initialization fails.
@@ -234,43 +295,18 @@ impl<'window> Renderer<'window> {
         };
         surface.configure(&device, &surface_config);
 
-        // Create the SDF pipeline
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        // Initialize uniforms with viewport size
-        let uniforms = Uniforms {
-            viewport_size: [width as f32, height as f32],
-            time: 0.0,
-            _padding: 0.0,
-        };
-        sdf_pipeline.update_uniforms(&queue, &uniforms);
-
-        // Create instance buffer
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Instance Buffer"),
-            size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Create text pipeline and buffer (requires text feature)
-        #[cfg(feature = "text")]
-        let text_pipeline = TextPipeline::new(&device, &queue, surface_format);
+        // Create Compositor with text support enabled by default (if text feature is available)
+        let mut builder = CompositorBuilder::new()
+            .size(width, height)
+            .scale(1.0) // Will be updated via set_scale_factor()
+            .buffer_capacity(INITIAL_INSTANCE_CAPACITY);
 
         #[cfg(feature = "text")]
-        let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Text Instance Buffer"),
-            size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<TextInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        {
+            builder = builder.with_text(); // Renderer always has text support
+        }
 
-        // Create text renderer and glyph atlas (requires text feature)
-        #[cfg(feature = "text")]
-        let text_renderer = TextRenderer::new();
-
-        #[cfg(feature = "text")]
-        let glyph_atlas = GlyphAtlas::with_default_size(&device);
+        let compositor = builder.build(&device, &queue, surface_format)?;
 
         Ok(Self {
             instance,
@@ -280,23 +316,9 @@ impl<'window> Renderer<'window> {
             surface,
             surface_config,
             surface_caps,
-            sdf_pipeline,
-            instance_buffer,
-            instance_capacity: INITIAL_INSTANCE_CAPACITY,
+            compositor,
             presentation_mode,
             scale_factor: 1.0,
-            #[cfg(feature = "text")]
-            text_pipeline,
-            #[cfg(feature = "text")]
-            text_instance_buffer,
-            #[cfg(feature = "text")]
-            text_instance_capacity: INITIAL_INSTANCE_CAPACITY,
-            #[cfg(feature = "text")]
-            text_renderer,
-            #[cfg(feature = "text")]
-            glyph_atlas,
-            #[cfg(feature = "text")]
-            queued_text: Vec::new(),
         })
     }
 
@@ -306,6 +328,7 @@ impl<'window> Renderer<'window> {
             self.surface_config.width = width;
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
+            self.compositor.resize(&self.device, width, height);
         }
     }
 
@@ -331,12 +354,6 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn surface_config(&self) -> &wgpu::SurfaceConfiguration {
         &self.surface_config
-    }
-
-    /// Returns a reference to the SDF pipeline.
-    #[inline]
-    pub fn sdf_pipeline(&self) -> &SdfPipeline {
-        &self.sdf_pipeline
     }
 
     /// Returns the current presentation mode.
@@ -371,9 +388,7 @@ impl<'window> Renderer<'window> {
 
     /// Returns true if the specified presentation mode is available.
     pub fn is_present_mode_available(&self, mode: PresentationMode) -> bool {
-        self.surface_caps
-            .present_modes
-            .contains(&mode.to_wgpu())
+        self.surface_caps.present_modes.contains(&mode.to_wgpu())
     }
 
     /// Returns a reference to the GPU adapter.
@@ -393,58 +408,30 @@ impl<'window> Renderer<'window> {
     /// All rendering coordinates are in logical pixels. The renderer
     /// automatically scales to physical pixels for crisp rendering.
     ///
-    /// Call this when the window's scale factor changes. This automatically
-    /// syncs the scale factor to the internal TextRenderer (if the `text`
-    /// feature is enabled).
+    /// Call this when the window's scale factor changes.
     pub fn set_scale_factor(&mut self, scale: f32) {
         self.scale_factor = scale;
-        #[cfg(feature = "text")]
-        self.text_renderer.set_scale_factor(scale);
+        self.compositor.set_scale_factor(scale);
     }
 
-    /// Returns a reference to the text pipeline.
+    /// Returns a reference to the underlying Compositor.
     ///
-    /// Requires the `text` feature.
-    #[cfg(feature = "text")]
+    /// Use this for advanced rendering scenarios that need direct
+    /// Compositor access (e.g., custom render passes, overlay compositing).
     #[inline]
-    pub fn text_pipeline(&self) -> &TextPipeline {
-        &self.text_pipeline
+    pub fn compositor(&self) -> &Compositor {
+        &self.compositor
     }
 
-    /// Returns a mutable reference to the internal TextRenderer.
+    /// Returns a mutable reference to the underlying Compositor.
     ///
-    /// Use this for advanced text operations like creating text buffers
-    /// or preparing text instances directly.
-    ///
-    /// Requires the `text` feature.
-    #[cfg(feature = "text")]
+    /// Use this for advanced operations like:
+    /// - Accessing the glyph atlas: `renderer.compositor_mut().glyph_atlas_mut()`
+    /// - Custom text rendering: `renderer.compositor_mut().text_renderer_mut()`
+    /// - Manual render control: `renderer.compositor_mut().render(...)`
     #[inline]
-    pub fn text_renderer(&mut self) -> &mut TextRenderer {
-        &mut self.text_renderer
-    }
-
-    /// Returns a mutable reference to the internal GlyphAtlas.
-    ///
-    /// Use this for advanced operations like checking atlas usage
-    /// or clearing the cache.
-    ///
-    /// Requires the `text` feature.
-    #[cfg(feature = "text")]
-    #[inline]
-    pub fn glyph_atlas(&mut self) -> &mut GlyphAtlas {
-        &mut self.glyph_atlas
-    }
-
-    /// Returns the glyph atlas texture view for advanced usage.
-    ///
-    /// This is needed when rendering text through the low-level
-    /// `frame().text()` API.
-    ///
-    /// Requires the `text` feature.
-    #[cfg(feature = "text")]
-    #[inline]
-    pub fn glyph_atlas_view(&self) -> &wgpu::TextureView {
-        self.glyph_atlas.texture_view()
+    pub fn compositor_mut(&mut self) -> &mut Compositor {
+        &mut self.compositor
     }
 
     /// Begins a new frame for rendering.
@@ -480,38 +467,14 @@ impl<'window> Renderer<'window> {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Update SDF uniforms
-        let uniforms = Uniforms {
-            viewport_size: [
-                self.surface_config.width as f32,
-                self.surface_config.height as f32,
-            ],
-            time,
-            _padding: 0.0,
-        };
-        self.sdf_pipeline.update_uniforms(&self.queue, &uniforms);
-
-        // Update text uniforms
-        #[cfg(feature = "text")]
-        {
-            let text_uniforms = TextUniforms {
-                viewport_size: [
-                    self.surface_config.width as f32,
-                    self.surface_config.height as f32,
-                ],
-                _padding: [0.0, 0.0],
-            };
-            self.text_pipeline.update_uniforms(&self.queue, &text_uniforms);
-        }
-
         Ok(Frame {
             renderer: self,
             output,
             view,
             clear_color,
+            time,
             quads: None,
-            #[cfg(feature = "text")]
-            text: None,
+            backdrop: None,
         })
     }
 
@@ -520,6 +483,8 @@ impl<'window> Renderer<'window> {
     /// Returns a [`TextBuilder`] for configuring the text. Call `.queue()` to
     /// add the text to the render queue, which will be automatically rendered
     /// when `frame().present()` is called.
+    ///
+    /// Requires the `text` feature.
     ///
     /// # Example
     ///
@@ -536,19 +501,9 @@ impl<'window> Renderer<'window> {
     ///     .quads(&quads)
     ///     .present()?;  // Queued text is automatically rendered
     /// ```
-    ///
-    /// Requires the `text` feature.
     #[cfg(feature = "text")]
-    pub fn text(&mut self, content: &str) -> TextBuilder<'_, 'window> {
-        TextBuilder {
-            renderer: self,
-            content: content.to_string(),
-            position: [0.0, 0.0],
-            font_size: 16.0,
-            line_height: 20.0,
-            color: Color::WHITE,
-            max_width: None,
-        }
+    pub fn text(&mut self, content: &str) -> CompositorTextBuilder<'_> {
+        self.compositor.text(content)
     }
 
     /// Clears all queued text.
@@ -559,98 +514,7 @@ impl<'window> Renderer<'window> {
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
     pub fn clear_text_queue(&mut self) {
-        self.queued_text.clear();
-    }
-}
-
-/// Builder for configuring text to be queued for rendering.
-///
-/// Created by [`Renderer::text()`]. Call `.queue()` to add the text to the
-/// render queue.
-///
-/// # Example
-///
-/// ```ignore
-/// use lumina::api::Color;
-///
-/// renderer.text("Score: 100")
-///     .at(10.0, 10.0)
-///     .size(32.0)
-///     .color(Color::from_rgb(1.0, 0.8, 0.0))
-///     .queue();
-/// ```
-#[cfg(feature = "text")]
-pub struct TextBuilder<'r, 'w> {
-    renderer: &'r mut Renderer<'w>,
-    content: String,
-    position: [f32; 2],
-    font_size: f32,
-    line_height: f32,
-    color: Color,
-    max_width: Option<f32>,
-}
-
-#[cfg(feature = "text")]
-impl<'r, 'w> TextBuilder<'r, 'w> {
-    /// Sets the position for the text (top-left corner).
-    ///
-    /// Coordinates are in logical pixels.
-    #[inline]
-    pub fn at(mut self, x: f32, y: f32) -> Self {
-        self.position = [x, y];
-        self
-    }
-
-    /// Sets the font size in logical pixels.
-    ///
-    /// Default is 16.0.
-    #[inline]
-    pub fn size(mut self, font_size: f32) -> Self {
-        self.font_size = font_size;
-        // Update line height to match if not explicitly set
-        self.line_height = font_size * 1.25;
-        self
-    }
-
-    /// Sets the line height in logical pixels.
-    ///
-    /// Default is 1.25x the font size.
-    #[inline]
-    pub fn line_height(mut self, height: f32) -> Self {
-        self.line_height = height;
-        self
-    }
-
-    /// Sets the text color.
-    ///
-    /// Default is white.
-    #[inline]
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
-        self
-    }
-
-    /// Sets maximum width for text wrapping.
-    ///
-    /// If not set, text will not wrap.
-    #[inline]
-    pub fn max_width(mut self, width: f32) -> Self {
-        self.max_width = Some(width);
-        self
-    }
-
-    /// Queues this text for rendering.
-    ///
-    /// The text will be rendered when `frame().present()` is called.
-    pub fn queue(self) {
-        self.renderer.queued_text.push(QueuedText {
-            content: self.content,
-            position: self.position,
-            font_size: self.font_size,
-            line_height: self.line_height,
-            color: self.color,
-            max_width: self.max_width,
-        });
+        self.compositor.clear_text_queue()
     }
 }
 
@@ -671,10 +535,16 @@ impl Renderer<'static> {
     }
 }
 
+/// Backdrop configuration for a frame.
+struct FrameBackdrop<'a> {
+    regions: &'a [BackdropRegion],
+    foreground: &'a [QuadInstance],
+}
+
 /// A frame being built for rendering.
 ///
 /// Collects draw commands via builder methods, then executes them
-/// all in a single render pass when [`present()`](Self::present) is called.
+/// all when [`present()`](Self::present) is called.
 ///
 /// # Example
 /// ```no_run
@@ -691,15 +561,17 @@ pub struct Frame<'r, 'window> {
     output: wgpu::SurfaceTexture,
     view: wgpu::TextureView,
     clear_color: wgpu::Color,
+    time: f32,
     quads: Option<&'r [QuadInstance]>,
-    #[cfg(feature = "text")]
-    text: Option<(&'r [TextInstance], &'r wgpu::TextureView)>,
+    backdrop: Option<FrameBackdrop<'r>>,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
     /// Adds quad instances to render.
     ///
-    /// Quads are rendered first (back to front), before text.
+    /// Quads are rendered first (background layer). When using backdrop effects,
+    /// these become the background that gets blurred.
+    ///
     /// Coordinates are in logical pixels; HiDPI scaling is automatic.
     #[inline]
     pub fn quads(mut self, instances: &'r [QuadInstance]) -> Self {
@@ -707,20 +579,42 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Adds text instances to render.
+    /// Adds backdrop blur effect with foreground quads.
     ///
-    /// Text is rendered on top of quads with alpha blending.
-    /// Coordinates are in logical pixels; HiDPI scaling is automatic.
+    /// This enables multi-pass rendering with blur effects:
+    /// 1. Background quads (from `.quads()`) are rendered
+    /// 2. Blur is applied to the specified regions
+    /// 3. Foreground quads are rendered on top of the blur
     ///
     /// # Arguments
-    /// * `instances` - Text glyph instances from `TextRenderer::prepare_buffer()`
-    /// * `atlas_view` - The glyph atlas texture view
+    /// * `regions` - Regions to blur (each can have different blur settings)
+    /// * `foreground` - Quads to render on top of blurred regions
     ///
-    /// Requires the `text` feature.
-    #[cfg(feature = "text")]
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::compositor::{BackdropRegion, BackdropConfig};
+    ///
+    /// let panel_blur = BackdropRegion::new(
+    ///     Rect::new(100.0, 100.0, 300.0, 200.0),
+    ///     BackdropConfig::default().blur_radius(20.0),
+    /// );
+    ///
+    /// renderer.frame(wgpu::Color::BLACK, 0.0)?
+    ///     .quads(&background_quads)
+    ///     .backdrop(&[panel_blur], &panel_quads)
+    ///     .present()?;
+    /// ```
     #[inline]
-    pub fn text(mut self, instances: &'r [TextInstance], atlas_view: &'r wgpu::TextureView) -> Self {
-        self.text = Some((instances, atlas_view));
+    pub fn backdrop(
+        mut self,
+        regions: &'r [BackdropRegion],
+        foreground: &'r [QuadInstance],
+    ) -> Self {
+        self.backdrop = Some(FrameBackdrop {
+            regions,
+            foreground,
+        });
         self
     }
 
@@ -729,215 +623,35 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// # Errors
     /// Returns an error if rendering fails.
     pub fn present(self) -> Result<(), RenderError> {
-        let scale = self.renderer.scale_factor;
-
-        // Process queued text from renderer.text() API
-        #[cfg(feature = "text")]
-        let queued_text_instances: Vec<TextInstance> = {
-            // Take queued text and prepare instances
-            let queued = std::mem::take(&mut self.renderer.queued_text);
-            let mut all_instances = Vec::new();
-
-            for text in queued {
-                // Create buffer for this text
-                let buffer = if let Some(width) = text.max_width {
-                    self.renderer.text_renderer.create_buffer_with_width(
-                        &text.content,
-                        text.font_size,
-                        text.line_height,
-                        width,
-                    )
-                } else {
-                    self.renderer.text_renderer.create_buffer(
-                        &text.content,
-                        text.font_size,
-                        text.line_height,
-                    )
-                };
-
-                // Prepare instances
-                let instances = self.renderer.text_renderer.prepare_buffer(
-                    &buffer,
-                    &mut self.renderer.glyph_atlas,
-                    &self.renderer.queue,
-                    text.position,
-                    text.color.into(),
-                );
-                all_instances.extend(instances);
-            }
-
-            all_instances
-        };
-
-        // Grow quad instance buffer if needed and upload data
-        if let Some(quads) = self.quads {
-            if quads.len() > self.renderer.instance_capacity {
-                let new_capacity = quads.len().next_power_of_two();
-                self.renderer.instance_buffer =
-                    self.renderer
-                        .device
-                        .create_buffer(&wgpu::BufferDescriptor {
-                            label: Some("SDF Instance Buffer"),
-                            size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
-                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        });
-                self.renderer.instance_capacity = new_capacity;
-            }
-
-            if !quads.is_empty() {
-                if scale != 1.0 {
-                    let scaled: Vec<_> = quads.iter().map(|q| q.scaled(scale)).collect();
-                    self.renderer.queue.write_buffer(
-                        &self.renderer.instance_buffer,
-                        0,
-                        bytemuck::cast_slice(&scaled),
-                    );
-                } else {
-                    self.renderer.queue.write_buffer(
-                        &self.renderer.instance_buffer,
-                        0,
-                        bytemuck::cast_slice(quads),
-                    );
-                }
-            }
-        }
-
-        // Combine queued text with explicit text and upload to buffer
-        #[cfg(feature = "text")]
-        let (text_instance_count, atlas_bind_group_key) = {
-            // Determine total text instances and which atlas to use
-            let explicit_text = self.text.map(|(t, _)| t).unwrap_or(&[]);
-            let total_count = queued_text_instances.len() + explicit_text.len();
-
-            if total_count == 0 {
-                (0, None)
-            } else {
-                // Grow buffer if needed
-                if total_count > self.renderer.text_instance_capacity {
-                    let new_capacity = total_count.next_power_of_two();
-                    self.renderer.text_instance_buffer =
-                        self.renderer
-                            .device
-                            .create_buffer(&wgpu::BufferDescriptor {
-                                label: Some("Text Instance Buffer"),
-                                size: (new_capacity * std::mem::size_of::<TextInstance>()) as u64,
-                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                                mapped_at_creation: false,
-                            });
-                    self.renderer.text_instance_capacity = new_capacity;
-                }
-
-                // Combine all text instances (queued first, then explicit)
-                let combined: Vec<TextInstance> = if scale != 1.0 {
-                    queued_text_instances
-                        .iter()
-                        .chain(explicit_text.iter())
-                        .map(|t| t.scaled(scale))
-                        .collect()
-                } else {
-                    queued_text_instances
-                        .iter()
-                        .chain(explicit_text.iter())
-                        .copied()
-                        .collect()
-                };
-
-                self.renderer.queue.write_buffer(
-                    &self.renderer.text_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&combined),
-                );
-
-                // Determine which atlas to use:
-                // - If explicit text was provided, use that atlas
-                // - Otherwise use the internal glyph atlas
-                let atlas_view = if let Some((_, explicit_atlas)) = self.text {
-                    explicit_atlas
-                } else {
-                    self.renderer.glyph_atlas.texture_view()
-                };
-
-                let key = self.renderer.text_pipeline.ensure_atlas_bind_group_cached(
-                    &self.renderer.device,
-                    atlas_view,
-                );
-
-                (total_count, Some(key))
-            }
-        };
-
         // Create command encoder
         let mut encoder = self
             .renderer
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Frame Encoder"),
+                label: Some("Renderer Frame Encoder"),
             });
 
-        // Single render pass for all content
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Main Render Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.clear_color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
+        // Build backdrop request if configured
+        let backdrop_request = self.backdrop.map(|b| BackdropRequest {
+            regions: b.regions,
+            foreground: b.foreground,
+        });
 
-            // Draw quads first
-            if let Some(quads) = self.quads
-                && !quads.is_empty()
-            {
-                render_pass.set_pipeline(self.renderer.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    self.renderer.sdf_pipeline.uniform_bind_group(),
-                    &[],
-                );
-                render_pass.set_bind_group(
-                    1,
-                    self.renderer.sdf_pipeline.dummy_texture_bind_group(),
-                    &[],
-                );
-                render_pass.set_bind_group(
-                    2,
-                    self.renderer.sdf_pipeline.late_uniform_bind_group(),
-                    &[],
-                );
-                render_pass
-                    .set_vertex_buffer(0, self.renderer.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, self.renderer.instance_buffer.slice(..));
-                render_pass.draw(0..6, 0..quads.len() as u32);
-            }
-
-            // Draw text on top (both queued and explicit)
-            #[cfg(feature = "text")]
-            if text_instance_count > 0
-                && let Some(cache_key) = atlas_bind_group_key
-            {
-                let bind_group = self.renderer.text_pipeline.get_cached_atlas_bind_group(cache_key);
-                render_pass.set_pipeline(self.renderer.text_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    self.renderer.text_pipeline.uniform_bind_group(),
-                    &[],
-                );
-                render_pass.set_bind_group(1, &*bind_group, &[]);
-                render_pass
-                    .set_vertex_buffer(0, self.renderer.text_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, self.renderer.text_instance_buffer.slice(..));
-                render_pass.draw(0..6, 0..text_instance_count as u32);
-            }
-        }
+        // Delegate to Compositor
+        self.renderer.compositor.render(
+            &self.renderer.device,
+            &self.renderer.queue,
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &self.view,
+                quads: self.quads.unwrap_or(&[]),
+                clear_color: self.clear_color,
+                time: self.time,
+                damage: None,
+                texture: None,
+                backdrop: backdrop_request,
+            },
+        )?;
 
         // Submit and present
         self.renderer
