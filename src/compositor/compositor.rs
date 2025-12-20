@@ -38,6 +38,8 @@ use crate::compositor::region_blur_pool::{RegionBlurPool, DEFAULT_MAX_REGIONS};
 use crate::compositor::resources::{CompositorResources, InstanceBuffer};
 use crate::compositor::state::CompositorState;
 use crate::engine::DamageRegion;
+#[cfg(feature = "text")]
+use crate::layout::PositionedText;
 
 /// The compositor orchestrates rendering passes.
 ///
@@ -1255,6 +1257,48 @@ impl Compositor {
     #[cfg(feature = "text")]
     pub fn queued_text_count(&self) -> usize {
         self.state.queued_text.len()
+    }
+
+    /// Queues all text from a ViewTree's positioned text output.
+    ///
+    /// This bridges ViewTree's declarative text content to the compositor's
+    /// rendering pipeline, allowing you to use ViewTree's layout-aware text
+    /// positioning with compositor's text rendering.
+    ///
+    /// Text is rendered in the next `render()` call and automatically cleared.
+    ///
+    /// Requires the `text` feature.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let mut tree = ViewTree::new(root_view)?;
+    /// tree.compute_layout_with_text(width, height, &mut text_measurer)?;
+    ///
+    /// let quads = tree.generate_quads();
+    /// let positioned_text = tree.generate_positioned_text();
+    ///
+    /// compositor.queue_positioned_text(&positioned_text);
+    /// compositor.render(&device, &queue, RenderRequest {
+    ///     quads: &quads,
+    ///     ..
+    /// })?;
+    /// ```
+    #[cfg(feature = "text")]
+    pub fn queue_positioned_text(&mut self, text_items: &[PositionedText]) {
+        use crate::compositor::state::QueuedText;
+
+        for item in text_items {
+            self.state.queued_text.push(QueuedText {
+                content: item.text.clone(),
+                position: [item.x, item.y],
+                font_size: item.font_size,
+                line_height: item.line_height,
+                color: Color::new(item.color[0], item.color[1], item.color[2], item.color[3]),
+                max_width: Some(item.width),
+                scalable: false,
+            });
+        }
     }
 
     /// Returns a mutable reference to the internal TextRenderer.

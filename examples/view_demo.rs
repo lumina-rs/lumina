@@ -1,40 +1,37 @@
 //! View API Demo - Task Manager
 //!
-//! This example demonstrates Lumina's high-level View API with the same features
-//! as `app_demo.rs`:
+//! This example demonstrates Lumina's high-level View API:
 //!
 //! - **View/Style API**: Declarative UI construction with `View::new().with_style(...)`
 //! - **ViewTree**: Automatic layout computation and quad generation
-//! - **Text Rendering**: TextRenderer with GlyphAtlas
+//! - **Integrated Text**: Text as part of the View tree via `.text()` and `queue_positioned_text()`
 //! - **Reactive State**: Signal/Computed for data binding
 //! - **Mouse Interaction**: Buttons with hover states and cursor changes
 //! - **Cursor Styles**: `CursorStyle::Pointer` for clickable elements
 //! - **HiDPI Support**: Automatic scaling via `set_scale_factor()`
 //!
-//! ## Key Difference from app_demo.rs
-//!
-//! Instead of manually constructing `QuadInstance` structs with positions:
+//! ## Key API Pattern
 //!
 //! ```ignore
-//! // app_demo.rs - manual positioning
-//! quads.push(QuadInstance {
-//!     position: [padding, card_y],
-//!     size: [w - padding * 2.0, card_h],
-//!     color: theme.card,
-//!     radii: [10.0; 4],
-//!     ..QuadInstance::new()
-//! });
-//! ```
+//! // Build UI with text as part of the View tree
+//! let ui = View::new()
+//!     .with_style(|s| s.column().padding(24.0))
+//!     .child(View::new()
+//!         .text("Task Manager")
+//!         .font_size(24.0)
+//!         .text_color(theme.text));
 //!
-//! This demo uses the View API with automatic layout:
+//! // Layout with text measurement
+//! let mut tree = ViewTree::new(ui)?;
+//! tree.compute_layout_with_text(w, h, compositor.text_renderer_mut().unwrap())?;
 //!
-//! ```ignore
-//! // view_demo.rs - declarative with automatic layout
-//! View::new().with_style(|s| s
-//!     .width_percent(100.0)
-//!     .height(64.0)
-//!     .background(theme.card)
-//!     .corner_radius(10.0))
+//! // Generate quads and text together
+//! let quads = tree.generate_quads();
+//! let text = tree.generate_positioned_text();
+//!
+//! // Queue text and render - text is included automatically
+//! compositor.queue_positioned_text(&text);
+//! compositor.render(...)?;
 //! ```
 //!
 //! Controls:
@@ -48,9 +45,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{Compositor, RenderRequest};
-use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, Computed, CursorStyle, Signal, TextInstance, View, ViewTree};
+use lumina::compositor::{Compositor, CompositorBuilder, RenderRequest};
+use lumina::{AlignItems, Color, Computed, CursorStyle, JustifyContent, Signal, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -221,27 +217,64 @@ const CHECKBOX_SIZE: f32 = 20.0;
 // View Builders
 // ============================================================================
 
-/// Builds the header view with title area and theme button.
-fn build_header(theme: &Theme, w: f32) -> View {
+/// Builds the header view with title, progress indicator, and theme button.
+fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> View {
     View::new()
         .with_style(|s| {
             s.width(w)
                 .height(HEADER_H)
                 .background(theme.card)
+                .row()
+                .align(AlignItems::Center)
+                .justify(JustifyContent::SpaceBetween)
+                .padding_edges(0.0, PADDING, 0.0, PADDING)
                 .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.15), [0.0, 2.0])
         })
-        // Theme button (positioned manually via padding since we need absolute positioning)
-        .child(View::new().with_style(|s| {
-            s.width(70.0)
-                .height(30.0)
-                .background(theme.accent)
-                .corner_radius(6.0)
-                .margin_edges(15.0, 0.0, 0.0, w - PADDING - 180.0)
-        }))
+        // Title
+        .child(
+            View::new()
+                .text("Task Manager")
+                .font_size(24.0)
+                .text_color(theme.text),
+        )
+        // Right side: progress + button
+        .child(
+            View::new()
+                .with_style(|s| s.row().align(AlignItems::Center).gap(16.0))
+                // Progress indicator
+                .child(
+                    View::new()
+                        .text(progress)
+                        .font_size(14.0)
+                        .text_color(theme.text_dim),
+                )
+                // Theme button
+                .child(
+                    View::new()
+                        .with_style(|s| {
+                            s.width(70.0)
+                                .height(30.0)
+                                .background(theme.accent)
+                                .corner_radius(6.0)
+                                .center()
+                        })
+                        .child(
+                            View::new()
+                                .text(button_label)
+                                .font_size(12.0)
+                                .text_color(Color::WHITE),
+                        ),
+                ),
+        )
 }
 
-/// Builds a task card view.
-fn build_task_card(theme: &Theme, w: f32, is_hovered: bool, is_completed: bool) -> View {
+/// Builds a task card view with title and status.
+fn build_task_card(
+    theme: &Theme,
+    w: f32,
+    task: &Task,
+    is_hovered: bool,
+) -> View {
     let bg = if is_hovered {
         theme.card_hover
     } else {
@@ -250,6 +283,18 @@ fn build_task_card(theme: &Theme, w: f32, is_hovered: bool, is_completed: bool) 
     let shadow_size = if is_hovered { 12.0 } else { 6.0 };
     let shadow_offset = if is_hovered { 4.0 } else { 2.0 };
 
+    let title_color = if task.completed {
+        theme.text_dim
+    } else {
+        theme.text
+    };
+
+    let status = if task.completed {
+        "Completed"
+    } else {
+        "Pending"
+    };
+
     View::new()
         .with_style(|s| {
             let mut style = s
@@ -257,20 +302,39 @@ fn build_task_card(theme: &Theme, w: f32, is_hovered: bool, is_completed: bool) 
                 .height(CARD_H)
                 .background(bg)
                 .corner_radius(10.0)
-                .cursor(CursorStyle::Pointer) // Hand cursor for clickable cards
+                .row()
+                .align(AlignItems::Center)
+                .cursor(CursorStyle::Pointer)
                 .shadow(
                     shadow_size,
                     Color::new(0.0, 0.0, 0.0, 0.12),
                     [0.0, shadow_offset],
                 );
 
-            if is_completed {
+            if task.completed {
                 style = style.border(2.0, theme.success);
             }
             style
         })
         // Checkbox
-        .child(build_checkbox(theme, is_completed))
+        .child(build_checkbox(theme, task.completed))
+        // Text content (title + status in a column)
+        .child(
+            View::new()
+                .with_style(|s| s.column().gap(4.0).margin_edges(0.0, 0.0, 0.0, 12.0))
+                .child(
+                    View::new()
+                        .text(&task.title)
+                        .font_size(16.0)
+                        .text_color(title_color),
+                )
+                .child(
+                    View::new()
+                        .text(status)
+                        .font_size(12.0)
+                        .text_color(theme.text_dim),
+                ),
+        )
 }
 
 /// Builds a checkbox view.
@@ -279,7 +343,8 @@ fn build_checkbox(theme: &Theme, checked: bool) -> View {
         let style = s
             .size(CHECKBOX_SIZE, CHECKBOX_SIZE)
             .corner_radius(5.0)
-            .margin_edges((CARD_H - CHECKBOX_SIZE) / 2.0, 0.0, 0.0, 16.0);
+            .margin_edges(0.0, 0.0, 0.0, 16.0)
+            .center();
 
         if checked {
             style.background(theme.success)
@@ -295,7 +360,6 @@ fn build_checkbox(theme: &Theme, checked: bool) -> View {
                 s.size(10.0, 10.0)
                     .background(Color::WHITE)
                     .corner_radius(2.0)
-                    .margin(5.0)
             }),
         );
     }
@@ -315,28 +379,44 @@ fn build_content(theme: &Theme, w: f32, tasks: &[Task], hovered_id: Option<u32>)
 
     for task in tasks {
         let is_hovered = hovered_id == Some(task.id);
-        content = content.child(build_task_card(theme, w, is_hovered, task.completed));
+        content = content.child(build_task_card(theme, w, task, is_hovered));
     }
 
     content
 }
 
-/// Builds the footer view.
-fn build_footer(w: f32) -> View {
-    View::new().with_style(|s| {
-        s.width(w - PADDING * 2.0)
-            .height(32.0)
-            .margin_edges(0.0, PADDING, PADDING, PADDING)
-    })
+/// Builds the footer view with keyboard hints.
+fn build_footer(theme: &Theme, w: f32) -> View {
+    View::new()
+        .with_style(|s| {
+            s.width(w - PADDING * 2.0)
+                .height(32.0)
+                .margin_edges(0.0, PADDING, PADDING, PADDING)
+                .align(AlignItems::Center)
+        })
+        .child(
+            View::new()
+                .text("1-4: Toggle | A: Add | D: Delete | T: Theme | Q: Quit")
+                .font_size(11.0)
+                .text_color(theme.text_dim),
+        )
 }
 
 /// Builds the complete UI.
-fn build_ui(theme: &Theme, w: f32, h: f32, tasks: &[Task], hovered_id: Option<u32>) -> View {
+fn build_ui(
+    theme: &Theme,
+    w: f32,
+    h: f32,
+    tasks: &[Task],
+    hovered_id: Option<u32>,
+    progress: &str,
+    button_label: &str,
+) -> View {
     View::new()
         .with_style(|s| s.width(w).height(h).column().background(theme.bg))
-        .child(build_header(theme, w))
+        .child(build_header(theme, w, progress, button_label))
         .child(build_content(theme, w, tasks, hovered_id))
-        .child(build_footer(w))
+        .child(build_footer(theme, w))
 }
 
 // ============================================================================
@@ -348,7 +428,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    text_buffer: wgpu::Buffer,
 }
 
 impl GpuState {
@@ -399,19 +478,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let text_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Text Buffer"),
-            size: (4096 * std::mem::size_of::<TextInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            text_buffer,
         })
     }
 
@@ -432,8 +503,6 @@ struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
-    text_renderer: TextRenderer,
-    glyph_atlas: Option<GlyphAtlas>,
     state: AppState,
     start_time: Instant,
     mouse_pos: (f32, f32),
@@ -447,8 +516,6 @@ impl App {
             window: None,
             gpu: None,
             compositor: None,
-            text_renderer: TextRenderer::new(),
-            glyph_atlas: None,
             state: AppState::new(),
             start_time: Instant::now(),
             mouse_pos: (0.0, 0.0),
@@ -475,9 +542,6 @@ impl App {
         let Some(ref mut compositor) = self.compositor else {
             return Ok(());
         };
-        let Some(ref mut atlas) = self.glyph_atlas else {
-            return Ok(());
-        };
 
         let (w, h) = compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
@@ -493,61 +557,32 @@ impl App {
         let completed = self.state.completed_count.get();
         let total = self.state.total_count.get();
 
-        // =====================================================================
-        // KEY API: Build UI with View/Style, compute layout with ViewTree
-        // =====================================================================
-        let ui = build_ui(&theme, w, h, &tasks, self.hovered_task);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-        tree.compute_layout(w, h).expect("layout computation failed");
+        // Build progress and button text
+        let progress = format!("{}/{} done", completed, total);
+        let button_label = if is_dark { "Light" } else { "Dark" };
 
         // =====================================================================
-        // KEY API: Generate QuadInstances automatically from the view tree
+        // KEY API: Build UI with text integrated into the View tree
+        // =====================================================================
+        let ui = build_ui(&theme, w, h, &tasks, self.hovered_task, &progress, button_label);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+
+        // =====================================================================
+        // KEY API: Layout with text measurement via compositor's TextRenderer
+        // =====================================================================
+        let text_renderer = compositor
+            .text_renderer_mut()
+            .expect("compositor should have text support");
+        tree.compute_layout_with_text(w, h, text_renderer)
+            .expect("layout computation failed");
+
+        // =====================================================================
+        // KEY API: Generate quads AND positioned text from the view tree
         // =====================================================================
         let quads = tree.generate_quads();
+        let positioned_text = tree.generate_positioned_text();
 
-        // =====================================================================
-        // Text rendering (ViewTree handles shapes, we add text on top)
-        // =====================================================================
-        let mut text = Vec::new();
-
-        // Title
-        let title_buf = self.text_renderer.create_buffer("Task Manager", 24.0, 32.0);
-        text.extend(self.text_renderer.prepare_buffer(
-            &title_buf,
-            atlas,
-            &gpu.queue,
-            [PADDING, (HEADER_H - 24.0) / 2.0],
-            [theme.text.r, theme.text.g, theme.text.b, theme.text.a],
-        ));
-
-        // Progress indicator
-        let progress_text = format!("{}/{} done", completed, total);
-        let progress_buf = self.text_renderer.create_buffer(&progress_text, 14.0, 20.0);
-        text.extend(self.text_renderer.prepare_buffer(
-            &progress_buf,
-            atlas,
-            &gpu.queue,
-            [w - PADDING - 100.0, (HEADER_H - 14.0) / 2.0],
-            [
-                theme.text_dim.r,
-                theme.text_dim.g,
-                theme.text_dim.b,
-                theme.text_dim.a,
-            ],
-        ));
-
-        // Theme button label
-        let label = if is_dark { "Light" } else { "Dark" };
-        let btn_buf = self.text_renderer.create_buffer(label, 12.0, 16.0);
-        text.extend(self.text_renderer.prepare_buffer(
-            &btn_buf,
-            atlas,
-            &gpu.queue,
-            [w - PADDING - 162.0, 22.0],
-            [1.0, 1.0, 1.0, 1.0],
-        ));
-
-        // Task labels and status - also build button hit areas
+        // Build button hit areas from layout
         self.buttons.clear();
         let content_y = HEADER_H + PADDING;
         for (i, task) in tasks.iter().enumerate() {
@@ -555,8 +590,6 @@ impl App {
             if card_y + CARD_H > h - PADDING - 32.0 {
                 break;
             }
-
-            // Register button for hit testing
             self.buttons.push(Button {
                 id: task.id,
                 x: PADDING,
@@ -564,63 +597,12 @@ impl App {
                 w: w - PADDING * 2.0,
                 h: CARD_H,
             });
-
-            // Task title
-            let title_color = if task.completed {
-                [
-                    theme.text_dim.r,
-                    theme.text_dim.g,
-                    theme.text_dim.b,
-                    theme.text_dim.a,
-                ]
-            } else {
-                [theme.text.r, theme.text.g, theme.text.b, theme.text.a]
-            };
-            let task_buf = self.text_renderer.create_buffer(&task.title, 16.0, 22.0);
-            text.extend(self.text_renderer.prepare_buffer(
-                &task_buf,
-                atlas,
-                &gpu.queue,
-                [PADDING + 16.0 + CHECKBOX_SIZE + 12.0, card_y + 14.0],
-                title_color,
-            ));
-
-            // Status
-            let status = if task.completed {
-                "Completed"
-            } else {
-                "Pending"
-            };
-            let status_buf = self.text_renderer.create_buffer(status, 12.0, 16.0);
-            text.extend(self.text_renderer.prepare_buffer(
-                &status_buf,
-                atlas,
-                &gpu.queue,
-                [PADDING + 16.0 + CHECKBOX_SIZE + 12.0, card_y + 38.0],
-                [
-                    theme.text_dim.r,
-                    theme.text_dim.g,
-                    theme.text_dim.b,
-                    theme.text_dim.a,
-                ],
-            ));
         }
 
-        // Footer with keyboard hints
-        let footer = "1-4: Toggle | A: Add | D: Delete | T: Theme | Q: Quit";
-        let footer_buf = self.text_renderer.create_buffer(footer, 11.0, 16.0);
-        text.extend(self.text_renderer.prepare_buffer(
-            &footer_buf,
-            atlas,
-            &gpu.queue,
-            [PADDING, h - 24.0],
-            [
-                theme.text_dim.r,
-                theme.text_dim.g,
-                theme.text_dim.b,
-                theme.text_dim.a,
-            ],
-        ));
+        // =====================================================================
+        // KEY API: Queue positioned text - it will be rendered automatically
+        // =====================================================================
+        compositor.queue_positioned_text(&positioned_text);
 
         // Render
         let output = gpu.surface.get_current_texture()?;
@@ -633,7 +615,9 @@ impl App {
                 label: Some("Render Encoder"),
             });
 
-        // Render quads from ViewTree using unified RenderRequest API
+        // =====================================================================
+        // KEY API: Single render call - quads AND text rendered together
+        // =====================================================================
         compositor
             .render(
                 &gpu.device,
@@ -655,20 +639,6 @@ impl App {
                 },
             )
             .expect("render failed");
-
-        // Render text on top
-        compositor
-            .render_text(
-                &mut encoder,
-                &gpu.device,
-                &gpu.queue,
-                &view,
-                atlas.texture_view(),
-                &gpu.text_buffer,
-                &text,
-                None,
-            )
-            .expect("render_text failed");
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
@@ -694,20 +664,16 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Create compositor with pre-warmed pipelines (modern API)
-        let compositor = Compositor::new(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        )
-        .expect("Failed to create compositor");
+        // =====================================================================
+        // KEY API: Create compositor with integrated text support
+        // =====================================================================
+        let compositor = CompositorBuilder::new()
+            .size(size.width, size.height)
+            .scale(scale_factor)
+            .with_text() // Enable high-level text API
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("Failed to create compositor");
 
-        self.text_renderer.set_scale_factor(scale_factor);
-
-        self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.compositor = Some(compositor);
@@ -717,16 +683,20 @@ impl ApplicationHandler for App {
         println!("====================================");
         println!("Scale factor: {:.1}x", scale_factor);
         println!();
-        println!("This demo uses the View/Style API for declarative UI:");
+        println!("This demo uses integrated View + Text API:");
         println!();
-        println!("  let ui = View::new()");
-        println!("      .with_style(|s| s.column().padding(24.0).gap(12.0))");
-        println!("      .child(header)");
-        println!("      .child(content);");
+        println!("  // Text is part of the View tree");
+        println!("  View::new()");
+        println!("      .text(\"Task Manager\")");
+        println!("      .font_size(24.0)");
+        println!("      .text_color(theme.text)");
         println!();
-        println!("  let mut tree = ViewTree::new(ui);");
-        println!("  tree.compute_layout(w, h);");
-        println!("  let quads = tree.generate_quads();");
+        println!("  // Layout with text measurement");
+        println!("  tree.compute_layout_with_text(w, h, text_renderer)?;");
+        println!();
+        println!("  // Queue and render together");
+        println!("  compositor.queue_positioned_text(&tree.generate_positioned_text());");
+        println!("  compositor.render(...)?;");
         println!();
         println!("Controls:");
         println!("  Click tasks to toggle completion");

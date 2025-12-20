@@ -405,3 +405,120 @@ fn compositor_text_with_all_builder_options() {
     assert_eq!(queued.color, Color::from_rgba(1.0, 0.5, 0.0, 0.9));
     assert_eq!(queued.max_width, Some(400.0));
 }
+
+#[test]
+fn compositor_queue_positioned_text() {
+    use crate::api::Color;
+    use crate::api::text_content::TextOverflow;
+    use crate::api::View;
+    use crate::layout::PositionedText;
+
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+    // Create views to get valid ViewIds
+    let view1 = View::new();
+    let view2 = View::new();
+
+    let positioned_text = vec![
+        PositionedText {
+            view_id: view1.id(),
+            text: "Hello World".to_string(),
+            x: 10.0,
+            y: 20.0,
+            width: 200.0,
+            height: 30.0,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: [1.0, 0.5, 0.25, 1.0],
+            overflow: TextOverflow::Clip,
+            clip_bounds: None,
+        },
+        PositionedText {
+            view_id: view2.id(),
+            text: "Second line".to_string(),
+            x: 10.0,
+            y: 50.0,
+            width: 200.0,
+            height: 30.0,
+            font_size: 14.0,
+            line_height: 18.0,
+            color: [0.0, 1.0, 0.0, 0.8],
+            overflow: TextOverflow::Ellipsis,
+            clip_bounds: None,
+        },
+    ];
+
+    compositor.queue_positioned_text(&positioned_text);
+
+    assert_eq!(compositor.queued_text_count(), 2);
+
+    let queued = &compositor.state.queued_text;
+
+    // First text item
+    assert_eq!(queued[0].content, "Hello World");
+    assert_eq!(queued[0].position, [10.0, 20.0]);
+    assert_eq!(queued[0].font_size, 16.0);
+    assert_eq!(queued[0].line_height, 20.0);
+    assert_eq!(queued[0].color, Color::new(1.0, 0.5, 0.25, 1.0));
+    assert_eq!(queued[0].max_width, Some(200.0));
+    assert!(!queued[0].scalable);
+
+    // Second text item
+    assert_eq!(queued[1].content, "Second line");
+    assert_eq!(queued[1].position, [10.0, 50.0]);
+    assert_eq!(queued[1].font_size, 14.0);
+    assert_eq!(queued[1].line_height, 18.0);
+    assert_eq!(queued[1].color, Color::new(0.0, 1.0, 0.0, 0.8));
+    assert_eq!(queued[1].max_width, Some(200.0));
+    assert!(!queued[1].scalable);
+}
+
+#[test]
+fn compositor_queue_positioned_text_empty() {
+    use crate::layout::PositionedText;
+
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    let empty: Vec<PositionedText> = vec![];
+
+    compositor.queue_positioned_text(&empty);
+
+    assert_eq!(compositor.queued_text_count(), 0);
+}
+
+#[test]
+fn compositor_queue_positioned_text_appends_to_existing() {
+    use crate::api::View;
+    use crate::api::text_content::TextOverflow;
+    use crate::layout::PositionedText;
+
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+    // First queue some text via the builder API
+    compositor.text("Existing").at(0.0, 0.0).queue();
+    assert_eq!(compositor.queued_text_count(), 1);
+
+    // Create a view to get a valid ViewId
+    let view = View::new();
+
+    // Then queue positioned text
+    let positioned_text = vec![PositionedText {
+        view_id: view.id(),
+        text: "New".to_string(),
+        x: 100.0,
+        y: 100.0,
+        width: 50.0,
+        height: 20.0,
+        font_size: 12.0,
+        line_height: 15.0,
+        color: [1.0; 4],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+    }];
+
+    compositor.queue_positioned_text(&positioned_text);
+
+    // Should have both
+    assert_eq!(compositor.queued_text_count(), 2);
+    assert_eq!(compositor.state.queued_text[0].content, "Existing");
+    assert_eq!(compositor.state.queued_text[1].content, "New");
+}
