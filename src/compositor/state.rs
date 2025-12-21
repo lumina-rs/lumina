@@ -11,7 +11,7 @@ use crate::api::Color;
 use crate::backend::buffers::QuadInstance;
 #[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
-use crate::compositor::config::BackdropConfig;
+use crate::compositor::config::{BackdropConfig, FeedbackConfig};
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::DEFAULT_MAX_REGIONS;
 use crate::compositor::resources::{InstanceBuffer, DEFAULT_SOLID_REGION_CAPACITY};
@@ -108,6 +108,17 @@ pub struct CompositorState {
     /// Maximum number of backdrop regions for lazy pool initialization.
     /// This stores the configured value so lazy init uses the right capacity.
     pub max_backdrop_regions: usize,
+
+    /// Feedback effect configuration.
+    /// When Some, feedback effects are enabled.
+    pub feedback_config: Option<FeedbackConfig>,
+
+    /// Current feedback buffer index (0 or 1 for ping-pong).
+    /// Alternates each frame to avoid read-write conflicts.
+    pub feedback_buffer_index: usize,
+
+    /// Whether feedback textures need to be cleared (first frame or reset).
+    pub feedback_needs_clear: bool,
 }
 
 impl CompositorState {
@@ -135,6 +146,9 @@ impl CompositorState {
             #[cfg(feature = "text")]
             queued_text: Vec::new(),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,
+            feedback_config: None,
+            feedback_buffer_index: 0,
+            feedback_needs_clear: true,
         }
     }
 

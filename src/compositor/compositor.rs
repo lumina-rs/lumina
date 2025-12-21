@@ -17,9 +17,9 @@ use crate::backend::buffers::TextInstance;
 use crate::backend::buffers::SdfTextInstance;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
-    BlitPipeline, BlurPipeline, DualFilterPipeline, KawasePipeline, MaterialPipeline, Pipeline,
-    PipelineSet, SdfPipeline, SdfPushConstants, StyledTextPipeline, TextPipeline, TextUniforms,
-    VibrantTextPipeline,
+    BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
+    MaterialPipeline, Pipeline, PipelineSet, SdfPipeline, SdfPushConstants, StyledTextPipeline,
+    TextPipeline, TextUniforms, VibrantTextPipeline,
 };
 #[cfg(feature = "text")]
 use crate::text::{GlyphAtlas, TextRenderer};
@@ -29,7 +29,7 @@ use crate::text::{SdfAtlas, SdfGenerator};
 use crate::backend::pipelines::SdfTextPipeline;
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::builder::CompositorBuilder;
-use crate::compositor::config::BackdropConfig;
+use crate::compositor::config::{BackdropConfig, FeedbackConfig};
 use crate::compositor::error::CompositorError;
 #[cfg(feature = "text")]
 use crate::compositor::text_builder::TextBuilder;
@@ -196,6 +196,7 @@ impl Compositor {
         max_backdrop_regions: Option<usize>,
         enable_text: bool,
         glyph_atlas_size: u32,
+        enable_feedback: bool,
     ) -> Result<Self, CompositorError> {
         let mut state = CompositorState::with_capacity(width, height, scale_factor, buffer_capacity);
         state.surface_format = Some(surface_format);
@@ -314,6 +315,48 @@ impl Compositor {
                 (None, None, None, None)
             };
 
+            // Feedback resources (trails, tunnels, warp effects)
+            let (feedback_pipeline, feedback_texture_a, feedback_texture_b, feedback_view_a, feedback_view_b) =
+                if enable_feedback || set.contains(Pipeline::Feedback) {
+                    let feedback_pipeline = FeedbackPipeline::new(device, surface_format);
+
+                    // Create two feedback textures for ping-pong rendering
+                    let texture_desc = wgpu::TextureDescriptor {
+                        label: Some("Lumina Feedback Texture A"),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: surface_format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    };
+
+                    let texture_a = device.create_texture(&texture_desc);
+                    let texture_b = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Lumina Feedback Texture B"),
+                        ..texture_desc
+                    });
+
+                    let view_a = texture_a.create_view(&wgpu::TextureViewDescriptor::default());
+                    let view_b = texture_b.create_view(&wgpu::TextureViewDescriptor::default());
+
+                    (
+                        Some(feedback_pipeline),
+                        Some(texture_a),
+                        Some(texture_b),
+                        Some(view_a),
+                        Some(view_b),
+                    )
+                } else {
+                    (None, None, None, None, None)
+                };
+
             // Material cache for shared visual properties
             let materials = MaterialCache::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
@@ -361,6 +404,11 @@ impl Compositor {
                 sdf_generator,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_instance_buffer,
+                feedback_pipeline,
+                feedback_texture_a,
+                feedback_texture_b,
+                feedback_view_a,
+                feedback_view_b,
             })
         } else {
             None
@@ -462,6 +510,12 @@ impl Compositor {
                 sdf_generator: None,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_instance_buffer: None,
+                // Feedback not enabled via prewarm_pipelines
+                feedback_pipeline: None,
+                feedback_texture_a: None,
+                feedback_texture_b: None,
+                feedback_view_a: None,
+                feedback_view_b: None,
             });
         }
 
@@ -515,6 +569,43 @@ impl Compositor {
                     if resources.vibrant_text_pipeline.is_none() {
                         resources.vibrant_text_pipeline =
                             Some(VibrantTextPipeline::new(device, format));
+                    }
+                }
+                Pipeline::Feedback => {
+                    if resources.feedback_pipeline.is_none() {
+                        let (width, height) = self.state.physical_size;
+                        resources.feedback_pipeline =
+                            Some(FeedbackPipeline::new(device, format));
+
+                        // Create feedback textures
+                        let texture_desc = wgpu::TextureDescriptor {
+                            label: Some("Lumina Feedback Texture A"),
+                            size: wgpu::Extent3d {
+                                width,
+                                height,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        };
+
+                        let texture_a = device.create_texture(&texture_desc);
+                        let texture_b = device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("Lumina Feedback Texture B"),
+                            ..texture_desc
+                        });
+
+                        resources.feedback_view_a =
+                            Some(texture_a.create_view(&wgpu::TextureViewDescriptor::default()));
+                        resources.feedback_view_b =
+                            Some(texture_b.create_view(&wgpu::TextureViewDescriptor::default()));
+                        resources.feedback_texture_a = Some(texture_a);
+                        resources.feedback_texture_b = Some(texture_b);
                     }
                 }
                 #[cfg(feature = "text-sdf")]
@@ -670,6 +761,12 @@ impl Compositor {
             sdf_generator: None,
             #[cfg(feature = "text-sdf")]
             sdf_text_instance_buffer: None,
+            // Feedback not enabled via from_device
+            feedback_pipeline: None,
+            feedback_texture_a: None,
+            feedback_texture_b: None,
+            feedback_view_a: None,
+            feedback_view_b: None,
         };
 
         Ok(Self {
@@ -884,6 +981,12 @@ impl Compositor {
             sdf_generator: None,
             #[cfg(feature = "text-sdf")]
             sdf_text_instance_buffer: None,
+            // Feedback not enabled via initialize
+            feedback_pipeline: None,
+            feedback_texture_a: None,
+            feedback_texture_b: None,
+            feedback_view_a: None,
+            feedback_view_b: None,
         });
 
         Ok(())
@@ -975,6 +1078,115 @@ impl Compositor {
             .as_ref()
             .and_then(|r| r.region_blur_pool.as_ref())
             .map(|p| p.capacity())
+    }
+
+    // ========================================================================
+    // Feedback Effect API
+    // ========================================================================
+
+    /// Enables feedback effects with the specified configuration.
+    ///
+    /// Feedback creates render-to-texture effects:
+    /// - **Trails**: Previous frames fade gradually, leaving ghost images
+    /// - **Tunnels**: Zoom and rotation create infinite tunnel effects
+    /// - **Warp**: Radial, swirl, and wave distortions
+    ///
+    /// Requires the compositor to be built with `.with_feedback()`.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::FeedbackConfig;
+    ///
+    /// // Classic tunnel effect
+    /// compositor.enable_feedback(FeedbackConfig::tunnel());
+    ///
+    /// // Simple motion trails
+    /// compositor.enable_feedback(FeedbackConfig::trails());
+    ///
+    /// // Custom configuration
+    /// compositor.enable_feedback(FeedbackConfig {
+    ///     decay: 0.95,
+    ///     zoom: 1.02,
+    ///     rotation: 0.5_f32.to_radians(),
+    ///     ..Default::default()
+    /// });
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::NotInitialized`] if feedback support was not
+    /// enabled during compositor creation (use `.with_feedback()` in the builder).
+    pub fn enable_feedback(&mut self, config: FeedbackConfig) -> Result<(), CompositorError> {
+        // Check if feedback resources are available
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        if resources.feedback_pipeline.is_none() {
+            return Err(CompositorError::InitializationFailed(
+                "Feedback support not enabled. Use CompositorBuilder::with_feedback() to enable.".to_string()
+            ));
+        }
+
+        self.state.feedback_config = Some(config);
+        self.state.feedback_needs_clear = true; // Clear on first frame
+        Ok(())
+    }
+
+    /// Disables feedback effects.
+    ///
+    /// After calling this, no feedback pass will be rendered and the current
+    /// frame will not be fed back to the next frame.
+    pub fn disable_feedback(&mut self) {
+        self.state.feedback_config = None;
+    }
+
+    /// Updates the feedback configuration without resetting the feedback buffer.
+    ///
+    /// Use this to animate feedback parameters smoothly (e.g., changing zoom
+    /// or warp strength based on audio input).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // React to audio intensity
+    /// let intensity = audio.bass_intensity();
+    /// let mut config = FeedbackConfig::tunnel();
+    /// config.zoom = 1.0 + 0.05 * intensity;
+    /// config.rotation = 0.01 * intensity;
+    /// compositor.update_feedback(config);
+    /// ```
+    pub fn update_feedback(&mut self, config: FeedbackConfig) {
+        if self.state.feedback_config.is_some() {
+            self.state.feedback_config = Some(config);
+        }
+    }
+
+    /// Returns true if feedback effects are currently enabled.
+    pub fn feedback_enabled(&self) -> bool {
+        self.state.feedback_config.is_some()
+    }
+
+    /// Returns the current feedback configuration, or None if disabled.
+    pub fn feedback_config(&self) -> Option<&FeedbackConfig> {
+        self.state.feedback_config.as_ref()
+    }
+
+    /// Returns true if feedback support was enabled during creation.
+    ///
+    /// Even if this returns true, feedback effects won't render until
+    /// [`enable_feedback`](Self::enable_feedback) is called.
+    pub fn has_feedback_support(&self) -> bool {
+        self.resources
+            .as_ref()
+            .map(|r| r.has_feedback_support())
+            .unwrap_or(false)
+    }
+
+    /// Clears the feedback buffers.
+    ///
+    /// Call this to reset accumulated feedback effects (e.g., when starting
+    /// a new visualization or changing scenes).
+    pub fn clear_feedback(&mut self) {
+        self.state.feedback_needs_clear = true;
     }
 
     /// Returns a reference to the render target manager.
@@ -1208,6 +1420,11 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f32,
     ) -> Result<(), CompositorError> {
+        // Clear materials before converting quads (materials are recreated each frame)
+        if let Some(resources) = self.resources.as_mut() {
+            resources.materials.clear();
+        }
+
         // Pre-convert all Quads to QuadInstances (registers materials)
         let mut converted_groups = Vec::with_capacity(groups.len());
         for group in groups {

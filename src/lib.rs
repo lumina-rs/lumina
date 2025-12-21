@@ -128,8 +128,8 @@ pub use web::{
 // Compositor re-exports (always available)
 pub use compositor::{
     AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
-    Compositor, CompositorBuilder, CompositorError, OverlayCompositor, OverlayConfig,
-    RenderRequest, VibrancyBlendMode,
+    Compositor, CompositorBuilder, CompositorError, FeedbackConfig, OverlayCompositor,
+    OverlayConfig, RenderRequest, VibrancyBlendMode, WarpMode,
 };
 #[cfg(feature = "text")]
 pub use compositor::TextBuilder;

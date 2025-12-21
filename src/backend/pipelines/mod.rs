@@ -31,6 +31,7 @@
 mod blur;
 mod blit;
 mod dual_filter;
+mod feedback;
 mod kawase;
 mod material;
 mod registry;
@@ -44,6 +45,7 @@ mod sdf_text;
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
 pub use blit::{BlitCopyParams, BlitPipeline, BlitUniforms};
 pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
+pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};
 pub use material::{
     AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,

@@ -8,8 +8,8 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
-    BlitPipeline, BlurPipeline, DualFilterPipeline, KawasePipeline, MaterialPipeline, Pipeline,
-    SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
+    BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
+    MaterialPipeline, Pipeline, SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::region_blur_pool::RegionBlurPool;
@@ -283,6 +283,25 @@ pub struct CompositorResources {
     /// separate buffers to avoid overflow when both are used in the same frame.
     #[cfg(feature = "text-sdf")]
     pub sdf_text_instance_buffer: Option<wgpu::Buffer>,
+
+    // === Feedback effect resources ===
+
+    /// Feedback pipeline for render-to-texture effects (trails, tunnels, warp).
+    pub feedback_pipeline: Option<FeedbackPipeline>,
+
+    /// Feedback texture A (ping-pong buffer).
+    /// Contains the result of previous frame's feedback transform.
+    pub feedback_texture_a: Option<wgpu::Texture>,
+
+    /// Feedback texture B (ping-pong buffer).
+    /// Alternates with A to avoid read-write conflicts.
+    pub feedback_texture_b: Option<wgpu::Texture>,
+
+    /// View for feedback texture A.
+    pub feedback_view_a: Option<wgpu::TextureView>,
+
+    /// View for feedback texture B.
+    pub feedback_view_b: Option<wgpu::TextureView>,
 }
 
 impl CompositorResources {
@@ -299,6 +318,7 @@ impl CompositorResources {
             Pipeline::Text => self.text_pipeline.is_some(),
             Pipeline::StyledText => self.styled_text_pipeline.is_some(),
             Pipeline::VibrantText => self.vibrant_text_pipeline.is_some(),
+            Pipeline::Feedback => self.feedback_pipeline.is_some(),
             #[cfg(feature = "text-sdf")]
             Pipeline::SdfText => self.sdf_text_pipeline.is_some(),
         }
@@ -345,5 +365,15 @@ impl CompositorResources {
     #[cfg(not(feature = "text"))]
     pub fn has_text_support(&self) -> bool {
         false
+    }
+
+    /// Returns true if feedback effect support is enabled.
+    ///
+    /// When enabled, you can use `compositor.enable_feedback(config)` to
+    /// enable feedback effects (trails, tunnels, warps).
+    pub fn has_feedback_support(&self) -> bool {
+        self.feedback_pipeline.is_some()
+            && self.feedback_texture_a.is_some()
+            && self.feedback_texture_b.is_some()
     }
 }

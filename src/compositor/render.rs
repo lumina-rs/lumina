@@ -7,7 +7,7 @@
 use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, KawasePipeline, MaterialCompositeParams,
+    BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline, MaterialCompositeParams,
     SdfPushConstants, TemporalCompositeParams, TextUniforms,
 };
 use crate::compositor::config::BlurAlgorithm;
@@ -138,6 +138,12 @@ impl Compositor {
         queue: &wgpu::Queue,
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
+        // Clear materials before converting quads (materials are recreated each frame)
+        // This prevents unbounded growth when quads have dynamic effects (animated shadows, etc.)
+        if let Some(resources) = self.resources.as_mut() {
+            resources.materials.clear();
+        }
+
         // Convert Quads to QuadInstances, auto-registering materials
         // This is the key ergonomic improvement - users never have to think about materials
         let instances = self.convert_quads(request.quads);
@@ -291,6 +297,11 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
 
+        // Clear materials before converting quads (materials are recreated each frame)
+        if let Some(resources) = self.resources.as_mut() {
+            resources.materials.clear();
+        }
+
         // Convert Quads to QuadInstances, auto-registering materials
         let instances = self.convert_quads(request.quads);
 
@@ -369,6 +380,11 @@ impl Compositor {
         request: RenderRequest,
         instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
+        // Check if feedback is enabled and route to feedback path
+        if self.state.feedback_config.is_some() {
+            return self.render_with_feedback_impl(device, queue, request, instances);
+        }
+
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
@@ -472,6 +488,178 @@ impl Compositor {
         Ok(())
     }
 
+    /// Renders a frame with feedback effects.
+    ///
+    /// This method handles the feedback rendering pipeline:
+    /// 1. Clear scene target
+    /// 2. Blit transformed previous feedback to scene (as base layer)
+    /// 3. Render current frame quads on top
+    /// 4. Copy scene to output
+    /// 5. Copy scene to feedback buffer for next frame
+    fn render_with_feedback_impl(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: RenderRequest,
+        instances: &[QuadInstance],
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.state.physical_size;
+
+        // Get feedback configuration
+        let feedback_config = self.state.feedback_config.clone()
+            .ok_or(CompositorError::RenderFailed("Feedback not enabled".to_string()))?;
+        let needs_clear = self.state.feedback_needs_clear;
+        let current_buffer = self.state.feedback_buffer_index;
+
+        // Prepare push constants for SDF pipeline
+        let push_constants = SdfPushConstants::new(
+            [width as f32, height as f32],
+            request.time,
+            request.cursor,
+        );
+
+        // Upload background quads to dedicated buffer
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
+        }
+
+        // Get scene view and feedback views
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let feedback_pipeline = resources.feedback_pipeline.as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback pipeline not initialized".to_string()))?;
+
+        // Get feedback source and target views
+        let (source_view, target_view) = if current_buffer == 0 {
+            (
+                resources.feedback_view_a.as_ref()
+                    .ok_or(CompositorError::RenderFailed("Feedback texture A not initialized".to_string()))?,
+                resources.feedback_view_b.as_ref()
+                    .ok_or(CompositorError::RenderFailed("Feedback texture B not initialized".to_string()))?,
+            )
+        } else {
+            (
+                resources.feedback_view_b.as_ref()
+                    .ok_or(CompositorError::RenderFailed("Feedback texture B not initialized".to_string()))?,
+                resources.feedback_view_a.as_ref()
+                    .ok_or(CompositorError::RenderFailed("Feedback texture A not initialized".to_string()))?,
+            )
+        };
+
+        // Step 1: Apply feedback transform to target buffer
+        // (Read from source, write transformed to target)
+        if needs_clear {
+            // First frame or reset - clear the target before applying feedback
+            feedback_pipeline.encode_feedback_clear(
+                request.encoder,
+                queue,
+                device,
+                &FeedbackPassParams {
+                    source: source_view,
+                    target: target_view,
+                    config: &feedback_config,
+                },
+                request.clear_color,
+            );
+            // Mark as no longer needing clear
+            // Note: We can't modify self.state here due to borrow, so we'll do it after
+        } else {
+            // Normal frame - just apply feedback transform
+            // First clear the target
+            {
+                let _clear_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Feedback Clear Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(request.clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                // Pass drops here, completing the clear
+            }
+            // Then apply feedback
+            feedback_pipeline.encode_feedback(
+                request.encoder,
+                queue,
+                device,
+                &FeedbackPassParams {
+                    source: source_view,
+                    target: target_view,
+                    config: &feedback_config,
+                },
+            );
+        }
+
+        // Step 2: Render quads on top of feedback (to target buffer)
+        {
+            let count = resources.background_buffer.len();
+            if count > 0 {
+                let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Feedback Content Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load, // Preserve feedback base layer
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+
+                let tex_bind_group = request
+                    .texture
+                    .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
+
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, tex_bind_group, &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                render_pass.draw(0..6, 0..count as u32);
+            }
+        }
+
+        // Step 3: Copy target buffer to output
+        resources.blit_pipeline.encode_copy(
+            request.encoder,
+            queue,
+            device,
+            &BlitCopyParams {
+                source: target_view,
+                target: request.output,
+                tint: [1.0, 1.0, 1.0, 1.0],
+                clear: false, // Don't clear - we want to preserve any existing content
+                scissor_rect: None,
+                source_rect: None,
+                corner_radii: [0.0; 4],
+            },
+        );
+
+        // Immutable borrow ends here before mutable operations
+        let _ = resources;
+
+        // Update state for next frame
+        self.state.feedback_needs_clear = false;
+        self.state.feedback_buffer_index = 1 - current_buffer; // Swap 0<->1
+
+        // Render queued text (high-level text API)
+        self.render_queued_text(device, queue, request.encoder, request.output)?;
+
+        Ok(())
+    }
+
     /// Multi-pass rendering with backdrop blur effects.
     ///
     /// This implementation uses per-region blur targets from the RegionBlurPool
@@ -486,6 +674,16 @@ impl Compositor {
         instances: &[QuadInstance],
         foreground_instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
+        // TODO: Full feedback + backdrop integration
+        // For now, feedback is only supported with simple path.
+        // Users can still use feedback for visualizers, just not combined with backdrop blur.
+        if self.state.feedback_config.is_some() {
+            // Combine foreground and background for feedback path
+            let mut all_instances = instances.to_vec();
+            all_instances.extend_from_slice(foreground_instances);
+            return self.render_with_feedback_impl(device, queue, request, &all_instances);
+        }
+
         let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
 
         // Accessibility: Check if any region has reduced_transparency enabled.

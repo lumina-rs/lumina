@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, RenderRequest};
+use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, FeedbackConfig, RenderRequest};
 use lumina::engine::Engine;
 use lumina::math::spring_step;
 use lumina::{Quad, Rotation3D};
@@ -76,6 +76,48 @@ enum AudioPattern {
     Ambient,
     Pulse,
     Chaos,
+}
+
+/// Feedback effect modes for the visualizer
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FeedbackMode {
+    Off,
+    Tunnel,
+    Trails,
+    Psychedelic,
+    Ripple,
+}
+
+impl FeedbackMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Tunnel,
+            Self::Tunnel => Self::Trails,
+            Self::Trails => Self::Psychedelic,
+            Self::Psychedelic => Self::Ripple,
+            Self::Ripple => Self::Off,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Tunnel => "Tunnel",
+            Self::Trails => "Trails",
+            Self::Psychedelic => "Psychedelic",
+            Self::Ripple => "Ripple",
+        }
+    }
+
+    fn to_config(self, time: f32) -> Option<FeedbackConfig> {
+        match self {
+            Self::Off => None,
+            Self::Tunnel => Some(FeedbackConfig::tunnel()),
+            Self::Trails => Some(FeedbackConfig::trails()),
+            Self::Psychedelic => Some(FeedbackConfig::psychedelic()),
+            Self::Ripple => Some(FeedbackConfig::ripple(time)),
+        }
+    }
 }
 
 impl AudioSimulator {
@@ -580,6 +622,7 @@ struct VisualizerApp {
     enable_trails: bool,
     enable_geometry: bool,
     enable_blur: bool,
+    feedback_mode: FeedbackMode,
     paused: bool,
     pause_time: f32,
     start_time: Instant,
@@ -609,6 +652,7 @@ impl VisualizerApp {
             enable_trails: true,
             enable_geometry: true,
             enable_blur: true,
+            feedback_mode: FeedbackMode::Off,
             paused: false,
             pause_time: 0.0,
             start_time: Instant::now(),
@@ -957,6 +1001,11 @@ impl VisualizerApp {
         let gpu = self.gpu.as_ref().unwrap();
         let compositor = self.compositor.as_mut().unwrap();
 
+        // Update feedback config for animated modes (Ripple has time-varying phase)
+        if self.feedback_mode == FeedbackMode::Ripple {
+            compositor.update_feedback(FeedbackConfig::ripple(time));
+        }
+
         let output = gpu.surface.get_current_texture()?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1021,13 +1070,14 @@ impl VisualizerApp {
 
     fn print_status(&self) {
         println!();
-        println!("Theme: {} | Complexity: {}/5 | Particles: {} | Trails: {} | Geometry: {} | Blur: {}",
+        println!("Theme: {} | Complexity: {}/5 | Particles: {} | Trails: {} | Geometry: {} | Blur: {} | Feedback: {}",
             self.color_theme.name(),
             self.complexity_level + 1,
             self.particle_count(),
             if self.enable_trails { "ON" } else { "OFF" },
             if self.enable_geometry { "ON" } else { "OFF" },
             if self.enable_blur { "ON" } else { "OFF" },
+            self.feedback_mode.name(),
         );
     }
 }
@@ -1053,6 +1103,7 @@ impl ApplicationHandler for VisualizerApp {
             .size(size.width, size.height)
             .scale(scale_factor)
             .buffer_capacity(10000) // More capacity for complex scenes
+            .with_feedback() // Enable feedback effects for tunnel/trails/warp
             .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
             .expect("Failed to create compositor");
 
@@ -1078,6 +1129,7 @@ impl ApplicationHandler for VisualizerApp {
         println!("  T        Toggle trails");
         println!("  G        Toggle geometry");
         println!("  B        Toggle blur panels");
+        println!("  F        Cycle feedback (Off/Tunnel/Trails/Psychedelic/Ripple)");
         println!("  Space    Pause");
         println!("  Q/Esc    Quit");
         self.print_status();
@@ -1157,6 +1209,19 @@ impl ApplicationHandler for VisualizerApp {
                         }
                         PhysicalKey::Code(KeyCode::KeyB) => {
                             self.enable_blur = !self.enable_blur;
+                            self.print_status();
+                        }
+                        PhysicalKey::Code(KeyCode::KeyF) => {
+                            self.feedback_mode = self.feedback_mode.next();
+                            // Update feedback on compositor
+                            if let Some(compositor) = &mut self.compositor {
+                                let time = self.start_time.elapsed().as_secs_f32();
+                                if let Some(config) = self.feedback_mode.to_config(time) {
+                                    let _ = compositor.enable_feedback(config);
+                                } else {
+                                    compositor.disable_feedback();
+                                }
+                            }
                             self.print_status();
                         }
                         _ => {}

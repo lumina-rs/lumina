@@ -45,6 +45,8 @@ pub enum Pipeline {
     VibrantText,
     /// Texture copy/composite operations.
     Blit,
+    /// Feedback effects (trails, tunnels, warp distortions).
+    Feedback,
     /// SDF text rendering (resolution-independent).
     #[cfg(feature = "text-sdf")]
     SdfText,
@@ -63,6 +65,7 @@ impl Pipeline {
             Pipeline::Material,
             Pipeline::VibrantText,
             Pipeline::Blit,
+            Pipeline::Feedback,
             #[cfg(feature = "text-sdf")]
             Pipeline::SdfText,
         ]
@@ -296,6 +299,12 @@ impl PipelineSetBuilder {
         self.include(Pipeline::SdfText)
     }
 
+    /// Includes the Feedback pipeline.
+    #[must_use]
+    pub fn feedback(self) -> Self {
+        self.include(Pipeline::Feedback)
+    }
+
     /// Builds the pipeline set.
     pub fn build(self) -> PipelineSet {
         PipelineSet {
@@ -358,8 +367,9 @@ mod tests {
         assert!(set.contains(Pipeline::Material));
         assert!(set.contains(Pipeline::VibrantText));
         assert!(set.contains(Pipeline::Blit));
+        assert!(set.contains(Pipeline::Feedback));
         #[cfg(not(feature = "text-sdf"))]
-        assert_eq!(set.len(), 9);
+        assert_eq!(set.len(), 10);
     }
 
     #[test]

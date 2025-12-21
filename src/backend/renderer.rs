@@ -66,7 +66,7 @@ use thiserror::Error;
 use crate::api::Quad;
 use crate::compositor::{
     BackdropRegion, BackdropRequest, Compositor, CompositorBuilder, CompositorError,
-    RenderRequest,
+    FeedbackConfig, RenderRequest,
 };
 #[cfg(feature = "text")]
 use crate::compositor::TextBuilder as CompositorTextBuilder;
@@ -231,6 +231,22 @@ impl<'window> Renderer<'window> {
         Self::with_presentation_mode(window, width, height, PresentationMode::default()).await
     }
 
+    /// Creates a new renderer with feedback support enabled.
+    ///
+    /// Use this when you want to create visualizations with feedback effects
+    /// (trails, tunnels, warp distortions). After creation, call
+    /// [`enable_feedback`](Self::enable_feedback) to activate effects.
+    ///
+    /// # Errors
+    /// Returns an error if GPU initialization fails.
+    pub async fn new_with_feedback(
+        window: impl Into<wgpu::SurfaceTarget<'window>>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
+        Self::with_options(window, width, height, PresentationMode::default(), true).await
+    }
+
     /// Creates a new renderer with a specific presentation mode.
     ///
     /// Use `PresentationMode::Mailbox` for high-refresh displays (120fps+)
@@ -243,6 +259,27 @@ impl<'window> Renderer<'window> {
         width: u32,
         height: u32,
         presentation_mode: PresentationMode,
+    ) -> Result<Self, RenderError> {
+        Self::with_options(window, width, height, presentation_mode, false).await
+    }
+
+    /// Creates a new renderer with full control over options.
+    ///
+    /// # Arguments
+    /// * `window` - The window to attach to
+    /// * `width` - Initial width in physical pixels
+    /// * `height` - Initial height in physical pixels
+    /// * `presentation_mode` - Frame presentation mode
+    /// * `enable_feedback` - Whether to enable feedback effects support
+    ///
+    /// # Errors
+    /// Returns an error if GPU initialization fails.
+    pub async fn with_options(
+        window: impl Into<wgpu::SurfaceTarget<'window>>,
+        width: u32,
+        height: u32,
+        presentation_mode: PresentationMode,
+        enable_feedback: bool,
     ) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
@@ -304,6 +341,10 @@ impl<'window> Renderer<'window> {
         #[cfg(feature = "text")]
         {
             builder = builder.with_text(); // Renderer always has text support
+        }
+
+        if enable_feedback {
+            builder = builder.with_feedback();
         }
 
         let compositor = builder.build(&device, &queue, surface_format)?;
@@ -527,6 +568,91 @@ impl<'window> Renderer<'window> {
     #[cfg(feature = "text")]
     pub fn clear_text_queue(&mut self) {
         self.compositor.clear_text_queue()
+    }
+
+    // ========================================================================
+    // Feedback Effect API
+    // ========================================================================
+
+    /// Enables feedback effects with the specified configuration.
+    ///
+    /// Feedback creates render-to-texture effects:
+    /// - **Trails**: Previous frames fade gradually, leaving ghost images
+    /// - **Tunnels**: Zoom and rotation create infinite tunnel effects
+    /// - **Warp**: Radial, swirl, and wave distortions
+    ///
+    /// Requires the renderer to be created with feedback support.
+    /// Use [`RendererBuilder::with_feedback()`] or [`Renderer::new_with_feedback()`].
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::FeedbackConfig;
+    ///
+    /// // Classic tunnel effect
+    /// renderer.enable_feedback(FeedbackConfig::tunnel())?;
+    ///
+    /// // Simple motion trails
+    /// renderer.enable_feedback(FeedbackConfig::trails())?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if feedback support was not enabled during creation.
+    pub fn enable_feedback(&mut self, config: FeedbackConfig) -> Result<(), RenderError> {
+        self.compositor
+            .enable_feedback(config)
+            .map_err(RenderError::from)
+    }
+
+    /// Disables feedback effects.
+    ///
+    /// After calling this, no feedback pass will be rendered and the current
+    /// frame will not be fed back to the next frame.
+    pub fn disable_feedback(&mut self) {
+        self.compositor.disable_feedback()
+    }
+
+    /// Updates the feedback configuration without resetting the feedback buffer.
+    ///
+    /// Use this to animate feedback parameters smoothly (e.g., changing zoom
+    /// or warp strength based on audio input).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // React to audio intensity
+    /// let intensity = audio.bass_intensity();
+    /// let mut config = FeedbackConfig::tunnel();
+    /// config.zoom = 1.0 + 0.05 * intensity;
+    /// config.rotation = 0.01 * intensity;
+    /// renderer.update_feedback(config);
+    /// ```
+    pub fn update_feedback(&mut self, config: FeedbackConfig) {
+        self.compositor.update_feedback(config)
+    }
+
+    /// Returns true if feedback effects are currently enabled.
+    pub fn feedback_enabled(&self) -> bool {
+        self.compositor.feedback_enabled()
+    }
+
+    /// Returns the current feedback configuration, or None if disabled.
+    pub fn feedback_config(&self) -> Option<&FeedbackConfig> {
+        self.compositor.feedback_config()
+    }
+
+    /// Returns true if feedback support was enabled during creation.
+    pub fn has_feedback_support(&self) -> bool {
+        self.compositor.has_feedback_support()
+    }
+
+    /// Clears the feedback buffers.
+    ///
+    /// Call this to reset accumulated feedback effects (e.g., when starting
+    /// a new visualization or changing scenes).
+    pub fn clear_feedback(&mut self) {
+        self.compositor.clear_feedback()
     }
 }
 

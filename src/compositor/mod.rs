@@ -57,8 +57,8 @@ pub use backdrop::{partition_quads, regions_from_quads, BackdropRegion, Partitio
 pub use builder::CompositorBuilder;
 pub use compositor::Compositor;
 pub use config::{
-    AdaptiveVibrancyConfig, BackdropConfig, BlurAlgorithm, MaterialQuality, OverlayConfig,
-    VibrancyBlendMode,
+    AdaptiveVibrancyConfig, BackdropConfig, BlurAlgorithm, FeedbackConfig, MaterialQuality,
+    OverlayConfig, VibrancyBlendMode, WarpMode,
 };
 pub use error::CompositorError;
 pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};

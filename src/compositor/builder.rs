@@ -66,6 +66,8 @@ pub struct CompositorBuilder {
     enable_text: bool,
     /// Size of the glyph atlas (default 1024).
     glyph_atlas_size: u32,
+    /// Whether to enable feedback effects (trails, tunnels, warp).
+    enable_feedback: bool,
 }
 
 /// Default buffer capacity for quad instances (1024 quads)
@@ -81,6 +83,7 @@ impl CompositorBuilder {
     /// - Buffer capacity: 1024 quads
     /// - Text: disabled (use `with_text()` to enable)
     /// - Glyph atlas size: 1024
+    /// - Feedback: disabled (use `with_feedback()` to enable)
     pub fn new() -> Self {
         Self {
             width: 800,
@@ -91,6 +94,7 @@ impl CompositorBuilder {
             max_backdrop_regions: None,
             enable_text: false,
             glyph_atlas_size: 1024,
+            enable_feedback: false,
         }
     }
 
@@ -294,6 +298,43 @@ impl CompositorBuilder {
         self
     }
 
+    /// Enables feedback effects (trails, tunnels, warp distortions).
+    ///
+    /// When enabled, you can use `compositor.enable_feedback(config)` to
+    /// activate render-to-texture effects:
+    ///
+    /// - **Trails**: Previous frames fade gradually, leaving ghost images
+    /// - **Tunnels**: Zoom and rotation create infinite tunnel effects
+    /// - **Warp**: Radial, swirl, and wave distortions
+    ///
+    /// This allocates two feedback textures at the surface resolution for
+    /// ping-pong rendering. Memory usage: ~8MB at 1080p (2x RGBA textures).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let compositor = Compositor::builder()
+    ///     .size(width, height)
+    ///     .with_feedback()  // Enable feedback pipeline + textures
+    ///     .build(&device, &queue, format)?;
+    ///
+    /// // Enable feedback with tunnel effect
+    /// compositor.enable_feedback(FeedbackConfig::tunnel());
+    ///
+    /// // Later, disable feedback
+    /// compositor.disable_feedback();
+    /// ```
+    #[must_use]
+    pub fn with_feedback(mut self) -> Self {
+        self.enable_feedback = true;
+        self
+    }
+
+    /// Returns whether feedback support will be enabled.
+    pub fn feedback_enabled(&self) -> bool {
+        self.enable_feedback
+    }
+
     /// Builds the compositor with the configured settings.
     ///
     /// This compiles the specified pipelines (unless [`skip_prewarm()`](Self::skip_prewarm)
@@ -327,6 +368,7 @@ impl CompositorBuilder {
             self.max_backdrop_regions,
             self.enable_text,
             self.glyph_atlas_size,
+            self.enable_feedback,
         )
     }
 
@@ -467,5 +509,48 @@ mod tests {
         assert_eq!(builder.scale, 2.0);
         assert!(builder.text_enabled());
         assert_eq!(builder.glyph_atlas_size, 2048);
+    }
+
+    // ========================================================================
+    // Feedback Builder Tests
+    // ========================================================================
+
+    #[test]
+    fn builder_feedback_disabled_by_default() {
+        let builder = CompositorBuilder::new();
+        assert!(!builder.enable_feedback);
+        assert!(!builder.feedback_enabled());
+    }
+
+    #[test]
+    fn builder_with_feedback_enables_feedback() {
+        let builder = CompositorBuilder::new().with_feedback();
+        assert!(builder.enable_feedback);
+        assert!(builder.feedback_enabled());
+    }
+
+    #[test]
+    fn builder_feedback_chaining() {
+        let builder = CompositorBuilder::new()
+            .size(1920, 1080)
+            .scale(2.0)
+            .with_feedback()
+            .with_text();
+
+        assert_eq!(builder.width, 1920);
+        assert_eq!(builder.height, 1080);
+        assert_eq!(builder.scale, 2.0);
+        assert!(builder.feedback_enabled());
+        assert!(builder.text_enabled());
+    }
+
+    #[test]
+    fn builder_feedback_with_prewarm() {
+        let builder = CompositorBuilder::new()
+            .with_feedback()
+            .prewarm(PipelineSet::rich());
+
+        assert!(builder.feedback_enabled());
+        assert!(builder.prewarm_set.is_some());
     }
 }
