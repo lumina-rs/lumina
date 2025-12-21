@@ -508,8 +508,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Main shape SDF
     let dist = sd_rounded_box(in.local_pos, half_size, radii);
 
-    // Anti-aliased edge calculation
-    let aa_width = fwidth(dist);
+    // Anti-aliased edge calculation.
+    // Minimum of 0.5 ensures stable anti-aliasing even with sub-pixel movement,
+    // which prevents edge flickering at high refresh rates (120Hz+).
+    let aa_width = max(fwidth(dist), 0.5);
 
     // -------------------------------------------------------------------------
     // 1. Shadow (rendered first, behind everything)

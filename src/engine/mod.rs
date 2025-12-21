@@ -81,11 +81,27 @@ impl Engine {
     ///
     /// Call this at the start of each frame. The returned alpha value (0.0-1.0)
     /// should be used to interpolate between the previous and current simulation state.
+    ///
+    /// # Timing Behavior
+    ///
+    /// When display and simulation rates are similar (e.g., both 240Hz), timing jitter
+    /// can cause inconsistent tick counts (0, 1, or 2 ticks per frame). To prevent
+    /// visual discontinuities:
+    /// - The accumulator is capped to prevent runaway values
+    /// - Alpha is clamped to [0, 1] for consistent interpolation
     pub fn update(&mut self) -> (u32, f32) {
         let now = Instant::now();
         let frame_time = now - self.last_tick;
         self.last_tick = now;
         self.accumulator += frame_time;
+
+        // Cap accumulator to prevent spiral when frames are slow.
+        // Allow at most 4 ticks per frame to handle brief hitches gracefully
+        // while preventing unbounded accumulation.
+        let max_accumulator = self.tick_rate * 4;
+        if self.accumulator > max_accumulator {
+            self.accumulator = max_accumulator;
+        }
 
         // Count how many simulation ticks to run
         let mut ticks = 0u32;
@@ -94,8 +110,9 @@ impl Engine {
             ticks += 1;
         }
 
-        // Calculate interpolation factor
-        let alpha = self.accumulator.as_secs_f32() / self.tick_rate.as_secs_f32();
+        // Calculate interpolation factor, clamped to [0, 1]
+        // Due to timing precision, alpha can occasionally exceed 1.0
+        let alpha = (self.accumulator.as_secs_f32() / self.tick_rate.as_secs_f32()).clamp(0.0, 1.0);
 
         (ticks, alpha)
     }
