@@ -182,50 +182,30 @@ impl ComparisonApp {
 
 }
 
-/// Creates a vibrant animated background for testing blur and vibrancy.
+/// Creates a muted gradient background for testing blur and vibrancy.
 fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
-    let mut instances = Vec::with_capacity(100);
+    let mut instances = Vec::with_capacity(50);
 
-    // Animated gradient strips
-    let strip_count = 12;
-    let strip_height = height / strip_count as f32;
-    for i in 0..strip_count {
-        let hue = (i as f32 / strip_count as f32 + time * 0.05) % 1.0;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.8, 0.5);
-        instances.push(
-            Quad::new()
-                .at(0.0, i as f32 * strip_height)
-                .size(width, strip_height + 1.0)
-                .color(Color::from_rgba(r, g, b, 1.0)),
-        );
-    }
-
-    // Orbiting circles
-    for i in 0..8 {
-        let angle = i as f32 * std::f32::consts::TAU / 8.0 + time * 0.4;
-        let radius = 250.0;
-        let x = width / 2.0 + angle.cos() * radius - 60.0;
-        let y = height / 2.0 + angle.sin() * radius - 60.0;
-        let hue = (i as f32 / 8.0) % 1.0;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.9, 0.55);
-
-        instances.push(
-            Quad::new()
-                .at(x, y)
-                .size(120.0, 120.0)
-                .color(Color::from_rgba(r, g, b, 0.95))
-                .corner_radii([60.0, 60.0, 60.0, 60.0]),
-        );
-    }
+    // Simple 2-stop vertical gradient background (muted teal to slate)
+    instances.push(
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(width, height)
+            .gradient(
+                Color::from_rgb(0.15, 0.25, 0.30),  // Muted dark teal
+                Color::from_rgb(0.25, 0.22, 0.35),  // Muted slate purple
+            )
+            .gradient_angle_degrees(135.0),
+    );
 
     // Floating rectangles with varying saturation (tests vibrancy boost)
     for i in 0..30 {
         let phase = i as f32 * 0.3 + time * 0.5;
         let x = (phase.sin() * 0.45 + 0.5) * width - 30.0;
         let y = ((phase * 0.6).cos() * 0.45 + 0.5) * height - 20.0;
-        let saturation = 0.2 + (i as f32 / 30.0) * 0.7;
+        let saturation = 0.2 + (i as f32 / 30.0) * 0.5;  // Reduced max saturation
         let hue = ((i as f32 / 30.0) * 2.0 + time * 0.08) % 1.0;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.5);
+        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.45);  // Slightly darker
 
         instances.push(
             Quad::new()

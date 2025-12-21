@@ -1,7 +1,7 @@
 //! Text rendering demonstration.
 //!
-//! This example demonstrates Lumina's text rendering capabilities
-//! using cosmic-text for shaping and a GPU texture atlas for glyph caching.
+//! This example demonstrates Lumina's high-level text API using the
+//! `compositor.text().at().queue()` pattern.
 //!
 //! Controls:
 //! - Q/Escape: Quit
@@ -10,9 +10,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{Compositor, RenderRequest};
-use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, Quad, TextInstance};
+use lumina::compositor::RenderRequest;
+use lumina::{Color, Compositor, CompositorBuilder, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -25,7 +24,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    text_instance_buffer: wgpu::Buffer,
 }
 
 impl GpuState {
@@ -50,7 +48,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_push_constant_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -77,20 +78,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        // Buffer for text instances
-        let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Text Instance Buffer"),
-            size: (4096 * std::mem::size_of::<TextInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            text_instance_buffer,
         })
     }
 
@@ -108,8 +100,6 @@ struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
-    text_renderer: TextRenderer,
-    glyph_atlas: Option<GlyphAtlas>,
     start_time: Instant,
 }
 
@@ -119,8 +109,6 @@ impl App {
             window: None,
             gpu: None,
             compositor: None,
-            text_renderer: TextRenderer::new(),
-            glyph_atlas: None,
             start_time: Instant::now(),
         }
     }
@@ -132,11 +120,7 @@ impl App {
         let Some(ref mut compositor) = self.compositor else {
             return Ok(());
         };
-        let Some(ref mut atlas) = self.glyph_atlas else {
-            return Ok(());
-        };
 
-        // Use logical size for layout - compositor will scale to physical
         let (width, height) = compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
@@ -158,44 +142,28 @@ impl App {
                 .corner_radii([3.0; 4]),
         ];
 
-        // Create text content
-        let mut all_text_instances = Vec::new();
-        let text_width = width - 160.0; // Padding on both sides
+        // Queue text using the high-level API
+        let text_width = width - 160.0;
 
-        // Title (with width constraint for wrapping)
-        let title_buffer = self
-            .text_renderer
-            .create_buffer_with_width("Lumina Text Rendering", 48.0, 56.0, text_width);
-        let title_instances = self.text_renderer.prepare_buffer(
-            &title_buffer,
-            atlas,
-            &gpu.queue,
-            [80.0, 90.0],
-            [1.0, 1.0, 1.0, 1.0],
-        );
-        let title_height = self.text_renderer.measure(&title_buffer).1;
-        all_text_instances.extend(title_instances);
+        // Title
+        compositor
+            .text("Lumina Text Rendering")
+            .at(80.0, 90.0)
+            .size(48.0)
+            .max_width(text_width)
+            .color(Color::WHITE)
+            .queue();
 
         // Subtitle
-        let subtitle_y = 90.0 + title_height + 10.0;
-        let subtitle_buffer = self.text_renderer.create_buffer_with_width(
-            "High-performance GPU-accelerated text with cosmic-text",
-            20.0,
-            28.0,
-            text_width,
-        );
-        let subtitle_instances = self.text_renderer.prepare_buffer(
-            &subtitle_buffer,
-            atlas,
-            &gpu.queue,
-            [80.0, subtitle_y],
-            [0.7, 0.7, 0.8, 1.0],
-        );
-        let subtitle_height = self.text_renderer.measure(&subtitle_buffer).1;
-        all_text_instances.extend(subtitle_instances);
+        compositor
+            .text("High-performance GPU-accelerated text with cosmic-text")
+            .at(80.0, 150.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.7, 0.7, 0.8, 1.0))
+            .queue();
 
         // Body text
-        let body_y = subtitle_y + subtitle_height + 20.0;
         let body_text = "Lumina uses a GPU texture atlas to cache rasterized glyphs.\n\
             This enables efficient rendering of thousands of characters\n\
             in a single draw call using instanced rendering.\n\n\
@@ -206,50 +174,30 @@ impl App {
             - Per-glyph positioning for complex scripts\n\
             - Subpixel anti-aliasing";
 
-        let body_buffer =
-            self.text_renderer
-                .create_buffer_with_width(body_text, 18.0, 26.0, text_width);
-        let body_instances = self.text_renderer.prepare_buffer(
-            &body_buffer,
-            atlas,
-            &gpu.queue,
-            [80.0, body_y],
-            [0.85, 0.85, 0.9, 1.0],
-        );
-        all_text_instances.extend(body_instances);
+        compositor
+            .text(body_text)
+            .at(80.0, 200.0)
+            .size(18.0)
+            .line_height(26.0)
+            .max_width(text_width)
+            .color(Color::new(0.85, 0.85, 0.9, 1.0))
+            .queue();
 
         // Animated text
         let animated_hue = (time * 0.5).sin() * 0.5 + 0.5;
         let animated_color = hsv_to_rgb(animated_hue, 0.7, 1.0);
 
-        let anim_buffer = self.text_renderer.create_buffer(
-            &format!("Frame time: {:.1}ms", time * 1000.0 % 1000.0),
-            16.0,
-            24.0,
-        );
-        let anim_instances = self.text_renderer.prepare_buffer(
-            &anim_buffer,
-            atlas,
-            &gpu.queue,
-            [80.0, height - 80.0],
-            [animated_color.0, animated_color.1, animated_color.2, 1.0],
-        );
-        all_text_instances.extend(anim_instances);
-
-        // Glyph cache stats
-        let stats_buffer = self.text_renderer.create_buffer(
-            &format!("Glyphs cached: {}", atlas.glyph_count()),
-            14.0,
-            20.0,
-        );
-        let stats_instances = self.text_renderer.prepare_buffer(
-            &stats_buffer,
-            atlas,
-            &gpu.queue,
-            [width - 200.0, height - 80.0],
-            [0.5, 0.5, 0.6, 1.0],
-        );
-        all_text_instances.extend(stats_instances);
+        compositor
+            .text(&format!("Frame time: {:.1}ms", time * 1000.0 % 1000.0))
+            .at(80.0, height - 80.0)
+            .size(16.0)
+            .color(Color::new(
+                animated_color.0,
+                animated_color.1,
+                animated_color.2,
+                1.0,
+            ))
+            .queue();
 
         // Get surface texture
         let output = gpu.surface.get_current_texture()?;
@@ -257,52 +205,34 @@ impl App {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Create command encoder
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Render Encoder"),
             });
 
-        // Render background panels using unified RenderRequest API
-        compositor
-            .render(
-                &gpu.device,
-                &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &bg_instances,
-                    clear_color: wgpu::Color {
-                        r: 0.05,
-                        g: 0.05,
-                        b: 0.08,
-                        a: 1.0,
-                    },
-                    time,
-                    damage: None,
-                    texture: None,
-                    backdrop: None,
-                cursor: None,
+        // Render everything (quads + queued text) with single render() call
+        compositor.render(
+            &gpu.device,
+            &gpu.queue,
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &bg_instances,
+                clear_color: wgpu::Color {
+                    r: 0.05,
+                    g: 0.05,
+                    b: 0.08,
+                    a: 1.0,
                 },
-            )
-            .expect("render failed");
+                time,
+                damage: None,
+                texture: None,
+                backdrop: None,
+                cursor: None,
+            },
+        )?;
 
-        // Render text on top
-        compositor
-            .render_text(
-                &mut encoder,
-                &gpu.device,
-                &gpu.queue,
-                &view,
-                atlas.texture_view(),
-                &gpu.text_instance_buffer,
-                &all_text_instances,
-                None,
-            )
-            .expect("render_text failed");
-
-        // Submit and present
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
 
@@ -342,22 +272,13 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        // Create compositor with pre-warmed pipelines (modern API)
-        let compositor = Compositor::new(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        )
-        .expect("Failed to create compositor");
-
-        // Set scale factor on text renderer for HiDPI
-        self.text_renderer.set_scale_factor(scale_factor);
-
-        // Create glyph atlas
-        self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
+        // Create compositor with high-level text API enabled
+        let compositor = CompositorBuilder::new()
+            .size(size.width, size.height)
+            .scale(scale_factor)
+            .with_text() // Enable high-level text API
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("Failed to create compositor");
 
         self.window = Some(window);
         self.gpu = Some(gpu);

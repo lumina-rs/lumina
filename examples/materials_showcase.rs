@@ -184,55 +184,32 @@ impl MaterialsApp {
     }
 }
 
-/// Creates a vibrant, colorful animated background.
+/// Creates a muted gradient background for material showcase.
 fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
-    let mut instances = Vec::with_capacity(150);
+    let mut instances = Vec::with_capacity(80);
 
-    // Animated color gradient strips
-    let strip_count = 16;
-    let strip_height = height / strip_count as f32;
-    for i in 0..strip_count {
-        let hue = (i as f32 / strip_count as f32 + time * 0.03) % 1.0;
-        let wave = (time * 1.5 + i as f32 * 0.3).sin() * 0.15;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.75 + wave, 0.45);
-        instances.push(
-            Quad::new()
-                .at(0.0, i as f32 * strip_height)
-                .size(width, strip_height + 1.0)
-                .color(Color::new(r, g, b, 1.0)),
-        );
-    }
+    // Simple 2-stop gradient background (muted warm to cool)
+    instances.push(
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(width, height)
+            .gradient(
+                Color::from_rgb(0.20, 0.18, 0.25),  // Muted purple-gray
+                Color::from_rgb(0.12, 0.20, 0.25),  // Muted teal-gray
+            )
+            .gradient_angle_degrees(120.0),
+    );
 
-    // Large orbiting shapes (saturated colors for vibrancy testing)
-    for i in 0..12 {
-        let angle = i as f32 * std::f32::consts::TAU / 12.0 + time * 0.3;
-        let radius = 350.0 + (i as f32 * 0.5).sin() * 50.0;
-        let x = width / 2.0 + angle.cos() * radius - 80.0;
-        let y = height / 2.0 + angle.sin() * radius - 80.0;
-
-        let hue = (i as f32 / 12.0) % 1.0;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.9, 0.5);
-
-        instances.push(
-            Quad::new()
-                .at(x, y)
-                .size(160.0, 160.0)
-                .color(Color::new(r, g, b, 0.95))
-                .corner_radii([80.0, 80.0, 80.0, 80.0])
-                .shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.4), [4.0, 4.0]),
-        );
-    }
-
-    // Smaller floating rectangles with varying saturation
+    // Floating rectangles with varying saturation
     for i in 0..60 {
         let phase = i as f32 * 0.2 + time * 0.6;
         let x = (phase.sin() * 0.48 + 0.5) * width - 35.0;
         let y = ((phase * 0.7).cos() * 0.48 + 0.5) * height - 25.0;
 
         // Saturation varies - vibrancy should boost low-saturation more
-        let saturation = 0.15 + (i as f32 / 60.0) * 0.75;
+        let saturation = 0.15 + (i as f32 / 60.0) * 0.5;  // Reduced max saturation
         let hue = ((i as f32 / 60.0) * 3.0 + time * 0.1) % 1.0;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.55);
+        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.45);  // Slightly darker
 
         instances.push(
             Quad::new()

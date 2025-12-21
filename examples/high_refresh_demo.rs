@@ -17,12 +17,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::{QuadInstance, TextInstance};
-use lumina::{Color, Quad};
+use lumina::backend::buffers::QuadInstance;
+use lumina::{Color, Compositor, CompositorBuilder, Quad};
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{Compositor, InstanceRenderRequest};
+use lumina::compositor::InstanceRenderRequest;
 use lumina::engine::{DamageTracker, Engine, InterpolatedState, QuadState};
-use lumina::text::{GlyphAtlas, TextRenderer};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -46,7 +45,6 @@ struct GpuState {
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
     surface_caps: wgpu::SurfaceCapabilities,
-    text_instance_buffer: wgpu::Buffer,
     presentation_mode: PresentationMode,
 }
 
@@ -104,20 +102,12 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Text Instance Buffer"),
-            size: (4096 * std::mem::size_of::<TextInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
             surface_caps,
-            text_instance_buffer,
             presentation_mode,
         })
     }
@@ -150,8 +140,6 @@ struct HighRefreshApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
-    text_renderer: TextRenderer,
-    glyph_atlas: Option<GlyphAtlas>,
 
     // Engine and state
     engine: Engine,
@@ -181,8 +169,6 @@ impl HighRefreshApp {
             window: None,
             gpu: None,
             compositor: None,
-            text_renderer: TextRenderer::new(),
-            glyph_atlas: None,
             engine: Engine::new(240), // 240Hz physics simulation
             interpolated_state: InterpolatedState::with_capacity(BALL_COUNT),
             damage_tracker: DamageTracker::new(1280, 720),
@@ -328,11 +314,11 @@ impl HighRefreshApp {
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
-        if self.gpu.is_none() || self.glyph_atlas.is_none() || self.compositor.is_none() {
+        if self.gpu.is_none() || self.compositor.is_none() {
             return Ok(());
         }
 
-        // Use logical size for layout - compositor will scale to physical
+        // Get logical size from compositor (brief borrow)
         let (width, height) = self.compositor.as_ref().unwrap().logical_size();
 
         // Update engine timing and run physics ticks
@@ -366,123 +352,66 @@ impl HighRefreshApp {
         }
 
         // Add HUD background panel
-        let hud_height = 140.0;
         all_instances.push(
             Quad::new()
                 .at(10.0, 10.0)
-                .size(320.0, hud_height)
+                .size(320.0, 140.0)
                 .color(Color::new(0.0, 0.0, 0.0, 0.7))
                 .corner_radius(8.0)
                 .to_instance()
         );
 
-        // Capture values for text rendering before borrowing glyph_atlas
-        let cached_fps = self.cached_fps;
-        let cached_frame_time = self.cached_frame_time;
-        let tick_rate_hz = self.engine.tick_rate_hz();
-        let cached_tps = self.cached_tps;
-        let presentation_mode_index = self.presentation_mode_index;
-        let presentation_mode_name = self.presentation_mode_name();
-        let interpolation_enabled = self.interpolation_enabled;
-        let show_damage = self.show_damage;
+        // Capture values for text before borrowing compositor mutably
+        let fps_text = format!("FPS: {:.1}  Frame: {:.2}ms", self.cached_fps, self.cached_frame_time);
+        let tps_text = format!("Physics: {}Hz ({} ticks/s)", self.engine.tick_rate_hz(), self.cached_tps);
+        let mode_text = format!("[M] Mode: {}", self.presentation_mode_name());
+        let interp_text = format!(
+            "[Space] Interpolation: {}",
+            if self.interpolation_enabled { "ON" } else { "OFF" }
+        );
+        let damage_text = format!("[D] Damage viz: {}", if self.show_damage { "ON" } else { "OFF" });
 
-        // Now borrow gpu and glyph_atlas for text rendering
+        let mode_color = match self.presentation_mode_index {
+            1 => Color::new(0.2, 1.0, 0.2, 1.0), // Mailbox - green
+            2 => Color::new(1.0, 0.8, 0.2, 1.0), // Immediate - yellow
+            _ => Color::new(0.8, 0.8, 0.8, 1.0), // Others - gray
+        };
+        let interp_color = if self.interpolation_enabled {
+            Color::new(0.2, 1.0, 0.2, 1.0) // Green when ON
+        } else {
+            Color::new(1.0, 0.3, 0.3, 1.0) // Red when OFF
+        };
+        let damage_viz_color = if self.show_damage {
+            Color::new(1.0, 0.5, 0.5, 1.0) // Reddish when showing
+        } else {
+            Color::new(0.6, 0.6, 0.6, 1.0) // Gray when off
+        };
+
+        // Now get mutable access to gpu and compositor for rendering
         let gpu = self.gpu.as_ref().unwrap();
-        let glyph_atlas = self.glyph_atlas.as_mut().unwrap();
+        let compositor = self.compositor.as_mut().unwrap();
 
-        // Build text instances for HUD
-        let mut text_instances: Vec<TextInstance> = Vec::new();
+        // Queue HUD text using high-level API
         let text_x = 20.0;
         let mut text_y = 24.0;
         let line_height = 20.0;
 
-        // Title
-        let title_buf = self.text_renderer.create_buffer("High-Refresh Demo", 16.0, 20.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &title_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            [1.0, 1.0, 1.0, 1.0],
-        ));
+        compositor.text("High-Refresh Demo").at(text_x, text_y).size(16.0).color(Color::WHITE).queue();
         text_y += line_height + 4.0;
 
-        // FPS line
-        let fps_text = format!("FPS: {:.1}  Frame: {:.2}ms", cached_fps, cached_frame_time);
-        let fps_buf = self.text_renderer.create_buffer(&fps_text, 14.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &fps_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            [0.5, 1.0, 0.5, 1.0],
-        ));
+        compositor.text(&fps_text).at(text_x, text_y).size(14.0).color(Color::new(0.5, 1.0, 0.5, 1.0)).queue();
         text_y += line_height;
 
-        // Ticks per second
-        let tps_text = format!("Physics: {}Hz ({} ticks/s)", tick_rate_hz, cached_tps);
-        let tps_buf = self.text_renderer.create_buffer(&tps_text, 14.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &tps_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            [0.5, 0.8, 1.0, 1.0],
-        ));
+        compositor.text(&tps_text).at(text_x, text_y).size(14.0).color(Color::new(0.5, 0.8, 1.0, 1.0)).queue();
         text_y += line_height;
 
-        // Presentation mode with indicator
-        let mode_color = match presentation_mode_index {
-            1 => [0.2, 1.0, 0.2, 1.0], // Mailbox - green
-            2 => [1.0, 0.8, 0.2, 1.0], // Immediate - yellow
-            _ => [0.8, 0.8, 0.8, 1.0], // Others - gray
-        };
-        let mode_text = format!("[M] Mode: {}", presentation_mode_name);
-        let mode_buf = self.text_renderer.create_buffer(&mode_text, 14.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &mode_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            mode_color,
-        ));
+        compositor.text(&mode_text).at(text_x, text_y).size(14.0).color(mode_color).queue();
         text_y += line_height;
 
-        // Interpolation status with indicator
-        let interp_color = if interpolation_enabled {
-            [0.2, 1.0, 0.2, 1.0] // Green when ON
-        } else {
-            [1.0, 0.3, 0.3, 1.0] // Red when OFF
-        };
-        let interp_text = format!(
-            "[Space] Interpolation: {}",
-            if interpolation_enabled { "ON" } else { "OFF" }
-        );
-        let interp_buf = self.text_renderer.create_buffer(&interp_text, 14.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &interp_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            interp_color,
-        ));
+        compositor.text(&interp_text).at(text_x, text_y).size(14.0).color(interp_color).queue();
         text_y += line_height;
 
-        // Damage tracking status
-        let damage_color = if show_damage {
-            [1.0, 0.5, 0.5, 1.0] // Reddish when showing
-        } else {
-            [0.6, 0.6, 0.6, 1.0] // Gray when off
-        };
-        let damage_text = format!("[D] Damage viz: {}", if show_damage { "ON" } else { "OFF" });
-        let damage_buf = self.text_renderer.create_buffer(&damage_text, 14.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &damage_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            damage_color,
-        ));
+        compositor.text(&damage_text).at(text_x, text_y).size(14.0).color(damage_viz_color).queue();
 
         // Get surface texture
         let output = gpu.surface.get_current_texture()?;
@@ -497,7 +426,7 @@ impl HighRefreshApp {
             });
 
         // Render quads (balls + HUD background) with damage-aware scissoring
-        let compositor = self.compositor.as_mut().unwrap();
+        // Text is rendered automatically via render_instances -> render_queued_text
         compositor.render_instances(
             &gpu.device,
             &gpu.queue,
@@ -516,19 +445,7 @@ impl HighRefreshApp {
                 texture: None,
                 backdrop: None,
             },
-        ).expect("render failed");
-
-        // Render text on top with damage-aware scissoring
-        compositor.render_text(
-            &mut encoder,
-            &gpu.device,
-            &gpu.queue,
-            &view,
-            glyph_atlas.texture_view(),
-            &gpu.text_instance_buffer,
-            &text_instances,
-            Some(&damage),
-        ).expect("render_text failed");
+        )?;
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         output.present();
@@ -589,19 +506,13 @@ impl ApplicationHandler for HighRefreshApp {
         println!();
         println!("Controls shown on screen. Press Q or Escape to quit.");
 
-        // Create compositor with HiDPI scale factor
-        let compositor = Compositor::new(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        ).expect("Failed to create compositor");
-        self.text_renderer.set_scale_factor(scale_factor);
-
-        // Create glyph atlas
-        self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
+        // Create compositor with high-level text API enabled
+        let compositor = CompositorBuilder::new()
+            .size(size.width, size.height)
+            .scale(scale_factor)
+            .with_text()
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("Failed to create compositor");
 
         // Use logical size for layout
         let (lw, lh) = compositor.logical_size();
