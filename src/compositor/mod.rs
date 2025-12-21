@@ -42,6 +42,7 @@ mod builder;
 mod compositor;
 mod config;
 mod error;
+mod feedback;
 mod occlusion;
 mod overlay;
 mod region_blur_pool;
@@ -57,9 +58,10 @@ pub use backdrop::{partition_quads, regions_from_quads, BackdropRegion, Partitio
 pub use builder::CompositorBuilder;
 pub use compositor::Compositor;
 pub use config::{
-    AdaptiveVibrancyConfig, BackdropConfig, BlurAlgorithm, FeedbackConfig, MaterialQuality,
-    OverlayConfig, VibrancyBlendMode, WarpMode,
+    AdaptiveVibrancyConfig, BackdropConfig, BlurAlgorithm, MaterialQuality, OverlayConfig,
+    VibrancyBlendMode,
 };
+pub use feedback::{FeedbackConfig, WarpMode};
 pub use error::CompositorError;
 pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;

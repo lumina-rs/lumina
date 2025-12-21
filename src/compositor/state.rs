@@ -11,7 +11,8 @@ use crate::api::Color;
 use crate::backend::buffers::QuadInstance;
 #[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
-use crate::compositor::config::{BackdropConfig, FeedbackConfig};
+use crate::compositor::config::BackdropConfig;
+use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::DEFAULT_MAX_REGIONS;
 use crate::compositor::resources::{InstanceBuffer, DEFAULT_SOLID_REGION_CAPACITY};

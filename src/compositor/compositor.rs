@@ -29,7 +29,8 @@ use crate::text::{SdfAtlas, SdfGenerator};
 use crate::backend::pipelines::SdfTextPipeline;
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::builder::CompositorBuilder;
-use crate::compositor::config::{BackdropConfig, FeedbackConfig};
+use crate::compositor::config::BackdropConfig;
+use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::error::CompositorError;
 #[cfg(feature = "text")]
 use crate::compositor::text_builder::TextBuilder;
