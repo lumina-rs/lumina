@@ -53,31 +53,35 @@ impl OverlayCompositor {
     ///
     /// The overlay will render to an internal texture that can be sampled
     /// in your game's final composite pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError`] if compositor initialization fails.
     pub fn new(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
         width: u32,
         height: u32,
         config: OverlayConfig,
-    ) -> Self {
+    ) -> Result<Self, CompositorError> {
         let inner = Compositor::from_device(
             device.clone(),
             queue,
             width,
             height,
             config.format,
-        );
+        )?;
 
         let (ui_texture, ui_view) = Self::create_texture(&device, width, height, &config);
 
-        Self {
+        Ok(Self {
             inner,
             config,
             ui_texture,
             ui_view,
             width,
             height,
-        }
+        })
     }
 
     fn create_texture(

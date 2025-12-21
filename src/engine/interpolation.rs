@@ -97,13 +97,19 @@ impl InterpolatedQuad {
     ///
     /// This takes a base QuadInstance (with static properties) and updates
     /// the interpolatable properties based on the alpha value.
+    ///
+    /// Note: The 2D rotation is converted to a quaternion (rotation around Z axis).
     #[inline]
     pub fn apply_to_instance(&self, instance: &mut QuadInstance, alpha: f32) {
         let state = self.interpolate(alpha);
-        instance.position = state.position;
+        instance.position[0] = state.position[0];
+        instance.position[1] = state.position[1];
+        // z position is preserved from base instance
         instance.size = state.size;
         instance.color.a *= state.opacity;
-        instance.transform_style[1] = state.rotation;
+        // Convert 2D rotation (radians around Z) to quaternion
+        let half_angle = state.rotation * 0.5;
+        instance.rotation = [0.0, 0.0, half_angle.sin(), half_angle.cos()];
     }
 }
 

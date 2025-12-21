@@ -3,6 +3,9 @@
 //! This example demonstrates the headless testing infrastructure by
 //! rendering various quad configurations and saving them as PNG images.
 //!
+//! It showcases both basic rendering and the material system for effects
+//! like shadows, borders, and gradients.
+//!
 //! Run with: cargo run --example render_to_png
 //!
 //! Output files will be created in the current directory:
@@ -13,7 +16,7 @@
 //! - multiple_quads.png
 //! - colorful_grid.png
 
-use lumina::{Color, HeadlessConfig, HeadlessContext, QuadInstance};
+use lumina::{Color, HeadlessConfig, HeadlessContext, Material, MaterialBuffer, QuadInstance};
 
 fn main() {
     println!("Lumina Headless Rendering Demo");
@@ -39,16 +42,16 @@ async fn render_all() {
     // 2. Rounded rectangle
     render_rounded_rect(&mut ctx);
 
-    // 3. Shadow demo
+    // 3. Shadow demo (using material system)
     render_shadow(&mut ctx);
 
-    // 4. Border demo
+    // 4. Border demo (using material system)
     render_border(&mut ctx);
 
-    // 5. Multiple quads
+    // 5. Multiple quads with materials
     render_multiple_quads(&mut ctx);
 
-    // 6. Colorful grid
+    // 6. Colorful grid with shadows
     render_colorful_grid(&mut ctx);
 
     println!("\nAll images rendered successfully!");
@@ -91,30 +94,48 @@ fn render_rounded_rect(ctx: &mut HeadlessContext) {
 }
 
 fn render_shadow(ctx: &mut HeadlessContext) {
-    println!("3. Shadow demo...");
+    println!("3. Shadow demo (material system)...");
 
+    // Create material buffer and add a shadow material
+    let mut materials = MaterialBuffer::new(ctx.device()).expect("Failed to create material buffer");
+    let shadow_material = Material::new()
+        .shadow(12.0, Color::new(0.0, 0.0, 0.0, 0.3), [4.0, 4.0])
+        .build();
+    let shadow_id = materials.add(shadow_material);
+    materials.sync(ctx.device(), ctx.queue()).expect("Failed to sync materials");
+
+    // Create card with shadow material
     let instances = vec![QuadInstance::new()
         .at(100.0, 75.0)
         .size(200.0, 150.0)
-        .color(Color::new(0.95, 0.95, 0.95, 1.0))
+        .color(Color::new(0.98, 0.98, 0.98, 1.0))
         .corner_radii([12.0, 12.0, 12.0, 12.0])
-        .shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.4), [8.0, 8.0])];
+        .material(shadow_id)];
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render_with_materials(&instances, &materials, wgpu::Color::WHITE);
     save_png(ctx, "shadow_demo.png");
 }
 
 fn render_border(ctx: &mut HeadlessContext) {
-    println!("4. Border demo...");
+    println!("4. Border demo (material system)...");
 
+    // Create material buffer with border material
+    let mut materials = MaterialBuffer::new(ctx.device()).expect("Failed to create material buffer");
+    let border_material = Material::new()
+        .border(3.0, Color::new(0.2, 0.5, 0.9, 1.0))
+        .build();
+    let border_id = materials.add(border_material);
+    materials.sync(ctx.device(), ctx.queue()).expect("Failed to sync materials");
+
+    // Create card with border
     let instances = vec![QuadInstance::new()
         .at(100.0, 75.0)
         .size(200.0, 150.0)
         .color(Color::new(1.0, 1.0, 1.0, 1.0))
         .corner_radii([16.0, 16.0, 16.0, 16.0])
-        .border(4.0, Color::new(0.2, 0.7, 0.4, 1.0))];
+        .material(border_id)];
 
-    ctx.render(&instances, wgpu::Color {
+    ctx.render_with_materials(&instances, &materials, wgpu::Color {
         r: 0.95,
         g: 0.95,
         b: 0.95,
@@ -124,7 +145,24 @@ fn render_border(ctx: &mut HeadlessContext) {
 }
 
 fn render_multiple_quads(ctx: &mut HeadlessContext) {
-    println!("5. Multiple quads...");
+    println!("5. Multiple quads with materials...");
+
+    // Create materials for different effects
+    let mut materials = MaterialBuffer::new(ctx.device()).expect("Failed to create material buffer");
+
+    // Card shadow
+    let card_shadow = Material::new()
+        .shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.2), [0.0, 4.0])
+        .build();
+    let card_id = materials.add(card_shadow);
+
+    // Button with subtle shadow
+    let button_material = Material::new()
+        .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
+        .build();
+    let button_id = materials.add(button_material);
+
+    materials.sync(ctx.device(), ctx.queue()).expect("Failed to sync materials");
 
     let instances = vec![
         // Background card with shadow
@@ -133,28 +171,31 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
             .size(300.0, 200.0)
             .color(Color::new(0.98, 0.98, 0.98, 1.0))
             .corner_radii([16.0, 16.0, 16.0, 16.0])
-            .shadow(15.0, Color::new(0.0, 0.0, 0.0, 0.2), [4.0, 4.0]),
+            .material(card_id),
         // Red button
         QuadInstance::new()
             .at(70.0, 180.0)
             .size(80.0, 40.0)
             .color(Color::new(0.9, 0.3, 0.3, 1.0))
-            .corner_radii([8.0, 8.0, 8.0, 8.0]),
+            .corner_radii([8.0, 8.0, 8.0, 8.0])
+            .material(button_id),
         // Green button
         QuadInstance::new()
             .at(160.0, 180.0)
             .size(80.0, 40.0)
             .color(Color::new(0.3, 0.8, 0.4, 1.0))
-            .corner_radii([8.0, 8.0, 8.0, 8.0]),
+            .corner_radii([8.0, 8.0, 8.0, 8.0])
+            .material(button_id),
         // Blue button
         QuadInstance::new()
             .at(250.0, 180.0)
             .size(80.0, 40.0)
             .color(Color::new(0.3, 0.5, 0.9, 1.0))
-            .corner_radii([8.0, 8.0, 8.0, 8.0]),
+            .corner_radii([8.0, 8.0, 8.0, 8.0])
+            .material(button_id),
     ];
 
-    ctx.render(&instances, wgpu::Color {
+    ctx.render_with_materials(&instances, &materials, wgpu::Color {
         r: 0.9,
         g: 0.9,
         b: 0.92,
@@ -164,7 +205,15 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
 }
 
 fn render_colorful_grid(ctx: &mut HeadlessContext) {
-    println!("6. Colorful grid...");
+    println!("6. Colorful grid with shadows...");
+
+    // Create material with shadow for all grid items
+    let mut materials = MaterialBuffer::new(ctx.device()).expect("Failed to create material buffer");
+    let grid_shadow = Material::new()
+        .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.15), [3.0, 3.0])
+        .build();
+    let shadow_id = materials.add(grid_shadow);
+    materials.sync(ctx.device(), ctx.queue()).expect("Failed to sync materials");
 
     let mut instances = Vec::new();
     let colors = [
@@ -186,11 +235,11 @@ fn render_colorful_grid(ctx: &mut HeadlessContext) {
                     .size(85.0, 80.0)
                     .color(Color::new(c[0], c[1], c[2], c[3]))
                     .corner_radii([12.0, 12.0, 12.0, 12.0])
-                    .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.15), [3.0, 3.0]),
+                    .material(shadow_id),
             );
         }
     }
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render_with_materials(&instances, &materials, wgpu::Color::WHITE);
     save_png(ctx, "colorful_grid.png");
 }

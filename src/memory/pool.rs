@@ -626,8 +626,9 @@ mod static_buffer_tests {
             .push(QuadInstance::DEFAULT.at(30.0, 40.0))
             .unwrap();
 
-        assert_eq!(buffer.get(0).unwrap().position, [10.0, 20.0]);
-        assert_eq!(buffer.get(1).unwrap().position, [30.0, 40.0]);
+        // position is now [x, y, z]
+        assert_eq!(buffer.get(0).unwrap().position, [10.0, 20.0, 0.0]);
+        assert_eq!(buffer.get(1).unwrap().position, [30.0, 40.0, 0.0]);
         assert!(buffer.get(2).is_none());
     }
 
@@ -636,8 +637,8 @@ mod static_buffer_tests {
         let mut buffer: StaticQuadBuffer<10> = StaticQuadBuffer::new();
         buffer.push(QuadInstance::DEFAULT).unwrap();
 
-        buffer.get_mut(0).unwrap().position = [100.0, 200.0];
-        assert_eq!(buffer.get(0).unwrap().position, [100.0, 200.0]);
+        buffer.get_mut(0).unwrap().position = [100.0, 200.0, 0.0];
+        assert_eq!(buffer.get(0).unwrap().position, [100.0, 200.0, 0.0]);
     }
 
     #[test]
