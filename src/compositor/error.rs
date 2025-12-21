@@ -84,6 +84,18 @@ pub enum CompositorError {
     /// until the unified API is fully implemented.
     #[error("Backdrop rendering not yet supported in render_unified(). Use render_with_backdrop_regions() instead")]
     BackdropNotSupported,
+
+    /// Compositor initialization failed.
+    ///
+    /// This can occur if GPU resource creation fails.
+    #[error("Compositor initialization failed: {0}")]
+    InitializationFailed(String),
+
+    /// Rendering failed.
+    ///
+    /// This can occur if GPU operations fail during rendering.
+    #[error("Rendering failed: {0}")]
+    RenderFailed(String),
 }
 
 impl CompositorError {

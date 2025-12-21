@@ -738,6 +738,73 @@ impl BackdropConfig {
             "backdrop effect"
         }
     }
+
+    /// Apply material overrides for vibrancy and tint.
+    ///
+    /// If the material has non-default vibrancy or tint values, they replace
+    /// this config's values. This enables per-quad customization of backdrop
+    /// appearance while using a base config for blur settings.
+    ///
+    /// # Arguments
+    /// * `material` - The material to apply overrides from
+    ///
+    /// # Example
+    /// ```ignore
+    /// let base_config = BackdropConfig::frosted_glass();
+    /// let material = QuadMaterial::new().backdrop_vibrancy(2.0).backdrop_tint(Color::BLUE);
+    /// let custom_config = base_config.with_material_overrides(&material);
+    /// ```
+    pub fn with_material_overrides(mut self, material: &crate::backend::materials::QuadMaterial) -> Self {
+        // Override vibrancy if material has a non-default value (default is 1.0)
+        if (material.backdrop_vibrancy - 1.0).abs() > 0.001 {
+            self.vibrancy = material.backdrop_vibrancy;
+        }
+
+        // Override tint if material has a non-default value (default is transparent)
+        let tint = Color::from_rgba(
+            material.backdrop_tint[0],
+            material.backdrop_tint[1],
+            material.backdrop_tint[2],
+            material.backdrop_tint[3],
+        );
+        if tint.a > 0.001 {
+            self.tint = tint;
+        }
+
+        self
+    }
+
+    /// Creates a `BackdropConfig` from a material's embedded backdrop settings.
+    ///
+    /// This creates a full config using the material's blur radius, vibrancy,
+    /// brightness, noise, and tint values. Other settings (algorithm, layer, etc.)
+    /// use sensible defaults.
+    ///
+    /// # Arguments
+    /// * `material` - The material containing backdrop configuration
+    ///
+    /// # Example
+    /// ```ignore
+    /// let material = Material::new()
+    ///     .backdrop_blur(BackdropConfig::frosted_glass())
+    ///     .build();
+    /// let config = BackdropConfig::from_material(&material);
+    /// ```
+    pub fn from_material(material: &crate::backend::materials::QuadMaterial) -> Self {
+        Self {
+            blur_radius: material.backdrop_blur_radius,
+            vibrancy: material.backdrop_vibrancy,
+            brightness: material.backdrop_brightness,
+            noise_intensity: material.backdrop_noise,
+            tint: Color::from_rgba(
+                material.backdrop_tint[0],
+                material.backdrop_tint[1],
+                material.backdrop_tint[2],
+                material.backdrop_tint[3],
+            ),
+            ..Default::default()
+        }
+    }
 }
 
 /// Configuration for overlay/game UI mode.

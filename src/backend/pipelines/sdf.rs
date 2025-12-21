@@ -193,6 +193,14 @@ impl StencilCompare {
 ///
 /// Uses instance batching to render many shapes in a single draw call.
 /// Supports late-latching input via separate early and late uniform buffers.
+///
+/// # Bind Groups
+///
+/// - Group 0: Early uniforms (viewport, time)
+/// - Group 1: Texture atlas + sampler
+/// - Group 2: Late uniforms (cursor position)
+/// - Group 3: Materials storage buffer
+/// - Group 4: Gradients storage buffer (for advanced multi-stop gradients)
 pub struct SdfPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
@@ -205,6 +213,13 @@ pub struct SdfPipeline {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Dummy texture bind group used when no texture is provided
     dummy_texture_bind_group: wgpu::BindGroup,
+    /// Materials & Gradients bind group layout (Group 3)
+    /// Consolidated to stay within wgpu's default max_bind_groups limit of 4.
+    materials_gradients_bind_group_layout: wgpu::BindGroupLayout,
+    /// Default gradients buffer with single empty gradient (for creating combined bind groups)
+    default_gradients_buffer: wgpu::Buffer,
+    /// Default bind group with single default material and empty gradient
+    default_materials_gradients_bind_group: wgpu::BindGroup,
     /// Stored for creating pipeline variants
     pipeline_layout: wgpu::PipelineLayout,
     /// Stored for creating pipeline variants
@@ -277,12 +292,45 @@ impl SdfPipeline {
                 }],
             });
 
+        // Create combined materials + gradients bind group layout (group 3)
+        // Consolidated to stay within wgpu's default max_bind_groups limit of 4.
+        let materials_gradients_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("SDF Materials & Gradients Bind Group Layout"),
+                entries: &[
+                    // Binding 0: Materials storage buffer
+                    // Accessible from both vertex (for shadow expansion) and fragment (for effects)
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    // Binding 1: Gradients storage buffer
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Pipeline Layout"),
             bind_group_layouts: &[
                 &uniform_bind_group_layout,
                 &texture_bind_group_layout,
                 &late_uniform_bind_group_layout,
+                &materials_gradients_bind_group_layout,
             ],
             push_constant_ranges: &[],
         });
@@ -434,6 +482,53 @@ impl SdfPipeline {
             ],
         });
 
+        // Create default materials buffer with single default material
+        // This matches QuadMaterial::DEFAULT for quads with material_id = 0
+        let default_material = crate::backend::materials::QuadMaterial::DEFAULT;
+        let default_materials_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF Default Materials Buffer"),
+            size: std::mem::size_of::<crate::backend::materials::QuadMaterial>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &default_materials_buffer,
+            0,
+            bytemuck::bytes_of(&default_material),
+        );
+
+        // Create default gradients buffer with a single empty gradient
+        // This is index 0 (unused placeholder) - actual gradients start at index 1
+        let default_gradient = crate::backend::gradients::GradientDefinition::DEFAULT;
+        let default_gradients_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF Default Gradients Buffer"),
+            size: std::mem::size_of::<crate::backend::gradients::GradientDefinition>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &default_gradients_buffer,
+            0,
+            bytemuck::bytes_of(&default_gradient),
+        );
+
+        // Create combined materials + gradients bind group
+        let default_materials_gradients_bind_group =
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("SDF Default Materials & Gradients Bind Group"),
+                layout: &materials_gradients_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: default_materials_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: default_gradients_buffer.as_entire_binding(),
+                    },
+                ],
+            });
+
         // Shader source constant for creating pipeline variants
         const SHADER_SOURCE: &str = include_str!("../shaders/sdf.wgsl");
 
@@ -446,6 +541,9 @@ impl SdfPipeline {
             late_uniform_bind_group,
             texture_bind_group_layout,
             dummy_texture_bind_group,
+            materials_gradients_bind_group_layout,
+            default_gradients_buffer,
+            default_materials_gradients_bind_group,
             pipeline_layout,
             shader_source: SHADER_SOURCE,
             surface_format,
@@ -486,6 +584,93 @@ impl SdfPipeline {
     #[inline]
     pub fn dummy_texture_bind_group(&self) -> &wgpu::BindGroup {
         &self.dummy_texture_bind_group
+    }
+
+    /// Returns a reference to the combined materials & gradients bind group layout.
+    ///
+    /// Use this layout when creating custom bind groups that are
+    /// compatible with this pipeline (bind group 3).
+    ///
+    /// The layout has two bindings:
+    /// - Binding 0: Materials storage buffer
+    /// - Binding 1: Gradients storage buffer
+    #[inline]
+    pub fn materials_gradients_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.materials_gradients_bind_group_layout
+    }
+
+    /// Returns a reference to the default materials & gradients bind group.
+    ///
+    /// This bind group contains a single default material (all effects disabled)
+    /// and a single empty gradient (all zeros).
+    /// Use this when rendering quads that don't need material effects.
+    #[inline]
+    pub fn default_materials_gradients_bind_group(&self) -> &wgpu::BindGroup {
+        &self.default_materials_gradients_bind_group
+    }
+
+    /// Creates a combined materials + gradients bind group from the provided buffers.
+    ///
+    /// This is used when materials or gradients are synced and the combined bind group
+    /// needs to be recreated with the updated buffers.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // After syncing materials and gradients
+    /// resources.materials.sync(device, queue)?;
+    /// resources.gradients.sync(device, queue)?;
+    ///
+    /// // Rebuild combined bind group
+    /// resources.materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
+    ///     device,
+    ///     resources.materials.gpu_buffer(),
+    ///     resources.gradients.gpu_buffer(),
+    /// );
+    /// ```
+    pub fn create_materials_gradients_bind_group(
+        &self,
+        device: &wgpu::Device,
+        materials_buffer: &wgpu::Buffer,
+        gradients_buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Materials & Gradients Bind Group"),
+            layout: &self.materials_gradients_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: materials_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gradients_buffer.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Creates a combined bind group using custom materials with default (empty) gradients.
+    ///
+    /// Use this when you have a custom materials buffer but don't use gradients.
+    /// This is useful for headless rendering and testing scenarios.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let materials_buffer = MaterialBuffer::new(device)?;
+    /// let bind_group = sdf_pipeline.create_materials_bind_group_with_default_gradients(
+    ///     device,
+    ///     materials_buffer.gpu_buffer(),
+    /// );
+    /// render_pass.set_bind_group(3, &bind_group, &[]);
+    /// ```
+    pub fn create_materials_bind_group_with_default_gradients(
+        &self,
+        device: &wgpu::Device,
+        materials_buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        self.create_materials_gradients_bind_group(device, materials_buffer, &self.default_gradients_buffer)
     }
 
     /// Updates the early uniform buffer with new values.

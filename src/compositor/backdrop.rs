@@ -1,5 +1,6 @@
 //! Backdrop region types for per-element blur effects.
 
+use crate::backend::buffers::QuadInstance;
 use crate::compositor::config::BackdropConfig;
 
 /// A region with backdrop blur effect applied.
@@ -90,6 +91,188 @@ impl BackdropRegion {
     pub fn has_rounded_corners(&self) -> bool {
         self.corner_radii.iter().any(|&r| r > 0.0)
     }
+
+    /// Creates a BackdropRegion from a QuadInstance.
+    ///
+    /// Uses the quad's position, size, and corner radii.
+    /// The config parameter specifies the blur configuration.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let quad = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(200.0, 150.0)
+    ///     .corner_radius(16.0)
+    ///     .needs_backdrop();
+    ///
+    /// let region = BackdropRegion::from_quad(&quad, BackdropConfig::frosted_glass());
+    /// ```
+    ///
+    /// # See Also
+    /// - [`from_quad_material`](Self::from_quad_material) for creating a region
+    ///   using the quad's material's embedded backdrop config
+    pub fn from_quad(quad: &QuadInstance, config: BackdropConfig) -> Self {
+        Self {
+            rect: [quad.position[0], quad.position[1], quad.size[0], quad.size[1]],
+            corner_radii: quad.radii,
+            config,
+        }
+    }
+
+    /// Creates a BackdropRegion from a QuadInstance using the default config.
+    pub fn from_quad_default(quad: &QuadInstance) -> Self {
+        Self::from_quad(quad, BackdropConfig::default())
+    }
+
+    /// Creates a BackdropRegion from a QuadInstance using frosted glass config.
+    pub fn from_quad_frosted(quad: &QuadInstance) -> Self {
+        Self::from_quad(quad, BackdropConfig::frosted_glass())
+    }
+
+    /// Creates a BackdropRegion from a QuadInstance and its material.
+    ///
+    /// Uses the material's embedded backdrop configuration (blur radius, vibrancy,
+    /// brightness, noise, tint) to create the region config.
+    ///
+    /// # Arguments
+    /// * `quad` - The quad defining the region geometry
+    /// * `material` - The material containing backdrop configuration
+    ///
+    /// # Example
+    /// ```ignore
+    /// let material = Material::new()
+    ///     .backdrop_blur(BackdropConfig::frosted_glass())
+    ///     .border(1.0, Color::WHITE)
+    ///     .build();
+    ///
+    /// let quad = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(200.0, 150.0)
+    ///     .corner_radius(16.0)
+    ///     .material(material_id);
+    ///
+    /// let region = BackdropRegion::from_quad_material(&quad, &material);
+    /// ```
+    pub fn from_quad_material(
+        quad: &QuadInstance,
+        material: &crate::backend::materials::QuadMaterial,
+    ) -> Self {
+        Self::from_quad(quad, BackdropConfig::from_material(material))
+    }
+}
+
+/// Result of partitioning quads by backdrop flag.
+///
+/// Use this with [`partition_quads`] to split a quad list into background
+/// (no backdrop) and foreground (needs backdrop) groups.
+#[derive(Debug, Clone)]
+pub struct PartitionedQuads<'a> {
+    /// Quads without the backdrop flag (render first, will be blurred).
+    pub background: Vec<&'a QuadInstance>,
+    /// Quads with the backdrop flag (render after blur).
+    pub foreground: Vec<&'a QuadInstance>,
+}
+
+/// Partitions quads based on the `needs_backdrop` flag.
+///
+/// Returns separate lists for background (no backdrop blur) and foreground
+/// (needs backdrop blur) quads. Use this to prepare quads for
+/// [`RenderRequest`](super::RenderRequest) with backdrop effects.
+///
+/// # Example
+/// ```ignore
+/// let all_quads = vec![
+///     QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0),  // background
+///     QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // foreground
+/// ];
+///
+/// let partitioned = partition_quads(&all_quads);
+/// assert_eq!(partitioned.background.len(), 1);
+/// assert_eq!(partitioned.foreground.len(), 1);
+/// ```
+pub fn partition_quads(quads: &[QuadInstance]) -> PartitionedQuads<'_> {
+    let mut background = Vec::new();
+    let mut foreground = Vec::new();
+
+    for quad in quads {
+        if quad.has_backdrop() {
+            foreground.push(quad);
+        } else {
+            background.push(quad);
+        }
+    }
+
+    PartitionedQuads { background, foreground }
+}
+
+/// Creates BackdropRegions from quads that have the backdrop flag set.
+///
+/// Uses the specified config for all regions. For per-quad config, use
+/// [`BackdropRegion::from_quad`] directly.
+///
+/// # Example
+/// ```ignore
+/// let quads = vec![
+///     QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).corner_radius(16.0).needs_backdrop(),
+///     QuadInstance::new().at(400.0, 100.0).size(200.0, 150.0).corner_radius(8.0).needs_backdrop(),
+/// ];
+///
+/// let regions = regions_from_quads(&quads, BackdropConfig::frosted_glass());
+/// assert_eq!(regions.len(), 2);
+/// ```
+pub fn regions_from_quads(quads: &[QuadInstance], config: BackdropConfig) -> Vec<BackdropRegion> {
+    quads
+        .iter()
+        .filter(|q| q.has_backdrop())
+        .map(|q| BackdropRegion::from_quad(q, config.clone()))
+        .collect()
+}
+
+/// Extracts BackdropRegions from quads that have backdrop-enabled materials.
+///
+/// This scans the quads, looks up each quad's material, and creates a
+/// BackdropRegion for any quad whose material has `backdrop_blur_enabled == 1`.
+///
+/// The region's config is derived from the material's embedded backdrop settings
+/// (blur_radius, vibrancy, brightness, noise, tint).
+///
+/// # Arguments
+/// * `quads` - The quads to scan
+/// * `materials` - The material cache to look up material properties
+///
+/// # Returns
+/// A tuple of (backdrop_regions, non_backdrop_quads) where:
+/// - `backdrop_regions` - BackdropRegions for quads with backdrop materials
+/// - `non_backdrop_quads` - Indices of quads that DON'T have backdrop materials
+///
+/// # Example
+/// ```ignore
+/// let (regions, solid_indices) = extract_backdrop_from_materials(&quads, &materials);
+/// // regions contains BackdropRegions for blur materials
+/// // solid_indices contains indices of non-blur quads
+/// ```
+pub fn extract_backdrop_from_materials(
+    quads: &[QuadInstance],
+    materials: &crate::backend::materials::MaterialBuffer,
+) -> (Vec<BackdropRegion>, Vec<usize>) {
+    let mut regions = Vec::new();
+    let mut solid_indices = Vec::new();
+
+    for (i, quad) in quads.iter().enumerate() {
+        let material_id = quad.material_id;
+        if let Some(material) = materials.get(material_id) {
+            if material.backdrop_blur_enabled != 0 {
+                regions.push(BackdropRegion::from_quad_material(quad, material));
+            } else {
+                solid_indices.push(i);
+            }
+        } else {
+            // No material or material not found - treat as solid
+            solid_indices.push(i);
+        }
+    }
+
+    (regions, solid_indices)
 }
 
 #[cfg(test)]
@@ -188,5 +371,123 @@ mod tests {
         // Last call wins
         assert_eq!(region.corner_radii, [5.0, 10.0, 15.0, 20.0]);
         assert_eq!(region.rect, [10.0, 20.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn backdrop_region_from_quad() {
+        let quad = QuadInstance::new()
+            .at(100.0, 200.0)
+            .size(300.0, 150.0)
+            .corner_radius(16.0);
+
+        let region = BackdropRegion::from_quad(&quad, BackdropConfig::frosted_glass());
+        assert_eq!(region.rect, [100.0, 200.0, 300.0, 150.0]);
+        assert_eq!(region.corner_radii, [16.0, 16.0, 16.0, 16.0]);
+    }
+
+    #[test]
+    fn backdrop_region_from_quad_default() {
+        let quad = QuadInstance::new()
+            .at(50.0, 60.0)
+            .size(200.0, 100.0);
+
+        let region = BackdropRegion::from_quad_default(&quad);
+        assert_eq!(region.rect, [50.0, 60.0, 200.0, 100.0]);
+    }
+
+    #[test]
+    fn backdrop_region_from_quad_frosted() {
+        let quad = QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .corner_radii([8.0, 12.0, 16.0, 20.0]);
+
+        let region = BackdropRegion::from_quad_frosted(&quad);
+        assert_eq!(region.corner_radii, [8.0, 12.0, 16.0, 20.0]);
+        assert!(region.config.blur_radius > 0.0);
+    }
+
+    #[test]
+    fn partition_quads_empty() {
+        let quads: Vec<QuadInstance> = vec![];
+        let partitioned = partition_quads(&quads);
+        assert!(partitioned.background.is_empty());
+        assert!(partitioned.foreground.is_empty());
+    }
+
+    #[test]
+    fn partition_quads_all_background() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0),
+            QuadInstance::new().at(200.0, 0.0).size(100.0, 100.0),
+        ];
+        let partitioned = partition_quads(&quads);
+        assert_eq!(partitioned.background.len(), 2);
+        assert!(partitioned.foreground.is_empty());
+    }
+
+    #[test]
+    fn partition_quads_all_foreground() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0).needs_backdrop(),
+            QuadInstance::new().at(200.0, 0.0).size(100.0, 100.0).needs_backdrop(),
+        ];
+        let partitioned = partition_quads(&quads);
+        assert!(partitioned.background.is_empty());
+        assert_eq!(partitioned.foreground.len(), 2);
+    }
+
+    #[test]
+    fn partition_quads_mixed() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0),  // background
+            QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // foreground
+            QuadInstance::new().at(50.0, 50.0).size(50.0, 50.0),  // background
+            QuadInstance::new().at(400.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // foreground
+        ];
+        let partitioned = partition_quads(&quads);
+        assert_eq!(partitioned.background.len(), 2);
+        assert_eq!(partitioned.foreground.len(), 2);
+    }
+
+    #[test]
+    fn regions_from_quads_empty() {
+        let quads: Vec<QuadInstance> = vec![];
+        let regions = regions_from_quads(&quads, BackdropConfig::default());
+        assert!(regions.is_empty());
+    }
+
+    #[test]
+    fn regions_from_quads_filters_non_backdrop() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0),  // no backdrop
+            QuadInstance::new().at(200.0, 0.0).size(100.0, 100.0).needs_backdrop(),  // backdrop
+        ];
+        let regions = regions_from_quads(&quads, BackdropConfig::frosted_glass());
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].rect, [200.0, 0.0, 100.0, 100.0]);
+    }
+
+    #[test]
+    fn regions_from_quads_preserves_radii() {
+        let quads = vec![
+            QuadInstance::new()
+                .at(100.0, 100.0)
+                .size(200.0, 150.0)
+                .corner_radii([4.0, 8.0, 12.0, 16.0])
+                .needs_backdrop(),
+        ];
+        let regions = regions_from_quads(&quads, BackdropConfig::default());
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].corner_radii, [4.0, 8.0, 12.0, 16.0]);
+    }
+
+    #[test]
+    fn quad_needs_backdrop_flag() {
+        let quad_without = QuadInstance::new();
+        assert!(!quad_without.has_backdrop());
+
+        let quad_with = QuadInstance::new().needs_backdrop();
+        assert!(quad_with.has_backdrop());
     }
 }

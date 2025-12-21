@@ -53,7 +53,7 @@ mod state;
 mod text_builder;
 
 // Re-export all public types
-pub use backdrop::BackdropRegion;
+pub use backdrop::{partition_quads, regions_from_quads, BackdropRegion, PartitionedQuads};
 pub use builder::CompositorBuilder;
 pub use compositor::Compositor;
 pub use config::{
@@ -64,6 +64,6 @@ pub use error::CompositorError;
 pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;
 pub use region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};
-pub use request::{BackdropRequest, RenderRequest};
+pub use request::{AutoBackdropRequest, BackdropRequest, RenderRequest};
 #[cfg(feature = "text")]
 pub use text_builder::TextBuilder;

@@ -17,7 +17,9 @@
 pub mod blue_noise;
 pub mod buffers;
 pub mod cursors;
+pub mod gradients;
 pub mod headless;
+pub mod materials;
 pub mod pipelines;
 pub mod readback;
 pub mod render_targets;
@@ -45,6 +47,11 @@ pub use renderer::{Frame, PresentationMode, RenderError, Renderer};
 pub use textures::{
     CompressedFormat, StreamingTexture, TextureArray, TextureError, TextureInfo, TextureManager,
     TextureOptions, TextureStagingBuffer,
+};
+pub use materials::{Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial};
+pub use gradients::{
+    ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
+    GradientType, MAX_GRADIENT_STOPS,
 };
 
 // Web-specific exports (only on wasm32)

@@ -16,6 +16,7 @@ use crate::backend::buffers::TextInstance;
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
 use crate::backend::cursors::LateUniforms;
+use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, KawasePipeline, MaterialPipeline, Pipeline,
     PipelineSet, SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, Uniforms,
@@ -314,6 +315,21 @@ impl Compositor {
                 (None, None, None, None)
             };
 
+            // Material cache for shared visual properties
+            let materials = MaterialCache::new(device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+            // Gradient buffer for advanced multi-stop gradients
+            let gradients = crate::backend::gradients::GradientBuffer::new(device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+            // Create combined materials + gradients bind group
+            let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
+                device,
+                materials.gpu_buffer(),
+                gradients.gpu_buffer(),
+            );
+
             Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
@@ -321,6 +337,9 @@ impl Compositor {
                 background_buffer,
                 foreground_buffer,
                 solid_region_buffer,
+                materials,
+                gradients,
+                materials_gradients_bind_group,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -397,6 +416,19 @@ impl Compositor {
                 self.state.backdrop_config.downsample_factor,
             );
 
+            let materials = MaterialCache::new(device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+            let gradients = crate::backend::gradients::GradientBuffer::new(device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+            // Create combined materials + gradients bind group
+            let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
+                device,
+                materials.gpu_buffer(),
+                gradients.gpu_buffer(),
+            );
+
             self.resources = Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
@@ -404,6 +436,9 @@ impl Compositor {
                 background_buffer,
                 foreground_buffer,
                 solid_region_buffer,
+                materials,
+                gradients,
+                materials_gradients_bind_group,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -549,7 +584,7 @@ impl Compositor {
     ///     1920,
     ///     1080,
     ///     wgpu::TextureFormat::Rgba8UnormSrgb,
-    /// );
+    /// )?;
     /// ```
     pub fn from_device(
         device: Arc<wgpu::Device>,
@@ -557,7 +592,7 @@ impl Compositor {
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
-    ) -> Self {
+    ) -> Result<Self, CompositorError> {
         let mut state = CompositorState::new(width, height, 1.0);
         state.surface_format = Some(format);
         state.stored_device = Some(device.clone());
@@ -588,6 +623,19 @@ impl Compositor {
         let material_pipeline = Some(MaterialPipeline::new(&device, &queue, format, state.max_backdrop_regions));
         let text_pipeline = Some(TextPipeline::new(&device, &queue, format));
 
+        let materials = MaterialCache::new(&device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+        let gradients = crate::backend::gradients::GradientBuffer::new(&device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+        // Create combined materials + gradients bind group
+        let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
+            &device,
+            materials.gpu_buffer(),
+            gradients.gpu_buffer(),
+        );
+
         let resources = CompositorResources {
             sdf_pipeline,
             blit_pipeline,
@@ -595,6 +643,9 @@ impl Compositor {
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
+            materials,
+            gradients,
+            materials_gradients_bind_group,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -622,10 +673,10 @@ impl Compositor {
             sdf_text_instance_buffer: None,
         };
 
-        Self {
+        Ok(Self {
             resources: Some(resources),
             state,
-        }
+        })
     }
 
     /// Returns the stored device, if the compositor was created with [`from_device`](Self::from_device).
@@ -784,6 +835,10 @@ impl Compositor {
     /// This must be called before rendering with backdrop blur effects. The `width` and
     /// `height` parameters should be the **physical** pixel dimensions of the
     /// render target (i.e., from `window.inner_size()`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::InitializationFailed`] if resource creation fails.
     pub fn initialize(
         &mut self,
         device: &wgpu::Device,
@@ -791,7 +846,7 @@ impl Compositor {
         width: u32,
         height: u32,
         surface_format: wgpu::TextureFormat,
-    ) {
+    ) -> Result<(), CompositorError> {
         self.state.surface_format = Some(surface_format);
         self.state.physical_size = (width, height);
 
@@ -812,6 +867,19 @@ impl Compositor {
             self.state.backdrop_config.downsample_factor,
         );
 
+        let materials = MaterialCache::new(device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+        let gradients = crate::backend::gradients::GradientBuffer::new(device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+        // Create combined materials + gradients bind group
+        let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
+            device,
+            materials.gpu_buffer(),
+            gradients.gpu_buffer(),
+        );
+
         self.resources = Some(CompositorResources {
             sdf_pipeline,
             blit_pipeline,
@@ -819,6 +887,9 @@ impl Compositor {
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
+            materials,
+            gradients,
+            materials_gradients_bind_group,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
@@ -845,6 +916,8 @@ impl Compositor {
             #[cfg(feature = "text-sdf")]
             sdf_text_instance_buffer: None,
         });
+
+        Ok(())
     }
 
     /// Returns a reference to the text pipeline.
@@ -938,6 +1011,83 @@ impl Compositor {
     /// Returns a reference to the render target manager.
     pub fn render_targets(&self) -> Option<&RenderTargetManager> {
         self.resources.as_ref().map(|r| &r.render_targets)
+    }
+
+    /// Returns a reference to the material cache.
+    ///
+    /// Use this to inspect materials. For adding or modifying materials,
+    /// use [`materials_mut`](Self::materials_mut).
+    pub fn materials(&self) -> Option<&MaterialCache> {
+        self.resources.as_ref().map(|r| &r.materials)
+    }
+
+    /// Returns a mutable reference to the material cache.
+    ///
+    /// Use this to add materials with gradients, borders, shadows, and other effects.
+    /// Materials are referenced by ID from [`QuadInstance::material()`](crate::QuadInstance::material).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Material, Color};
+    ///
+    /// // Add a gradient material
+    /// let gradient_id = compositor.materials_mut()
+    ///     .expect("compositor initialized")
+    ///     .get_or_insert(
+    ///         Material::new()
+    ///             .gradient(Color::new(0.2, 0.2, 0.3, 1.0), Color::new(0.1, 0.1, 0.15, 1.0), 90.0)
+    ///             .build()
+    ///     );
+    ///
+    /// // Use in a quad
+    /// let background = QuadInstance::new()
+    ///     .at(0.0, 0.0)
+    ///     .size(width, height)
+    ///     .material(gradient_id);
+    /// ```
+    pub fn materials_mut(&mut self) -> Option<&mut MaterialCache> {
+        self.resources.as_mut().map(|r| &mut r.materials)
+    }
+
+    /// Returns a reference to the gradient buffer.
+    ///
+    /// Use this to inspect gradients. For adding gradients,
+    /// use [`gradients_mut`](Self::gradients_mut).
+    pub fn gradients(&self) -> Option<&crate::backend::gradients::GradientBuffer> {
+        self.resources.as_ref().map(|r| &r.gradients)
+    }
+
+    /// Returns a mutable reference to the gradient buffer.
+    ///
+    /// Use this to add advanced multi-stop gradients. Gradients are referenced
+    /// by ID from [`Material::advanced_gradient()`](crate::Material::advanced_gradient).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Gradient, Material, Color};
+    ///
+    /// // Create a multi-stop sunset gradient
+    /// let sunset = Gradient::linear(45.0)
+    ///     .stop(Color::from_hex("#FF6B6B"), 0.0)
+    ///     .stop(Color::from_hex("#FFE66D"), 0.5)
+    ///     .stop(Color::from_hex("#845EC2"), 1.0)
+    ///     .oklab()  // Perceptually smooth transitions
+    ///     .build();
+    ///
+    /// // Add to gradient buffer and get ID
+    /// let gradient_id = compositor.gradients_mut()
+    ///     .expect("compositor initialized")
+    ///     .add(sunset);
+    ///
+    /// // Use in a material
+    /// let material_id = compositor.materials_mut()
+    ///     .expect("compositor initialized")
+    ///     .get_or_insert(Material::new().advanced_gradient(gradient_id).build());
+    /// ```
+    pub fn gradients_mut(&mut self) -> Option<&mut crate::backend::gradients::GradientBuffer> {
+        self.resources.as_mut().map(|r| &mut r.gradients)
     }
 
     // =========================================================================
@@ -1058,6 +1208,7 @@ impl Compositor {
             render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+            render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
             render_pass.draw(0..6, 0..count as u32);
@@ -1179,6 +1330,7 @@ impl Compositor {
             render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+            render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
             render_pass.draw(0..6, 0..count as u32);
@@ -1707,6 +1859,7 @@ impl Compositor {
             render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
+            render_pass.set_bind_group(3, sdf_pipeline.default_materials_gradients_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);

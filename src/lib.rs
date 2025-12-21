@@ -70,8 +70,8 @@ pub use api::{
     batch, effect, memo, AlignItems, BlendMode, Color, Computed, CursorStyle, Dimension,
     DisplayConfig, DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection,
     JustifyContent, Key, KeyEvent, Modifier, Modifiers, Overflow, PointerEvent, PointerEventKind,
-    PointerType, Position, ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style,
-    TextureId, View, ViewId,
+    PointerType, Position, Rotation3D, ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId,
+    Style, TextureId, View, ViewId,
     // Text content types
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
     // IME (Input Method Editor) types
@@ -91,6 +91,13 @@ pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use backend::{Frame, HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError, TextureInfo, TextureManager, TextureOptions};
 // Backend re-exports - advanced texture types
 pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagingBuffer};
+// Backend re-exports - material system
+pub use backend::{Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial};
+// Backend re-exports - gradient system
+pub use backend::{
+    ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
+    GradientType, MAX_GRADIENT_STOPS,
+};
 #[cfg(feature = "text")]
 pub use backend::HeadlessTextRenderer;
 
@@ -118,9 +125,9 @@ pub use web::{
 
 // Compositor re-exports (always available)
 pub use compositor::{
-    AdaptiveVibrancyConfig, BackdropConfig, BackdropRegion, BackdropRequest, Compositor,
-    CompositorBuilder, CompositorError, OverlayCompositor, OverlayConfig, RenderRequest,
-    VibrancyBlendMode,
+    AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
+    Compositor, CompositorBuilder, CompositorError, OverlayCompositor, OverlayConfig,
+    RenderRequest, VibrancyBlendMode,
 };
 #[cfg(feature = "text")]
 pub use compositor::TextBuilder;

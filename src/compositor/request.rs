@@ -4,6 +4,55 @@ use crate::backend::buffers::QuadInstance;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::engine::DamageRegion;
 
+/// Request for automatic backdrop extraction from materials.
+///
+/// This is a simplified render request that lets the compositor automatically
+/// extract backdrop regions from quads with backdrop materials. Use this when
+/// you want the compositor to handle backdrop/foreground separation automatically.
+///
+/// # Example
+///
+/// ```ignore
+/// compositor.render_with_auto_backdrop(&device, &queue, AutoBackdropRequest {
+///     encoder: &mut encoder,
+///     output: &view,
+///     quads: &all_quads, // mixed backdrop and non-backdrop materials
+///     clear_color: wgpu::Color::BLACK,
+///     time: elapsed,
+///     texture: None,
+/// })?;
+/// ```
+///
+/// # See Also
+///
+/// - [`RenderRequest`] for manual control over backdrop regions and layering
+pub struct AutoBackdropRequest<'a> {
+    /// Command encoder to record GPU commands into.
+    pub encoder: &'a mut wgpu::CommandEncoder,
+
+    /// Output texture view to render to.
+    pub output: &'a wgpu::TextureView,
+
+    /// All quad instances to render.
+    ///
+    /// The compositor will automatically partition these into:
+    /// - Background: quads without backdrop materials
+    /// - Foreground: quads with backdrop materials (rendered on top of blur)
+    ///
+    /// Backdrop regions are extracted from quads with `backdrop_blur` enabled
+    /// in their materials, using the quad's bounds and the material's blur settings.
+    pub quads: &'a [QuadInstance],
+
+    /// Background clear color.
+    pub clear_color: wgpu::Color,
+
+    /// Animation time in seconds for animated effects.
+    pub time: f32,
+
+    /// Optional texture bind group for textured quads.
+    pub texture: Option<&'a wgpu::BindGroup>,
+}
+
 /// Request for a single render pass.
 ///
 /// This struct consolidates all parameters for rendering into a single type,

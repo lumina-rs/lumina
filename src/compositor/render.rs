@@ -12,7 +12,7 @@ use crate::backend::pipelines::{
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
-use crate::compositor::request::RenderRequest;
+use crate::compositor::request::{AutoBackdropRequest, RenderRequest};
 use crate::compositor::Compositor;
 
 impl Compositor {
@@ -47,12 +47,33 @@ impl Compositor {
     ///
     /// Returns [`CompositorError::NotInitialized`] if the compositor hasn't been
     /// initialized with GPU resources.
+    ///
+    /// # See Also
+    ///
+    /// - [`render_with_auto_backdrop`](Self::render_with_auto_backdrop) for automatic
+    ///   backdrop extraction from materials
     pub fn render(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
+        // Sync materials and gradients to GPU if any were added/modified
+        // Then rebuild the combined bind group in case buffers were reallocated
+        if let Some(resources) = self.resources.as_mut() {
+            resources.materials.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            resources.gradients.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+
+            // Rebuild combined bind group (cheap operation, ensures we use current buffers)
+            resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                device,
+                resources.materials.gpu_buffer(),
+                resources.gradients.gpu_buffer(),
+            );
+        }
+
         // Fast path: no backdrop effects
         if request.is_simple() {
             return self.render_simple(device, queue, request);
@@ -60,6 +81,133 @@ impl Compositor {
 
         // Backdrop path: multi-pass rendering with blur
         self.render_with_backdrop_impl(device, queue, request)
+    }
+
+    /// Renders a frame with automatic backdrop extraction from materials.
+    ///
+    /// This is the most ergonomic render API for scenes with mixed backdrop and
+    /// non-backdrop materials. Simply pass all quads and the compositor will
+    /// automatically:
+    ///
+    /// 1. Scan quads for those with backdrop materials (materials with `backdrop_blur` enabled)
+    /// 2. Extract `BackdropRegion`s from those quads using their material's blur settings
+    /// 3. Split quads into background (non-backdrop) and foreground (backdrop)
+    /// 4. Render with proper layering (background → blur → foreground)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Create materials
+    /// let glass_id = compositor.materials_mut()?.get_or_insert(
+    ///     Material::new()
+    ///         .backdrop_blur(BackdropConfig::frosted_glass())
+    ///         .border(1.0, Color::WHITE.with_alpha(0.3))
+    ///         .build()
+    /// );
+    /// let solid_id = compositor.materials_mut()?.get_or_insert(
+    ///     Material::new()
+    ///         .shadow(12.0, Color::BLACK.with_alpha(0.3), [0.0, 4.0])
+    ///         .build()
+    /// );
+    ///
+    /// // All quads in one list - compositor handles the rest
+    /// let quads = vec![
+    ///     QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0).color(Color::BLUE), // background
+    ///     QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).material(glass_id), // auto-extracted
+    ///     QuadInstance::new().at(400.0, 100.0).size(200.0, 150.0).material(solid_id), // background
+    /// ];
+    ///
+    /// compositor.render_with_auto_backdrop(&device, &queue, AutoBackdropRequest {
+    ///     encoder: &mut encoder,
+    ///     output: &view,
+    ///     quads: &quads,
+    ///     clear_color: wgpu::Color::BLACK,
+    ///     time: elapsed,
+    ///     texture: None,
+    /// })?;
+    /// ```
+    ///
+    /// # Layering Notes
+    ///
+    /// Quads with backdrop materials are rendered in the foreground pass (on top of
+    /// the blur effect). If you need shadows from backdrop cards to appear behind
+    /// the blur, use the manual `render()` API with explicit `BackdropRequest`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError::NotInitialized`] if the compositor hasn't been
+    /// initialized with GPU resources.
+    pub fn render_with_auto_backdrop(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: AutoBackdropRequest,
+    ) -> Result<(), CompositorError> {
+        use crate::compositor::backdrop::BackdropRegion;
+        use crate::compositor::request::BackdropRequest;
+
+        // Get materials to scan for backdrop-enabled quads
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+        // Partition quads into background and foreground based on backdrop material
+        let mut background_quads: Vec<QuadInstance> = Vec::new();
+        let mut foreground_quads: Vec<QuadInstance> = Vec::new();
+        let mut backdrop_regions: Vec<BackdropRegion> = Vec::new();
+
+        for quad in request.quads {
+            let material_id = quad.material_id;
+            if let Some(material) = resources.materials.get(material_id) {
+                if material.backdrop_blur_enabled != 0 {
+                    // This quad has backdrop blur - extract region and add to foreground
+                    let config = crate::compositor::BackdropConfig::from_material(material);
+                    let region = BackdropRegion::new_rounded(
+                        quad.position[0],
+                        quad.position[1],
+                        quad.size[0],
+                        quad.size[1],
+                        quad.radii,
+                        config,
+                    );
+                    backdrop_regions.push(region);
+                    foreground_quads.push(*quad);
+                } else {
+                    // Regular quad - goes to background
+                    background_quads.push(*quad);
+                }
+            } else {
+                // No material or material not found - goes to background
+                background_quads.push(*quad);
+            }
+        }
+
+        // If no backdrop regions were extracted, use fast path
+        if backdrop_regions.is_empty() {
+            return self.render(device, queue, RenderRequest {
+                encoder: request.encoder,
+                output: request.output,
+                quads: &background_quads,
+                clear_color: request.clear_color,
+                time: request.time,
+                damage: None,
+                texture: request.texture,
+                backdrop: None,
+            });
+        }
+
+        // Render with extracted backdrop
+        self.render(device, queue, RenderRequest {
+            encoder: request.encoder,
+            output: request.output,
+            quads: &background_quads,
+            clear_color: request.clear_color,
+            time: request.time,
+            damage: None,
+            texture: request.texture,
+            backdrop: Some(BackdropRequest {
+                regions: &backdrop_regions,
+                foreground: &foreground_quads,
+            }),
+        })
     }
 
     /// Fast-path rendering without backdrop effects.
@@ -140,6 +288,7 @@ impl Compositor {
                 render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, tex_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -170,6 +319,7 @@ impl Compositor {
             render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
             render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+            render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
             render_pass.draw(0..6, 0..foreground_count as u32);
@@ -322,6 +472,7 @@ impl Compositor {
                 render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, tex_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -360,6 +511,7 @@ impl Compositor {
                 render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, tex_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -615,6 +767,7 @@ impl Compositor {
                 render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -727,6 +880,7 @@ impl Compositor {
                 render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, tex_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -761,6 +915,7 @@ impl Compositor {
                 render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -795,6 +950,7 @@ impl Compositor {
                 render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
+                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);

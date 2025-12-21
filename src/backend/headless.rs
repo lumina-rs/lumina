@@ -14,6 +14,7 @@
 //! [`HeadlessTextRenderer`].
 
 use crate::backend::buffers::{QuadInstance, StyledTextInstance, TextInstance};
+use crate::backend::materials::MaterialBuffer;
 use crate::backend::pipelines::{SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, Uniforms};
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
@@ -127,6 +128,9 @@ pub struct HeadlessContext {
     sdf_text_instance_buffer: wgpu::Buffer,
     #[cfg(feature = "text-sdf")]
     sdf_text_instance_capacity: usize,
+
+    // Optional materials buffer for effects (shadows, borders, gradients)
+    materials_buffer: Option<MaterialBuffer>,
 }
 
 impl HeadlessContext {
@@ -255,6 +259,7 @@ impl HeadlessContext {
             sdf_text_instance_buffer,
             #[cfg(feature = "text-sdf")]
             sdf_text_instance_capacity: text_initial_capacity,
+            materials_buffer: None,
         })
     }
 
@@ -342,6 +347,269 @@ impl HeadlessContext {
             pass.set_bind_group(0, self.sdf_pipeline.uniform_bind_group(), &[]);
             pass.set_bind_group(1, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
             pass.set_bind_group(2, self.sdf_pipeline.late_uniform_bind_group(), &[]);
+            pass.set_bind_group(3, self.sdf_pipeline.default_materials_gradients_bind_group(), &[]);
+            pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            pass.draw(0..6, 0..instances.len() as u32);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Renders quad instances with a custom materials buffer for effects.
+    ///
+    /// Use this when quads have `material_id` set to reference materials
+    /// in the provided buffer. Materials enable shadows, borders, and gradients.
+    ///
+    /// # Example
+    /// ```ignore
+    /// use lumina::{Material, MaterialBuffer, QuadInstance, Color};
+    ///
+    /// // Create materials
+    /// let mut materials = MaterialBuffer::new(ctx.device(), 8);
+    /// let shadow_id = materials.add(Material::new().shadow(8.0, Color::BLACK.with_alpha(0.3), [4.0, 4.0]));
+    /// materials.upload(ctx.queue());
+    ///
+    /// // Create quad using that material
+    /// let quad = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(200.0, 150.0)
+    ///     .color(Color::WHITE)
+    ///     .material_id(shadow_id);
+    ///
+    /// ctx.render_with_materials(&[quad], &materials, wgpu::Color::WHITE);
+    /// ```
+    pub fn render_with_materials(
+        &mut self,
+        instances: &[QuadInstance],
+        materials: &MaterialBuffer,
+        clear_color: wgpu::Color,
+    ) {
+        if instances.is_empty() {
+            // Still need to clear the target
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Headless Clear Encoder"),
+                });
+
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Headless Clear Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.render_target.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
+
+            self.queue.submit(std::iter::once(encoder.finish()));
+            return;
+        }
+
+        // Grow instance buffer if needed
+        if instances.len() > self.instance_capacity {
+            let new_capacity = instances.len().next_power_of_two();
+            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Headless Instance Buffer"),
+                size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.instance_capacity = new_capacity;
+        }
+
+        // Write instances to buffer
+        self.queue
+            .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
+
+        // Update uniforms
+        let uniforms = Uniforms {
+            viewport_size: [self.width as f32, self.height as f32],
+            time: 0.0,
+            _padding: 0.0,
+        };
+        self.sdf_pipeline.update_uniforms(&self.queue, &uniforms);
+
+        // Create command encoder and render pass
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless Render Encoder"),
+            });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Headless Render Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.render_target.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            // Create combined bind group with custom materials and default gradients
+            let combined_bind_group = self.sdf_pipeline.create_materials_bind_group_with_default_gradients(
+                &self.device,
+                materials.gpu_buffer(),
+            );
+
+            pass.set_pipeline(self.sdf_pipeline.pipeline());
+            pass.set_bind_group(0, self.sdf_pipeline.uniform_bind_group(), &[]);
+            pass.set_bind_group(1, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            pass.set_bind_group(2, self.sdf_pipeline.late_uniform_bind_group(), &[]);
+            pass.set_bind_group(3, &combined_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            pass.draw(0..6, 0..instances.len() as u32);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Renders quad instances with custom materials and gradients buffers.
+    ///
+    /// Use this when quads have `material_id` set to reference materials with
+    /// `gradient_id` fields that reference gradients in the provided buffer.
+    ///
+    /// # Example
+    /// ```ignore
+    /// use lumina::{Gradient, GradientBuffer, Material, MaterialBuffer, QuadInstance, Color};
+    ///
+    /// // Create gradients
+    /// let mut gradients = GradientBuffer::new(ctx.device())?;
+    /// let sunset = Gradient::linear(45.0)
+    ///     .stop(Color::from_rgb(1.0, 0.4, 0.4), 0.0)
+    ///     .stop(Color::from_rgb(0.4, 0.4, 1.0), 1.0)
+    ///     .build();
+    /// let grad_id = gradients.add(sunset);
+    /// gradients.sync(ctx.device(), ctx.queue())?;
+    ///
+    /// // Create material using that gradient
+    /// let mut materials = MaterialBuffer::new(ctx.device(), 8)?;
+    /// let mat_id = materials.add(Material::new().advanced_gradient(grad_id).build());
+    /// materials.upload(ctx.queue());
+    ///
+    /// // Create quad using that material
+    /// let quad = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(200.0, 150.0)
+    ///     .material_id(mat_id);
+    ///
+    /// ctx.render_with_materials_and_gradients(&[quad], &materials, &gradients, wgpu::Color::WHITE);
+    /// ```
+    pub fn render_with_materials_and_gradients(
+        &mut self,
+        instances: &[QuadInstance],
+        materials: &crate::backend::materials::MaterialBuffer,
+        gradients: &crate::backend::gradients::GradientBuffer,
+        clear_color: wgpu::Color,
+    ) {
+        if instances.is_empty() {
+            // Still need to clear the target
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Headless Clear Encoder"),
+                });
+
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Headless Clear Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.render_target.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
+
+            self.queue.submit(std::iter::once(encoder.finish()));
+            return;
+        }
+
+        // Grow instance buffer if needed
+        if instances.len() > self.instance_capacity {
+            let new_capacity = instances.len().next_power_of_two();
+            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Headless Instance Buffer"),
+                size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.instance_capacity = new_capacity;
+        }
+
+        // Write instances to buffer
+        self.queue
+            .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
+
+        // Update uniforms
+        let uniforms = Uniforms {
+            viewport_size: [self.width as f32, self.height as f32],
+            time: 0.0,
+            _padding: 0.0,
+        };
+        self.sdf_pipeline.update_uniforms(&self.queue, &uniforms);
+
+        // Create command encoder and render pass
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless Render Encoder"),
+            });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Headless Render Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.render_target.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            // Create combined bind group with custom materials and gradients
+            let combined_bind_group = self.sdf_pipeline.create_materials_gradients_bind_group(
+                &self.device,
+                materials.gpu_buffer(),
+                gradients.gpu_buffer(),
+            );
+
+            pass.set_pipeline(self.sdf_pipeline.pipeline());
+            pass.set_bind_group(0, self.sdf_pipeline.uniform_bind_group(), &[]);
+            pass.set_bind_group(1, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            pass.set_bind_group(2, self.sdf_pipeline.late_uniform_bind_group(), &[]);
+            pass.set_bind_group(3, &combined_bind_group, &[]);
             pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             pass.draw(0..6, 0..instances.len() as u32);

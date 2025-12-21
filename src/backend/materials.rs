@@ -1,0 +1,902 @@
+//! Material system for shared quad visual properties.
+//!
+//! This module provides a GPU-efficient material system that allows multiple quads
+//! to share visual properties (borders, shadows, gradients, textures, backdrop blur).
+//! Materials are stored in a storage buffer and referenced by ID.
+//!
+//! # Architecture
+//!
+//! Materials follow Apple's CALayer architecture with **flat orthogonal effects**:
+//! every effect is an independent property that can be freely combined. This avoids
+//! the artificial mutual exclusivity of enum-based approaches.
+//!
+//! ```text
+//! ┌─────────────────────────────────────────────────────────────┐
+//! │                     QuadMaterial                            │
+//! │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐           │
+//! │  │ Border  │ │ Shadow  │ │Gradient │ │ Texture │ ...       │
+//! │  │ (opt)   │ │ (opt)   │ │ (opt)   │ │ (opt)   │           │
+//! │  └─────────┘ └─────────┘ └─────────┘ └─────────┘           │
+//! └─────────────────────────────────────────────────────────────┘
+//! ```
+//!
+//! # Usage
+//!
+//! ```ignore
+//! // Create a material with multiple effects
+//! let glass_card = Material::new()
+//!     .backdrop_blur(BackdropConfig::frosted_glass())
+//!     .border(1.0, Color::WHITE.with_alpha(0.3))
+//!     .shadow(20.0, Color::BLACK.with_alpha(0.4), [0.0, 8.0])
+//!     .build();
+//!
+//! // Add to buffer and get ID for use in quads
+//! let material_id = material_buffer.add(glass_card);
+//!
+//! // Or use cache for automatic deduplication
+//! let material_id = material_cache.get_or_insert(glass_card);
+//! ```
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::api::Color;
+
+/// Error type for material operations.
+#[derive(Debug, thiserror::Error)]
+pub enum MaterialError {
+    /// Failed to create material buffer.
+    #[error("Failed to create material buffer: {0}")]
+    BufferCreation(String),
+
+    /// Material buffer sync failed.
+    #[error("Material buffer sync failed: {0}")]
+    SyncFailed(String),
+}
+
+/// Material properties shared across multiple quads.
+///
+/// All effects are orthogonal and composable - any combination is valid.
+/// This matches Apple's CALayer architecture where effects are independent properties.
+///
+/// Stored in a **storage buffer** (not uniform) at bind group 3, binding 0.
+/// Storage buffer allows dynamic material count with no 64KB limit.
+/// Indexed by `QuadInstance::material_id`.
+///
+/// # Effect Rendering Order
+///
+/// The shader processes effects in this order:
+/// 1. Backdrop blur (if `backdrop_blur_enabled`)
+/// 2. Base color (from quad's `color` field)
+/// 3. Texture blend (if `texture_id != 0`)
+/// 4. Gradient overlay (if gradient colors have alpha)
+/// 5. Border (if `border_width > 0`)
+/// 6. Shadow (if `shadow_softness > 0`)
+///
+/// # GPU Representation
+///
+/// This struct is `#[repr(C)]` and implements `Pod`/`Zeroable` for direct GPU upload.
+/// All fields are padded for proper GPU alignment.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct QuadMaterial {
+    // === Border (zero width = disabled) ===
+    // NOTE: Uses vec4 padding throughout to ensure identical layout between
+    // Rust and WGSL. vec3<f32> has 16-byte alignment in WGSL but [f32; 3]
+    // only has 4-byte alignment in Rust, causing size mismatches.
+    /// Border thickness in pixels. 0 = no border.
+    pub border_width: f32,
+    /// Padding for GPU alignment (vec4 to match WGSL).
+    pub _pad0: [f32; 3],
+    /// Border color [r, g, b, a].
+    pub border_color: [f32; 4],
+
+    // === Shadow (zero softness = disabled) ===
+    /// Shadow blur radius in pixels. 0 = no shadow.
+    pub shadow_softness: f32,
+    /// Padding for GPU alignment.
+    pub _pad1: [f32; 3],
+    /// Shadow color [r, g, b, a].
+    pub shadow_color: [f32; 4],
+    /// Shadow offset [x, y] in pixels.
+    pub shadow_offset: [f32; 2],
+    /// Padding for GPU alignment.
+    pub _pad2: [f32; 2],
+
+    // === Gradient (zero alpha on both colors = disabled) ===
+    /// Simple gradient start color [r, g, b, a].
+    ///
+    /// Used when `gradient_id == 0`. For multi-stop gradients, use `gradient_id`
+    /// to reference a [`GradientBuffer`](crate::GradientBuffer) entry instead.
+    pub gradient_start: [f32; 4],
+    /// Simple gradient end color [r, g, b, a].
+    ///
+    /// Used when `gradient_id == 0`.
+    pub gradient_end: [f32; 4],
+    /// Simple gradient angle in radians. 0 = left-to-right, PI/2 = top-to-bottom.
+    ///
+    /// Used when `gradient_id == 0`.
+    pub gradient_angle: f32,
+    /// Advanced gradient ID into [`GradientBuffer`](crate::GradientBuffer).
+    ///
+    /// When non-zero, the shader uses the referenced gradient definition instead
+    /// of the simple `gradient_start`/`gradient_end` fields. This enables:
+    /// - Multi-stop gradients (up to 8 stops)
+    /// - Radial and conic gradients
+    /// - Perceptual Oklab interpolation
+    /// - Tile modes (repeat, mirror)
+    ///
+    /// Set to 0 to use the simple 2-color gradient above.
+    pub gradient_id: u32,
+    /// Padding for GPU alignment.
+    pub _pad3: [f32; 2],
+
+    // === Style Transforms ===
+    /// Horizontal and vertical skew factors [x, y].
+    pub skew: [f32; 2],
+    /// SDF distortion strength for wobbly edges.
+    pub distortion: f32,
+    /// Padding for GPU alignment.
+    pub _pad4: f32,
+
+    // === Texture (texture_id 0 = disabled) ===
+    /// Texture array index. 0 = no texture.
+    pub texture_id: u32,
+    /// Padding for GPU alignment.
+    pub _pad5: [f32; 3],
+    /// Texture blend factor. 0 = pure color, 1 = pure texture.
+    pub texture_blend: f32,
+    /// Texture tiling scale [x, y].
+    pub texture_scale: [f32; 2],
+    /// Padding for GPU alignment.
+    pub _pad6: f32,
+
+    // === Backdrop Blur (full config embedded) ===
+    /// Whether backdrop blur is enabled. 0 = disabled, 1 = enabled.
+    pub backdrop_blur_enabled: u32,
+    /// Blur radius in pixels. Default 24.0.
+    pub backdrop_blur_radius: f32,
+    /// Vibrancy multiplier. 1.0 = neutral, higher = more saturated.
+    pub backdrop_vibrancy: f32,
+    /// Brightness adjustment. 0.0 = neutral, negative = darker.
+    pub backdrop_brightness: f32,
+    /// Noise intensity for texture. 0.0 = none.
+    pub backdrop_noise: f32,
+    /// Padding for GPU alignment (3 floats to complete vec4).
+    pub _pad7: [f32; 3],
+    /// Backdrop tint color [r, g, b, a].
+    pub backdrop_tint: [f32; 4],
+}
+
+impl Default for QuadMaterial {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl QuadMaterial {
+    /// Default material with all effects disabled.
+    ///
+    /// This is the material at index 0 in any MaterialBuffer. Quads with
+    /// `material_id = 0` use this, meaning no material effects are applied.
+    pub const DEFAULT: Self = Self {
+        border_width: 0.0,
+        _pad0: [0.0; 3],
+        border_color: [0.0, 0.0, 0.0, 0.0],
+        shadow_softness: 0.0,
+        _pad1: [0.0; 3],
+        shadow_color: [0.0, 0.0, 0.0, 0.0],
+        shadow_offset: [0.0, 0.0],
+        _pad2: [0.0; 2],
+        gradient_start: [0.0, 0.0, 0.0, 0.0],
+        gradient_end: [0.0, 0.0, 0.0, 0.0],
+        gradient_angle: 0.0,
+        gradient_id: 0,
+        _pad3: [0.0; 2],
+        skew: [0.0, 0.0],
+        distortion: 0.0,
+        _pad4: 0.0,
+        texture_id: 0,
+        _pad5: [0.0; 3],
+        texture_blend: 0.0,
+        texture_scale: [1.0, 1.0],
+        _pad6: 0.0,
+        backdrop_blur_enabled: 0,
+        backdrop_blur_radius: 24.0,
+        backdrop_vibrancy: 1.0,
+        backdrop_brightness: 0.0,
+        backdrop_noise: 0.0,
+        _pad7: [0.0; 3],
+        backdrop_tint: [0.0, 0.0, 0.0, 0.0],
+    };
+
+    /// Returns true if this material has no effects (equivalent to DEFAULT).
+    pub fn is_empty(&self) -> bool {
+        self.border_width == 0.0
+            && self.shadow_softness == 0.0
+            && self.gradient_start[3] == 0.0
+            && self.gradient_end[3] == 0.0
+            && self.gradient_id == 0
+            && self.texture_id == 0
+            && self.backdrop_blur_enabled == 0
+            && self.skew == [0.0, 0.0]
+            && self.distortion == 0.0
+    }
+
+    /// Computes a hash of the material's content for deduplication.
+    fn content_hash(&self) -> u64 {
+        use std::hash::DefaultHasher;
+        let mut hasher = DefaultHasher::new();
+
+        // Hash all effect-relevant fields (skip padding)
+        self.border_width.to_bits().hash(&mut hasher);
+        for c in &self.border_color {
+            c.to_bits().hash(&mut hasher);
+        }
+        self.shadow_softness.to_bits().hash(&mut hasher);
+        for c in &self.shadow_color {
+            c.to_bits().hash(&mut hasher);
+        }
+        for v in &self.shadow_offset {
+            v.to_bits().hash(&mut hasher);
+        }
+        for c in &self.gradient_start {
+            c.to_bits().hash(&mut hasher);
+        }
+        for c in &self.gradient_end {
+            c.to_bits().hash(&mut hasher);
+        }
+        self.gradient_angle.to_bits().hash(&mut hasher);
+        self.gradient_id.hash(&mut hasher);
+        for v in &self.skew {
+            v.to_bits().hash(&mut hasher);
+        }
+        self.distortion.to_bits().hash(&mut hasher);
+        self.texture_id.hash(&mut hasher);
+        self.texture_blend.to_bits().hash(&mut hasher);
+        for v in &self.texture_scale {
+            v.to_bits().hash(&mut hasher);
+        }
+        self.backdrop_blur_enabled.hash(&mut hasher);
+        self.backdrop_blur_radius.to_bits().hash(&mut hasher);
+        self.backdrop_vibrancy.to_bits().hash(&mut hasher);
+        self.backdrop_brightness.to_bits().hash(&mut hasher);
+        self.backdrop_noise.to_bits().hash(&mut hasher);
+        for c in &self.backdrop_tint {
+            c.to_bits().hash(&mut hasher);
+        }
+
+        hasher.finish()
+    }
+}
+
+/// Builder for creating materials with composable effects.
+///
+/// All methods are composable - call any combination in any order.
+/// Effects are independent and don't affect each other.
+///
+/// # Example
+///
+/// ```ignore
+/// // Frosted glass card with texture overlay and shadow
+/// let glass_card = Material::new()
+///     .backdrop_blur(BackdropConfig::frosted_glass())
+///     .texture(TextureId(1), 0.15)
+///     .border(1.0, Color::WHITE.with_alpha(0.3))
+///     .shadow(20.0, Color::BLACK.with_alpha(0.4), [0.0, 8.0])
+///     .build();
+/// ```
+#[derive(Debug, Clone)]
+pub struct Material {
+    inner: QuadMaterial,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Material {
+    /// Creates a new material builder with all effects disabled.
+    pub fn new() -> Self {
+        Self {
+            inner: QuadMaterial::DEFAULT,
+        }
+    }
+
+    /// Sets the border width and color.
+    ///
+    /// # Arguments
+    /// * `width` - Border thickness in pixels
+    /// * `color` - Border color
+    pub fn border(mut self, width: f32, color: Color) -> Self {
+        self.inner.border_width = width;
+        self.inner.border_color = color.into();
+        self
+    }
+
+    /// Sets the drop shadow properties.
+    ///
+    /// # Arguments
+    /// * `softness` - Shadow blur radius in pixels
+    /// * `color` - Shadow color (typically semi-transparent black)
+    /// * `offset` - Shadow offset [x, y] in pixels
+    pub fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
+        self.inner.shadow_softness = softness;
+        self.inner.shadow_color = color.into();
+        self.inner.shadow_offset = offset;
+        self
+    }
+
+    /// Sets a simple linear gradient fill.
+    ///
+    /// The gradient is applied over the base color. Use transparent colors
+    /// to disable. For multi-stop, radial, or conic gradients, use
+    /// [`advanced_gradient()`](Self::advanced_gradient) instead.
+    ///
+    /// # Arguments
+    /// * `start` - Gradient start color
+    /// * `end` - Gradient end color
+    /// * `angle_degrees` - Direction in degrees (0 = right, 90 = down)
+    pub fn gradient(mut self, start: Color, end: Color, angle_degrees: f32) -> Self {
+        self.inner.gradient_start = start.into();
+        self.inner.gradient_end = end.into();
+        self.inner.gradient_angle = angle_degrees.to_radians();
+        self.inner.gradient_id = 0; // Ensure simple gradient is used
+        self
+    }
+
+    /// Sets an advanced gradient from a [`GradientBuffer`](crate::GradientBuffer).
+    ///
+    /// Advanced gradients support:
+    /// - Up to 8 color stops
+    /// - Linear, radial, and conic types
+    /// - Perceptual Oklab color interpolation
+    /// - Tile modes (clamp, repeat, mirror)
+    /// - Per-stop easing
+    ///
+    /// # Arguments
+    /// * `gradient_id` - ID returned by [`GradientBuffer::add()`](crate::GradientBuffer::add)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Gradient, GradientBuffer, Material};
+    ///
+    /// // Create a sunset gradient
+    /// let sunset = Gradient::linear(45.0)
+    ///     .stop(Color::from_hex("#FF6B6B"), 0.0)
+    ///     .stop(Color::from_hex("#FFE66D"), 0.5)
+    ///     .stop(Color::from_hex("#845EC2"), 1.0)
+    ///     .oklab()
+    ///     .build();
+    ///
+    /// // Add to buffer and use in material
+    /// let id = gradient_buffer.add(sunset);
+    /// let material = Material::new().advanced_gradient(id).build();
+    /// ```
+    pub fn advanced_gradient(mut self, gradient_id: u32) -> Self {
+        self.inner.gradient_id = gradient_id;
+        // Clear simple gradient colors so they don't interfere
+        self.inner.gradient_start = [0.0, 0.0, 0.0, 0.0];
+        self.inner.gradient_end = [0.0, 0.0, 0.0, 0.0];
+        self
+    }
+
+    /// Sets a texture to blend with the base color.
+    ///
+    /// # Arguments
+    /// * `id` - Texture ID from TextureManager
+    /// * `blend` - Blend factor (0 = pure color, 1 = pure texture)
+    pub fn texture(mut self, id: crate::api::TextureId, blend: f32) -> Self {
+        self.inner.texture_id = id.0;
+        self.inner.texture_blend = blend;
+        self
+    }
+
+    /// Sets a texture with custom tiling scale.
+    ///
+    /// # Arguments
+    /// * `id` - Texture ID from TextureManager
+    /// * `blend` - Blend factor (0 = pure color, 1 = pure texture)
+    /// * `scale` - Tiling scale [x, y] (values > 1 tile, < 1 stretch)
+    pub fn texture_scaled(mut self, id: crate::api::TextureId, blend: f32, scale: [f32; 2]) -> Self {
+        self.inner.texture_id = id.0;
+        self.inner.texture_blend = blend;
+        self.inner.texture_scale = scale;
+        self
+    }
+
+    /// Enables backdrop blur with full configuration.
+    ///
+    /// Backdrop blur samples the content behind the quad and applies a
+    /// blur effect. The config specifies blur radius, vibrancy, brightness,
+    /// noise, and tint for frosted glass effects.
+    ///
+    /// # Arguments
+    /// * `config` - Full backdrop blur configuration
+    ///
+    /// # Example
+    /// ```ignore
+    /// let glass = Material::new()
+    ///     .backdrop_blur(BackdropConfig::frosted_glass())
+    ///     .border(1.0, Color::WHITE.with_alpha(0.3))
+    ///     .shadow(16.0, Color::BLACK.with_alpha(0.3), [0.0, 6.0])
+    ///     .build();
+    /// ```
+    pub fn backdrop_blur(mut self, config: crate::compositor::BackdropConfig) -> Self {
+        self.inner.backdrop_blur_enabled = 1;
+        self.inner.backdrop_blur_radius = config.blur_radius;
+        self.inner.backdrop_vibrancy = config.vibrancy;
+        self.inner.backdrop_brightness = config.brightness;
+        self.inner.backdrop_noise = config.noise_intensity;
+        self.inner.backdrop_tint = config.tint.into();
+        self
+    }
+
+    /// Enables backdrop blur with simple vibrancy and tint.
+    ///
+    /// Convenience method that uses default blur radius (24.0) and brightness (0.0).
+    /// For full control, use [`backdrop_blur`](Self::backdrop_blur) with a `BackdropConfig`.
+    ///
+    /// # Arguments
+    /// * `vibrancy` - Vibrancy multiplier (1.0 = neutral, higher = more saturated)
+    /// * `tint` - Tint color to overlay on the blurred background
+    pub fn backdrop_blur_simple(mut self, vibrancy: f32, tint: Color) -> Self {
+        self.inner.backdrop_blur_enabled = 1;
+        self.inner.backdrop_blur_radius = 24.0;
+        self.inner.backdrop_vibrancy = vibrancy;
+        self.inner.backdrop_brightness = 0.0;
+        self.inner.backdrop_noise = 0.0;
+        self.inner.backdrop_tint = tint.into();
+        self
+    }
+
+    /// Sets horizontal and vertical skew for slanted geometry.
+    ///
+    /// # Arguments
+    /// * `x` - Horizontal shear factor
+    /// * `y` - Vertical shear factor
+    pub fn skew(mut self, x: f32, y: f32) -> Self {
+        self.inner.skew = [x, y];
+        self
+    }
+
+    /// Sets SDF distortion for wobbly/hand-painted edges.
+    ///
+    /// # Arguments
+    /// * `strength` - Distortion intensity (0 = none)
+    pub fn distortion(mut self, strength: f32) -> Self {
+        self.inner.distortion = strength;
+        self
+    }
+
+    /// Converts the builder to the GPU representation.
+    pub fn build(self) -> QuadMaterial {
+        self.inner
+    }
+}
+
+/// Manages material storage and GPU buffer.
+///
+/// Materials are stored in a **storage buffer** (bind group 3, binding 0)
+/// which allows dynamic sizing without the 64KB uniform buffer limit.
+///
+/// The default material (all effects disabled) is always at index 0.
+/// Quads with `material_id = 0` have no material effects applied.
+///
+/// # Thread Safety
+///
+/// This type is not thread-safe. For multi-threaded access, wrap in
+/// appropriate synchronization primitives.
+pub struct MaterialBuffer {
+    materials: Vec<QuadMaterial>,
+    gpu_buffer: wgpu::Buffer,
+    bind_group_layout: wgpu::BindGroupLayout,
+    bind_group: wgpu::BindGroup,
+    dirty: bool,
+    capacity: usize,
+}
+
+impl MaterialBuffer {
+    /// Initial capacity for the material buffer.
+    const INITIAL_CAPACITY: usize = 64;
+
+    /// Creates a new material buffer with default material at index 0.
+    ///
+    /// # Arguments
+    /// * `device` - The wgpu device for buffer creation
+    ///
+    /// # Errors
+    /// Returns `MaterialError::BufferCreation` if GPU buffer allocation fails.
+    pub fn new(device: &wgpu::Device) -> Result<Self, MaterialError> {
+        let capacity = Self::INITIAL_CAPACITY;
+        let buffer_size = (capacity * std::mem::size_of::<QuadMaterial>()) as wgpu::BufferAddress;
+
+        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Material Storage Buffer"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Material Bind Group Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT, // Materials accessed in fragment shader only
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material Bind Group"),
+            layout: &bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: gpu_buffer.as_entire_binding(),
+            }],
+        });
+
+        // Start with default material at index 0
+        let materials = vec![QuadMaterial::DEFAULT];
+
+        Ok(Self {
+            materials,
+            gpu_buffer,
+            bind_group_layout,
+            bind_group,
+            dirty: true,
+            capacity,
+        })
+    }
+
+    /// Adds a material and returns its ID.
+    ///
+    /// This operation is infallible - materials are stored in a Vec.
+    pub fn add(&mut self, material: QuadMaterial) -> u32 {
+        let id = self.materials.len() as u32;
+        self.materials.push(material);
+        self.dirty = true;
+        id
+    }
+
+    /// Updates an existing material.
+    ///
+    /// # Panics
+    /// Panics if `id` is out of bounds. Use `get()` to check first.
+    pub fn update(&mut self, id: u32, material: QuadMaterial) {
+        self.materials[id as usize] = material;
+        self.dirty = true;
+    }
+
+    /// Gets a material by ID, if it exists.
+    pub fn get(&self, id: u32) -> Option<&QuadMaterial> {
+        self.materials.get(id as usize)
+    }
+
+    /// Uploads changes to GPU if dirty.
+    ///
+    /// # Arguments
+    /// * `device` - The wgpu device (needed if buffer needs to grow)
+    /// * `queue` - The wgpu queue for buffer writes
+    ///
+    /// # Errors
+    /// Returns `MaterialError::SyncFailed` if buffer write fails.
+    pub fn sync(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), MaterialError> {
+        if !self.dirty {
+            return Ok(());
+        }
+
+        // Check if we need to grow the buffer
+        if self.materials.len() > self.capacity {
+            self.grow_buffer(device)?;
+        }
+
+        // Upload data
+        let data = bytemuck::cast_slice(&self.materials);
+        queue.write_buffer(&self.gpu_buffer, 0, data);
+
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Grows the GPU buffer to accommodate more materials.
+    fn grow_buffer(&mut self, device: &wgpu::Device) -> Result<(), MaterialError> {
+        // Double capacity
+        self.capacity = self.capacity.max(self.materials.len()) * 2;
+        let buffer_size =
+            (self.capacity * std::mem::size_of::<QuadMaterial>()) as wgpu::BufferAddress;
+
+        self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Material Storage Buffer"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Recreate bind group with new buffer
+        self.bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material Bind Group"),
+            layout: &self.bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: self.gpu_buffer.as_entire_binding(),
+            }],
+        });
+
+        Ok(())
+    }
+
+    /// Returns the bind group for shader access.
+    #[deprecated(note = "Use gpu_buffer() with combined bind group instead")]
+    pub fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_group
+    }
+
+    /// Returns the bind group layout for pipeline creation.
+    #[deprecated(note = "Use SdfPipeline::materials_gradients_bind_group_layout() instead")]
+    pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.bind_group_layout
+    }
+
+    /// Returns a reference to the underlying GPU buffer.
+    ///
+    /// Use this with `GradientBuffer::gpu_buffer()` to create a combined bind group
+    /// via `SdfPipeline::materials_gradients_bind_group_layout()`.
+    pub fn gpu_buffer(&self) -> &wgpu::Buffer {
+        &self.gpu_buffer
+    }
+
+    /// Returns the number of materials (including default at index 0).
+    pub fn len(&self) -> usize {
+        self.materials.len()
+    }
+
+    /// Returns true if only the default material exists.
+    pub fn is_empty(&self) -> bool {
+        self.materials.len() <= 1
+    }
+
+    /// Clears all materials except the default at index 0.
+    ///
+    /// Use this at the start of each frame if materials are recreated.
+    pub fn clear(&mut self) {
+        self.materials.truncate(1);
+        self.dirty = true;
+    }
+}
+
+/// Cache for deduplicating materials.
+///
+/// Wraps a `MaterialBuffer` and provides hash-based lookup to avoid
+/// creating duplicate materials. Useful when many UI elements share
+/// the same visual style (cards, buttons, etc.).
+///
+/// # Example
+///
+/// ```ignore
+/// let mut cache = MaterialCache::new(device)?;
+///
+/// // These return the same ID because the materials are identical
+/// let id1 = cache.get_or_insert(Material::new().border(1.0, Color::BLACK).build());
+/// let id2 = cache.get_or_insert(Material::new().border(1.0, Color::BLACK).build());
+/// assert_eq!(id1, id2);
+/// ```
+pub struct MaterialCache {
+    buffer: MaterialBuffer,
+    lookup: HashMap<u64, u32>, // content hash -> material_id
+    hits: usize,
+    misses: usize,
+}
+
+impl MaterialCache {
+    /// Creates a new cache with default material at index 0.
+    ///
+    /// # Errors
+    /// Returns `MaterialError::BufferCreation` if GPU buffer allocation fails.
+    pub fn new(device: &wgpu::Device) -> Result<Self, MaterialError> {
+        Ok(Self {
+            buffer: MaterialBuffer::new(device)?,
+            lookup: HashMap::new(),
+            hits: 0,
+            misses: 0,
+        })
+    }
+
+    /// Returns existing material ID if identical material exists,
+    /// otherwise adds new material and returns its ID.
+    pub fn get_or_insert(&mut self, material: QuadMaterial) -> u32 {
+        let hash = material.content_hash();
+
+        if let Some(&id) = self.lookup.get(&hash) {
+            self.hits += 1;
+            return id;
+        }
+
+        self.misses += 1;
+        let id = self.buffer.add(material);
+        self.lookup.insert(hash, id);
+        id
+    }
+
+    /// Adds a material without deduplication.
+    ///
+    /// Use this for dynamic/animated materials that shouldn't be cached.
+    pub fn add_unique(&mut self, material: QuadMaterial) -> u32 {
+        self.misses += 1;
+        self.buffer.add(material)
+    }
+
+    /// Syncs underlying buffer to GPU.
+    ///
+    /// # Errors
+    /// Returns `MaterialError::SyncFailed` if buffer write fails.
+    pub fn sync(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), MaterialError> {
+        self.buffer.sync(device, queue)
+    }
+
+    /// Returns the bind group for shader access.
+    pub fn bind_group(&self) -> &wgpu::BindGroup {
+        self.buffer.bind_group()
+    }
+
+    /// Returns the bind group layout for pipeline creation.
+    pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        self.buffer.bind_group_layout()
+    }
+
+    /// Returns number of unique materials.
+    pub fn len(&self) -> usize {
+        self.buffer.len()
+    }
+
+    /// Returns true if only the default material exists.
+    pub fn is_empty(&self) -> bool {
+        self.buffer.is_empty()
+    }
+
+    /// Returns cache hit statistics (hits, misses) for profiling.
+    pub fn stats(&self) -> (usize, usize) {
+        (self.hits, self.misses)
+    }
+
+    /// Clears all materials and cache entries except the default.
+    ///
+    /// Use this at the start of each frame if materials are recreated.
+    pub fn clear(&mut self) {
+        self.buffer.clear();
+        self.lookup.clear();
+        // Don't reset stats - they're cumulative for profiling
+    }
+}
+
+impl std::ops::Deref for MaterialCache {
+    type Target = MaterialBuffer;
+
+    fn deref(&self) -> &Self::Target {
+        &self.buffer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_material_is_empty() {
+        let mat = QuadMaterial::DEFAULT;
+        assert!(mat.is_empty());
+    }
+
+    // Helper colors for tests
+    const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
+    const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
+
+    #[test]
+    fn test_material_builder_border() {
+        let mat = Material::new()
+            .border(2.0, RED)
+            .build();
+
+        assert_eq!(mat.border_width, 2.0);
+        let expected: [f32; 4] = RED.into();
+        assert_eq!(mat.border_color, expected);
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_builder_shadow() {
+        let mat = Material::new()
+            .shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0])
+            .build();
+
+        assert_eq!(mat.shadow_softness, 10.0);
+        assert_eq!(mat.shadow_offset, [4.0, 4.0]);
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_builder_gradient() {
+        let mat = Material::new()
+            .gradient(RED, BLUE, 90.0)
+            .build();
+
+        let expected_start: [f32; 4] = RED.into();
+        let expected_end: [f32; 4] = BLUE.into();
+        assert_eq!(mat.gradient_start, expected_start);
+        assert_eq!(mat.gradient_end, expected_end);
+        assert!((mat.gradient_angle - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_builder_backdrop_blur() {
+        let mat = Material::new()
+            .backdrop_blur_simple(1.2, Color::WHITE.with_alpha(0.8))
+            .build();
+
+        assert_eq!(mat.backdrop_blur_enabled, 1);
+        assert_eq!(mat.backdrop_vibrancy, 1.2);
+        assert_eq!(mat.backdrop_blur_radius, 24.0); // default
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_builder_composable() {
+        // All effects should be composable
+        let mat = Material::new()
+            .border(1.0, Color::WHITE)
+            .shadow(10.0, Color::BLACK, [0.0, 4.0])
+            .gradient(RED, BLUE, 45.0)
+            .backdrop_blur_simple(1.0, Color::WHITE.with_alpha(0.5))
+            .skew(0.1, 0.0)
+            .distortion(0.05)
+            .build();
+
+        assert_eq!(mat.border_width, 1.0);
+        assert_eq!(mat.shadow_softness, 10.0);
+        assert_eq!(mat.backdrop_blur_enabled, 1);
+        assert_eq!(mat.skew, [0.1, 0.0]);
+        assert_eq!(mat.distortion, 0.05);
+    }
+
+    #[test]
+    fn test_material_content_hash_same() {
+        let mat1 = Material::new().border(2.0, RED).build();
+        let mat2 = Material::new().border(2.0, RED).build();
+
+        assert_eq!(mat1.content_hash(), mat2.content_hash());
+    }
+
+    #[test]
+    fn test_material_content_hash_different() {
+        let mat1 = Material::new().border(2.0, RED).build();
+        let mat2 = Material::new().border(3.0, RED).build();
+
+        assert_ne!(mat1.content_hash(), mat2.content_hash());
+    }
+
+    #[test]
+    fn test_quad_material_size_alignment() {
+        // Ensure proper GPU alignment (should be multiple of 16 bytes)
+        let size = std::mem::size_of::<QuadMaterial>();
+        assert_eq!(size % 16, 0, "QuadMaterial size {size} is not 16-byte aligned");
+    }
+}

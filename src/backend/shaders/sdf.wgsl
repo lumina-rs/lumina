@@ -1,9 +1,8 @@
-// Lumina SDF Shader - Extended Edition
+// Lumina SDF Shader - 3D-Ready Edition
 // Renders styled UI elements with:
 // - Rounded rectangles via Signed Distance Fields
-// - Affine transforms (skew, rotation) for dynamic geometry
-// - Texture mixing and grunge overlays for stylized aesthetics
-// - SDF distortion for hand-painted/wobbly edges
+// - 3D transforms (quaternion rotation, scale)
+// - Material system for shared visual properties
 
 // ============================================================================
 // Structures
@@ -14,28 +13,75 @@ struct VertexInput {
     @location(1) uv: vec2<f32>,
 }
 
+// Material properties shared across multiple quads.
+// Matches Rust QuadMaterial struct layout exactly (including padding).
+// All effects are orthogonal - any combination is valid.
+//
+// LAYOUT NOTE: Uses explicit f32 fields instead of vec2/vec3 because:
+// - vec3<f32> has 16-byte alignment in WGSL but [f32; 3] has 4-byte in Rust
+// - vec2<f32> has 8-byte alignment in WGSL but [f32; 2] has 4-byte in Rust
+// Using only f32 and vec4 ensures identical memory layout in both languages.
+struct QuadMaterial {
+    // Border (zero width = disabled)
+    border_width: f32,
+    _pad0a: f32, _pad0b: f32, _pad0c: f32,
+    border_color: vec4<f32>,
+
+    // Shadow (zero softness = disabled)
+    shadow_softness: f32,
+    _pad1a: f32, _pad1b: f32, _pad1c: f32,
+    shadow_color: vec4<f32>,
+    shadow_offset_x: f32,
+    shadow_offset_y: f32,
+    _pad2a: f32, _pad2b: f32,
+
+    // Gradient (zero alpha on both colors = disabled, or use gradient_id for advanced)
+    gradient_start: vec4<f32>,
+    gradient_end: vec4<f32>,
+    gradient_angle: f32,
+    gradient_id: u32,  // 0 = use simple gradient above, >0 = index into gradient buffer
+    _pad3a: f32, _pad3b: f32,
+
+    // Style transforms
+    skew_x: f32,
+    skew_y: f32,
+    distortion: f32,
+    _pad4: f32,
+
+    // Texture (texture_id 0 = disabled)
+    texture_id: u32,
+    _pad5a: f32, _pad5b: f32, _pad5c: f32,
+    texture_blend: f32,
+    texture_scale_x: f32,
+    texture_scale_y: f32,
+    _pad6: f32,
+
+    // Backdrop blur (full config embedded)
+    backdrop_blur_enabled: u32,
+    backdrop_blur_radius: f32,
+    backdrop_vibrancy: f32,
+    backdrop_brightness: f32,
+    backdrop_noise: f32,
+    _pad7a: f32, _pad7b: f32, _pad7c: f32,
+    backdrop_tint: vec4<f32>,
+}
+
 struct InstanceInput {
-    @location(2) quad_pos: vec2<f32>,
-    @location(3) quad_size: vec2<f32>,
-    @location(4) color: vec4<f32>,
-    @location(5) radii: vec4<f32>,
-    // border_shadow_sizes [border_width, shadow_softness]
-    @location(6) border_shadow_sizes: vec2<f32>,
-    @location(7) border_color: vec4<f32>,
-    @location(8) shadow_color: vec4<f32>,
-    @location(9) shadow_offset: vec2<f32>,
-    // transform_style [skew_x, rotation, texture_mix, distortion_strength]
-    @location(10) transform_style: vec4<f32>,
-    // texture_params [texture_id, tile_scale_x, tile_scale_y, _reserved]
-    @location(11) texture_params: vec4<f32>,
-    // gradient_start [r, g, b, a]
-    @location(12) gradient_start: vec4<f32>,
-    // gradient_end [r, g, b, a]
-    @location(13) gradient_end: vec4<f32>,
-    // gradient_params [angle, enabled, _, _]
-    @location(14) gradient_params: vec4<f32>,
-    // transform_origin [x, y] normalized (0-1), default (0.5, 0.5) = center
-    @location(15) transform_origin: vec2<f32>,
+    // Geometry (3D-ready)
+    @location(2) quad_pos: vec3<f32>,         // [x, y, z]
+    @location(3) quad_size: vec2<f32>,        // [width, height]
+
+    // 3D Transform
+    @location(4) rotation: vec4<f32>,         // quaternion [x, y, z, w]
+    @location(5) scale: vec3<f32>,            // [sx, sy, sz]
+    @location(6) transform_origin: vec3<f32>, // normalized [0-1]
+
+    // Appearance
+    @location(7) color: vec4<f32>,            // [r, g, b, a]
+    @location(8) radii: vec4<f32>,            // corner radii [tl, tr, br, bl]
+
+    // Material reference (for Phase 3 material buffer integration)
+    @location(9) material_flags: vec4<u32>,   // [material_id, flags, reserved0, reserved1]
 }
 
 struct VertexOutput {
@@ -44,17 +90,8 @@ struct VertexOutput {
     @location(1) size: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) radii: vec4<f32>,
-    // border_shadow_sizes [border_width, shadow_softness]
-    @location(4) border_shadow_sizes: vec2<f32>,
-    @location(5) border_color: vec4<f32>,
-    @location(6) shadow_color: vec4<f32>,
-    @location(7) shadow_offset: vec2<f32>,
-    @location(8) transform_style: vec4<f32>,
-    @location(9) texture_params: vec4<f32>,
-    @location(10) uv: vec2<f32>,
-    @location(11) gradient_start: vec4<f32>,
-    @location(12) gradient_end: vec4<f32>,
-    @location(13) gradient_params: vec4<f32>,
+    @location(4) uv: vec2<f32>,
+    @location(5) material_id: u32,
 }
 
 // Early uniforms - updated once per frame during frame preparation
@@ -86,78 +123,123 @@ var texture_sampler: sampler;
 var<uniform> late_uniforms: LateUniforms;
 
 // ============================================================================
+// Materials & Gradients (Bind Group 3)
+// ============================================================================
+//
+// Materials and gradients are consolidated into a single bind group to stay
+// within wgpu's default max_bind_groups limit of 4.
+
+// Materials storage buffer - indexed by material_id from InstanceInput
+@group(3) @binding(0)
+var<storage, read> materials: array<QuadMaterial>;
+
+// Gradient definition structure (256 bytes, matches Rust GradientDefinition)
+struct GradientDefinition {
+    // Stop colors: 8 * vec4 = 128 bytes
+    stop_colors: array<vec4<f32>, 8>,
+    // Stop positions: packed as 2 * vec4 = 32 bytes
+    stop_positions: array<vec4<f32>, 2>,
+    // Stop easing: packed as 2 * vec4 = 32 bytes
+    stop_easing: array<vec4<f32>, 2>,
+    // Config: [type, tile_mode, color_space, stop_count] = 16 bytes
+    config: vec4<f32>,
+    // Type params = 16 bytes
+    params0: vec4<f32>,
+    // Extended params = 16 bytes
+    params1: vec4<f32>,
+    // Padding = 16 bytes
+    _padding: vec4<f32>,
+}
+
+// Gradient storage buffer - indexed by gradient_id from QuadMaterial
+@group(3) @binding(1)
+var<storage, read> gradients: array<GradientDefinition>;
+
+// Gradient type constants (matches Rust GradientType enum)
+const GRADIENT_LINEAR: u32 = 0u;
+const GRADIENT_RADIAL: u32 = 1u;
+const GRADIENT_CONIC: u32 = 2u;
+
+// Tile mode constants (matches Rust GradientTile enum)
+const TILE_CLAMP: u32 = 0u;
+const TILE_REPEAT: u32 = 1u;
+const TILE_MIRROR: u32 = 2u;
+
+// Color space constants (matches Rust ColorSpace enum)
+const COLORSPACE_LINEAR_SRGB: u32 = 0u;
+const COLORSPACE_OKLAB: u32 = 1u;
+
+// Pi constants
+const PI: f32 = 3.14159265359;
+const TAU: f32 = 6.28318530718;
+
+// ============================================================================
 // Vertex Shader
 // ============================================================================
 
-// Build a 2D affine transform matrix from skew and rotation
-fn build_transform(skew_x: f32, rotation: f32) -> mat2x2<f32> {
-    let cos_r = cos(rotation);
-    let sin_r = sin(rotation);
+// Convert quaternion to 3x3 rotation matrix
+fn quat_to_mat3(q: vec4<f32>) -> mat3x3<f32> {
+    let x = q.x;
+    let y = q.y;
+    let z = q.z;
+    let w = q.w;
 
-    // Rotation matrix
-    let rot = mat2x2<f32>(
-        vec2<f32>(cos_r, sin_r),
-        vec2<f32>(-sin_r, cos_r)
+    return mat3x3<f32>(
+        vec3<f32>(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y)),
+        vec3<f32>(2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x)),
+        vec3<f32>(2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y))
     );
-
-    // Shear/skew matrix (horizontal shear)
-    let shear = mat2x2<f32>(
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(skew_x, 1.0)
-    );
-
-    // Combined: first shear, then rotate
-    return rot * shear;
 }
 
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
 
-    // Unpack transform parameters
-    let skew_x = instance.transform_style.x;
-    let rotation = instance.transform_style.y;
-    let border_width = instance.border_shadow_sizes.x;
-    let shadow_softness = instance.border_shadow_sizes.y;
+    // Look up material for shadow expansion
+    let material_id = instance.material_flags.x;
+    let mat = materials[material_id];
 
-    // Expand quad for shadow rendering
-    let shadow_expand = shadow_softness + length(instance.shadow_offset);
+    // Calculate shadow expansion (need to expand quad to render shadow beyond shape bounds)
+    let shadow_offset = vec2<f32>(mat.shadow_offset_x, mat.shadow_offset_y);
+    let shadow_expand = mat.shadow_softness + length(shadow_offset);
     let expanded_size = instance.quad_size + vec2<f32>(shadow_expand * 2.0);
-    let expanded_pos = instance.quad_pos - vec2<f32>(shadow_expand);
+    let expanded_pos = instance.quad_pos.xy - vec2<f32>(shadow_expand);
+
+    // Get transform origin in normalized coords (default 0.5, 0.5, 0.5 = center)
+    let origin_2d = instance.transform_origin.xy;
 
     // Calculate vertex position relative to transform origin (before transform)
-    // transform_origin is in normalized coords (0-1), convert to position within expanded quad
-    let origin = instance.transform_origin;
-    let local_vertex = (vertex.position - origin) * expanded_size;
+    // Use expanded size for shadow rendering area
+    let local_vertex = (vertex.position - origin_2d) * expanded_size;
 
-    // Build and apply affine transform around the specified origin
-    let transform = build_transform(skew_x, rotation);
-    let transformed_vertex = transform * local_vertex;
+    // Apply scale
+    let scaled_vertex = local_vertex * instance.scale.xy;
+
+    // Apply rotation via quaternion
+    // For 2D quads, we rotate in the XY plane (z = 0)
+    let rot_matrix = quat_to_mat3(instance.rotation);
+    let rotated_3d = rot_matrix * vec3<f32>(scaled_vertex, 0.0);
+    let rotated_vertex = rotated_3d.xy;
 
     // Translate to world position (origin point in world space + transformed offset)
-    let origin_world = expanded_pos + origin * expanded_size;
-    let world_pos = origin_world + transformed_vertex;
+    // Use expanded position so shadow area starts earlier
+    let origin_world = expanded_pos + origin_2d * expanded_size;
+    let world_pos = origin_world + rotated_vertex;
 
     // Convert to NDC
+    // z position is used for depth ordering (not perspective - that's deferred)
     let ndc = (world_pos / uniforms.viewport_size) * 2.0 - 1.0;
-    out.clip_position = vec4<f32>(ndc.x, -ndc.y, 0.0, 1.0);
+    out.clip_position = vec4<f32>(ndc.x, -ndc.y, instance.quad_pos.z, 1.0);
 
     // Pass local position (pre-transform) for SDF calculation
-    // This keeps the SDF math in the original coordinate space
-    out.local_pos = (vertex.position - origin) * expanded_size;
+    // Use expanded size so SDF math covers shadow area
+    out.local_pos = (vertex.position - origin_2d) * expanded_size;
+    // Pass original size for SDF shape calculation (shadow is outside this)
     out.size = instance.quad_size;
     out.color = instance.color;
     out.radii = instance.radii;
-    out.border_shadow_sizes = instance.border_shadow_sizes;
-    out.border_color = instance.border_color;
-    out.shadow_color = instance.shadow_color;
-    out.shadow_offset = instance.shadow_offset;
-    out.transform_style = instance.transform_style;
-    out.texture_params = instance.texture_params;
     out.uv = vertex.uv;
-    out.gradient_start = instance.gradient_start;
-    out.gradient_end = instance.gradient_end;
-    out.gradient_params = instance.gradient_params;
+    out.material_id = material_id;
 
     return out;
 }
@@ -186,176 +268,304 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
 }
 
-// Simple hash function for procedural noise
-fn hash21(p: vec2<f32>) -> f32 {
-    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+// ============================================================================
+// Fragment Shader Utilities
+// ============================================================================
+
+// Compute gradient interpolation factor based on angle
+fn compute_gradient_t(local_uv: vec2<f32>, angle: f32) -> f32 {
+    // angle=0 is left-to-right, angle=PI/2 is top-to-bottom
+    let direction = vec2<f32>(cos(angle), sin(angle));
+    // Map local_uv from [-0.5, 0.5] to [0, 1] range
+    let normalized_uv = local_uv + vec2<f32>(0.5);
+    return clamp(dot(normalized_uv, direction), 0.0, 1.0);
 }
 
-// Value noise for smooth distortion
-fn value_noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-
-    // Smooth interpolation
-    let u = f * f * (3.0 - 2.0 * f);
-
-    // Four corners
-    let a = hash21(i);
-    let b = hash21(i + vec2<f32>(1.0, 0.0));
-    let c = hash21(i + vec2<f32>(0.0, 1.0));
-    let d = hash21(i + vec2<f32>(1.0, 1.0));
-
-    // Bilinear interpolation
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+// Blend source over destination (standard Porter-Duff)
+fn blend_over(dst: vec4<f32>, src: vec4<f32>) -> vec4<f32> {
+    let out_a = src.a + dst.a * (1.0 - src.a);
+    if out_a < 0.001 {
+        return vec4<f32>(0.0);
+    }
+    let out_rgb = (src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / out_a;
+    return vec4<f32>(out_rgb, out_a);
 }
 
-// Fractal noise for more organic distortion
-fn fbm_noise(p: vec2<f32>, octaves: i32) -> f32 {
-    var value = 0.0;
-    var amplitude = 0.5;
-    var frequency = 1.0;
-    var pos = p;
+// ============================================================================
+// Advanced Gradient Functions
+// ============================================================================
 
-    for (var i = 0; i < octaves; i++) {
-        value += amplitude * value_noise(pos * frequency);
-        amplitude *= 0.5;
-        frequency *= 2.0;
+// Oklab color space conversion for perceptually uniform gradients
+// Reference: https://bottosson.github.io/posts/oklab/
+
+fn linear_srgb_to_oklab(c: vec3<f32>) -> vec3<f32> {
+    let l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    let m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    let s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+
+    let l_ = pow(max(l, 0.0), 1.0 / 3.0);
+    let m_ = pow(max(m, 0.0), 1.0 / 3.0);
+    let s_ = pow(max(s, 0.0), 1.0 / 3.0);
+
+    return vec3<f32>(
+        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+    );
+}
+
+fn oklab_to_linear_srgb(c: vec3<f32>) -> vec3<f32> {
+    let l_ = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    let m_ = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    let s_ = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
+
+    return vec3<f32>(
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    );
+}
+
+// Compute t for linear gradient based on angle
+fn gradient_compute_linear_t(local_uv: vec2<f32>, angle: f32) -> f32 {
+    let direction = vec2<f32>(cos(angle), sin(angle));
+    let normalized_uv = local_uv + vec2<f32>(0.5);
+    return dot(normalized_uv, direction);
+}
+
+// Compute t for radial gradient from center
+fn gradient_compute_radial_t(local_uv: vec2<f32>, center: vec2<f32>, radius: vec2<f32>) -> f32 {
+    let normalized_uv = local_uv + vec2<f32>(0.5);
+    let delta = (normalized_uv - center) / max(radius, vec2<f32>(0.001));
+    return length(delta);
+}
+
+// Compute t for conic gradient around center
+fn gradient_compute_conic_t(local_uv: vec2<f32>, center: vec2<f32>, start_angle: f32) -> f32 {
+    let normalized_uv = local_uv + vec2<f32>(0.5);
+    let delta = normalized_uv - center;
+
+    var angle = atan2(delta.y, delta.x) - start_angle;
+    angle = angle / TAU;
+
+    if angle < 0.0 {
+        angle = angle + 1.0;
     }
 
-    return value;
+    return angle;
 }
 
-// Calculate UV distortion offset for wobbly/hand-painted effect
-fn calculate_distortion(uv: vec2<f32>, strength: f32, time: f32) -> vec2<f32> {
-    // Skip calculation if no distortion
-    let has_distortion = step(0.001, strength);
+// Apply tile mode to t value
+fn gradient_apply_tile_mode(t: f32, mode: u32) -> f32 {
+    if mode == TILE_CLAMP {
+        return clamp(t, 0.0, 1.0);
+    } else if mode == TILE_REPEAT {
+        return fract(t);
+    } else { // TILE_MIRROR
+        let t2 = t * 2.0;
+        let cycle = floor(t2);
+        let frac = fract(t2);
+        if (u32(cycle) & 1u) == 1u {
+            return 1.0 - frac;
+        }
+        return frac;
+    }
+}
 
-    // Noise-based distortion with subtle animation
-    let noise_scale = 8.0;
-    let time_offset = time * 0.5;
+// Get stop position from packed array
+fn gradient_get_stop_position(grad: GradientDefinition, index: u32) -> f32 {
+    let vec_idx = index / 4u;
+    let comp_idx = index % 4u;
+    return grad.stop_positions[vec_idx][comp_idx];
+}
 
-    let noise_x = fbm_noise(uv * noise_scale + vec2<f32>(time_offset, 0.0), 3);
-    let noise_y = fbm_noise(uv * noise_scale + vec2<f32>(0.0, time_offset + 100.0), 3);
+// Get stop easing from packed array
+fn gradient_get_stop_easing(grad: GradientDefinition, index: u32) -> f32 {
+    let vec_idx = index / 4u;
+    let comp_idx = index % 4u;
+    return grad.stop_easing[vec_idx][comp_idx];
+}
 
-    // Convert to signed offset (-0.5 to 0.5) and scale by strength
-    let offset = (vec2<f32>(noise_x, noise_y) - 0.5) * strength * has_distortion;
+// Sample gradient at t value with all options
+fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
+    let gradient_type = u32(grad.config.x);
+    let tile_mode = u32(grad.config.y);
+    let color_space = u32(grad.config.z);
+    let stop_count = u32(grad.config.w);
 
-    return offset;
+    if stop_count == 0u {
+        return vec4<f32>(0.0);
+    }
+
+    if stop_count == 1u {
+        return grad.stop_colors[0];
+    }
+
+    let t = gradient_apply_tile_mode(raw_t, tile_mode);
+
+    var lower_idx = 0u;
+    var upper_idx = 1u;
+
+    for (var i = 0u; i < stop_count - 1u; i = i + 1u) {
+        let pos = gradient_get_stop_position(grad, i);
+        if t >= pos {
+            lower_idx = i;
+            upper_idx = min(i + 1u, stop_count - 1u);
+        }
+    }
+
+    let lower_pos = gradient_get_stop_position(grad, lower_idx);
+    let upper_pos = gradient_get_stop_position(grad, upper_idx);
+    let lower_color = grad.stop_colors[lower_idx];
+    let upper_color = grad.stop_colors[upper_idx];
+    let easing = gradient_get_stop_easing(grad, upper_idx);
+
+    var local_t = 0.0;
+    let range = upper_pos - lower_pos;
+    if range > 0.0001 {
+        local_t = clamp((t - lower_pos) / range, 0.0, 1.0);
+    }
+
+    local_t = pow(local_t, easing);
+
+    var result: vec4<f32>;
+
+    if color_space == COLORSPACE_OKLAB {
+        let lower_lab = linear_srgb_to_oklab(lower_color.rgb);
+        let upper_lab = linear_srgb_to_oklab(upper_color.rgb);
+        let mixed_lab = mix(lower_lab, upper_lab, local_t);
+        let rgb = oklab_to_linear_srgb(mixed_lab);
+        let alpha = mix(lower_color.a, upper_color.a, local_t);
+        result = vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+    } else {
+        result = mix(lower_color, upper_color, local_t);
+    }
+
+    return result;
+}
+
+// Evaluate gradient at a point
+fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    let gradient_type = u32(grad.config.x);
+    let stop_count = u32(grad.config.w);
+
+    if stop_count == 0u {
+        return vec4<f32>(0.0);
+    }
+
+    let local_uv = local_pos / size;
+
+    var t: f32;
+
+    if gradient_type == GRADIENT_LINEAR {
+        let angle = grad.params0.x;
+        t = gradient_compute_linear_t(local_uv, angle);
+    } else if gradient_type == GRADIENT_RADIAL {
+        let center = grad.params0.xy;
+        let radius = grad.params0.zw;
+        t = gradient_compute_radial_t(local_uv, center, radius);
+    } else { // GRADIENT_CONIC
+        let center = grad.params0.xy;
+        let start_angle = grad.params0.z;
+        t = gradient_compute_conic_t(local_uv, center, start_angle);
+    }
+
+    return gradient_sample(grad, t);
 }
 
 // ============================================================================
-// Fragment Shader - Uber Material
+// Fragment Shader
 // ============================================================================
+//
+// Effect rendering order:
+// 1. Shadow (if shadow_softness > 0) - rendered behind shape
+// 2. Base color with optional gradient overlay
+// 3. Border (if border_width > 0) - rendered at shape edge
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Look up material properties
+    let mat = materials[in.material_id];
+
     let half_size = in.size * 0.5;
-
-    // Unpack transform parameters
-    let texture_mix = in.transform_style.z;
-    let distortion_strength = in.transform_style.w;
-
-    // Unpack texture parameters
-    let texture_id = in.texture_params.x;
-    let tile_scale = vec2<f32>(in.texture_params.y, in.texture_params.z);
 
     // Clamp radii to prevent artifacts
     let max_radius = min(half_size.x, half_size.y);
     let radii = min(in.radii, vec4<f32>(max_radius));
 
-    // Calculate distortion offset for wobbly edges
-    let distortion_offset = calculate_distortion(in.uv, distortion_strength, uniforms.time);
+    // Main shape SDF
+    let dist = sd_rounded_box(in.local_pos, half_size, radii);
 
-    // Apply distortion to local position for SDF (creates wobbly edges)
-    let distorted_local_pos = in.local_pos + distortion_offset * in.size;
-
-    // ========================================================================
-    // Shadow Pass
-    // ========================================================================
-    var color = vec4<f32>(0.0);
-
-    // Unpack border/shadow sizes
-    let border_width = in.border_shadow_sizes.x;
-    let shadow_softness = in.border_shadow_sizes.y;
-
-    // Use mix/step pattern to avoid branching
-    let has_shadow = step(0.001, shadow_softness) * step(0.001, in.shadow_color.a);
-    let shadow_pos = distorted_local_pos - in.shadow_offset;
-    let shadow_dist = sd_rounded_box(shadow_pos, half_size, radii);
-    let shadow_alpha = (1.0 - smoothstep(-shadow_softness, shadow_softness, shadow_dist)) * has_shadow;
-    color = vec4<f32>(in.shadow_color.rgb, in.shadow_color.a * shadow_alpha);
-
-    // ========================================================================
-    // Main Shape SDF
-    // ========================================================================
-    let dist = sd_rounded_box(distorted_local_pos, half_size, radii);
-
-    // Anti-aliased edge
+    // Anti-aliased edge calculation
     let aa_width = fwidth(dist);
+
+    // -------------------------------------------------------------------------
+    // 1. Shadow (rendered first, behind everything)
+    // -------------------------------------------------------------------------
+    var result = vec4<f32>(0.0);
+
+    if mat.shadow_softness > 0.0 {
+        // Offset the position for shadow
+        let shadow_pos = in.local_pos - vec2<f32>(mat.shadow_offset_x, mat.shadow_offset_y);
+        let shadow_dist = sd_rounded_box(shadow_pos, half_size, radii);
+
+        // Soft shadow using smoothstep with configurable softness
+        let shadow_alpha = 1.0 - smoothstep(-mat.shadow_softness, mat.shadow_softness * 0.5, shadow_dist);
+        let shadow_color = vec4<f32>(mat.shadow_color.rgb, mat.shadow_color.a * shadow_alpha);
+
+        // Shadow is behind everything
+        result = shadow_color;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Base color and gradient
+    // -------------------------------------------------------------------------
+    var fill_color = in.color;
+
+    // Apply gradient: advanced (gradient_id > 0) or simple (2-color)
+    if mat.gradient_id > 0u {
+        // Advanced gradient from gradient buffer
+        let grad = gradients[mat.gradient_id];
+        let gradient_color = gradient_evaluate(grad, in.local_pos, in.size);
+        fill_color = blend_over(fill_color, gradient_color);
+    } else if mat.gradient_start.a > 0.0 || mat.gradient_end.a > 0.0 {
+        // Simple 2-color gradient (backward compatible)
+        let local_uv = in.local_pos / in.size; // Normalize to [-0.5, 0.5]
+        let grad_t = compute_gradient_t(local_uv, mat.gradient_angle);
+        let gradient_color = mix(mat.gradient_start, mat.gradient_end, grad_t);
+        fill_color = blend_over(fill_color, gradient_color);
+    }
+
+    // Shape alpha for the main fill
     let shape_alpha = 1.0 - smoothstep(-aa_width, aa_width, dist);
 
-    // ========================================================================
-    // Uber Material: Gradient + Texture + Color Mixing
-    // ========================================================================
+    // -------------------------------------------------------------------------
+    // 3. Border
+    // -------------------------------------------------------------------------
+    var final_color = fill_color;
 
-    // Calculate gradient color if enabled
-    let gradient_angle = in.gradient_params.x;
-    let gradient_enabled = in.gradient_params.y;
+    if mat.border_width > 0.0 {
+        // Border is rendered at the edge of the shape
+        let inner_dist = dist + mat.border_width;
+        let border_alpha = (1.0 - smoothstep(-aa_width, aa_width, dist)) *
+                          smoothstep(-aa_width, aa_width, inner_dist);
 
-    // Compute gradient direction from angle
-    let grad_dir = vec2<f32>(cos(gradient_angle), sin(gradient_angle));
+        // Blend border color over fill color
+        let border_contribution = vec4<f32>(mat.border_color.rgb, mat.border_color.a * border_alpha);
+        let fill_contribution = vec4<f32>(fill_color.rgb, fill_color.a * shape_alpha * (1.0 - border_alpha));
 
-    // Calculate gradient t value based on local position
-    // Map from [-half_size, half_size] to [0, 1]
-    let normalized_pos = in.local_pos / in.size + 0.5;
-    let gradient_t = dot(normalized_pos - 0.5, grad_dir) + 0.5;
-    let gradient_t_clamped = clamp(gradient_t, 0.0, 1.0);
+        final_color = blend_over(fill_contribution, border_contribution);
+    } else {
+        // No border, just apply shape alpha
+        final_color = vec4<f32>(fill_color.rgb, fill_color.a * shape_alpha);
+    }
 
-    // Interpolate gradient colors
-    let gradient_color = mix(in.gradient_start, in.gradient_end, gradient_t_clamped);
+    // Composite final color over shadow
+    result = blend_over(result, final_color);
 
-    // Choose between solid color and gradient based on enabled flag
-    let base_color = mix(in.color, gradient_color, step(0.5, gradient_enabled));
-
-    // Sample texture if texture_mix > 0 and texture_id > 0
-    let has_texture = step(0.001, texture_mix) * step(0.5, texture_id);
-    let tex_uv = in.uv * tile_scale;
-    let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
-
-    // Blend between vector color (or gradient) and texture based on texture_mix
-    // When texture_mix = 0: pure vector/gradient color
-    // When texture_mix = 1: pure texture (can be grunge overlay, ornate pattern, etc.)
-    let blended_color = mix(base_color, tex_color, texture_mix * has_texture);
-
-    // Support multiplicative grunge overlay mode:
-    // If texture alpha < 1, use it as a mask/grunge effect
-    let grunge_factor = mix(1.0, tex_color.a, texture_mix * has_texture);
-    let final_fill_color = vec4<f32>(blended_color.rgb, blended_color.a * grunge_factor);
-
-    // ========================================================================
-    // Border Rendering
-    // ========================================================================
-    let has_border = step(0.001, border_width);
-
-    // Calculate inner SDF for border
-    let inner_half_size = half_size - border_width;
-    let inner_radii = max(radii - border_width, vec4<f32>(0.0));
-    let inner_dist = sd_rounded_box(distorted_local_pos, inner_half_size, inner_radii);
-
-    // Border mask: 1.0 inside border region, 0.0 inside fill region
-    let border_alpha = smoothstep(-aa_width, aa_width, inner_dist);
-
-    // Inside the shape: blend between fill and border color
-    let inside_shape = step(dist, 0.0);
-    let shape_color = mix(final_fill_color, in.border_color, border_alpha * has_border * inside_shape);
-
-    // ========================================================================
-    // Final Composite
-    // ========================================================================
-    // Mix shadow with shape
-    color = mix(color, shape_color, shape_alpha);
-
-    return color;
+    return result;
 }

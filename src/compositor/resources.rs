@@ -5,6 +5,8 @@
 //! clean borrowing patterns in the unified render API.
 
 use crate::backend::buffers::QuadInstance;
+use crate::backend::gradients::GradientBuffer;
+use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, KawasePipeline, MaterialPipeline, Pipeline,
     SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
@@ -200,6 +202,25 @@ pub struct CompositorResources {
     ///
     /// Used when accessibility settings request no blur effects.
     pub solid_region_buffer: InstanceBuffer,
+
+    /// Material cache for shared visual properties (gradients, borders, shadows).
+    ///
+    /// Materials are stored in a GPU buffer and referenced by ID from quads.
+    /// Use `compositor.materials_mut()` to add materials.
+    pub materials: MaterialCache,
+
+    /// Gradient buffer for advanced multi-stop gradients.
+    ///
+    /// Gradients are stored in a GPU buffer and referenced by ID from materials.
+    /// Use `compositor.gradients_mut()` to add gradients.
+    pub gradients: GradientBuffer,
+
+    /// Combined materials + gradients bind group (group 3).
+    ///
+    /// This bind group contains both materials and gradients storage buffers,
+    /// consolidated to stay within wgpu's default max_bind_groups limit of 4.
+    /// Use `rebuild_materials_gradients_bind_group()` after syncing to update.
+    pub materials_gradients_bind_group: wgpu::BindGroup,
 
     /// Gaussian blur pipeline
     pub blur_pipeline: Option<BlurPipeline>,
