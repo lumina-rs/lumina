@@ -41,10 +41,10 @@ mod vibrant_text;
 #[cfg(feature = "text-sdf")]
 mod sdf_text;
 
-pub use blur::{BlurPassParams, BlurPipeline, BlurUniforms};
+pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
 pub use blit::{BlitCopyParams, BlitPipeline, BlitUniforms};
-pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterUniforms};
-pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseUniforms};
+pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
+pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};
 pub use material::{
     AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
     RegionCapacityError, TemporalCompositeParams,

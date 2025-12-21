@@ -379,8 +379,7 @@ fn create_test_foreground(width: f32, height: f32) -> Vec<QuadInstance> {
                 .at(x, y)
                 .size(half_w, half_h)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, 0.2))
-                .corner_radii([12.0, 12.0, 12.0, 12.0])
-                .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.5)),
+                .corner_radii([12.0, 12.0, 12.0, 12.0]),
         );
     }
 

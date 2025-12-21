@@ -208,7 +208,7 @@ fn compositor_buffer_pool_reuse() {
     // Simulate frame 1: scale 100 quads
     let instances: Vec<QuadInstance> = (0..100)
         .map(|i| QuadInstance {
-            position: [i as f32 * 10.0, 0.0],
+            position: [i as f32 * 10.0, 0.0, 0.0],
             size: [8.0, 8.0],
             color: Color::from_rgba(1.0, 0.0, 0.0, 1.0),
             ..QuadInstance::new()
@@ -223,7 +223,7 @@ fn compositor_buffer_pool_reuse() {
     // Simulate frame 2: scale 50 quads (fewer)
     let instances2: Vec<QuadInstance> = (0..50)
         .map(|i| QuadInstance {
-            position: [i as f32 * 10.0, 0.0],
+            position: [i as f32 * 10.0, 0.0, 0.0],
             size: [8.0, 8.0],
             color: Color::from_rgba(0.0, 1.0, 0.0, 1.0),
             ..QuadInstance::new()
@@ -295,44 +295,37 @@ fn text_instance_buffer_pool_reuse() {
 #[test]
 fn quad_instance_scaling_correctness() {
     let original = QuadInstance {
-        position: [100.0, 200.0],
+        position: [100.0, 200.0, 0.0],
         size: [50.0, 30.0],
+        rotation: [0.0, 0.0, 0.0, 1.0], // No rotation
+        scale: [1.0, 1.0, 1.0],
+        transform_origin: [0.5, 0.5, 0.5], // Center
         color: Color::from_rgba(1.0, 0.5, 0.25, 0.8),
         radii: [4.0, 8.0, 12.0, 16.0],
-        border_shadow_sizes: [2.0, 10.0], // [border_width, shadow_softness]
-        border_color: Color::from_rgba(0.1, 0.2, 0.3, 1.0),
-        shadow_color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-        shadow_offset: [5.0, 5.0],
-        transform_style: [0.1, 0.2, 0.5, 0.3],
-        texture_params: [1.0, 2.0, 2.0, 0.0],
-        gradient_start: Color::from_rgba(1.0, 0.0, 0.0, 1.0),
-        gradient_end: Color::from_rgba(0.0, 0.0, 1.0, 1.0),
-        gradient_params: [0.785, 1.0, 0.0, 0.0], // 45 degrees, enabled
-        transform_origin: [0.5, 0.5], // Center
+        material_id: 0,
+        flags: 0,
+        texture_layer: 0,
+        _reserved: 0,
     };
 
     let scale = 2.0;
     let scaled = original.scaled(scale);
 
-    // Position and size should be scaled
-    assert_eq!(scaled.position, [200.0, 400.0]);
+    // Position [x, y] should be scaled, z stays the same (depth ordering)
+    assert_eq!(scaled.position, [200.0, 400.0, 0.0]);
     assert_eq!(scaled.size, [100.0, 60.0]);
 
-    // Radii, border width, shadow softness, and shadow offset should be scaled
+    // Radii should be scaled
     assert_eq!(scaled.radii, [8.0, 16.0, 24.0, 32.0]);
-    assert_eq!(scaled.border_shadow_sizes, [4.0, 20.0]); // [border_width, shadow_softness] scaled
-    assert_eq!(scaled.shadow_offset, [10.0, 10.0]);
 
-    // Colors and other properties should be preserved
+    // Color and other properties should be preserved
     assert_eq!(scaled.color, original.color);
-    assert_eq!(scaled.border_color, original.border_color);
-    assert_eq!(scaled.shadow_color, original.shadow_color);
-    assert_eq!(scaled.transform_style, original.transform_style);
-    assert_eq!(scaled.texture_params, original.texture_params);
-    assert_eq!(scaled.gradient_start, original.gradient_start);
-    assert_eq!(scaled.gradient_end, original.gradient_end);
-    assert_eq!(scaled.gradient_params, original.gradient_params);
-    assert_eq!(scaled.transform_origin, original.transform_origin); // Normalized, shouldn't scale
+    assert_eq!(scaled.rotation, original.rotation);
+    assert_eq!(scaled.scale, original.scale); // Scale factors don't scale
+    assert_eq!(scaled.transform_origin, original.transform_origin); // Normalized, doesn't scale
+    assert_eq!(scaled.material_id, original.material_id);
+    assert_eq!(scaled.flags, original.flags);
+    assert_eq!(scaled.texture_layer, original.texture_layer);
 }
 
 /// Test TextInstance scaling preserves all fields correctly

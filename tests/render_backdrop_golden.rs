@@ -372,13 +372,12 @@ fn golden_blur_with_foreground() {
 
     // Foreground content on top of the blur
     let foreground = vec![
-        // Panel border
+        // Panel (border effects now via material system)
         QuadInstance::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
             .color(Color::from_rgba(1.0, 1.0, 1.0, 0.3))
-            .corner_radii([20.0, 20.0, 20.0, 20.0])
-            .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.5)),
+            .corner_radii([20.0, 20.0, 20.0, 20.0]),
         // Title bar
         QuadInstance::new()
             .at(85.0, 60.0)

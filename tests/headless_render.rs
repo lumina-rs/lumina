@@ -58,7 +58,7 @@ fn render_simple_quad() {
 
     // Create a simple red quad
     let instances = vec![QuadInstance {
-        position: [50.0, 50.0],
+        position: [50.0, 50.0, 0.0],
         size: [100.0, 100.0],
         color: Color::from_rgb(1.0, 0.0, 0.0), // Red
         ..QuadInstance::new()
@@ -89,7 +89,7 @@ fn golden_image_rounded_rect() {
 
     // Blue rounded rectangle
     let instances = vec![QuadInstance {
-        position: [50.0, 50.0],
+        position: [50.0, 50.0, 0.0],
         size: [300.0, 200.0],
         color: Color::from_rgb(0.2, 0.4, 0.8), // Blue
         radii: [16.0, 16.0, 16.0, 16.0],
@@ -114,7 +114,7 @@ fn golden_image_rounded_rect() {
     save_png("tests/golden/rounded_rect_actual.png", &pixels, 400, 300);
 }
 
-/// Test rendering a quad with shadow
+/// Test rendering a quad with shadow (shadow effects now via material system)
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn golden_image_shadow() {
@@ -122,15 +122,12 @@ fn golden_image_shadow() {
     let mut ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create HeadlessContext");
 
-    // White card with shadow
+    // White card (shadow effects now require material integration)
     let instances = vec![QuadInstance {
-        position: [80.0, 60.0],
+        position: [80.0, 60.0, 0.0],
         size: [240.0, 180.0],
         color: Color::WHITE,
         radii: [8.0, 8.0, 8.0, 8.0],
-        border_shadow_sizes: [0.0, 20.0], // [border_width, shadow_softness]
-        shadow_color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-        shadow_offset: [8.0, 8.0],
         ..QuadInstance::new()
     }];
 
@@ -144,7 +141,7 @@ fn golden_image_shadow() {
     save_png("tests/golden/shadow_actual.png", &pixels, 400, 300);
 }
 
-/// Test rendering a quad with border
+/// Test rendering a quad with border (border effects now via material system)
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn golden_image_border() {
@@ -152,14 +149,12 @@ fn golden_image_border() {
     let mut ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create HeadlessContext");
 
-    // Light box with dark border
+    // Light box (border effects now require material integration)
     let instances = vec![QuadInstance {
-        position: [50.0, 50.0],
+        position: [50.0, 50.0, 0.0],
         size: [300.0, 200.0],
         color: Color::from_rgb(0.9, 0.9, 0.9), // Light gray
         radii: [12.0, 12.0, 12.0, 12.0],
-        border_shadow_sizes: [3.0, 0.0], // [border_width, shadow_softness]
-        border_color: Color::from_rgb(0.2, 0.2, 0.2), // Dark gray
         ..QuadInstance::new()
     }];
 
@@ -183,19 +178,19 @@ fn render_multiple_quads() {
     // Three overlapping colored rectangles
     let instances = vec![
         QuadInstance {
-            position: [50.0, 50.0],
+            position: [50.0, 50.0, 0.0],
             size: [150.0, 150.0],
             color: Color::from_rgba(1.0, 0.0, 0.0, 0.8), // Red, semi-transparent
             ..QuadInstance::new()
         },
         QuadInstance {
-            position: [100.0, 75.0],
+            position: [100.0, 75.0, 0.0],
             size: [150.0, 150.0],
             color: Color::from_rgba(0.0, 1.0, 0.0, 0.8), // Green, semi-transparent
             ..QuadInstance::new()
         },
         QuadInstance {
-            position: [150.0, 100.0],
+            position: [150.0, 100.0, 0.0],
             size: [150.0, 150.0],
             color: Color::from_rgba(0.0, 0.0, 1.0, 0.8), // Blue, semi-transparent
             ..QuadInstance::new()

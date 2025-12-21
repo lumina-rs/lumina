@@ -30,6 +30,8 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use super::sdf::StencilCompare;
+
 /// Uniform data passed to the Kawase blur shader.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -534,6 +536,423 @@ impl KawasePipeline {
     pub fn pipeline_linear(&self) -> &wgpu::RenderPipeline {
         &self.pipeline_linear
     }
+
+    /// Creates a stencil-enabled pipeline variant.
+    ///
+    /// The returned [`KawaseStencilPipeline`] can be used to perform blur operations
+    /// that are limited to regions marked in a stencil buffer. This is useful for
+    /// optimizing blur on non-rectangular shapes where scissor rects would waste
+    /// GPU work on pixels outside the actual shape.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `target_format` - The render target format
+    /// * `compare` - Stencil comparison function (typically `Equal` to blur only marked regions)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Create stencil pipeline that blurs only where stencil == 1
+    /// let stencil_blur = kawase_pipeline.create_stencil_variant(
+    ///     &device,
+    ///     format,
+    ///     StencilCompare::Equal,
+    /// );
+    ///
+    /// // In render pass:
+    /// stencil_blur.encode_blur(
+    ///     &mut encoder,
+    ///     &device,
+    ///     blur_a,
+    ///     blur_b,
+    ///     width,
+    ///     height,
+    ///     iterations,
+    ///     linear_space,
+    ///     &stencil_view,
+    ///     1, // reference value
+    /// );
+    /// ```
+    pub fn create_stencil_variant(
+        &self,
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        compare: StencilCompare,
+    ) -> KawaseStencilPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Kawase Blur Shader (Stencil)"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/kawase.wgsl").into()),
+        });
+
+        // Create uniform bind group layout (group 0)
+        let uniform_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Kawase Uniform Bind Group Layout (Stencil)"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+        // Create texture bind group layout (group 1)
+        let texture_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Kawase Texture Bind Group Layout (Stencil)"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Kawase Pipeline Layout (Stencil)"),
+            bind_group_layouts: &[&uniform_bind_group_layout, &texture_bind_group_layout],
+            push_constant_ranges: &[],
+        });
+
+        // Stencil state for test-only (blur only where stencil passes)
+        let depth_stencil = wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Stencil8,
+            depth_write_enabled: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            stencil: wgpu::StencilState {
+                front: wgpu::StencilFaceState {
+                    compare: compare.to_wgpu(),
+                    fail_op: wgpu::StencilOperation::Keep,
+                    depth_fail_op: wgpu::StencilOperation::Keep,
+                    pass_op: wgpu::StencilOperation::Keep,
+                },
+                back: wgpu::StencilFaceState {
+                    compare: compare.to_wgpu(),
+                    fail_op: wgpu::StencilOperation::Keep,
+                    depth_fail_op: wgpu::StencilOperation::Keep,
+                    pass_op: wgpu::StencilOperation::Keep,
+                },
+                read_mask: 0xFF,
+                write_mask: 0x00, // Don't write to stencil
+            },
+            bias: wgpu::DepthBiasState::default(),
+        };
+
+        // Standard pipeline (sRGB passthrough) with stencil
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Kawase Pipeline (Stencil)"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(depth_stencil.clone()),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // Linear color space pipeline with stencil
+        let pipeline_linear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Kawase Pipeline Linear (Stencil)"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main_linear"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(depth_stencil),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        KawaseStencilPipeline {
+            pipeline,
+            pipeline_linear,
+            texture_bind_group_layout,
+            compare,
+        }
+    }
+}
+
+/// A stencil-enabled variant of the Kawase blur pipeline.
+///
+/// Created by [`KawasePipeline::create_stencil_variant`]. This variant only processes
+/// pixels where the stencil test passes, reducing GPU work for non-rectangular
+/// blur regions.
+///
+/// # Performance
+///
+/// For non-rectangular shapes, stencil-based blur can save significant GPU work:
+///
+/// | Shape | Scissor Waste | Stencil Savings |
+/// |-------|---------------|-----------------|
+/// | Triangle | 50% | 50% fewer pixels |
+/// | Hexagon | 13.4% | 13.4% fewer pixels |
+/// | Star (5-pt) | 62% | 62% fewer pixels |
+///
+/// # Usage
+///
+/// First mark glass regions in stencil using [`SdfStencilPipeline`](super::SdfStencilPipeline),
+/// then blur only the marked regions:
+///
+/// ```ignore
+/// // 1. Mark glass region in stencil
+/// let stencil_write = sdf_pipeline.create_stencil_variant(&device, StencilMode::write(1));
+/// // ... render glass quads with stencil_write ...
+///
+/// // 2. Blur only where stencil == 1
+/// let stencil_blur = kawase_pipeline.create_stencil_variant(
+///     &device,
+///     format,
+///     StencilCompare::Equal,
+/// );
+/// stencil_blur.encode_blur(
+///     &mut encoder,
+///     &device,
+///     blur_a,
+///     blur_b,
+///     width,
+///     height,
+///     4,
+///     true,
+///     &stencil_view,
+///     1,
+/// );
+/// ```
+pub struct KawaseStencilPipeline {
+    pipeline: wgpu::RenderPipeline,
+    pipeline_linear: wgpu::RenderPipeline,
+    texture_bind_group_layout: wgpu::BindGroupLayout,
+    compare: StencilCompare,
+}
+
+impl KawaseStencilPipeline {
+    /// Returns a reference to the standard render pipeline.
+    #[inline]
+    pub fn pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline
+    }
+
+    /// Returns a reference to the linear color space render pipeline.
+    #[inline]
+    pub fn pipeline_linear(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline_linear
+    }
+
+    /// Returns the stencil comparison function used by this pipeline.
+    #[inline]
+    pub fn compare(&self) -> StencilCompare {
+        self.compare
+    }
+
+    /// Creates a bind group for a texture to be blurred.
+    fn create_texture_bind_group(
+        &self,
+        device: &wgpu::Device,
+        texture_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Kawase Stencil Texture Bind Group"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    /// Encodes a complete Kawase blur with stencil masking.
+    ///
+    /// Only pixels where the stencil test passes will be blurred.
+    /// Uses ping-pong buffering between `blur_a` and `blur_b` textures.
+    ///
+    /// # Arguments
+    ///
+    /// * `encoder` - Command encoder
+    /// * `device` - Device for resource creation
+    /// * `blur_a` - First ping-pong texture
+    /// * `blur_b` - Second ping-pong texture
+    /// * `width` - Texture width in pixels
+    /// * `height` - Texture height in pixels
+    /// * `iterations` - Number of blur iterations
+    /// * `linear_space` - Whether to use linear color space (prevents dark halos)
+    /// * `stencil_view` - Stencil buffer view
+    /// * `stencil_reference` - Reference value for stencil test
+    ///
+    /// # Returns
+    ///
+    /// Returns `true` if the result is in `blur_a`, `false` if in `blur_b`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_blur(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        blur_a: &wgpu::TextureView,
+        blur_b: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        iterations: u32,
+        linear_space: bool,
+        stencil_view: &wgpu::TextureView,
+        stencil_reference: u32,
+    ) -> bool {
+        let iterations = iterations.max(1);
+        let mut result_in_a = false;
+
+        // Create sampler
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Kawase Stencil Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let texel_size = [1.0 / width as f32, 1.0 / height as f32];
+
+        for i in 0..iterations {
+            let offset = i as f32 + 0.5;
+
+            let uniforms = KawaseUniforms {
+                texel_size,
+                offset,
+                _padding: 0.0,
+            };
+
+            // Create temporary uniform buffer for this iteration
+            let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Kawase Stencil Uniform Buffer"),
+                contents: bytemuck::bytes_of(&uniforms),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+
+            let uniform_bind_group_layout = self.pipeline.get_bind_group_layout(0);
+            let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Kawase Stencil Uniform Bind Group"),
+                layout: &uniform_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                }],
+            });
+
+            let (source, target) = if i % 2 == 0 {
+                (blur_a, blur_b)
+            } else {
+                (blur_b, blur_a)
+            };
+
+            let texture_bind_group = self.create_texture_bind_group(device, source, &sampler);
+
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Kawase Blur Pass (Stencil)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: stencil_view,
+                    depth_ops: None,
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            let pipeline = if linear_space {
+                &self.pipeline_linear
+            } else {
+                &self.pipeline
+            };
+
+            render_pass.set_pipeline(pipeline);
+            render_pass.set_stencil_reference(stencil_reference);
+            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &texture_bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
+
+            result_in_a = i % 2 == 1;
+        }
+
+        result_in_a
+    }
 }
 
 #[cfg(test)]
@@ -544,6 +963,48 @@ mod tests {
     fn kawase_uniforms_default() {
         let uniforms = KawaseUniforms::default();
         assert!((uniforms.offset - 0.5).abs() < 0.001);
+    }
+
+    // ========================================================================
+    // KawaseStencilPipeline Tests (non-GPU)
+    // ========================================================================
+
+    #[test]
+    fn kawase_stencil_pipeline_compare_equal() {
+        // Test that StencilCompare::Equal is properly stored
+        // Note: Actual pipeline creation requires GPU device
+        let compare = StencilCompare::Equal;
+        assert_eq!(compare.to_wgpu(), wgpu::CompareFunction::Equal);
+    }
+
+    #[test]
+    fn kawase_stencil_pipeline_compare_not_equal() {
+        let compare = StencilCompare::NotEqual;
+        assert_eq!(compare.to_wgpu(), wgpu::CompareFunction::NotEqual);
+    }
+
+    #[test]
+    fn kawase_stencil_pipeline_compare_always() {
+        let compare = StencilCompare::Always;
+        assert_eq!(compare.to_wgpu(), wgpu::CompareFunction::Always);
+    }
+
+    #[test]
+    fn kawase_stencil_pipeline_compare_never() {
+        let compare = StencilCompare::Never;
+        assert_eq!(compare.to_wgpu(), wgpu::CompareFunction::Never);
+    }
+
+    #[test]
+    fn kawase_stencil_pipeline_compare_less() {
+        let compare = StencilCompare::Less;
+        assert_eq!(compare.to_wgpu(), wgpu::CompareFunction::Less);
+    }
+
+    #[test]
+    fn kawase_stencil_pipeline_compare_greater() {
+        let compare = StencilCompare::Greater;
+        assert_eq!(compare.to_wgpu(), wgpu::CompareFunction::Greater);
     }
 
     #[test]
