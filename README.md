@@ -436,7 +436,7 @@ cargo test --features testing -- --ignored           # Run golden tests
 UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Create/update baselines
 
 # Run examples
-cargo run --example hello_sdf        # Basic SDF rendering
+cargo run --example hello_lumina     # Simplest getting-started example
 cargo run --example backdrop_demo    # Backdrop blur effects
 cargo run --example text_demo        # Typography
 cargo run --example high_refresh_demo # 120fps+ physics

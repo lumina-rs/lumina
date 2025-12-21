@@ -332,9 +332,21 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    /// Returns the current surface dimensions.
+    /// Returns the current logical size (in logical pixels).
+    ///
+    /// This is what you should use for layout calculations. Lumina handles
+    /// HiDPI scaling automatically.
     #[inline]
-    pub fn size(&self) -> (u32, u32) {
+    pub fn size(&self) -> (f32, f32) {
+        self.compositor.logical_size()
+    }
+
+    /// Returns the physical surface dimensions (in physical pixels).
+    ///
+    /// Most users should use [`size()`](Self::size) instead, which returns
+    /// logical pixels for layout.
+    #[inline]
+    pub fn physical_size(&self) -> (u32, u32) {
         (self.surface_config.width, self.surface_config.height)
     }
 
@@ -523,6 +535,7 @@ impl Renderer<'static> {
     /// Creates a new renderer from an Arc<Window>.
     ///
     /// This is a convenience method for the common case of using winit with Arc<Window>.
+    /// The scale factor is automatically extracted from the window for HiDPI support.
     ///
     /// # Errors
     /// Returns an error if GPU initialization fails.
@@ -531,7 +544,10 @@ impl Renderer<'static> {
         width: u32,
         height: u32,
     ) -> Result<Self, RenderError> {
-        Self::new(window, width, height).await
+        let scale_factor = window.scale_factor() as f32;
+        let mut renderer = Self::new(window, width, height).await?;
+        renderer.set_scale_factor(scale_factor);
+        Ok(renderer)
     }
 }
 
