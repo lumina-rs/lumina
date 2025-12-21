@@ -128,9 +128,6 @@ pub struct HeadlessContext {
     sdf_text_instance_buffer: wgpu::Buffer,
     #[cfg(feature = "text-sdf")]
     sdf_text_instance_capacity: usize,
-
-    // Optional materials buffer for effects (shadows, borders, gradients)
-    materials_buffer: Option<MaterialBuffer>,
 }
 
 impl HeadlessContext {
@@ -259,7 +256,6 @@ impl HeadlessContext {
             sdf_text_instance_buffer,
             #[cfg(feature = "text-sdf")]
             sdf_text_instance_capacity: text_initial_capacity,
-            materials_buffer: None,
         })
     }
 

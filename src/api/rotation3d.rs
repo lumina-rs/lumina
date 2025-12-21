@@ -31,9 +31,10 @@ use crate::math::quaternion;
 /// // Get quaternion for shader
 /// let quat = rotation.to_quaternion();
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Rotation3D {
     /// No rotation (identity quaternion).
+    #[default]
     None,
 
     /// Rotate around an axis by an angle.
@@ -64,12 +65,6 @@ pub enum Rotation3D {
     /// Use this when you need precise control or are interpolating
     /// between rotations using `slerp`.
     Quaternion([f32; 4]),
-}
-
-impl Default for Rotation3D {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 impl Rotation3D {

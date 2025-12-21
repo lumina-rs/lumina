@@ -752,16 +752,6 @@ impl MaterialCache {
         self.buffer.sync(device, queue)
     }
 
-    /// Returns the bind group for shader access.
-    pub fn bind_group(&self) -> &wgpu::BindGroup {
-        self.buffer.bind_group()
-    }
-
-    /// Returns the bind group layout for pipeline creation.
-    pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        self.buffer.bind_group_layout()
-    }
-
     /// Returns number of unique materials.
     pub fn len(&self) -> usize {
         self.buffer.len()

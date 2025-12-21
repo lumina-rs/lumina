@@ -63,23 +63,21 @@ impl Compositor {
         let empty_quads: &[Quad] = &[];
         let empty_foreground: &[Quad] = &[];
 
-        if let Some((regions, foreground_instances)) = backdrop {
-            if !regions.is_empty() {
-                let request = RenderRequest {
-                    encoder,
-                    output,
-                    quads: empty_quads,
-                    clear_color,
-                    time,
-                    damage,
-                    texture,
-                    backdrop: Some(BackdropRequest {
-                        regions,
-                        foreground: empty_foreground,
-                    }),
-                };
-                return self.render_with_backdrop_internal(device, queue, request, instances, foreground_instances);
-            }
+        if let Some((regions, foreground_instances)) = backdrop && !regions.is_empty() {
+            let request = RenderRequest {
+                encoder,
+                output,
+                quads: empty_quads,
+                clear_color,
+                time,
+                damage,
+                texture,
+                backdrop: Some(BackdropRequest {
+                    regions,
+                    foreground: empty_foreground,
+                }),
+            };
+            return self.render_with_backdrop_internal(device, queue, request, instances, foreground_instances);
         }
 
         // Simple path
@@ -809,7 +807,7 @@ impl Compositor {
                 region.corner_radii[3] * scale,
             ];
 
-            (config.clone(), physical_rect, adjusted_source_rect, physical_corner_radii)
+            (config, physical_rect, adjusted_source_rect, physical_corner_radii)
         }).collect();
 
         // Prepare all region uniforms upfront to avoid race condition
@@ -853,7 +851,7 @@ impl Compositor {
 
         // Now composite each region using the pre-prepared uniforms
         for (i, _region) in backdrop.regions.iter().enumerate() {
-            let (ref config, physical_rect, adjusted_source_rect, physical_corner_radii) = region_data[i];
+            let (config, physical_rect, adjusted_source_rect, physical_corner_radii) = region_data[i];
 
             // Check if this region uses adaptive vibrancy
             if let Some(ref adaptive_config) = config.adaptive {

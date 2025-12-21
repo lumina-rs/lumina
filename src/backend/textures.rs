@@ -1429,8 +1429,8 @@ impl CompressedFormat {
     /// Calculates the expected data size for a compressed texture.
     pub fn data_size(self, width: u32, height: u32) -> usize {
         let (block_w, block_h) = self.block_size();
-        let blocks_x = (width + block_w - 1) / block_w;
-        let blocks_y = (height + block_h - 1) / block_h;
+        let blocks_x = width.div_ceil(block_w);
+        let blocks_y = height.div_ceil(block_h);
         (blocks_x * blocks_y * self.bytes_per_block()) as usize
     }
 }
@@ -1496,7 +1496,7 @@ impl TextureManager {
         }
 
         let (block_w, _) = format.block_size();
-        let blocks_x = (width + block_w - 1) / block_w;
+        let blocks_x = width.div_ceil(block_w);
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label,

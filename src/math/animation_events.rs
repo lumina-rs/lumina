@@ -54,7 +54,7 @@ use std::rc::Rc;
 /// Events emitted during animation lifecycle.
 ///
 /// These events can be handled via callbacks or observed through a Signal.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum AnimationEvent {
     /// Animation has started playing.
     Started,
@@ -80,13 +80,8 @@ pub enum AnimationEvent {
     Cancelled,
 
     /// No event (default state for Signals).
+    #[default]
     None,
-}
-
-impl Default for AnimationEvent {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 /// Type alias for animation event signals.

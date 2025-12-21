@@ -224,55 +224,8 @@ pub fn regions_from_quads(quads: &[QuadInstance], config: BackdropConfig) -> Vec
     quads
         .iter()
         .filter(|q| q.has_backdrop())
-        .map(|q| BackdropRegion::from_quad(q, config.clone()))
+        .map(|q| BackdropRegion::from_quad(q, config))
         .collect()
-}
-
-/// Extracts BackdropRegions from quads that have backdrop-enabled materials.
-///
-/// This scans the quads, looks up each quad's material, and creates a
-/// BackdropRegion for any quad whose material has `backdrop_blur_enabled == 1`.
-///
-/// The region's config is derived from the material's embedded backdrop settings
-/// (blur_radius, vibrancy, brightness, noise, tint).
-///
-/// # Arguments
-/// * `quads` - The quads to scan
-/// * `materials` - The material cache to look up material properties
-///
-/// # Returns
-/// A tuple of (backdrop_regions, non_backdrop_quads) where:
-/// - `backdrop_regions` - BackdropRegions for quads with backdrop materials
-/// - `non_backdrop_quads` - Indices of quads that DON'T have backdrop materials
-///
-/// # Example
-/// ```ignore
-/// let (regions, solid_indices) = extract_backdrop_from_materials(&quads, &materials);
-/// // regions contains BackdropRegions for blur materials
-/// // solid_indices contains indices of non-blur quads
-/// ```
-pub fn extract_backdrop_from_materials(
-    quads: &[QuadInstance],
-    materials: &crate::backend::materials::MaterialBuffer,
-) -> (Vec<BackdropRegion>, Vec<usize>) {
-    let mut regions = Vec::new();
-    let mut solid_indices = Vec::new();
-
-    for (i, quad) in quads.iter().enumerate() {
-        let material_id = quad.material_id;
-        if let Some(material) = materials.get(material_id) {
-            if material.backdrop_blur_enabled != 0 {
-                regions.push(BackdropRegion::from_quad_material(quad, material));
-            } else {
-                solid_indices.push(i);
-            }
-        } else {
-            // No material or material not found - treat as solid
-            solid_indices.push(i);
-        }
-    }
-
-    (regions, solid_indices)
 }
 
 #[cfg(test)]
