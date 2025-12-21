@@ -175,7 +175,8 @@ pub enum StencilCompare {
 }
 
 impl StencilCompare {
-    fn to_wgpu(self) -> wgpu::CompareFunction {
+    /// Converts to wgpu compare function.
+    pub fn to_wgpu(self) -> wgpu::CompareFunction {
         match self {
             Self::Always => wgpu::CompareFunction::Always,
             Self::Never => wgpu::CompareFunction::Never,
@@ -785,6 +786,73 @@ impl SdfPipeline {
     #[inline]
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_format
+    }
+
+    /// Creates a bind group layout compatible with [`TextureArray`].
+    ///
+    /// Use this layout when creating [`TextureArray`] instances for batched
+    /// multi-texture rendering. The layout uses `D2Array` view dimension
+    /// instead of `D2`, allowing sampling from multiple texture layers.
+    ///
+    /// # Shader Integration
+    ///
+    /// To use texture arrays, create a shader variant that declares:
+    /// ```wgsl
+    /// @group(1) @binding(0) var texture_array: texture_2d_array<f32>;
+    /// @group(1) @binding(1) var texture_sampler: sampler;
+    /// ```
+    ///
+    /// Then sample using the `texture_layer` from the vertex output:
+    /// ```wgsl
+    /// let color = textureSample(texture_array, texture_sampler, uv, i32(in.texture_layer));
+    /// ```
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Create array-compatible layout
+    /// let array_layout = sdf_pipeline.create_texture_array_bind_group_layout(&device);
+    ///
+    /// // Create texture array with this layout
+    /// let icons = TextureArray::new(&device, &array_layout, 32, 32, 256, Some("Icons"));
+    ///
+    /// // Add textures
+    /// let sword = icons.add(&queue, &sword_pixels)?;
+    /// let shield = icons.add(&queue, &shield_pixels)?;
+    ///
+    /// // Render quads with layer indices
+    /// let quad = Quad::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(32.0, 32.0)
+    ///     .with_texture_layer(sword, 1.0);
+    /// ```
+    ///
+    /// [`TextureArray`]: crate::backend::textures::TextureArray
+    pub fn create_texture_array_bind_group_layout(
+        &self,
+        device: &wgpu::Device,
+    ) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("SDF Texture Array Bind Group Layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        })
     }
 }
 

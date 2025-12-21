@@ -521,8 +521,15 @@ pub struct QuadInstance {
     /// Bit 0-7: shape_type (0=RoundedRect, 1=Ellipse, 2=Polygon)
     /// Bit 8-15: reserved for future flags
     pub flags: u32,
+
+    // === Texture Array Support ===
+    /// Texture array layer index for use with [`TextureArray`].
+    ///
+    /// When using a texture array, this specifies which layer to sample.
+    /// Ignored when using regular single textures.
+    pub texture_layer: u32,
     /// Reserved for future use (maintains GPU alignment).
-    pub _reserved: [u32; 2],
+    pub _reserved: u32,
 }
 
 impl Default for QuadInstance {
@@ -620,7 +627,8 @@ impl QuadInstance {
         radii: [0.0; 4],
         material_id: 0,
         flags: 0,
-        _reserved: [0; 2],
+        texture_layer: 0,
+        _reserved: 0,
     };
 
     /// Creates a new QuadInstance with default values.
@@ -843,6 +851,35 @@ impl QuadInstance {
     }
 
     // =========================================================================
+    // Builder Methods - Texture Array
+    // =========================================================================
+
+    /// Sets the texture array layer index for use with [`TextureArray`].
+    ///
+    /// When rendering with a texture array (many same-sized textures packed into layers),
+    /// this specifies which layer to sample. All quads using the same TextureArray
+    /// can be drawn in a single batch with a single bind group.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Create array once
+    /// let mut icons = TextureArray::new(&device, layout, 32, 32, 256, Some("Icons"));
+    /// let sword = icons.add(&queue, &sword_pixels)?;
+    /// let shield = icons.add(&queue, &shield_pixels)?;
+    ///
+    /// // Use layers in quads - all render in single draw call
+    /// let quads = vec![
+    ///     QuadInstance::new().at(0.0, 0.0).size(32.0, 32.0).texture_layer(sword),
+    ///     QuadInstance::new().at(40.0, 0.0).size(32.0, 32.0).texture_layer(shield),
+    /// ];
+    /// ```
+    #[inline]
+    pub const fn with_texture_layer(mut self, layer: u32) -> Self {
+        self.texture_layer = layer;
+        self
+    }
+
+    // =========================================================================
     // Utility Methods
     // =========================================================================
 
@@ -880,6 +917,7 @@ impl QuadInstance {
             ],
             material_id: self.material_id,
             flags: self.flags,
+            texture_layer: self.texture_layer,
             _reserved: self._reserved,
         }
     }
@@ -1131,5 +1169,86 @@ impl SdfTextInstance {
             ],
             glyph_uv_bounds: self.glyph_uv_bounds,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ==========================================================================
+    // QuadInstance Texture Layer Tests
+    // ==========================================================================
+
+    #[test]
+    fn quad_instance_new_default_texture_layer() {
+        let instance = QuadInstance::new();
+        assert_eq!(instance.texture_layer, 0);
+    }
+
+    #[test]
+    fn quad_instance_with_texture_layer() {
+        let instance = QuadInstance::new().with_texture_layer(42);
+        assert_eq!(instance.texture_layer, 42);
+    }
+
+    #[test]
+    fn quad_instance_with_texture_layer_zero() {
+        let instance = QuadInstance::new().with_texture_layer(0);
+        assert_eq!(instance.texture_layer, 0);
+    }
+
+    #[test]
+    fn quad_instance_with_texture_layer_high_index() {
+        let instance = QuadInstance::new().with_texture_layer(255);
+        assert_eq!(instance.texture_layer, 255);
+    }
+
+    #[test]
+    fn quad_instance_with_texture_layer_max() {
+        // Should work with u32::MAX
+        let instance = QuadInstance::new().with_texture_layer(u32::MAX);
+        assert_eq!(instance.texture_layer, u32::MAX);
+    }
+
+    #[test]
+    fn quad_instance_texture_layer_chain() {
+        // texture_layer should work in builder chains
+        let instance = QuadInstance::new()
+            .at(100.0, 200.0)
+            .size(50.0, 50.0)
+            .with_texture_layer(7)
+            .color(Color::WHITE);
+
+        assert_eq!(instance.texture_layer, 7);
+        assert_eq!(instance.position[0], 100.0);
+        assert_eq!(instance.size[0], 50.0);
+    }
+
+    #[test]
+    fn quad_instance_texture_layer_with_material_flags() {
+        // texture_layer is stored in material_flags[2]
+        let instance = QuadInstance::new()
+            .with_texture_layer(10);
+
+        assert_eq!(instance.texture_layer, 10);
+        // texture_layer is the same as material_flags[2] in layout
+    }
+
+    // ==========================================================================
+    // QuadInstance Size Tests
+    // ==========================================================================
+
+    #[test]
+    fn quad_instance_size_matches_expected() {
+        // QuadInstance should be 108 bytes (27 f32 values)
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 108);
+    }
+
+    #[test]
+    fn quad_instance_reserved_field() {
+        // After texture_layer, there should still be a reserved u32
+        let instance = QuadInstance::new();
+        assert_eq!(instance._reserved, 0);
     }
 }

@@ -558,6 +558,58 @@ fn style_texture_tile() {
     assert_eq!(style.texture_scale, [4.0, 4.0]);
 }
 
+// === Texture Layer Builder Tests (TextureArray support) ===
+
+#[test]
+fn style_texture_layer() {
+    let style = Style::new().texture_layer(3);
+    assert_eq!(style.texture_layer, 3);
+}
+
+#[test]
+fn style_texture_layer_zero() {
+    // Layer 0 is the first layer in an array
+    let style = Style::new().texture_layer(0);
+    assert_eq!(style.texture_layer, 0);
+}
+
+#[test]
+fn style_texture_layer_high_index() {
+    // High indices for large texture arrays
+    let style = Style::new().texture_layer(255);
+    assert_eq!(style.texture_layer, 255);
+}
+
+#[test]
+fn style_texture_layer_default_zero() {
+    // Default should be 0 (first layer or no layer)
+    let style = Style::new();
+    assert_eq!(style.texture_layer, 0);
+}
+
+#[test]
+fn style_texture_layer_with_texture() {
+    // texture_layer can be used alongside texture()
+    let style = Style::new()
+        .texture(TextureId(10), 0.8)
+        .texture_layer(5);
+
+    assert_eq!(style.texture, TextureId(10));
+    assert_eq!(style.texture_layer, 5);
+    assert!((style.texture_mix - 0.8).abs() < 0.001);
+}
+
+#[test]
+fn style_texture_layer_with_scale() {
+    // texture_layer works with texture_scale
+    let style = Style::new()
+        .texture_layer(7)
+        .texture_scale(2.0, 2.0);
+
+    assert_eq!(style.texture_layer, 7);
+    assert_eq!(style.texture_scale, [2.0, 2.0]);
+}
+
 // === Distortion Builder Tests ===
 
 #[test]

@@ -80,8 +80,8 @@ struct InstanceInput {
     @location(7) color: vec4<f32>,            // [r, g, b, a]
     @location(8) radii: vec4<f32>,            // corner radii [tl, tr, br, bl]
 
-    // Material reference (for Phase 3 material buffer integration)
-    @location(9) material_flags: vec4<u32>,   // [material_id, flags, reserved0, reserved1]
+    // Material reference and texture array support
+    @location(9) material_flags: vec4<u32>,   // [material_id, flags, texture_layer, reserved]
 }
 
 struct VertexOutput {
@@ -92,6 +92,7 @@ struct VertexOutput {
     @location(3) radii: vec4<f32>,
     @location(4) uv: vec2<f32>,
     @location(5) material_id: u32,
+    @location(6) texture_layer: u32,
 }
 
 // Early uniforms - updated once per frame during frame preparation
@@ -113,6 +114,8 @@ struct LateUniforms {
 var<uniform> uniforms: Uniforms;
 
 // Texture bindings for material system
+// Note: Use texture_array_bind_group_layout() for TextureArray support.
+// When using arrays, bind texture_2d_array instead of texture_2d.
 @group(1) @binding(0)
 var texture_atlas: texture_2d<f32>;
 @group(1) @binding(1)
@@ -240,6 +243,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.radii = instance.radii;
     out.uv = vertex.uv;
     out.material_id = material_id;
+    out.texture_layer = instance.material_flags.z;
 
     return out;
 }

@@ -292,6 +292,38 @@ impl Quad {
         self
     }
 
+    /// Sets the texture array layer index for use with [`TextureArray`].
+    ///
+    /// When using a texture array (multiple same-sized textures packed into layers),
+    /// this specifies which layer to sample. All quads using the same TextureArray
+    /// can be drawn in a single batch with a single bind group.
+    ///
+    /// # Arguments
+    ///
+    /// * `layer` - The layer index returned by [`TextureArray::add()`]
+    /// * `mix` - Blend factor (0.0 = pure color, 1.0 = pure texture)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Create array once
+    /// let mut icons = TextureArray::new(&device, layout, 32, 32, 256, Some("Icons"));
+    /// let sword = icons.add(&queue, &sword_pixels)?;
+    /// let shield = icons.add(&queue, &shield_pixels)?;
+    ///
+    /// // Use layers in quads
+    /// let quads = vec![
+    ///     Quad::new().at(0.0, 0.0).size(32.0, 32.0).with_texture_layer(sword, 1.0),
+    ///     Quad::new().at(40.0, 0.0).size(32.0, 32.0).with_texture_layer(shield, 1.0),
+    /// ];
+    /// ```
+    #[inline]
+    pub fn with_texture_layer(mut self, layer: u32, mix: f32) -> Self {
+        self.style = self.style.texture_layer(layer);
+        self.style.texture_mix = mix;
+        self
+    }
+
     // =========================================================================
     // Queries
     // =========================================================================
@@ -357,7 +389,8 @@ impl Quad {
             radii: self.style.corner_radii,
             material_id: self.style.material_id,
             flags,
-            _reserved: [0; 2],
+            texture_layer: self.style.texture_layer,
+            _reserved: 0,
         }
     }
 }
@@ -498,7 +531,8 @@ impl Quad {
             radii: self.style.corner_radii,
             material_id,
             flags,
-            _reserved: [0; 2],
+            texture_layer: 0,
+            _reserved: 0,
         }
     }
 }
@@ -687,6 +721,73 @@ mod tests {
         assert_eq!(quad.style.texture, tex_id);
         assert!((quad.style.texture_mix - 1.0).abs() < 0.001);
         assert_eq!(quad.style.texture_scale, [4.0, 4.0]);
+    }
+
+    // ==========================================================================
+    // Texture Layer Tests (TextureArray support)
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_with_texture_layer() {
+        let quad = Quad::new().with_texture_layer(5, 0.8);
+        assert_eq!(quad.style.texture_layer, 5);
+        assert!((quad.style.texture_mix - 0.8).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_quad_texture_layer_zero() {
+        // Layer 0 is valid (first layer in array)
+        let quad = Quad::new().with_texture_layer(0, 1.0);
+        assert_eq!(quad.style.texture_layer, 0);
+    }
+
+    #[test]
+    fn test_quad_texture_layer_high_index() {
+        // High layer indices should work (up to u32::MAX)
+        let quad = Quad::new().with_texture_layer(255, 1.0);
+        assert_eq!(quad.style.texture_layer, 255);
+    }
+
+    #[test]
+    fn test_quad_texture_layer_to_instance() {
+        let quad = Quad::new().with_texture_layer(42, 0.9);
+        let instance = quad.to_instance();
+        assert_eq!(instance.texture_layer, 42);
+    }
+
+    #[test]
+    fn test_quad_texture_layer_default_zero() {
+        // Without setting texture_layer, it defaults to 0
+        let quad = Quad::new();
+        assert_eq!(quad.style.texture_layer, 0);
+        let instance = quad.to_instance();
+        assert_eq!(instance.texture_layer, 0);
+    }
+
+    #[test]
+    fn test_quad_texture_layer_with_other_texture_props() {
+        // texture_layer should work alongside texture and texture_scale
+        let tex_id = TextureId(10);
+        let quad = Quad::new()
+            .with_texture(tex_id, 0.5)
+            .with_texture_layer(3, 0.75)
+            .with_texture_scale(2.0, 2.0);
+
+        assert_eq!(quad.style.texture, tex_id);
+        assert_eq!(quad.style.texture_layer, 3);
+        assert!((quad.style.texture_mix - 0.75).abs() < 0.001); // Last mix wins
+        assert_eq!(quad.style.texture_scale, [2.0, 2.0]);
+    }
+
+    #[test]
+    fn test_quad_texture_layer_mix_override() {
+        // with_texture_layer overrides mix from with_texture
+        let tex_id = TextureId(1);
+        let quad = Quad::new()
+            .with_texture(tex_id, 0.5)
+            .with_texture_layer(7, 1.0);
+
+        assert!((quad.style.texture_mix - 1.0).abs() < 0.001);
     }
 
     // ==========================================================================

@@ -428,6 +428,13 @@ pub struct Style {
     pub texture_mix: f32,
     /// Texture tiling scale [x, y]. Default is [1.0, 1.0].
     pub texture_scale: [f32; 2],
+    /// Texture array layer index for use with [`TextureArray`].
+    ///
+    /// When using a texture array (multiple same-sized textures packed into layers),
+    /// this specifies which layer to sample. Default is 0.
+    ///
+    /// This field is ignored when using regular textures (non-array).
+    pub texture_layer: u32,
 
     // === Distortion Properties ===
 
@@ -501,6 +508,7 @@ impl Style {
             texture: TextureId::NONE,
             texture_mix: 0.0,
             texture_scale: [1.0, 1.0],
+            texture_layer: 0,
             // Distortion default
             distortion: 0.0,
             // Interaction defaults
@@ -1157,6 +1165,29 @@ impl Style {
     #[inline]
     pub const fn texture_tile(mut self, scale: f32) -> Self {
         self.texture_scale = [scale, scale];
+        self
+    }
+
+    /// Sets the texture array layer index.
+    ///
+    /// When using [`TextureArray`] for batched rendering of many same-sized textures,
+    /// this specifies which layer (texture) to sample.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Create array for icons
+    /// let icons = TextureArray::new(&device, layout, 32, 32, 256, Some("Icons"));
+    /// let sword_layer = icons.add(&queue, &sword_pixels)?;
+    /// let shield_layer = icons.add(&queue, &shield_pixels)?;
+    ///
+    /// // Use layers in quads
+    /// let sword_quad = Quad::new()
+    ///     .with_texture_layer(sword_layer, 1.0);
+    /// ```
+    #[inline]
+    pub const fn texture_layer(mut self, layer: u32) -> Self {
+        self.texture_layer = layer;
         self
     }
 
