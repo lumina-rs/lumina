@@ -411,4 +411,116 @@ mod tests {
         };
         assert!(simulated_needs_backdrop(Some(&backdrop)));
     }
+
+    // ==========================================================================
+    // InstanceBackdropRequest Tests
+    // ==========================================================================
+
+    #[test]
+    fn instance_backdrop_request_empty_regions() {
+        let regions: &[BackdropRegion] = &[];
+        let foreground: &[QuadInstance] = &[];
+        let backdrop = InstanceBackdropRequest { regions, foreground };
+        assert!(backdrop.regions.is_empty());
+        assert!(backdrop.foreground.is_empty());
+    }
+
+    #[test]
+    fn instance_backdrop_request_with_regions() {
+        let region = BackdropRegion::frosted_glass(0.0, 0.0, 100.0, 100.0);
+        let foreground: &[QuadInstance] = &[];
+        let backdrop = InstanceBackdropRequest {
+            regions: &[region],
+            foreground,
+        };
+        assert!(!backdrop.regions.is_empty());
+        assert_eq!(backdrop.regions.len(), 1);
+    }
+
+    #[test]
+    fn instance_backdrop_request_with_foreground() {
+        let instances = [
+            QuadInstance::default(),
+            QuadInstance::default(),
+        ];
+        let backdrop = InstanceBackdropRequest {
+            regions: &[],
+            foreground: &instances,
+        };
+        assert_eq!(backdrop.foreground.len(), 2);
+    }
+
+    #[test]
+    fn instance_backdrop_request_with_regions_and_foreground() {
+        let region = BackdropRegion::frosted_glass(50.0, 50.0, 200.0, 150.0);
+        let instances = [QuadInstance::default()];
+        let backdrop = InstanceBackdropRequest {
+            regions: &[region],
+            foreground: &instances,
+        };
+        assert_eq!(backdrop.regions.len(), 1);
+        assert_eq!(backdrop.foreground.len(), 1);
+    }
+
+    // ==========================================================================
+    // InstanceRenderRequest needs_backdrop Tests
+    // ==========================================================================
+
+    /// Helper function that mimics InstanceRenderRequest::needs_backdrop logic
+    fn simulated_instance_needs_backdrop(backdrop: Option<&InstanceBackdropRequest>) -> bool {
+        backdrop
+            .map(|b| !b.regions.is_empty())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn instance_render_request_no_backdrop() {
+        assert!(!simulated_instance_needs_backdrop(None));
+    }
+
+    #[test]
+    fn instance_render_request_empty_regions() {
+        let foreground: &[QuadInstance] = &[];
+        let backdrop = InstanceBackdropRequest {
+            regions: &[],
+            foreground,
+        };
+        assert!(!simulated_instance_needs_backdrop(Some(&backdrop)));
+    }
+
+    #[test]
+    fn instance_render_request_with_foreground_but_no_regions() {
+        let instances = [QuadInstance::default()];
+        let backdrop = InstanceBackdropRequest {
+            regions: &[],
+            foreground: &instances,
+        };
+        // Still simple because regions are empty (foreground doesn't trigger backdrop path)
+        assert!(!simulated_instance_needs_backdrop(Some(&backdrop)));
+    }
+
+    #[test]
+    fn instance_render_request_needs_backdrop_with_regions() {
+        let region = BackdropRegion::frosted_glass(0.0, 0.0, 100.0, 100.0);
+        let foreground: &[QuadInstance] = &[];
+        let backdrop = InstanceBackdropRequest {
+            regions: &[region],
+            foreground,
+        };
+        assert!(simulated_instance_needs_backdrop(Some(&backdrop)));
+    }
+
+    #[test]
+    fn instance_render_request_needs_backdrop_multiple_regions() {
+        let regions = [
+            BackdropRegion::frosted_glass(0.0, 0.0, 100.0, 100.0),
+            BackdropRegion::vibrant_dark(200.0, 200.0, 150.0, 150.0),
+        ];
+        let foreground: &[QuadInstance] = &[];
+        let backdrop = InstanceBackdropRequest {
+            regions: &regions,
+            foreground,
+        };
+        assert!(simulated_instance_needs_backdrop(Some(&backdrop)));
+    }
 }

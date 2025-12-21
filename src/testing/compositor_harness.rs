@@ -29,7 +29,9 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 use crate::backend::pipelines::PipelineSet;
 use crate::backend::readback::TextureReadback;
-use crate::compositor::{BackdropRegion, BackdropRequest, Compositor, CompositorError, RenderRequest};
+use crate::compositor::{
+    BackdropRegion, Compositor, CompositorError, InstanceBackdropRequest, InstanceRenderRequest,
+};
 use crate::testing::golden::{ComparisonResult, GoldenTest, GoldenTestError};
 
 /// Error type for compositor test harness operations.
@@ -192,13 +194,13 @@ impl CompositorTestHarness {
             label: Some("Compositor Test Encoder"),
         });
 
-        self.compositor.render(
+        self.compositor.render_instances(
             device,
             queue,
-            RenderRequest {
+            InstanceRenderRequest {
                 encoder: &mut encoder,
                 output: &render_target.view,
-                quads,
+                instances: quads,
                 clear_color,
                 time: 0.0,
                 damage: None,
@@ -234,18 +236,18 @@ impl CompositorTestHarness {
             label: Some("Compositor Backdrop Test Encoder"),
         });
 
-        self.compositor.render(
+        self.compositor.render_instances(
             device,
             queue,
-            RenderRequest {
+            InstanceRenderRequest {
                 encoder: &mut encoder,
                 output: &render_target.view,
-                quads: background,
+                instances: background,
                 clear_color,
                 time: 0.0,
                 damage: None,
                 texture: None,
-                backdrop: Some(BackdropRequest { regions, foreground }),
+                backdrop: Some(InstanceBackdropRequest { regions, foreground }),
             },
         )?;
 

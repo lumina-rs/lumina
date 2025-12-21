@@ -459,8 +459,10 @@ mod tests {
 
         let quads = tree.generate_quads();
         assert_eq!(quads.len(), 1);
-        // transform_origin is now [x, y, z] - default z is 0.5
-        assert_eq!(quads[0].transform_origin, [0.5, 0.5, 0.5]);
+        // Check transform_origin via to_instance() which produces the GPU data
+        let instance = quads[0].to_instance();
+        // transform_origin is [x, y, z] - default is center (0.5, 0.5, 0.5)
+        assert_eq!(instance.transform_origin, [0.5, 0.5, 0.5]);
     }
 
     #[test]
@@ -477,7 +479,8 @@ mod tests {
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        assert_eq!(quads[0].transform_origin, [0.0, 0.0, 0.0]);
+        let instance = quads[0].to_instance();
+        assert_eq!(instance.transform_origin, [0.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -495,7 +498,8 @@ mod tests {
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        assert_eq!(quads[0].transform_origin, [0.25, 0.75, 0.5]);
+        let instance = quads[0].to_instance();
+        assert_eq!(instance.transform_origin, [0.25, 0.75, 0.5]);
     }
 
     // ==========================================================================
@@ -515,7 +519,8 @@ mod tests {
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        assert_eq!(quads[0].material_id, 0);
+        // material_id is stored in style
+        assert_eq!(quads[0].style.material_id, 0);
     }
 
     #[test]
@@ -532,6 +537,6 @@ mod tests {
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        assert_eq!(quads[0].material_id, 42);
+        assert_eq!(quads[0].style.material_id, 42);
     }
 }

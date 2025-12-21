@@ -25,6 +25,12 @@ impl Color {
     pub const BLACK: Self = Self::new(0.0, 0.0, 0.0, 1.0);
     /// Opaque white
     pub const WHITE: Self = Self::new(1.0, 1.0, 1.0, 1.0);
+    /// Opaque red
+    pub const RED: Self = Self::new(1.0, 0.0, 0.0, 1.0);
+    /// Opaque green
+    pub const GREEN: Self = Self::new(0.0, 1.0, 0.0, 1.0);
+    /// Opaque blue
+    pub const BLUE: Self = Self::new(0.0, 0.0, 1.0, 1.0);
 
     /// Creates a new color from linear sRGB components.
     #[inline]

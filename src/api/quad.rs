@@ -506,6 +506,12 @@ impl Quad {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::Rotation3D;
+    use crate::api::style::TextureId;
+
+    // ==========================================================================
+    // Basic Builder Tests
+    // ==========================================================================
 
     #[test]
     fn test_quad_builder() {
@@ -550,5 +556,305 @@ mod tests {
         assert_eq!(quad.style.background, Color::BLUE);
         assert_eq!(quad.style.corner_radii, [8.0; 4]);
         assert!(quad.has_effects());
+    }
+
+    #[test]
+    fn test_quad_default() {
+        let quad = Quad::default();
+        assert_eq!(quad.position, [0.0, 0.0, 0.0]);
+        assert_eq!(quad.size, [100.0, 100.0]);
+    }
+
+    // ==========================================================================
+    // Geometry Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_at_3d() {
+        let quad = Quad::new().at_3d(10.0, 20.0, 5.0);
+        assert_eq!(quad.position, [10.0, 20.0, 5.0]);
+    }
+
+    #[test]
+    fn test_quad_z() {
+        let quad = Quad::new().at(10.0, 20.0).z(15.0);
+        assert_eq!(quad.position, [10.0, 20.0, 15.0]);
+    }
+
+    #[test]
+    fn test_quad_bounds() {
+        let quad = Quad::new().at(50.0, 100.0).size(200.0, 150.0);
+        assert_eq!(quad.bounds(), [50.0, 100.0, 200.0, 150.0]);
+    }
+
+    // ==========================================================================
+    // Material Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_material() {
+        let quad = Quad::new().material(42);
+        assert_eq!(quad.style.material_id, 42);
+    }
+
+    #[test]
+    fn test_quad_material_in_to_instance() {
+        let quad = Quad::new().material(7);
+        let instance = quad.to_instance();
+        assert_eq!(instance.material_id, 7);
+    }
+
+    // ==========================================================================
+    // Rotation Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_rotation() {
+        use std::f32::consts::PI;
+        let quad = Quad::new().rotation(PI / 2.0);
+        assert!((quad.style.rotation - PI / 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_quad_rotate() {
+        use std::f32::consts::PI;
+        let quad = Quad::new().rotate(PI / 4.0);
+        assert!((quad.style.rotation - PI / 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_quad_rotate_degrees() {
+        let quad = Quad::new().rotate_degrees(90.0);
+        let expected = 90.0_f32.to_radians();
+        assert!((quad.style.rotation - expected).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_quad_rotation_3d() {
+        let rotation = Rotation3D::euler(0.5, 0.3, 0.1);
+        let quad = Quad::new().rotation_3d(rotation.clone());
+        assert!(matches!(quad.style.rotation_3d, Rotation3D::Euler { .. }));
+    }
+
+    #[test]
+    fn test_quad_rotation_3d_in_to_instance() {
+        // Euler angles are in degrees
+        let rotation = Rotation3D::euler(0.0, 0.0, 90.0);
+        let quad = Quad::new().rotation_3d(rotation);
+        let instance = quad.to_instance();
+        // Should produce a quaternion representing Z rotation
+        // For 90 degrees around Z: [0, 0, sin(45°), cos(45°)]
+        let half_angle = std::f32::consts::PI / 4.0;
+        assert!((instance.rotation[2] - half_angle.sin()).abs() < 0.01);
+        assert!((instance.rotation[3] - half_angle.cos()).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_quad_2d_rotation_fallback_in_to_instance() {
+        use std::f32::consts::PI;
+        let quad = Quad::new().rotate(PI / 4.0); // 45 degrees
+        let instance = quad.to_instance();
+        // 2D rotation should be encoded as Z rotation in quaternion
+        let half_angle = PI / 8.0;
+        assert!((instance.rotation[2] - half_angle.sin()).abs() < 0.01);
+        assert!((instance.rotation[3] - half_angle.cos()).abs() < 0.01);
+    }
+
+    // ==========================================================================
+    // Texture Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_with_texture() {
+        let tex_id = TextureId(5);
+        let quad = Quad::new().with_texture(tex_id, 0.75);
+        assert_eq!(quad.style.texture, tex_id);
+        assert!((quad.style.texture_mix - 0.75).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_quad_with_texture_scale() {
+        let quad = Quad::new().with_texture_scale(2.0, 3.0);
+        assert_eq!(quad.style.texture_scale, [2.0, 3.0]);
+    }
+
+    #[test]
+    fn test_quad_texture_full_chain() {
+        let tex_id = TextureId(1);
+        let quad = Quad::new()
+            .with_texture(tex_id, 1.0)
+            .with_texture_scale(4.0, 4.0);
+        assert_eq!(quad.style.texture, tex_id);
+        assert!((quad.style.texture_mix - 1.0).abs() < 0.001);
+        assert_eq!(quad.style.texture_scale, [4.0, 4.0]);
+    }
+
+    // ==========================================================================
+    // Transform Origin Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_transform_origin() {
+        let quad = Quad::new().transform_origin(0.25, 0.75);
+        assert_eq!(quad.style.transform_origin, [0.25, 0.75]);
+    }
+
+    #[test]
+    fn test_quad_transform_origin_in_to_instance() {
+        let quad = Quad::new().transform_origin(0.0, 1.0);
+        let instance = quad.to_instance();
+        assert_eq!(instance.transform_origin[0], 0.0);
+        assert_eq!(instance.transform_origin[1], 1.0);
+    }
+
+    // ==========================================================================
+    // Z-Index Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_z_index() {
+        let quad = Quad::new().z_index(10.0);
+        // z_index should update both style and position
+        assert!((quad.style.z_index - 10.0).abs() < 0.001);
+        assert!((quad.position[2] - 10.0).abs() < 0.001);
+    }
+
+    // ==========================================================================
+    // Effect Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_skew_is_effect() {
+        let quad = Quad::new().skew(0.5);
+        assert!(quad.has_effects());
+    }
+
+    #[test]
+    fn test_quad_distortion_is_effect() {
+        let quad = Quad::new().distortion(0.1);
+        assert!(quad.has_effects());
+    }
+
+    #[test]
+    fn test_quad_gradient_is_effect() {
+        let quad = Quad::new().gradient(Color::RED, Color::BLUE);
+        assert!(quad.has_effects());
+        assert!(quad.style.gradient_enabled);
+    }
+
+    #[test]
+    fn test_quad_gradient_angle() {
+        let quad = Quad::new()
+            .gradient(Color::WHITE, Color::BLACK)
+            .gradient_angle_degrees(45.0);
+        let expected = 45.0_f32.to_radians();
+        assert!((quad.style.gradient_angle - expected).abs() < 0.001);
+    }
+
+    // ==========================================================================
+    // Backdrop Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_backdrop() {
+        let quad = Quad::new().backdrop(20.0);
+        assert!(quad.style.backdrop);
+        assert!(quad.needs_backdrop());
+    }
+
+    #[test]
+    fn test_quad_backdrop_flag_in_to_instance() {
+        use crate::backend::buffers::QuadInstance;
+        let quad = Quad::new().backdrop(15.0);
+        let instance = quad.to_instance();
+        assert!(instance.flags & QuadInstance::FLAG_NEEDS_BACKDROP != 0);
+    }
+
+    // ==========================================================================
+    // Corner Radii Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_corner_radii_individual() {
+        let quad = Quad::new().corner_radii([5.0, 10.0, 15.0, 20.0]);
+        assert_eq!(quad.style.corner_radii, [5.0, 10.0, 15.0, 20.0]);
+    }
+
+    // ==========================================================================
+    // Conversion Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_to_instance() {
+        let quad = Quad::new()
+            .at(100.0, 200.0)
+            .size(50.0, 75.0)
+            .color(Color::RED)
+            .corner_radius(8.0);
+
+        let instance = quad.to_instance();
+        assert_eq!(instance.position, [100.0, 200.0, 0.0]);
+        assert_eq!(instance.size, [50.0, 75.0]);
+        assert_eq!(instance.color, Color::RED);
+        assert_eq!(instance.radii, [8.0; 4]);
+    }
+
+    #[test]
+    fn test_quad_from_impl() {
+        let quad = Quad::new().at(10.0, 20.0).size(30.0, 40.0);
+        let instance: crate::backend::buffers::QuadInstance = quad.into();
+        assert_eq!(instance.position, [10.0, 20.0, 0.0]);
+        assert_eq!(instance.size, [30.0, 40.0]);
+    }
+
+    #[test]
+    fn test_quad_ref_from_impl() {
+        let quad = Quad::new().at(5.0, 10.0).size(15.0, 20.0);
+        let instance: crate::backend::buffers::QuadInstance = (&quad).into();
+        assert_eq!(instance.position, [5.0, 10.0, 0.0]);
+        assert_eq!(instance.size, [15.0, 20.0]);
+    }
+
+    // ==========================================================================
+    // Material Conversion Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_quad_to_material_no_effects() {
+        let quad = Quad::new().color(Color::WHITE);
+        let material = quad.to_material();
+        // Default material should have zero shadow, border, etc.
+        assert!((material.shadow_softness - 0.0).abs() < 0.001);
+        assert!((material.border_width - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_quad_to_material_with_shadow() {
+        let quad = Quad::new().shadow(15.0, Color::BLACK, [2.0, 4.0]);
+        let material = quad.to_material();
+        assert!((material.shadow_softness - 15.0).abs() < 0.001);
+        assert_eq!(material.shadow_offset, [2.0, 4.0]);
+    }
+
+    #[test]
+    fn test_quad_to_material_with_border() {
+        let quad = Quad::new().border(3.0, Color::WHITE);
+        let material = quad.to_material();
+        assert!((material.border_width - 3.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_quad_to_material_with_skew() {
+        let quad = Quad::new().skew(0.3);
+        let material = quad.to_material();
+        // skew is a [f32; 2] array - skew_x goes in first element
+        assert!((material.skew[0] - 0.3).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_quad_to_material_with_distortion() {
+        let quad = Quad::new().distortion(0.05);
+        let material = quad.to_material();
+        assert!((material.distortion - 0.05).abs() < 0.001);
     }
 }
