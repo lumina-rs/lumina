@@ -332,8 +332,8 @@ mod tests {
         let scene = TestSceneBuilder::new(800, 600);
         let red = Color::from_rgb(1.0, 0.0, 0.0);
         let quad = scene.solid_rect(10.0, 20.0, 100.0, 50.0, red);
-        // QuadInstance uses position and size internally
-        assert_eq!(quad.position, [10.0, 20.0]);
+        // QuadInstance uses position [x, y, z] and size internally
+        assert_eq!(quad.position, [10.0, 20.0, 0.0]);
         assert_eq!(quad.size, [100.0, 50.0]);
     }
 
@@ -343,7 +343,7 @@ mod tests {
         let blue = Color::from_rgb(0.0, 0.0, 1.0);
         let quad = scene.centered_rect(200.0, 100.0, blue);
         // Should be centered: (800-200)/2 = 300, (600-100)/2 = 250
-        assert_eq!(quad.position, [300.0, 250.0]);
+        assert_eq!(quad.position, [300.0, 250.0, 0.0]);
         assert_eq!(quad.size, [200.0, 100.0]);
     }
 

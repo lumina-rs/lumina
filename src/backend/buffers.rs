@@ -2,7 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::api::{Color, TextureId};
+use crate::api::Color;
 
 /// Instance data for a single text glyph quad.
 ///
@@ -476,50 +476,53 @@ impl QuadVertex {
 /// Instance data for a single quad.
 ///
 /// This is the data passed per-instance to render many quads in a single draw call.
-/// Supports affine transformations (skew, rotation) and material mixing for
-/// stylized aesthetics (slanted geometry, grunge textures, wobbly edges).
+/// 3D-ready with explicit transform fields. Material properties (borders, shadows,
+/// gradients, textures) are stored in a separate `MaterialBuffer` and referenced
+/// by `material_id`.
+///
+/// # Shader Locations
+///
+/// Uses 8 shader locations (2-9), well under the 16-location limit:
+/// - loc 2: position (Float32x3)
+/// - loc 3: size (Float32x2)
+/// - loc 4: rotation (Float32x4)
+/// - loc 5: scale (Float32x3)
+/// - loc 6: transform_origin (Float32x3)
+/// - loc 7: color (Float32x4)
+/// - loc 8: radii (Float32x4)
+/// - loc 9: material_flags (Uint32x4)
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct QuadInstance {
-    /// Position [x, y] in pixels
-    pub position: [f32; 2],
-    /// Size [width, height] in pixels
+    // === Geometry (3D-ready) ===
+    /// Position [x, y, z] in logical pixels. Z controls depth ordering.
+    pub position: [f32; 3],
+    /// Size [width, height] in logical pixels.
     pub size: [f32; 2],
-    /// Background color
+
+    // === 3D Transform ===
+    /// Rotation as quaternion [x, y, z, w]. Default [0, 0, 0, 1] = no rotation.
+    pub rotation: [f32; 4],
+    /// Scale factors [x, y, z]. Default [1, 1, 1].
+    pub scale: [f32; 3],
+    /// Transform origin [x, y, z] normalized (0-1). Default [0.5, 0.5, 0.5] = center.
+    pub transform_origin: [f32; 3],
+
+    // === Appearance ===
+    /// Background color [r, g, b, a]. Per-quad since it often varies.
     pub color: Color,
-    /// Corner radii [top-left, top-right, bottom-right, bottom-left]
+    /// Corner radii [top-left, top-right, bottom-right, bottom-left].
     pub radii: [f32; 4],
-    /// Border and shadow sizes packed as [border_width, shadow_softness]
-    /// - border_width: Border thickness in pixels
-    /// - shadow_softness: Shadow blur radius in pixels
-    pub border_shadow_sizes: [f32; 2],
-    /// Border color
-    pub border_color: Color,
-    /// Shadow color
-    pub shadow_color: Color,
-    /// Shadow offset [x, y]
-    pub shadow_offset: [f32; 2],
-    /// Transform style parameters packed as [skew_x, rotation, texture_mix, distortion_strength]
-    /// - skew_x: Horizontal shear factor for slanted geometry
-    /// - rotation: Rotation angle in radians
-    /// - texture_mix: Blend factor (0.0 = pure vector, 1.0 = pure texture)
-    /// - distortion_strength: SDF wobble intensity for hand-painted edges
-    pub transform_style: [f32; 4],
-    /// Texture layer index and parameters [texture_id, tile_scale_x, tile_scale_y, _reserved]
-    /// texture_id: Index into texture array (0 = no texture)
-    pub texture_params: [f32; 4],
-    /// Gradient start color
-    pub gradient_start: Color,
-    /// Gradient end color
-    pub gradient_end: Color,
-    /// Gradient parameters [angle_radians, enabled, _, _]
-    /// - angle: Direction in radians (0 = left-to-right, PI/2 = top-to-bottom)
-    /// - enabled: 1.0 = use gradient, 0.0 = use solid color
-    pub gradient_params: [f32; 4],
-    /// Transform origin as normalized coordinates [x, y] where (0,0) is top-left
-    /// and (1,1) is bottom-right. Default is (0.5, 0.5) for center.
-    /// Transforms (rotation, skew) are applied around this point.
-    pub transform_origin: [f32; 2],
+
+    // === Material Reference ===
+    /// Index into MaterialBuffer. 0 = default material (no effects).
+    pub material_id: u32,
+    /// Instance flags for future features (shape_type, visibility, etc.).
+    /// Bit 0-7: shape_type (0=RoundedRect, 1=Ellipse, 2=Polygon)
+    /// Bit 8-15: reserved for future flags
+    pub flags: u32,
+    /// Reserved for future use (maintains GPU alignment).
+    pub _reserved: [u32; 2],
 }
 
 impl Default for QuadInstance {
@@ -528,98 +531,77 @@ impl Default for QuadInstance {
     }
 }
 
+// QuadInstance flag bits
+impl QuadInstance {
+    /// Flag bit: Quad needs backdrop blur processing.
+    ///
+    /// When set, the compositor will automatically:
+    /// 1. Create a backdrop region from this quad's rect and radii
+    /// 2. Partition this quad into the foreground pass
+    ///
+    /// Use with `needs_backdrop()` builder method.
+    pub const FLAG_NEEDS_BACKDROP: u32 = 1 << 8;
+
+    /// Flag bits 0-7: Shape type (reserved for future use).
+    pub const FLAG_SHAPE_MASK: u32 = 0xFF;
+}
+
 impl QuadInstance {
     /// Vertex buffer layout for instanced rendering.
     ///
-    /// Uses 14 shader locations (2-15), leaving 0-1 for vertex attributes.
-    /// Total: 16 locations (wgpu limit).
+    /// Uses 8 shader locations (2-9), well under the 16-location limit.
+    /// Locations 0-1 are reserved for QuadVertex (position, uv).
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &[
-            // position [x, y]
+            // position [x, y, z]
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
+                format: wgpu::VertexFormat::Float32x3,
                 offset: 0,
                 shader_location: 2,
             },
             // size [width, height]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x2,
-                offset: 8,
+                offset: 12,
                 shader_location: 3,
+            },
+            // rotation [x, y, z, w] quaternion
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 20,
+                shader_location: 4,
+            },
+            // scale [x, y, z]
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 36,
+                shader_location: 5,
+            },
+            // transform_origin [x, y, z]
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 48,
+                shader_location: 6,
             },
             // color [r, g, b, a]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
-                offset: 16,
-                shader_location: 4,
+                offset: 60,
+                shader_location: 7,
             },
             // radii [tl, tr, br, bl]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
-                offset: 32,
-                shader_location: 5,
-            },
-            // border_shadow_sizes [border_width, shadow_softness]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 48,
-                shader_location: 6,
-            },
-            // border_color [r, g, b, a]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 56,
-                shader_location: 7,
-            },
-            // shadow_color [r, g, b, a]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 72,
+                offset: 76,
                 shader_location: 8,
             },
-            // shadow_offset [x, y]
+            // material_flags [material_id, flags, reserved0, reserved1]
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 88,
+                format: wgpu::VertexFormat::Uint32x4,
+                offset: 92,
                 shader_location: 9,
-            },
-            // transform_style [skew_x, rotation, texture_mix, distortion_strength]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 96,
-                shader_location: 10,
-            },
-            // texture_params [texture_id, tile_scale_x, tile_scale_y, _reserved]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 112,
-                shader_location: 11,
-            },
-            // gradient_start [r, g, b, a]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 128,
-                shader_location: 12,
-            },
-            // gradient_end [r, g, b, a]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 144,
-                shader_location: 13,
-            },
-            // gradient_params [angle, enabled, _, _]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 160,
-                shader_location: 14,
-            },
-            // transform_origin [x, y] normalized (0-1)
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 176,
-                shader_location: 15,
             },
         ],
     };
@@ -629,35 +611,57 @@ impl QuadInstance {
     /// This is equivalent to `QuadInstance::new()` but can be used where a const value is required,
     /// such as initializing fixed-size arrays in `StaticQuadBuffer`.
     pub const DEFAULT: Self = Self {
-        position: [0.0, 0.0],
+        position: [0.0, 0.0, 0.0],
         size: [100.0, 100.0],
+        rotation: [0.0, 0.0, 0.0, 1.0], // Identity quaternion
+        scale: [1.0, 1.0, 1.0],
+        transform_origin: [0.5, 0.5, 0.5], // Center by default
         color: Color::WHITE,
         radii: [0.0; 4],
-        border_shadow_sizes: [0.0, 0.0], // [border_width, shadow_softness]
-        border_color: Color::TRANSPARENT,
-        shadow_color: Color::TRANSPARENT,
-        shadow_offset: [0.0, 0.0],
-        transform_style: [0.0, 0.0, 0.0, 0.0],
-        texture_params: [0.0, 1.0, 1.0, 0.0],
-        gradient_start: Color::TRANSPARENT,
-        gradient_end: Color::TRANSPARENT,
-        gradient_params: [0.0, 0.0, 0.0, 0.0],
-        transform_origin: [0.5, 0.5], // Center by default
+        material_id: 0,
+        flags: 0,
+        _reserved: [0; 2],
     };
 
-    /// Creates a new QuadInstance with default values (no transforms, no texture, no gradient).
+    /// Creates a new QuadInstance with default values.
     pub const fn new() -> Self {
         Self::DEFAULT
     }
 
+    /// Creates a new QuadInstance at position with size.
+    ///
+    /// This is a convenience constructor matching the pattern from the migration guide.
+    pub const fn at_size(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            position: [x, y, 0.0],
+            size: [width, height],
+            ..Self::DEFAULT
+        }
+    }
+
     // =========================================================================
-    // Builder Methods
+    // Builder Methods - Position & Size
     // =========================================================================
 
-    /// Sets the position (top-left corner) in pixels.
+    /// Sets the 2D position (top-left corner) in pixels.
     #[inline]
     pub const fn at(mut self, x: f32, y: f32) -> Self {
-        self.position = [x, y];
+        self.position[0] = x;
+        self.position[1] = y;
+        self
+    }
+
+    /// Sets the 3D position in pixels.
+    #[inline]
+    pub const fn at_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.position = [x, y, z];
+        self
+    }
+
+    /// Sets the z-index for depth ordering.
+    #[inline]
+    pub const fn z(mut self, z: f32) -> Self {
+        self.position[2] = z;
         self
     }
 
@@ -667,6 +671,10 @@ impl QuadInstance {
         self.size = [width, height];
         self
     }
+
+    // =========================================================================
+    // Builder Methods - Color & Appearance
+    // =========================================================================
 
     /// Sets the background color.
     #[inline]
@@ -689,194 +697,149 @@ impl QuadInstance {
         self
     }
 
-    /// Sets the border width and color.
-    #[inline]
-    pub const fn border(mut self, width: f32, color: Color) -> Self {
-        self.border_shadow_sizes[0] = width;
-        self.border_color = color;
-        self
-    }
+    // =========================================================================
+    // Builder Methods - 3D Transforms
+    // =========================================================================
 
-    /// Sets the drop shadow properties.
-    #[inline]
-    pub const fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
-        self.border_shadow_sizes[1] = softness;
-        self.shadow_color = color;
-        self.shadow_offset = offset;
-        self
-    }
-
-    /// Sets horizontal skew/shear for slanted geometry.
-    #[inline]
-    pub const fn skew(mut self, skew_x: f32) -> Self {
-        self.transform_style[0] = skew_x;
-        self
-    }
-
-    /// Sets rotation angle in radians.
-    #[inline]
-    pub const fn rotation(mut self, radians: f32) -> Self {
-        self.transform_style[1] = radians;
-        self
-    }
-
-    /// Sets texture blend factor (0.0 = pure color, 1.0 = pure texture).
-    #[inline]
-    pub const fn texture_mix(mut self, mix: f32) -> Self {
-        self.transform_style[2] = mix;
-        self
-    }
-
-    /// Sets SDF distortion strength for wobbly/hand-painted edges.
-    #[inline]
-    pub const fn distortion(mut self, strength: f32) -> Self {
-        self.transform_style[3] = strength;
-        self
-    }
-
-    /// Sets the texture ID for material rendering.
-    #[inline]
-    pub const fn texture_id(mut self, id: f32) -> Self {
-        self.texture_params[0] = id;
-        self
-    }
-
-    /// Sets texture tiling scale.
-    #[inline]
-    pub const fn texture_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
-        self.texture_params[1] = scale_x;
-        self.texture_params[2] = scale_y;
-        self
-    }
-
-    /// Sets the texture for this quad with a blend factor.
-    ///
-    /// This is a convenience method that sets both the texture ID and blend mix
-    /// in one call. The color specified via `.color()` or `.color_rgba()` acts
-    /// as a tint color that's blended with the texture.
-    ///
-    /// # Arguments
-    /// * `id` - The texture ID from [`TextureManager`](crate::TextureManager)
-    /// * `mix` - Blend factor (0.0 = pure color, 1.0 = pure texture)
+    /// Sets 3D rotation from a [`Rotation3D`](crate::Rotation3D) value.
     ///
     /// # Example
     /// ```ignore
-    /// let quad = QuadInstance::new()
-    ///     .color(1.0, 0.5, 0.2, 1.0)  // Orange tint
-    ///     .with_texture(splash_texture, 0.8);  // 80% texture blend
+    /// use lumina::Rotation3D;
+    ///
+    /// let card = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(200.0, 150.0)
+    ///     .rotation_3d(Rotation3D::rotate_y(45.0));
     /// ```
     #[inline]
-    pub fn with_texture(mut self, id: TextureId, mix: f32) -> Self {
-        self.texture_params[0] = id.0 as f32;
-        self.transform_style[2] = mix;
+    pub fn rotation_3d(mut self, rotation: crate::api::Rotation3D) -> Self {
+        self.rotation = rotation.to_quaternion();
         self
     }
 
-    /// Sets the texture as a grunge/alpha mask.
+    /// Sets rotation directly from a quaternion [x, y, z, w].
     ///
-    /// Similar to [`with_texture`](Self::with_texture), but semantically intended
-    /// for grunge textures that add weathering, dirt, or painterly effects to
-    /// the quad's edges.
-    ///
-    /// # Arguments
-    /// * `id` - The texture ID from [`TextureManager`](crate::TextureManager)
-    /// * `intensity` - Effect intensity (0.0 = no effect, 1.0 = full grunge)
+    /// For most use cases, prefer [`rotation_3d`](Self::rotation_3d) with
+    /// the ergonomic [`Rotation3D`](crate::Rotation3D) API.
     #[inline]
-    pub fn with_grunge(mut self, id: TextureId, intensity: f32) -> Self {
-        self.texture_params[0] = id.0 as f32;
-        self.transform_style[2] = intensity;
+    pub const fn rotation_quat(mut self, quat: [f32; 4]) -> Self {
+        self.rotation = quat;
         self
     }
 
-    /// Sets texture tiling scale with a [`TextureId`] check.
-    ///
-    /// Convenience method for setting tiling scale. Values > 1.0 tile the
-    /// texture, values < 1.0 stretch it.
-    ///
-    /// # Arguments
-    /// * `scale_x` - Horizontal tiling scale
-    /// * `scale_y` - Vertical tiling scale
+    /// Sets 3D scale factors.
     #[inline]
-    pub fn with_texture_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
-        self.texture_params[1] = scale_x;
-        self.texture_params[2] = scale_y;
+    pub const fn scale_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.scale = [x, y, z];
         self
     }
 
-    /// Sets a linear gradient fill.
-    ///
-    /// When enabled, the gradient replaces the solid color. The gradient
-    /// direction is controlled by the angle parameter.
-    ///
-    /// # Arguments
-    /// * `start` - Gradient start color
-    /// * `end` - Gradient end color
-    ///
-    /// # Example
-    /// ```ignore
-    /// let quad = QuadInstance::new()
-    ///     .gradient(Color::from_hex(0xFF0000), Color::from_hex(0x0000FF))  // Red to blue
-    ///     .gradient_angle(std::f32::consts::FRAC_PI_4);  // 45 degrees
-    /// ```
+    /// Sets uniform scale for all axes.
     #[inline]
-    pub const fn gradient(mut self, start: Color, end: Color) -> Self {
-        self.gradient_start = start;
-        self.gradient_end = end;
-        self.gradient_params[1] = 1.0; // enabled
+    pub const fn scale_uniform(mut self, s: f32) -> Self {
+        self.scale = [s, s, s];
         self
     }
 
-    /// Sets the gradient angle in radians.
-    ///
-    /// - 0.0: Left to right
-    /// - PI/2: Top to bottom
-    /// - PI: Right to left
-    /// - 3*PI/2: Bottom to top
+    /// Sets 2D scale (x, y) with z=1.0.
     #[inline]
-    pub const fn gradient_angle(mut self, radians: f32) -> Self {
-        self.gradient_params[0] = radians;
+    pub const fn scale_2d(mut self, x: f32, y: f32) -> Self {
+        self.scale = [x, y, 1.0];
         self
     }
 
-    /// Disables the gradient, reverting to solid color.
-    #[inline]
-    pub const fn no_gradient(mut self) -> Self {
-        self.gradient_params[1] = 0.0;
-        self
-    }
-
-    /// Sets the transform origin as normalized coordinates.
+    /// Sets the 2D transform origin as normalized coordinates.
     ///
-    /// The origin determines the pivot point for rotation and skew transforms.
+    /// The origin determines the pivot point for rotation and scale transforms.
     /// Coordinates are normalized where (0,0) is top-left and (1,1) is bottom-right.
     ///
     /// # Arguments
     ///
     /// * `x` - Horizontal position (0.0 = left, 0.5 = center, 1.0 = right)
     /// * `y` - Vertical position (0.0 = top, 0.5 = center, 1.0 = bottom)
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // Rotate around top-left corner (expanding menu effect)
-    /// let quad = QuadInstance::new()
-    ///     .transform_origin(0.0, 0.0)
-    ///     .rotation(0.1);
-    ///
-    /// // Scale from center (default behavior)
-    /// let quad = QuadInstance::new()
-    ///     .transform_origin(0.5, 0.5)
-    ///     .rotation(0.5);
-    ///
-    /// // Rotate around bottom-center (pendulum effect)
-    /// let quad = QuadInstance::new()
-    ///     .transform_origin(0.5, 1.0)
-    ///     .rotation(0.2);
-    /// ```
     #[inline]
     pub const fn transform_origin(mut self, x: f32, y: f32) -> Self {
-        self.transform_origin = [x, y];
+        self.transform_origin[0] = x;
+        self.transform_origin[1] = y;
         self
+    }
+
+    /// Sets the 3D transform origin as normalized coordinates.
+    #[inline]
+    pub const fn transform_origin_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.transform_origin = [x, y, z];
+        self
+    }
+
+    // =========================================================================
+    // Builder Methods - Material
+    // =========================================================================
+
+    /// Sets the material ID for this quad.
+    ///
+    /// Material ID 0 is the default (no material effects).
+    /// Use [`MaterialBuffer`](crate::MaterialBuffer) or [`MaterialCache`](crate::MaterialCache)
+    /// to create materials and obtain IDs.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Create material once
+    /// let card_material_id = materials.add(
+    ///     Material::new()
+    ///         .border(2.0, Color::BLACK)
+    ///         .shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0])
+    ///         .build()
+    /// );
+    ///
+    /// // Quads reference material by ID
+    /// let quad = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(200.0, 150.0)
+    ///     .material(card_material_id);
+    /// ```
+    #[inline]
+    pub const fn material(mut self, id: u32) -> Self {
+        self.material_id = id;
+        self
+    }
+
+    /// Sets instance flags.
+    ///
+    /// Flags are used for future features like shape type selection.
+    #[inline]
+    pub const fn with_flags(mut self, flags: u32) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    /// Marks this quad as needing backdrop blur processing.
+    ///
+    /// When set, the compositor's partition helpers will:
+    /// 1. Create a backdrop region from this quad's rect and radii
+    /// 2. Place this quad in the foreground pass (rendered after blur)
+    ///
+    /// Use this with materials that have `backdrop_blur()` enabled.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let glass_panel = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(300.0, 200.0)
+    ///     .corner_radius(16.0)
+    ///     .material(frosted_glass_material_id)
+    ///     .needs_backdrop();  // Enable backdrop blur processing
+    /// ```
+    #[inline]
+    pub const fn needs_backdrop(mut self) -> Self {
+        self.flags |= Self::FLAG_NEEDS_BACKDROP;
+        self
+    }
+
+    /// Returns true if this quad needs backdrop blur processing.
+    #[inline]
+    pub const fn has_backdrop(&self) -> bool {
+        (self.flags & Self::FLAG_NEEDS_BACKDROP) != 0
     }
 
     // =========================================================================
@@ -886,21 +849,28 @@ impl QuadInstance {
     /// Returns a new QuadInstance with all dimensional properties scaled.
     ///
     /// Used internally by the compositor for HiDPI rendering. Scales:
-    /// - position, size
+    /// - position (x, y, z)
+    /// - size
     /// - corner radii
-    /// - border width, shadow softness, and shadow offset
     ///
     /// Preserved (non-dimensional):
-    /// - colors (background, border, shadow, gradient)
-    /// - transform_style (rotation/skew angles, texture mix, distortion strength)
-    /// - texture_params (texture ID and tiling)
-    /// - gradient_params (angle and enabled flag)
+    /// - color
+    /// - rotation (quaternion, already normalized)
+    /// - scale factors (ratios, not pixels)
     /// - transform_origin (normalized coordinates, not pixels)
+    /// - material_id, flags
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
-            position: [self.position[0] * scale, self.position[1] * scale],
+            position: [
+                self.position[0] * scale,
+                self.position[1] * scale,
+                self.position[2], // z doesn't scale (depth ordering)
+            ],
             size: [self.size[0] * scale, self.size[1] * scale],
+            rotation: self.rotation,
+            scale: self.scale, // Scale factors don't scale
+            transform_origin: self.transform_origin, // Normalized, doesn't scale
             color: self.color,
             radii: [
                 self.radii[0] * scale,
@@ -908,22 +878,9 @@ impl QuadInstance {
                 self.radii[2] * scale,
                 self.radii[3] * scale,
             ],
-            border_shadow_sizes: [
-                self.border_shadow_sizes[0] * scale, // border_width
-                self.border_shadow_sizes[1] * scale, // shadow_softness
-            ],
-            border_color: self.border_color,
-            shadow_color: self.shadow_color,
-            shadow_offset: [
-                self.shadow_offset[0] * scale,
-                self.shadow_offset[1] * scale,
-            ],
-            transform_style: self.transform_style,
-            texture_params: self.texture_params,
-            gradient_start: self.gradient_start,
-            gradient_end: self.gradient_end,
-            gradient_params: self.gradient_params,
-            transform_origin: self.transform_origin, // Normalized, doesn't scale
+            material_id: self.material_id,
+            flags: self.flags,
+            _reserved: self._reserved,
         }
     }
 }

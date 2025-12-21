@@ -1,6 +1,7 @@
 //! Declarative styling for views.
 
 use crate::api::cursor::CursorStyle;
+use crate::api::rotation3d::Rotation3D;
 use crate::api::Color;
 
 /// Texture identifier for material system.
@@ -374,12 +375,30 @@ pub struct Style {
     /// Horizontal skew/shear factor for slanted geometry.
     /// Positive values slant right, negative slant left.
     pub skew_x: f32,
-    /// Rotation angle in radians around the transform origin.
+    /// Rotation angle in radians around the transform origin (2D rotation).
     pub rotation: f32,
     /// Transform origin as normalized coordinates [x, y] where (0,0) is top-left
     /// and (1,1) is bottom-right. Default is [0.5, 0.5] (center).
     /// Transforms (rotation, skew) are applied around this point.
     pub transform_origin: [f32; 2],
+
+    // === 3D Transform Properties ===
+
+    /// 3D rotation using axis-angle, euler, or quaternion representation.
+    /// When set, overrides the 2D `rotation` field.
+    pub rotation_3d: Rotation3D,
+    /// 3D scale factors [x, y, z]. Default is [1.0, 1.0, 1.0].
+    pub scale_3d: [f32; 3],
+    /// Z component of transform origin. Combined with transform_origin [x, y]
+    /// to form a 3D origin point. Default is 0.5 (center).
+    pub transform_origin_z: f32,
+
+    // === Material Reference ===
+
+    /// Material ID for shared effects (border, shadow, gradient, texture, backdrop).
+    /// 0 = no material (effects come from Style properties instead).
+    /// Non-zero values reference materials in a MaterialBuffer.
+    pub material_id: u32,
 
     // === Gradient Properties ===
 
@@ -391,6 +410,15 @@ pub struct Style {
     pub gradient_angle: f32,
     /// Whether gradient is enabled. When false, uses solid background color.
     pub gradient_enabled: bool,
+    /// Advanced gradient ID into GradientBuffer.
+    ///
+    /// When non-zero, overrides the simple 2-color gradient with a multi-stop
+    /// gradient from the GradientBuffer. Supports:
+    /// - Up to 8 color stops
+    /// - Linear, radial, and conic types
+    /// - Perceptual Oklab color interpolation
+    /// - Tile modes (clamp, repeat, mirror)
+    pub advanced_gradient_id: u32,
 
     // === Material Properties ===
 
@@ -457,11 +485,18 @@ impl Style {
             skew_x: 0.0,
             rotation: 0.0,
             transform_origin: [0.5, 0.5], // Center by default
+            // 3D transform defaults
+            rotation_3d: Rotation3D::None,
+            scale_3d: [1.0, 1.0, 1.0],
+            transform_origin_z: 0.5,
+            // Material defaults
+            material_id: 0,
             // Gradient defaults
             gradient_start: Color::TRANSPARENT,
             gradient_end: Color::TRANSPARENT,
             gradient_angle: 0.0,
             gradient_enabled: false,
+            advanced_gradient_id: 0,
             // Material defaults
             texture: TextureId::NONE,
             texture_mix: 0.0,
@@ -892,6 +927,94 @@ impl Style {
         self
     }
 
+    // === 3D Transform Builders ===
+
+    /// Sets 3D rotation using the Rotation3D type.
+    ///
+    /// When set, this takes precedence over the 2D `rotation` field.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Rotation3D};
+    ///
+    /// // Card flip animation around Y axis
+    /// Style::new()
+    ///     .rotation_3d(Rotation3D::rotate_y(45.0));
+    ///
+    /// // Tilted panel
+    /// Style::new()
+    ///     .rotation_3d(Rotation3D::euler(15.0, 30.0, 0.0));
+    /// ```
+    #[inline]
+    pub const fn rotation_3d(mut self, rotation: Rotation3D) -> Self {
+        self.rotation_3d = rotation;
+        self
+    }
+
+    /// Sets 3D rotation around the Y axis (yaw).
+    ///
+    /// Convenience method for the common card flip pattern.
+    #[inline]
+    pub fn rotate_y(mut self, degrees: f32) -> Self {
+        self.rotation_3d = Rotation3D::rotate_y(degrees);
+        self
+    }
+
+    /// Sets 3D rotation around the X axis (pitch).
+    ///
+    /// Tilts the element forward or backward.
+    #[inline]
+    pub fn rotate_x(mut self, degrees: f32) -> Self {
+        self.rotation_3d = Rotation3D::rotate_x(degrees);
+        self
+    }
+
+    /// Sets 3D scale factors.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - Horizontal scale (1.0 = normal)
+    /// * `y` - Vertical scale (1.0 = normal)
+    /// * `z` - Depth scale (1.0 = normal, affects 3D rotations)
+    #[inline]
+    pub const fn scale_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.scale_3d = [x, y, z];
+        self
+    }
+
+    /// Sets uniform 3D scale.
+    #[inline]
+    pub const fn scale_uniform(mut self, scale: f32) -> Self {
+        self.scale_3d = [scale, scale, scale];
+        self
+    }
+
+    /// Sets the 3D transform origin.
+    ///
+    /// Combines X, Y, and Z components for the pivot point of 3D transforms.
+    #[inline]
+    pub const fn transform_origin_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.transform_origin = [x, y];
+        self.transform_origin_z = z;
+        self
+    }
+
+    /// Sets the material ID for shared effects.
+    ///
+    /// Materials allow multiple elements to share the same visual effects
+    /// (border, shadow, gradient, texture, backdrop blur) without duplicating
+    /// the data for each quad.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Material ID from a MaterialBuffer. 0 = no material.
+    #[inline]
+    pub const fn material(mut self, id: u32) -> Self {
+        self.material_id = id;
+        self
+    }
+
     // === Gradient Builders ===
 
     /// Sets a linear gradient background.
@@ -952,6 +1075,48 @@ impl Style {
     #[inline]
     pub const fn no_gradient(mut self) -> Self {
         self.gradient_enabled = false;
+        self
+    }
+
+    /// Sets an advanced multi-stop gradient from a GradientBuffer.
+    ///
+    /// Advanced gradients support:
+    /// - Up to 8 color stops
+    /// - Linear, radial, and conic types
+    /// - Perceptual Oklab color interpolation
+    /// - Tile modes (clamp, repeat, mirror)
+    /// - Per-stop easing
+    ///
+    /// # Arguments
+    ///
+    /// * `gradient_id` - ID returned by [`GradientBuffer::add()`](crate::GradientBuffer::add)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Gradient, Style, Color};
+    ///
+    /// // Create a sunset gradient
+    /// let sunset = Gradient::linear(45.0)
+    ///     .stop(Color::from_hex("#FF6B6B"), 0.0)
+    ///     .stop(Color::from_hex("#FFE66D"), 0.5)
+    ///     .stop(Color::from_hex("#845EC2"), 1.0)
+    ///     .oklab()
+    ///     .build();
+    ///
+    /// // Add to gradient buffer and use in style
+    /// let gradient_id = compositor.gradients_mut()
+    ///     .expect("compositor initialized")
+    ///     .add(sunset);
+    ///
+    /// Style::new()
+    ///     .advanced_gradient(gradient_id)
+    ///     .corner_radius(12.0)
+    /// ```
+    #[inline]
+    pub const fn advanced_gradient(mut self, gradient_id: u32) -> Self {
+        self.advanced_gradient_id = gradient_id;
+        self.gradient_enabled = true; // Enable gradient path
         self
     }
 

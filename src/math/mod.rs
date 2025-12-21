@@ -8,11 +8,13 @@
 //! - Keyframe animations (multi-step sequences)
 //! - Animation events and callbacks
 //! - 3D to 2D projection for game UI
+//! - Quaternion math for 3D rotations
 
 pub mod animation_events;
 mod blur;
 pub mod keyframe;
 pub mod projection;
+pub mod quaternion;
 mod spring;
 pub mod timing;
 

@@ -459,7 +459,8 @@ mod tests {
 
         let quads = tree.generate_quads();
         assert_eq!(quads.len(), 1);
-        assert_eq!(quads[0].transform_origin, [0.5, 0.5]);
+        // transform_origin is now [x, y, z] - default z is 0.5
+        assert_eq!(quads[0].transform_origin, [0.5, 0.5, 0.5]);
     }
 
     #[test]
@@ -469,13 +470,14 @@ mod tests {
             s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s.transform_origin = [0.0, 0.0];
+            s.transform_origin_z = 0.0;
             s
         });
         let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        assert_eq!(quads[0].transform_origin, [0.0, 0.0]);
+        assert_eq!(quads[0].transform_origin, [0.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -485,6 +487,7 @@ mod tests {
             s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
             s.transform_origin = [0.25, 0.75];
+            s.transform_origin_z = 0.5;
             s
         });
 
@@ -492,15 +495,16 @@ mod tests {
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        assert_eq!(quads[0].transform_origin, [0.25, 0.75]);
+        assert_eq!(quads[0].transform_origin, [0.25, 0.75, 0.5]);
     }
 
     // ==========================================================================
-    // Gradient Tests
+    // Material Reference Tests
     // ==========================================================================
 
     #[test]
-    fn gradient_disabled_by_default() {
+    fn material_id_default_zero() {
+        // Views without explicit material_id should have 0 (no material)
         let view = View::new().with_style(|mut s| {
             s.width = 100.0.into();
             s.height = 100.0.into();
@@ -511,62 +515,23 @@ mod tests {
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        assert_eq!(quads[0].gradient_params[1], 0.0);
+        assert_eq!(quads[0].material_id, 0);
     }
 
     #[test]
-    fn gradient_enabled_with_colors() {
+    fn material_id_from_style() {
+        // Test that material_id is passed through to quads
         let view = View::new().with_style(|mut s| {
             s.width = 100.0.into();
             s.height = 100.0.into();
             s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.gradient_enabled = true;
-            s.gradient_start = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.gradient_end = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
+            s.material_id = 42;
             s
         });
         let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        assert_eq!(quads[0].gradient_params[1], 1.0);
-        assert_eq!(quads[0].gradient_start, Color::from_rgba(1.0, 0.0, 0.0, 1.0));
-        assert_eq!(quads[0].gradient_end, Color::from_rgba(0.0, 0.0, 1.0, 1.0));
-    }
-
-    #[test]
-    fn gradient_with_angle() {
-        let view = View::new().with_style(|mut s| {
-            s.width = 100.0.into();
-            s.height = 100.0.into();
-            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.gradient_enabled = true;
-            s.gradient_angle = 45.0;
-            s
-        });
-        let mut tree = ViewTree::new(view).expect("failed to create view tree");
-        tree.compute_layout(800.0, 600.0).unwrap();
-
-        let quads = tree.generate_quads();
-        assert_eq!(quads[0].gradient_params[0], 45.0);
-    }
-
-    #[test]
-    fn gradient_builder_method() {
-        let view = View::new().with_style(|mut s| {
-            s.width = 100.0.into();
-            s.height = 100.0.into();
-            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.gradient_enabled = true;
-            s.gradient_start = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
-            s.gradient_end = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
-            s
-        });
-
-        let mut tree = ViewTree::new(view).expect("failed to create view tree");
-        tree.compute_layout(800.0, 600.0).unwrap();
-
-        let quads = tree.generate_quads();
-        assert_eq!(quads[0].gradient_params[1], 1.0);
+        assert_eq!(quads[0].material_id, 42);
     }
 }

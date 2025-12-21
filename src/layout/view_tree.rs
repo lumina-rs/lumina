@@ -257,36 +257,26 @@ impl ViewTree {
         let width = layout.size.width;
         let height = layout.size.height;
 
-        // Only generate a quad if the view has a visible background
+        // Only generate a quad if the view has visible content
         let style = &view.style;
-        if style.background.a > 0.0 || style.border_width > 0.0 || style.shadow_softness > 0.0 {
+        if style.background.a > 0.0 || style.material_id > 0 {
             quads.push((
                 style.z_index,
                 QuadInstance {
-                    position: [x, y],
+                    position: [x, y, style.z_index],
                     size: [width, height],
+                    rotation: style.rotation_3d.to_quaternion(),
+                    scale: style.scale_3d,
+                    transform_origin: [
+                        style.transform_origin[0],
+                        style.transform_origin[1],
+                        style.transform_origin_z,
+                    ],
                     color: style.background,
                     radii: style.corner_radii,
-                    border_shadow_sizes: [style.border_width, style.shadow_softness],
-                    border_color: style.border_color,
-                    shadow_color: style.shadow_color,
-                    shadow_offset: style.shadow_offset,
-                    transform_style: [style.skew_x, style.rotation, style.texture_mix, style.distortion],
-                    texture_params: [
-                        style.texture.0 as f32,
-                        style.texture_scale[0],
-                        style.texture_scale[1],
-                        0.0,
-                    ],
-                    gradient_start: style.gradient_start,
-                    gradient_end: style.gradient_end,
-                    gradient_params: [
-                        style.gradient_angle,
-                        if style.gradient_enabled { 1.0 } else { 0.0 },
-                        0.0,
-                        0.0,
-                    ],
-                    transform_origin: style.transform_origin,
+                    material_id: style.material_id,
+                    flags: 0,
+                    _reserved: [0; 2],
                 },
             ));
         }
@@ -346,32 +336,22 @@ impl ViewTree {
 
         // Generate quad for this view if it has visible content
         let style = &view.style;
-        if style.background.a > 0.0 || style.border_width > 0.0 || style.shadow_softness > 0.0 {
+        if style.background.a > 0.0 || style.material_id > 0 {
             let quad = QuadInstance {
-                position: [x, y],
+                position: [x, y, style.z_index],
                 size: [width, height],
+                rotation: style.rotation_3d.to_quaternion(),
+                scale: style.scale_3d,
+                transform_origin: [
+                    style.transform_origin[0],
+                    style.transform_origin[1],
+                    style.transform_origin_z,
+                ],
                 color: style.background,
                 radii: style.corner_radii,
-                border_shadow_sizes: [style.border_width, style.shadow_softness],
-                border_color: style.border_color,
-                shadow_color: style.shadow_color,
-                shadow_offset: style.shadow_offset,
-                transform_style: [style.skew_x, style.rotation, style.texture_mix, style.distortion],
-                texture_params: [
-                    style.texture.0 as f32,
-                    style.texture_scale[0],
-                    style.texture_scale[1],
-                    0.0,
-                ],
-                gradient_start: style.gradient_start,
-                gradient_end: style.gradient_end,
-                gradient_params: [
-                    style.gradient_angle,
-                    if style.gradient_enabled { 1.0 } else { 0.0 },
-                    0.0,
-                    0.0,
-                ],
-                transform_origin: style.transform_origin,
+                material_id: style.material_id,
+                flags: 0,
+                _reserved: [0; 2],
             };
 
             quads.push((style.z_index, current_clip, quad));
