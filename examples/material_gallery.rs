@@ -21,12 +21,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
+use lumina::backend::gradients::Gradient;
 use lumina::backend::PresentationMode;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::PipelineSet;
-use lumina::compositor::{
-    BackdropConfig, BackdropRegion, BackdropRequest, Compositor, RenderRequest,
-};
+use lumina::compositor::{AutoBackdropRequest, BackdropConfig, Compositor};
+use lumina::Material;
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -54,8 +54,9 @@ const GRID_MARGIN_Y: f32 = 80.0;
 struct MaterialDef {
     name: &'static str,
     description: &'static str,
+    /// Backdrop blur config (for glass materials)
     config: BackdropConfig,
-    /// Card fill color (for non-blur materials or tint)
+    /// Card fill color (for non-blur materials)
     fill: Color,
     /// Border color
     border: Color,
@@ -63,8 +64,10 @@ struct MaterialDef {
     shadow: Option<(f32, Color, f32, f32)>,
     /// Whether this material uses backdrop blur
     uses_blur: bool,
-    /// Gradient overlay: (top_color, bottom_color) - applied as subtle overlay
+    /// Gradient overlay: (top_color, bottom_color)
     gradient: Option<(Color, Color)>,
+    /// Registered material ID - includes all effects (shadow, border, gradient, blur)
+    material_id: u32,
 }
 
 impl MaterialDef {
@@ -78,6 +81,7 @@ impl MaterialDef {
             shadow: Some((16.0, Color::new(0.0, 0.0, 0.0, 0.3), 0.0, 6.0)),
             uses_blur: true,
             gradient: None,
+            material_id: 0,
         }
     }
 
@@ -91,6 +95,7 @@ impl MaterialDef {
             shadow: Some((12.0, Color::new(0.0, 0.0, 0.0, 0.2), 0.0, 4.0)),
             uses_blur: false,
             gradient: None,
+            material_id: 0,
         }
     }
 
@@ -107,6 +112,35 @@ impl MaterialDef {
     fn with_gradient(mut self, top: Color, bottom: Color) -> Self {
         self.gradient = Some((top, bottom));
         self
+    }
+
+    /// Converts this MaterialDef to a Material with all effects.
+    /// For blur materials, includes backdrop_blur config.
+    /// For solid materials, includes shadow/border/gradient.
+    fn to_material(&self) -> lumina::backend::materials::QuadMaterial {
+        let mut mat = Material::new();
+
+        // Add backdrop blur for glass materials
+        if self.uses_blur {
+            mat = mat.backdrop_blur(self.config);
+        }
+
+        // Add border if specified
+        if self.border.a > 0.0 {
+            mat = mat.border(1.0, self.border);
+        }
+
+        // Add shadow if specified
+        if let Some((softness, color, ox, oy)) = self.shadow {
+            mat = mat.shadow(softness, color, [ox, oy]);
+        }
+
+        // Add gradient if specified (90 degrees = top to bottom)
+        if let Some((top, bottom)) = self.gradient {
+            mat = mat.gradient(top, bottom, 90.0);
+        }
+
+        mat.build()
     }
 }
 
@@ -381,6 +415,11 @@ struct MaterialGalleryApp {
     selected_index: Option<usize>,
     scroll_offset: f32,
     scale_factor: f32,
+
+    // Material IDs
+    background_material_id: Option<u32>,
+    hover_border_material_id: Option<u32>,
+    selected_border_material_id: Option<u32>,
 }
 
 impl MaterialGalleryApp {
@@ -398,6 +437,9 @@ impl MaterialGalleryApp {
             selected_index: None,
             scroll_offset: 0.0,
             scale_factor: 1.0,
+            background_material_id: None,
+            hover_border_material_id: None,
+            selected_border_material_id: None,
         }
     }
 
@@ -467,183 +509,31 @@ impl MaterialGalleryApp {
 // Rendering
 // ============================================================================
 
-/// Creates a subtle animated gradient background.
-fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
-    let mut instances = Vec::with_capacity(12);
-
-    // Animated gradient background (blue-purple, shifts over time)
-    let gradient_steps = 12;
-    let step_height = height / gradient_steps as f32;
-    for i in 0..gradient_steps {
-        let t = i as f32 / gradient_steps as f32;
-        // Animated hue shift for the gradient
-        let hue = 220.0 + t * 40.0 + (time * 0.1).sin() * 15.0;
-        let (r, g, b) = hsl_to_rgb(hue, 0.6, 0.35 + t * 0.1);
-
-        instances.push(
-            QuadInstance::new()
-                .at(0.0, i as f32 * step_height)
-                .size(width, step_height + 1.0)
-                .color(Color::new(r, g, b, 1.0)),
-        );
-    }
-
-    instances
+/// Creates a single-quad background using a gradient material.
+fn create_background(width: f32, height: f32, material_id: u32) -> Vec<QuadInstance> {
+    vec![QuadInstance::new()
+        .at(0.0, 0.0)
+        .size(width, height)
+        .color(Color::WHITE) // Base color (gradient is applied on top)
+        .material(material_id)]
 }
 
-/// Creates the material card foreground quads (non-blur cards only)
-fn create_foreground_cards(
+/// Creates all material cards (both blur and solid).
+///
+/// With the unified material API, blur cards have their BackdropConfig embedded
+/// in their material. The compositor automatically extracts backdrop regions
+/// from quads with backdrop materials via `render_with_auto_backdrop`.
+fn create_all_cards(
     materials: &[MaterialDef],
     hovered: Option<usize>,
     selected: Option<usize>,
     scroll_offset: f32,
+    hover_border_material: u32,
+    selected_border_material: u32,
 ) -> Vec<QuadInstance> {
-    let mut instances = Vec::with_capacity(materials.len() * 3);
+    let mut instances = Vec::with_capacity(materials.len() * 5);
 
     for (i, mat) in materials.iter().enumerate() {
-        // Skip blur materials - they're handled via backdrop regions
-        if mat.uses_blur {
-            continue;
-        }
-
-        let col = i % GRID_COLS;
-        let row = i / GRID_COLS;
-        let x = GRID_MARGIN_X + col as f32 * (CARD_WIDTH + CARD_SPACING);
-        let y = GRID_MARGIN_Y + row as f32 * (CARD_HEIGHT + CARD_SPACING) - scroll_offset;
-
-        let is_hovered = hovered == Some(i);
-        let is_selected = selected == Some(i);
-        let corner = 16.0;
-
-        // Determine colors based on gradient or fill
-        let fill_color = if let Some((top, _bottom)) = mat.gradient {
-            top // Use top gradient color as base
-        } else {
-            mat.fill
-        };
-
-        // Card background
-        let mut card = QuadInstance::new()
-            .at(x, y)
-            .size(CARD_WIDTH, CARD_HEIGHT)
-            .color(fill_color)
-            .corner_radii([corner; 4]);
-
-        // Apply shadow
-        if let Some((radius, color, ox, oy)) = mat.shadow {
-            card = card.shadow(radius, color, [ox, oy]);
-        }
-
-        // Apply border (enhanced on hover/select)
-        let border_color = if is_selected {
-            Color::new(0.3, 0.6, 1.0, 1.0)
-        } else if is_hovered {
-            Color::new(1.0, 1.0, 1.0, 0.6)
-        } else {
-            mat.border
-        };
-        let border_width = if is_selected {
-            2.5
-        } else if is_hovered {
-            1.5
-        } else {
-            1.0
-        };
-        card = card.border(border_width, border_color);
-
-        instances.push(card);
-
-        // Gradient overlay (if specified)
-        if let Some((_top, bottom)) = mat.gradient {
-            // Bottom half gradient
-            instances.push(
-                QuadInstance::new()
-                    .at(x, y + CARD_HEIGHT * 0.5)
-                    .size(CARD_WIDTH, CARD_HEIGHT * 0.5)
-                    .color(Color::new(
-                        bottom.r - fill_color.r,
-                        bottom.g - fill_color.g,
-                        bottom.b - fill_color.b,
-                        0.5,
-                    ))
-                    .corner_radii([0.0, 0.0, corner, corner]),
-            );
-        }
-
-        // Label background
-        instances.push(
-            QuadInstance::new()
-                .at(x + 8.0, y + CARD_HEIGHT - 36.0)
-                .size(CARD_WIDTH - 16.0, 28.0)
-                .color(Color::new(0.0, 0.0, 0.0, 0.4))
-                .corner_radii([6.0; 4]),
-        );
-    }
-
-    instances
-}
-
-/// Creates backdrop regions for blur materials
-fn create_backdrop_regions(
-    materials: &[MaterialDef],
-    hovered: Option<usize>,
-    selected: Option<usize>,
-    scroll_offset: f32,
-) -> Vec<BackdropRegion> {
-    let mut regions = Vec::new();
-
-    for (i, mat) in materials.iter().enumerate() {
-        if !mat.uses_blur {
-            continue;
-        }
-
-        let col = i % GRID_COLS;
-        let row = i / GRID_COLS;
-        let x = GRID_MARGIN_X + col as f32 * (CARD_WIDTH + CARD_SPACING);
-        let y = GRID_MARGIN_Y + row as f32 * (CARD_HEIGHT + CARD_SPACING) - scroll_offset;
-
-        // Skip if completely off-screen
-        if y + CARD_HEIGHT < 0.0 || y > WINDOW_HEIGHT as f32 {
-            continue;
-        }
-
-        let is_hovered = hovered == Some(i);
-        let is_selected = selected == Some(i);
-
-        // Modify config based on state
-        let mut config = mat.config;
-        if is_hovered || is_selected {
-            // Slightly increase vibrancy on hover
-            config.vibrancy = (config.vibrancy * 1.1).min(2.0);
-        }
-
-        regions.push(BackdropRegion::new_rounded(
-            x,
-            y,
-            CARD_WIDTH,
-            CARD_HEIGHT,
-            [16.0; 4],
-            config,
-        ));
-    }
-
-    regions
-}
-
-/// Creates card overlays for blur materials (borders, shadows, labels)
-fn create_blur_card_overlays(
-    materials: &[MaterialDef],
-    hovered: Option<usize>,
-    selected: Option<usize>,
-    scroll_offset: f32,
-) -> Vec<QuadInstance> {
-    let mut instances = Vec::new();
-
-    for (i, mat) in materials.iter().enumerate() {
-        if !mat.uses_blur {
-            continue;
-        }
-
         let col = i % GRID_COLS;
         let row = i / GRID_COLS;
         let x = GRID_MARGIN_X + col as f32 * (CARD_WIDTH + CARD_SPACING);
@@ -658,102 +548,51 @@ fn create_blur_card_overlays(
         let is_selected = selected == Some(i);
         let corner = 16.0;
 
-        // Shadow under card (rendered before blur, but we add visual cue)
-        if let Some((radius, color, ox, oy)) = mat.shadow {
+        // Determine fill color
+        let fill_color = if let Some((top, _bottom)) = mat.gradient {
+            top // Use top gradient color as base
+        } else {
+            mat.fill
+        };
+
+        // Card with material (shadow, border, gradient, and backdrop blur if applicable)
+        let card = QuadInstance::new()
+            .at(x, y)
+            .size(CARD_WIDTH, CARD_HEIGHT)
+            .color(fill_color)
+            .corner_radii([corner; 4])
+            .material(mat.material_id);
+
+        instances.push(card);
+
+        // Selection/hover indicator using a border material overlay
+        if is_selected || is_hovered {
+            let border_material = if is_selected {
+                selected_border_material
+            } else {
+                hover_border_material
+            };
             instances.push(
                 QuadInstance::new()
                     .at(x, y)
                     .size(CARD_WIDTH, CARD_HEIGHT)
-                    .color(Color::new(0.0, 0.0, 0.0, 0.0))
+                    .color(Color::TRANSPARENT)
                     .corner_radii([corner; 4])
-                    .shadow(radius, color, [ox, oy]),
+                    .material(border_material),
             );
         }
-
-        // Tint overlay (applied after blur via fill)
-        if mat.fill.a > 0.0 {
-            instances.push(
-                QuadInstance::new()
-                    .at(x, y)
-                    .size(CARD_WIDTH, CARD_HEIGHT)
-                    .color(mat.fill)
-                    .corner_radii([corner; 4]),
-            );
-        }
-
-        // Gradient overlay
-        if let Some((top, bottom)) = mat.gradient {
-            // Top gradient
-            instances.push(
-                QuadInstance::new()
-                    .at(x, y)
-                    .size(CARD_WIDTH, CARD_HEIGHT * 0.5)
-                    .color(top)
-                    .corner_radii([corner, corner, 0.0, 0.0]),
-            );
-            // Bottom gradient
-            instances.push(
-                QuadInstance::new()
-                    .at(x, y + CARD_HEIGHT * 0.5)
-                    .size(CARD_WIDTH, CARD_HEIGHT * 0.5)
-                    .color(bottom)
-                    .corner_radii([0.0, 0.0, corner, corner]),
-            );
-        }
-
-        // Border
-        let border_color = if is_selected {
-            Color::new(0.3, 0.6, 1.0, 1.0)
-        } else if is_hovered {
-            Color::new(1.0, 1.0, 1.0, 0.6)
-        } else {
-            mat.border
-        };
-        let border_width = if is_selected {
-            2.5
-        } else if is_hovered {
-            1.5
-        } else {
-            1.0
-        };
-
-        instances.push(
-            QuadInstance::new()
-                .at(x, y)
-                .size(CARD_WIDTH, CARD_HEIGHT)
-                .color(Color::new(0.0, 0.0, 0.0, 0.0))
-                .corner_radii([corner; 4])
-                .border(border_width, border_color),
-        );
 
         // Label background
         instances.push(
             QuadInstance::new()
                 .at(x + 8.0, y + CARD_HEIGHT - 36.0)
                 .size(CARD_WIDTH - 16.0, 28.0)
-                .color(Color::new(0.0, 0.0, 0.0, 0.5))
+                .color(Color::new(0.0, 0.0, 0.0, 0.4))
                 .corner_radii([6.0; 4]),
         );
     }
 
     instances
-}
-
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-    let m = l - c / 2.0;
-
-    let (r, g, b) = match (h / 60.0) as u32 % 6 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-
-    (r + m, g + m, b + m)
 }
 
 // ============================================================================
@@ -780,7 +619,7 @@ impl ApplicationHandler for MaterialGalleryApp {
 
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height));
 
-        let compositor = Compositor::builder()
+        let mut compositor = Compositor::builder()
             .size(size.width, size.height)
             .scale(scale_factor)
             .prewarm(PipelineSet::rich()) // Need blur + material pipelines
@@ -788,6 +627,62 @@ impl ApplicationHandler for MaterialGalleryApp {
             .with_text() // Enable high-level text API
             .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
             .expect("create compositor");
+
+        // Create vibrant multi-stop background gradient using advanced gradient API
+        // Rich purple-to-teal with Oklab interpolation for smooth, vibrant colors
+        let bg_gradient_id = compositor
+            .gradients_mut()
+            .expect("compositor initialized")
+            .add(
+                Gradient::linear(135.0) // Diagonal: top-left to bottom-right
+                    .stop(Color::new(0.12, 0.08, 0.22, 1.0), 0.0)   // Deep purple
+                    .stop(Color::new(0.18, 0.06, 0.28, 1.0), 0.25)  // Rich violet
+                    .stop(Color::new(0.08, 0.14, 0.26, 1.0), 0.55)  // Deep blue-teal
+                    .stop(Color::new(0.04, 0.10, 0.18, 1.0), 0.8)   // Dark teal
+                    .stop(Color::new(0.02, 0.06, 0.12, 1.0), 1.0)   // Near black
+                    .oklab() // Perceptual interpolation for vibrant transitions
+                    .build(),
+            );
+
+        let bg_material_id = compositor
+            .materials_mut()
+            .expect("compositor initialized")
+            .get_or_insert(Material::new().advanced_gradient(bg_gradient_id).build());
+        self.background_material_id = Some(bg_material_id);
+
+        // Create hover/selected border overlay materials with glow effects
+        // Hover: Bright cyan glow for high visibility
+        let hover_border_id = compositor
+            .materials_mut()
+            .expect("compositor initialized")
+            .get_or_insert(
+                Material::new()
+                    .border(2.0, Color::new(0.4, 0.9, 1.0, 0.9)) // Bright cyan border
+                    .shadow(12.0, Color::new(0.2, 0.8, 1.0, 0.5), [0.0, 0.0]) // Cyan glow
+                    .build(),
+            );
+        self.hover_border_material_id = Some(hover_border_id);
+
+        // Selected: Vibrant magenta/pink glow for clear selection state
+        let selected_border_id = compositor
+            .materials_mut()
+            .expect("compositor initialized")
+            .get_or_insert(
+                Material::new()
+                    .border(3.0, Color::new(1.0, 0.4, 0.8, 1.0)) // Bright magenta border
+                    .shadow(16.0, Color::new(1.0, 0.3, 0.7, 0.6), [0.0, 0.0]) // Magenta glow
+                    .build(),
+            );
+        self.selected_border_material_id = Some(selected_border_id);
+
+        // Register materials for each card
+        // Unified materials include all effects (shadow, border, gradient, backdrop blur)
+        {
+            let materials_cache = compositor.materials_mut().expect("compositor initialized");
+            for mat_def in &mut self.materials {
+                mat_def.material_id = materials_cache.get_or_insert(mat_def.to_material());
+            }
+        }
 
         self.compositor = Some(compositor);
         self.scale_factor = scale_factor;
@@ -896,6 +791,9 @@ impl ApplicationHandler for MaterialGalleryApp {
                 let hovered_index = self.hovered_index;
                 let selected_index = self.selected_index;
                 let time = self.start_time.elapsed().as_secs_f32();
+                let bg_material_id = self.background_material_id.unwrap_or(0);
+                let hover_border_id = self.hover_border_material_id.unwrap_or(0);
+                let selected_border_id = self.selected_border_material_id.unwrap_or(0);
 
                 // Compute card positions for text labels
                 let card_positions: Vec<(f32, f32, &str)> = self
@@ -915,31 +813,17 @@ impl ApplicationHandler for MaterialGalleryApp {
 
                 let (width, height) = compositor.logical_size();
 
-                // Create scene
-                let background = create_background(width, height, time);
-                let foreground_cards = create_foreground_cards(
+                // Create scene - unified API handles backdrop extraction automatically
+                let mut quads = create_background(width, height, bg_material_id);
+                let cards = create_all_cards(
                     &self.materials,
                     hovered_index,
                     selected_index,
                     scroll_offset,
+                    hover_border_id,
+                    selected_border_id,
                 );
-                let backdrop_regions = create_backdrop_regions(
-                    &self.materials,
-                    hovered_index,
-                    selected_index,
-                    scroll_offset,
-                );
-
-                let blur_overlays = create_blur_card_overlays(
-                    &self.materials,
-                    hovered_index,
-                    selected_index,
-                    scroll_offset,
-                );
-
-                // Combine foreground elements
-                let mut foreground = foreground_cards;
-                foreground.extend(blur_overlays);
+                quads.extend(cards);
 
                 // Queue text using high-level API
                 // Title
@@ -1007,51 +891,27 @@ impl ApplicationHandler for MaterialGalleryApp {
                         });
 
                 let clear_color = wgpu::Color {
-                    r: 0.06,
+                    r: 0.02,
                     g: 0.06,
-                    b: 0.1,
+                    b: 0.12,
                     a: 1.0,
                 };
 
-                // Render with backdrop blur
-                // DEBUG: Try combining all quads to test simple render path
-                let debug_simple = false;
-                if debug_simple {
-                    let mut all_quads = background.clone();
-                    all_quads.extend(foreground.iter().cloned());
-                    compositor.render(
-                        &gpu.device,
-                        &gpu.queue,
-                        RenderRequest {
-                            encoder: &mut encoder,
-                            output: &view,
-                            quads: &all_quads,
-                            clear_color,
-                            time,
-                            damage: None,
-                            texture: None,
-                            backdrop: None,
-                        },
-                    )
-                } else {
-                    compositor.render(
-                        &gpu.device,
-                        &gpu.queue,
-                        RenderRequest {
-                            encoder: &mut encoder,
-                            output: &view,
-                            quads: &background,
-                            clear_color,
-                            time,
-                            damage: None,
-                            texture: None,
-                            backdrop: Some(BackdropRequest {
-                                regions: &backdrop_regions,
-                                foreground: &foreground,
-                            }),
-                        },
-                    )
-                }
+                // Render with automatic backdrop extraction
+                // The compositor scans quads for materials with backdrop_blur enabled
+                // and automatically extracts BackdropRegions from them
+                compositor.render_with_auto_backdrop(
+                    &gpu.device,
+                    &gpu.queue,
+                    AutoBackdropRequest {
+                        encoder: &mut encoder,
+                        output: &view,
+                        quads: &quads,
+                        clear_color,
+                        time,
+                        texture: None,
+                    },
+                )
                 .expect("render failed");
 
                 gpu.queue.submit(std::iter::once(encoder.finish()));
