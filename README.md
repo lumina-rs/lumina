@@ -40,10 +40,10 @@ When you build on Lumina, UI rendering becomes a solved problem. You don't debug
 │          UI Framework (Dioxus, Iced, custom, etc.)          │
 ├─────────────────────────────────────────────────────────────┤
 │                         LUMINA                              │
-│  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌───────┐ │
-│  │Rendering│ │  Text   │ │ Layout  │ │  A11y   │ │Effects│ │
-│  │  (SDF)  │ │(cosmic) │ │ (taffy) │ │(acckit) │ │(blur) │ │
-│  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └───────┘ │
+│  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌───────┐  │
+│  │Rendering│ │  Text   │ │ Layout  │ │  A11y   │ │Effects│  │
+│  │  (SDF)  │ │(cosmic) │ │ (taffy) │ │(acckit) │ │(blur) │  │
+│  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └───────┘  │
 ├─────────────────────────────────────────────────────────────┤
 │                    wgpu (Vulkan/Metal/DX12/WebGPU)          │
 └─────────────────────────────────────────────────────────────┘
@@ -393,7 +393,7 @@ We're not trying to replace anyone's work. We're trying to solve the rendering p
 
 ```bash
 # Clone
-git clone https://github.com/example/lumina
+git clone https://github.com/lumina-rs/lumina
 cd lumina
 
 # Build (requires Rust 1.88+)
