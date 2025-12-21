@@ -492,20 +492,30 @@ impl Gradient {
     // Tile Mode
     // =========================================================================
 
-    /// Makes the gradient repeat beyond its bounds.
+    /// Makes the gradient pattern repeat to fill the space.
     ///
-    /// When the computed t value exceeds [0, 1], it wraps around:
-    /// - t = 1.2 becomes t = 0.2
-    /// - t = -0.3 becomes t = 0.7
+    /// This matches CSS `repeating-linear-gradient` semantics: define a short
+    /// pattern using stops, and it automatically repeats to fill the element.
+    ///
+    /// # How it works
+    ///
+    /// The pattern length is determined by your last stop position. For example,
+    /// if your last stop is at 0.2 (20%), the pattern repeats 5 times.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // Repeating stripes
+    /// // Creates 5 dark→light stripes
     /// Gradient::linear(0.0)
-    ///     .stop(Color::WHITE, 0.0)
-    ///     .stop(Color::BLACK, 0.5)
-    ///     .stop(Color::WHITE, 1.0)
+    ///     .stop(Color::from_rgb(0.1, 0.1, 0.3), 0.0)
+    ///     .stop(Color::from_rgb(0.9, 0.9, 1.0), 0.2)  // 20% pattern
+    ///     .repeating()  // Repeats 5 times (100% / 20% = 5)
+    ///     .build();
+    ///
+    /// // Creates 10 thin stripes
+    /// Gradient::linear(45.0)
+    ///     .stop(Color::BLACK, 0.0)
+    ///     .stop(Color::WHITE, 0.1)  // 10% pattern = 10 repeats
     ///     .repeating()
     ///     .build();
     /// ```
@@ -514,13 +524,21 @@ impl Gradient {
         self
     }
 
-    /// Makes the gradient mirror/reflect at boundaries.
+    /// Makes the gradient mirror/reflect at boundaries (ping-pong).
     ///
-    /// Like `repeating()`, but alternating cycles go backward:
-    /// - t = 1.2 becomes t = 0.8 (mirrored)
-    /// - t = 2.3 becomes t = 0.3 (back to forward)
+    /// Like `repeating()`, but alternating cycles go backward, creating
+    /// seamless transitions without hard edges.
     ///
-    /// This creates seamless transitions at boundaries.
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Smooth red↔blue waves (no hard edges)
+    /// Gradient::linear(0.0)
+    ///     .stop(Color::RED, 0.0)
+    ///     .stop(Color::BLUE, 0.25)  // 25% pattern
+    ///     .mirrored()  // Creates: red→blue→blue→red→red→blue...
+    ///     .build();
+    /// ```
     pub fn mirrored(mut self) -> Self {
         self.tile_mode = GradientTile::Mirror;
         self

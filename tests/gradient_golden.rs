@@ -413,17 +413,20 @@ fn golden_conic_gradient_gauge() {
 // Tile Mode Tests
 // =============================================================================
 
-/// Test repeating linear gradient
+/// Test repeating linear gradient (CSS-like behavior)
+///
+/// Matches CSS `repeating-linear-gradient` semantics: define a short pattern
+/// and it automatically repeats to fill the space.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_linear_gradient_repeating() {
     let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    // Create a short gradient that will repeat 4 times
+    // Define pattern from 0-20%, it repeats 5 times automatically
     let gradient = Gradient::linear(0.0)
-        .stop(Color::from_rgb(0.2, 0.2, 0.6), 0.0)
-        .stop(Color::from_rgb(0.6, 0.6, 0.9), 0.25) // Quarter way = 4 repeats
+        .stop(Color::from_rgb(0.1, 0.1, 0.3), 0.0)
+        .stop(Color::from_rgb(0.9, 0.9, 1.0), 0.2)
         .repeating()
         .build();
 
@@ -448,17 +451,19 @@ fn golden_linear_gradient_repeating() {
     );
 }
 
-/// Test mirrored linear gradient
+/// Test mirrored linear gradient (ping-pong effect)
+///
+/// MIRROR mode creates seamless back-and-forth transitions.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_linear_gradient_mirrored() {
     let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    // Create a short gradient that will mirror
+    // Red to blue pattern at 20%, mirrors to create smooth ping-pong
     let gradient = Gradient::linear(0.0)
-        .stop(Color::from_rgb(0.9, 0.3, 0.3), 0.0)
-        .stop(Color::from_rgb(0.3, 0.3, 0.9), 0.25) // Quarter way = 4 cycles
+        .stop(Color::from_rgb(0.9, 0.2, 0.2), 0.0)
+        .stop(Color::from_rgb(0.2, 0.2, 0.9), 0.2)
         .mirrored()
         .build();
 
@@ -474,6 +479,79 @@ fn golden_linear_gradient_mirrored() {
 
     let result = harness
         .render_and_compare("gradients/linear_mirrored", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test repeating radial gradient (concentric rings)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_radial_gradient_repeating() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 400))
+        .expect("Failed to create harness");
+
+    // Blue/yellow rings that repeat outward
+    let gradient = Gradient::radial()
+        .center(0.5, 0.5)
+        .radius(0.5, 0.5)
+        .stop(Color::from_rgb(0.2, 0.4, 0.8), 0.0)
+        .stop(Color::from_rgb(0.9, 0.9, 0.3), 0.25) // 4 ring cycles
+        .repeating()
+        .build();
+
+    let grad_id = harness.add_gradient(gradient);
+    let mat_id = harness.add_material(grad_id);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 300.0)
+        .material(mat_id)
+        .corner_radii([8.0, 8.0, 8.0, 8.0])];
+
+    let result = harness
+        .render_and_compare("gradients/radial_repeating", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test mirrored radial gradient (smooth concentric waves)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_radial_gradient_mirrored() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 400))
+        .expect("Failed to create harness");
+
+    let gradient = Gradient::radial()
+        .center(0.5, 0.5)
+        .radius(0.5, 0.5)
+        .stop(Color::from_rgb(0.9, 0.2, 0.2), 0.0)
+        .stop(Color::from_rgb(0.2, 0.2, 0.9), 0.25) // 4 mirrored cycles
+        .mirrored()
+        .build();
+
+    let grad_id = harness.add_gradient(gradient);
+    let mat_id = harness.add_material(grad_id);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 300.0)
+        .material(mat_id)
+        .corner_radii([8.0, 8.0, 8.0, 8.0])];
+
+    let result = harness
+        .render_and_compare("gradients/radial_mirrored", &quads, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(

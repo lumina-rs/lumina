@@ -405,7 +405,22 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
         return grad.stop_colors[0];
     }
 
-    let t = gradient_apply_tile_mode(raw_t, tile_mode);
+    // For REPEAT/MIRROR: scale t based on stop range so the pattern tiles correctly.
+    // This matches CSS repeating-linear-gradient behavior where the pattern defined
+    // by stops repeats to fill the space.
+    var t = raw_t;
+    if tile_mode != TILE_CLAMP {
+        // Find the last stop position (the pattern length)
+        let last_stop = gradient_get_stop_position(grad, stop_count - 1u);
+        if last_stop > 0.001 && last_stop < 0.999 {
+            // Scale t so pattern_length becomes 1.0, apply tile mode, scale back
+            let scaled_t = raw_t / last_stop;
+            let tiled_t = gradient_apply_tile_mode(scaled_t, tile_mode);
+            t = tiled_t * last_stop;
+        } else {
+            t = gradient_apply_tile_mode(raw_t, tile_mode);
+        }
+    }
 
     var lower_idx = 0u;
     var upper_idx = 1u;
