@@ -1,14 +1,16 @@
 //! Material Gallery Demo
 //!
-//! Showcases the variety of materials possible with Lumina's compositor.
-//! Unlike materials_showcase which focuses on blur quality with animated content,
-//! this demo displays a gallery of distinct material styles.
+//! Showcases the full diversity of materials possible with Lumina's compositor.
+//! Demonstrates the orthogonal material system where effects can be freely combined.
 //!
 //! Materials demonstrated:
-//! - Glass variants: Frosted, Smoked, Black, Ultra-thin
-//! - Neon/Sci-fi: Cyan glow, Magenta glow, Hologram
-//! - Metallic: Rose Gold, Champagne Gold
-//! - Solid: Obsidian, Neumorphic, Elevated cards
+//! - Glass: Frosted, vibrant dark, black glass
+//! - Gradients: Sunset (multi-stop Oklab), aurora, chrome reflections
+//! - Radial: Spotlight, sapphire gemstone, fire
+//! - Conic: Color wheel
+//! - Metals: Rose gold, titanium
+//! - Effects: Neon glow, force field, underwater
+//! - Stylized: Sketchy (distortion), skewed action button
 //!
 //! Controls:
 //!   Mouse       - Hover over materials to highlight
@@ -21,7 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::gradients::Gradient;
+use lumina::backend::gradients::{Gradient, GradientDefinition};
 use lumina::backend::PresentationMode;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::PipelineSet;
@@ -50,24 +52,46 @@ const GRID_MARGIN_Y: f32 = 80.0;
 // Material Definitions
 // ============================================================================
 
+/// Describes a material's gradient type
+#[derive(Clone)]
+enum GradientType {
+    /// No gradient
+    None,
+    /// Simple 2-color linear gradient (top, bottom)
+    Simple(Color, Color),
+    /// Advanced gradient - uses a builder function
+    Advanced {
+        kind: &'static str,
+        builder: fn() -> GradientDefinition,
+    },
+}
+
 #[derive(Clone)]
 struct MaterialDef {
     name: &'static str,
     description: &'static str,
+    /// Category for display grouping
+    category: &'static str,
     /// Backdrop blur config (for glass materials)
     config: BackdropConfig,
-    /// Card fill color (for non-blur materials)
+    /// Card fill color
     fill: Color,
-    /// Border color
-    border: Color,
+    /// Border: (width, color)
+    border: Option<(f32, Color)>,
     /// Shadow settings: (radius, color, offset_x, offset_y)
     shadow: Option<(f32, Color, f32, f32)>,
     /// Whether this material uses backdrop blur
     uses_blur: bool,
-    /// Gradient overlay: (top_color, bottom_color)
-    gradient: Option<(Color, Color)>,
-    /// Registered material ID - includes all effects (shadow, border, gradient, blur)
+    /// Gradient type
+    gradient: GradientType,
+    /// Skew transform: (x, y)
+    skew: Option<(f32, f32)>,
+    /// SDF distortion strength for wobbly edges
+    distortion: Option<f32>,
+    /// Registered material ID (filled during init)
     material_id: u32,
+    /// Registered gradient ID for advanced gradients (filled during init)
+    gradient_id: Option<u32>,
 }
 
 impl MaterialDef {
@@ -75,13 +99,17 @@ impl MaterialDef {
         Self {
             name,
             description,
+            category: "Glass",
             config,
-            fill: Color::new(1.0, 1.0, 1.0, 0.0), // Transparent, blur shows through
-            border: Color::new(1.0, 1.0, 1.0, 0.35),
+            fill: Color::new(1.0, 1.0, 1.0, 0.0),
+            border: Some((1.0, Color::new(1.0, 1.0, 1.0, 0.35))),
             shadow: Some((16.0, Color::new(0.0, 0.0, 0.0, 0.3), 0.0, 6.0)),
             uses_blur: true,
-            gradient: None,
+            gradient: GradientType::None,
+            skew: None,
+            distortion: None,
             material_id: 0,
+            gradient_id: None,
         }
     }
 
@@ -89,18 +117,50 @@ impl MaterialDef {
         Self {
             name,
             description,
+            category: "Solid",
             config: BackdropConfig::default(),
             fill,
-            border: Color::new(0.0, 0.0, 0.0, 0.1),
+            border: Some((0.5, Color::new(0.0, 0.0, 0.0, 0.1))),
             shadow: Some((12.0, Color::new(0.0, 0.0, 0.0, 0.2), 0.0, 4.0)),
             uses_blur: false,
-            gradient: None,
+            gradient: GradientType::None,
+            skew: None,
+            distortion: None,
             material_id: 0,
+            gradient_id: None,
         }
     }
 
-    fn with_border(mut self, color: Color) -> Self {
-        self.border = color;
+    fn gradient_card(
+        name: &'static str,
+        description: &'static str,
+        kind: &'static str,
+        builder: fn() -> GradientDefinition,
+    ) -> Self {
+        Self {
+            name,
+            description,
+            category: "Gradient",
+            config: BackdropConfig::default(),
+            fill: Color::WHITE,
+            border: Some((0.5, Color::new(1.0, 1.0, 1.0, 0.2))),
+            shadow: Some((12.0, Color::new(0.0, 0.0, 0.0, 0.25), 0.0, 6.0)),
+            uses_blur: false,
+            gradient: GradientType::Advanced { kind, builder },
+            skew: None,
+            distortion: None,
+            material_id: 0,
+            gradient_id: None,
+        }
+    }
+
+    fn category(mut self, cat: &'static str) -> Self {
+        self.category = cat;
+        self
+    }
+
+    fn with_border(mut self, width: f32, color: Color) -> Self {
+        self.border = Some((width, color));
         self
     }
 
@@ -109,14 +169,22 @@ impl MaterialDef {
         self
     }
 
-    fn with_gradient(mut self, top: Color, bottom: Color) -> Self {
-        self.gradient = Some((top, bottom));
+    fn with_simple_gradient(mut self, top: Color, bottom: Color) -> Self {
+        self.gradient = GradientType::Simple(top, bottom);
+        self
+    }
+
+    fn with_skew(mut self, x: f32, y: f32) -> Self {
+        self.skew = Some((x, y));
+        self
+    }
+
+    fn with_distortion(mut self, strength: f32) -> Self {
+        self.distortion = Some(strength);
         self
     }
 
     /// Converts this MaterialDef to a Material with all effects.
-    /// For blur materials, includes backdrop_blur config.
-    /// For solid materials, includes shadow/border/gradient.
     fn to_material(&self) -> lumina::backend::materials::QuadMaterial {
         let mut mat = Material::new();
 
@@ -125,9 +193,24 @@ impl MaterialDef {
             mat = mat.backdrop_blur(self.config);
         }
 
+        // Add gradient
+        match &self.gradient {
+            GradientType::None => {}
+            GradientType::Simple(top, bottom) => {
+                mat = mat.gradient(*top, *bottom, 90.0);
+            }
+            GradientType::Advanced { .. } => {
+                if let Some(id) = self.gradient_id {
+                    mat = mat.advanced_gradient(id);
+                }
+            }
+        }
+
         // Add border if specified
-        if self.border.a > 0.0 {
-            mat = mat.border(1.0, self.border);
+        if let Some((width, color)) = self.border {
+            if color.a > 0.0 {
+                mat = mat.border(width, color);
+            }
         }
 
         // Add shadow if specified
@@ -135,9 +218,14 @@ impl MaterialDef {
             mat = mat.shadow(softness, color, [ox, oy]);
         }
 
-        // Add gradient if specified (90 degrees = top to bottom)
-        if let Some((top, bottom)) = self.gradient {
-            mat = mat.gradient(top, bottom, 90.0);
+        // Add skew if specified
+        if let Some((x, y)) = self.skew {
+            mat = mat.skew(x, y);
+        }
+
+        // Add distortion if specified
+        if let Some(strength) = self.distortion {
+            mat = mat.distortion(strength);
         }
 
         mat.build()
@@ -146,7 +234,9 @@ impl MaterialDef {
 
 fn create_material_definitions() -> Vec<MaterialDef> {
     vec![
-        // === Core Glass Variants ===
+        // =====================================================================
+        // ROW 1: Glass Materials
+        // =====================================================================
         MaterialDef::glass(
             "Frosted Glass",
             "Classic Apple-style translucent blur with vibrancy",
@@ -157,8 +247,8 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             "Dark mode sidebar material with color pass-through",
             BackdropConfig::vibrant_dark(),
         )
-        .with_border(Color::new(1.0, 1.0, 1.0, 0.15)),
-        MaterialDef::glass("Black Glass", "Luxury dark material with subtle depth", {
+        .with_border(0.5, Color::new(1.0, 1.0, 1.0, 0.15)),
+        MaterialDef::glass("Black Glass", "Luxury dark with subtle depth", {
             let mut config = BackdropConfig::default();
             config.blur_radius = 16.0;
             config.vibrancy = 1.2;
@@ -167,158 +257,312 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             config.noise_intensity = 0.03;
             config
         })
-        .with_border(Color::new(1.0, 1.0, 1.0, 0.12))
+        .with_border(0.5, Color::new(1.0, 1.0, 1.0, 0.12))
         .with_shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), 0.0, 10.0)
-        .with_gradient(
+        .with_simple_gradient(
             Color::new(1.0, 1.0, 1.0, 0.08),
             Color::new(1.0, 1.0, 1.0, 0.0),
         ),
-        MaterialDef::glass("Smoked Glass", "Warm tinted glass with depth gradient", {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 22.0;
-            config.vibrancy = 1.1;
-            config.brightness = -0.1;
-            config.tint = Color::new(0.12, 0.1, 0.08, 0.85);
-            config.noise_intensity = 0.025;
-            config
-        })
-        .with_border(Color::new(0.8, 0.7, 0.6, 0.25))
-        .with_gradient(
-            Color::new(1.0, 0.95, 0.9, 0.1),
-            Color::new(0.0, 0.0, 0.0, 0.05),
-        ),
-        MaterialDef::glass(
-            "Ultra Thin",
-            "Nearly invisible overlay like macOS menu bar",
-            BackdropConfig::ultra_thin(),
-        )
-        .with_border(Color::new(1.0, 1.0, 1.0, 0.2))
-        .with_shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.15), 0.0, 2.0),
-        // === Neon / Sci-Fi ===
-        MaterialDef::glass("Neon Cyan", "Cyberpunk glowing panel with cyan edge", {
+        MaterialDef::glass("Neon Cyan", "Cyberpunk panel with glowing edge", {
             let mut config = BackdropConfig::default();
             config.blur_radius = 16.0;
-            config.vibrancy = 1.0;
             config.brightness = -0.3;
             config.tint = Color::new(0.02, 0.08, 0.12, 0.9);
             config
         })
-        .with_border(Color::new(0.0, 0.9, 1.0, 0.8))
-        .with_shadow(20.0, Color::new(0.0, 0.9, 1.0, 0.4), 0.0, 0.0)
-        .with_gradient(
-            Color::new(0.0, 0.9, 1.0, 0.2),
-            Color::new(0.0, 0.4, 0.6, 0.05),
-        ),
-        MaterialDef::glass(
-            "Neon Magenta",
-            "Cyberpunk glowing panel with magenta edge",
-            {
-                let mut config = BackdropConfig::default();
-                config.blur_radius = 16.0;
-                config.vibrancy = 1.0;
-                config.brightness = -0.3;
-                config.tint = Color::new(0.1, 0.02, 0.08, 0.9);
-                config
-            },
-        )
-        .with_border(Color::new(1.0, 0.0, 0.8, 0.8))
-        .with_shadow(20.0, Color::new(1.0, 0.0, 0.8, 0.4), 0.0, 0.0)
-        .with_gradient(
-            Color::new(1.0, 0.0, 0.8, 0.2),
-            Color::new(0.5, 0.0, 0.4, 0.05),
-        ),
-        MaterialDef::glass("Hologram", "Translucent sci-fi display panel", {
+        .category("Neon")
+        .with_border(2.0, Color::new(0.0, 0.9, 1.0, 0.9))
+        .with_shadow(20.0, Color::new(0.0, 0.9, 1.0, 0.5), 0.0, 0.0),
+        MaterialDef::glass("Neon Magenta", "Cyberpunk panel with magenta glow", {
             let mut config = BackdropConfig::default();
-            config.blur_radius = 8.0;
-            config.vibrancy = 1.3;
-            config.brightness = 0.0;
-            config.tint = Color::new(0.0, 0.3, 0.4, 0.4);
+            config.blur_radius = 16.0;
+            config.brightness = -0.3;
+            config.tint = Color::new(0.1, 0.02, 0.08, 0.9);
             config
         })
-        .with_border(Color::new(0.0, 0.8, 1.0, 0.5))
-        .with_shadow(12.0, Color::new(0.0, 0.5, 0.7, 0.3), 0.0, 0.0)
-        .with_gradient(
-            Color::new(0.0, 0.8, 1.0, 0.15),
-            Color::new(0.0, 0.4, 0.6, 0.1),
+        .category("Neon")
+        .with_border(2.0, Color::new(1.0, 0.0, 0.8, 0.9))
+        .with_shadow(20.0, Color::new(1.0, 0.0, 0.8, 0.5), 0.0, 0.0),
+
+        // =====================================================================
+        // ROW 2: Multi-Stop Linear Gradients
+        // =====================================================================
+        MaterialDef::gradient_card(
+            "Sunset",
+            "Multi-stop gradient with Oklab interpolation",
+            "Linear (5-stop, Oklab)",
+            || {
+                Gradient::linear(90.0)
+                    .stop(Color::new(1.0, 0.42, 0.42, 1.0), 0.0)    // Coral
+                    .stop(Color::new(1.0, 0.63, 0.48, 1.0), 0.25)   // Light salmon
+                    .stop(Color::new(1.0, 0.9, 0.43, 1.0), 0.5)     // Yellow
+                    .stop(Color::new(0.52, 0.37, 0.76, 1.0), 0.75)  // Purple
+                    .stop(Color::new(0.17, 0.24, 0.31, 1.0), 1.0)   // Dark blue
+                    .oklab()
+                    .build()
+            },
         ),
-        // === Metallic Gradients ===
-        MaterialDef::solid(
-            "Rose Gold",
-            "Warm metallic pink-gold finish",
-            Color::new(0.88, 0.72, 0.68, 1.0),
+        MaterialDef::gradient_card(
+            "Aurora",
+            "Northern lights flowing colors",
+            "Linear (6-stop, Oklab)",
+            || {
+                Gradient::linear(135.0) // Diagonal
+                    .stop(Color::new(0.1, 0.1, 0.18, 1.0), 0.0)     // Deep purple
+                    .stop(Color::new(0.09, 0.13, 0.24, 1.0), 0.2)   // Navy
+                    .stop(Color::new(0.06, 0.2, 0.38, 1.0), 0.4)    // Blue
+                    .stop(Color::new(0.0, 1.0, 0.64, 1.0), 0.6)     // Bright green
+                    .stop(Color::new(0.0, 0.85, 1.0, 1.0), 0.8)     // Cyan
+                    .stop(Color::new(0.7, 0.53, 1.0, 1.0), 1.0)     // Lavender
+                    .oklab()
+                    .build()
+            },
         )
-        .with_gradient(
-            Color::new(0.95, 0.82, 0.78, 1.0),
-            Color::new(0.78, 0.62, 0.58, 1.0),
+        .with_shadow(16.0, Color::new(0.0, 0.8, 0.6, 0.3), 0.0, 0.0),
+        MaterialDef::gradient_card(
+            "Chrome",
+            "Multi-stop mimicking reflections",
+            "Linear (5-stop)",
+            || {
+                Gradient::linear(90.0)
+                    .stop(Color::new(0.9, 0.9, 0.95, 1.0), 0.0)
+                    .stop(Color::new(0.3, 0.3, 0.35, 1.0), 0.3)
+                    .stop(Color::new(0.95, 0.95, 1.0, 1.0), 0.5)
+                    .stop(Color::new(0.4, 0.4, 0.45, 1.0), 0.7)
+                    .stop(Color::new(0.85, 0.85, 0.9, 1.0), 1.0)
+                    .build()
+            },
         )
-        .with_border(Color::new(0.6, 0.45, 0.4, 0.4))
-        .with_shadow(10.0, Color::new(0.4, 0.2, 0.15, 0.3), 0.0, 4.0),
-        MaterialDef::solid(
-            "Champagne",
-            "Subtle warm gold metallic",
-            Color::new(0.9, 0.87, 0.78, 1.0),
+        .category("Metal")
+        .with_border(0.5, Color::new(0.6, 0.6, 0.65, 0.6)),
+        MaterialDef::gradient_card(
+            "Ocean Depths",
+            "Deep blue to turquoise",
+            "Linear (5-stop, Oklab)",
+            || {
+                Gradient::linear(180.0) // Bottom to top
+                    .stop(Color::new(0.05, 0.08, 0.27, 1.0), 0.0)   // Deep ocean
+                    .stop(Color::new(0.1, 0.23, 0.36, 1.0), 0.3)    // Mid blue
+                    .stop(Color::new(0.18, 0.55, 0.55, 1.0), 0.6)   // Teal
+                    .stop(Color::new(0.28, 0.82, 0.8, 1.0), 0.85)   // Turquoise
+                    .stop(Color::new(0.5, 1.0, 0.83, 1.0), 1.0)     // Aquamarine
+                    .oklab()
+                    .build()
+            },
+        ),
+        MaterialDef::solid("Rose Gold", "Warm metallic pink-gold", Color::WHITE)
+            .category("Metal")
+            .with_simple_gradient(
+                Color::new(0.95, 0.82, 0.78, 1.0),
+                Color::new(0.78, 0.62, 0.58, 1.0),
+            )
+            .with_border(0.5, Color::new(0.6, 0.45, 0.4, 0.4))
+            .with_shadow(10.0, Color::new(0.4, 0.2, 0.15, 0.3), 0.0, 4.0),
+
+        // =====================================================================
+        // ROW 3: Radial Gradients
+        // =====================================================================
+        MaterialDef::gradient_card(
+            "Spotlight",
+            "Radial light effect for highlighting",
+            "Radial (elliptical)",
+            || {
+                Gradient::radial()
+                    .center(0.5, 0.3) // Offset upward
+                    .radius(0.6, 0.8) // Elliptical
+                    .stop(Color::new(1.0, 1.0, 1.0, 0.5), 0.0)
+                    .stop(Color::new(1.0, 1.0, 1.0, 0.15), 0.5)
+                    .stop(Color::new(0.1, 0.1, 0.15, 1.0), 1.0)
+                    .build()
+            },
         )
-        .with_gradient(
-            Color::new(0.95, 0.92, 0.85, 1.0),
-            Color::new(0.82, 0.78, 0.68, 1.0),
+        .category("Radial"),
+        MaterialDef::gradient_card(
+            "Sapphire",
+            "Gemstone with off-center highlight",
+            "Radial (Oklab)",
+            || {
+                Gradient::radial()
+                    .center(0.3, 0.3) // Off-center highlight
+                    .radius(0.8, 0.8)
+                    .stop(Color::new(0.25, 0.41, 0.88, 1.0), 0.0)   // Royal blue
+                    .stop(Color::new(0.12, 0.23, 0.54, 1.0), 0.5)   // Deep blue
+                    .stop(Color::new(0.06, 0.09, 0.16, 1.0), 1.0)   // Near black
+                    .oklab()
+                    .build()
+            },
         )
-        .with_border(Color::new(0.7, 0.65, 0.5, 0.4))
-        .with_shadow(10.0, Color::new(0.3, 0.25, 0.15, 0.25), 0.0, 4.0),
-        // === Solid Surfaces ===
-        MaterialDef::solid(
-            "Obsidian",
-            "Deep black with subtle reflections",
-            Color::new(0.08, 0.08, 0.1, 1.0),
+        .category("Radial")
+        .with_border(0.5, Color::new(0.5, 0.6, 0.9, 0.5))
+        .with_shadow(12.0, Color::new(0.2, 0.3, 0.6, 0.4), 0.0, 4.0),
+        MaterialDef::gradient_card(
+            "Fire",
+            "Radial from white-hot core",
+            "Radial (6-stop)",
+            || {
+                Gradient::radial()
+                    .center(0.5, 1.0) // Bottom center
+                    .radius(0.8, 1.2)
+                    .stop(Color::new(1.0, 1.0, 1.0, 1.0), 0.0)      // White hot
+                    .stop(Color::new(1.0, 1.0, 0.0, 1.0), 0.15)     // Yellow
+                    .stop(Color::new(1.0, 0.65, 0.0, 1.0), 0.35)    // Orange
+                    .stop(Color::new(1.0, 0.27, 0.0, 1.0), 0.55)    // Red-orange
+                    .stop(Color::new(0.55, 0.0, 0.0, 1.0), 0.75)    // Dark red
+                    .stop(Color::new(0.0, 0.0, 0.0, 0.0), 1.0)      // Transparent
+                    .build()
+            },
         )
-        .with_gradient(
-            Color::new(0.15, 0.15, 0.18, 1.0),
-            Color::new(0.04, 0.04, 0.05, 1.0),
+        .category("Radial")
+        .with_shadow(16.0, Color::new(1.0, 0.27, 0.0, 0.4), 0.0, -4.0),
+        MaterialDef::gradient_card(
+            "Vignette",
+            "Darkening from center to edges",
+            "Radial",
+            || {
+                Gradient::radial()
+                    .center(0.5, 0.5)
+                    .radius(0.7, 0.7)
+                    .stop(Color::new(0.2, 0.2, 0.25, 1.0), 0.0)     // Lighter center
+                    .stop(Color::new(0.05, 0.05, 0.08, 1.0), 1.0)   // Dark edges
+                    .build()
+            },
         )
-        .with_border(Color::new(0.3, 0.3, 0.35, 0.4))
-        .with_shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.6), 0.0, 8.0),
-        MaterialDef::solid(
-            "Elevated Card",
-            "Clean white card with subtle shadow",
-            Color::new(1.0, 1.0, 1.0, 1.0),
+        .category("Radial")
+        .with_border(0.5, Color::new(0.3, 0.3, 0.35, 0.3)),
+        MaterialDef::solid("Titanium", "Subtle warm-gray metal", Color::WHITE)
+            .category("Metal")
+            .with_simple_gradient(
+                Color::new(0.68, 0.66, 0.64, 1.0),
+                Color::new(0.52, 0.50, 0.48, 1.0),
+            )
+            .with_shadow(8.0, Color::BLACK.with_alpha(0.2), 0.0, 4.0),
+
+        // =====================================================================
+        // ROW 4: Conic, Effects, Stylized
+        // =====================================================================
+        MaterialDef::gradient_card(
+            "Color Wheel",
+            "Full hue spectrum conic sweep",
+            "Conic (7-stop, Oklab)",
+            || {
+                Gradient::conic()
+                    .center(0.5, 0.5)
+                    .stop(Color::new(1.0, 0.0, 0.0, 1.0), 0.0)      // Red
+                    .stop(Color::new(1.0, 1.0, 0.0, 1.0), 0.166)    // Yellow
+                    .stop(Color::new(0.0, 1.0, 0.0, 1.0), 0.333)    // Green
+                    .stop(Color::new(0.0, 1.0, 1.0, 1.0), 0.5)      // Cyan
+                    .stop(Color::new(0.0, 0.0, 1.0, 1.0), 0.666)    // Blue
+                    .stop(Color::new(1.0, 0.0, 1.0, 1.0), 0.833)    // Magenta
+                    .stop(Color::new(1.0, 0.0, 0.0, 1.0), 1.0)      // Red again
+                    .oklab()
+                    .build()
+            },
         )
-        .with_gradient(
-            Color::new(1.0, 1.0, 1.0, 1.0),
-            Color::new(0.98, 0.98, 0.99, 1.0),
+        .category("Conic"),
+        MaterialDef::glass("Force Field", "Energy shield with distortion", {
+            let mut config = BackdropConfig::default();
+            config.blur_radius = 6.0;
+            config.vibrancy = 1.2;
+            config.tint = Color::new(0.0, 0.0, 0.0, 0.0);
+            config
+        })
+        .category("Effect")
+        .with_simple_gradient(
+            Color::new(0.2, 0.6, 1.0, 0.2),
+            Color::new(0.6, 0.2, 1.0, 0.1),
         )
-        .with_border(Color::new(0.0, 0.0, 0.0, 0.08))
-        .with_shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.12), 0.0, 4.0),
-        MaterialDef::solid(
-            "Floating Card",
-            "Higher elevation with deeper shadow",
-            Color::new(1.0, 1.0, 1.0, 1.0),
+        .with_border(2.0, Color::new(0.4, 0.7, 1.0, 0.6))
+        .with_distortion(1.5),
+        MaterialDef::glass("Underwater", "View through water", {
+            let mut config = BackdropConfig::default();
+            config.blur_radius = 12.0;
+            config.vibrancy = 1.2;
+            config.tint = Color::new(0.1, 0.3, 0.5, 0.5);
+            config
+        })
+        .category("Effect")
+        .with_simple_gradient(
+            Color::new(0.2, 0.5, 0.7, 0.15),
+            Color::new(0.1, 0.3, 0.5, 0.25),
         )
-        .with_gradient(
-            Color::new(1.0, 1.0, 1.0, 1.0),
-            Color::new(0.98, 0.98, 0.99, 1.0),
+        .with_distortion(3.0),
+        MaterialDef::solid("Sketchy Card", "Hand-drawn with wobbly edges", Color::WHITE)
+            .category("Stylized")
+            .with_simple_gradient(
+                Color::new(0.98, 0.97, 0.95, 1.0),
+                Color::new(0.95, 0.94, 0.92, 1.0),
+            )
+            .with_border(2.5, Color::new(0.2, 0.2, 0.2, 0.8))
+            .with_distortion(15.0),
+        MaterialDef::solid("Skewed Button", "Slanted for gaming UIs", Color::WHITE)
+            .category("Stylized")
+            .with_simple_gradient(
+                Color::new(0.0, 0.7, 0.9, 1.0),
+                Color::new(0.0, 0.5, 0.7, 1.0),
+            )
+            .with_border(2.0, Color::new(0.3, 0.9, 1.0, 0.8))
+            .with_shadow(12.0, Color::new(0.0, 0.6, 0.8, 0.4), 4.0, 4.0)
+            .with_skew(0.2, 0.0),
+
+        // =====================================================================
+        // ROW 5: Cards and Premium
+        // =====================================================================
+        MaterialDef::solid("Obsidian", "Deep black with subtle reflections", Color::WHITE)
+            .category("Premium")
+            .with_simple_gradient(
+                Color::new(0.15, 0.15, 0.18, 1.0),
+                Color::new(0.04, 0.04, 0.05, 1.0),
+            )
+            .with_border(0.5, Color::new(0.3, 0.3, 0.35, 0.4))
+            .with_shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.6), 0.0, 8.0),
+        MaterialDef::gradient_card(
+            "Pearl",
+            "Iridescent white color shift",
+            "Linear (Oklab)",
+            || {
+                Gradient::linear(135.0)
+                    .stop(Color::new(0.98, 0.96, 0.94, 1.0), 0.0)
+                    .stop(Color::new(0.95, 0.92, 0.96, 1.0), 0.3)
+                    .stop(Color::new(0.92, 0.95, 0.98, 1.0), 0.6)
+                    .stop(Color::new(0.96, 0.94, 0.92, 1.0), 1.0)
+                    .oklab()
+                    .build()
+            },
         )
-        .with_border(Color::new(0.0, 0.0, 0.0, 0.06))
-        .with_shadow(24.0, Color::new(0.0, 0.0, 0.0, 0.18), 0.0, 12.0),
-        // === Droppable (nice to have, at the end) ===
-        MaterialDef::solid(
-            "Neumorphic",
-            "Soft UI raised element with dual lighting",
-            Color::new(0.91, 0.91, 0.93, 1.0),
+        .category("Premium")
+        .with_border(0.5, Color::WHITE.with_alpha(0.6))
+        .with_shadow(12.0, Color::new(0.9, 0.85, 0.9, 0.3), 0.0, 4.0),
+        MaterialDef::solid("Elevated Card", "Clean white with subtle shadow", Color::WHITE)
+            .category("Card")
+            .with_simple_gradient(
+                Color::new(1.0, 1.0, 1.0, 1.0),
+                Color::new(0.98, 0.98, 0.99, 1.0),
+            )
+            .with_border(0.5, Color::new(0.0, 0.0, 0.0, 0.08))
+            .with_shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.12), 0.0, 4.0),
+        MaterialDef::glass("Game HUD", "Temporal smoothing for games",
+            BackdropConfig::game_hud()
         )
-        .with_gradient(
-            Color::new(0.94, 0.94, 0.96, 1.0),
-            Color::new(0.88, 0.88, 0.9, 1.0),
+        .category("Gaming")
+        .with_simple_gradient(
+            Color::BLACK.with_alpha(0.6),
+            Color::BLACK.with_alpha(0.4),
         )
-        .with_border(Color::new(0.0, 0.0, 0.0, 0.0)) // No visible border
-        .with_shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.12), 4.0, 4.0),
-        MaterialDef::glass("Glass Card", "Frosted glass with card-like elevation", {
-            let mut config = BackdropConfig::frosted_glass();
-            config.blur_radius = 24.0;
-            config.tint = Color::new(1.0, 1.0, 1.0, 0.7);
+        .with_border(1.0, Color::WHITE.with_alpha(0.2)),
+        MaterialDef::glass("Frosted Ice", "Frozen window effect", {
+            let mut config = BackdropConfig::default();
+            config.blur_radius = 30.0;
+            config.vibrancy = 0.9;
+            config.tint = Color::new(0.85, 0.92, 0.98, 0.7);
             config.noise_intensity = 0.04;
             config
         })
-        .with_border(Color::new(1.0, 1.0, 1.0, 0.4))
-        .with_shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.2), 0.0, 8.0),
+        .category("Effect")
+        .with_simple_gradient(
+            Color::new(0.9, 0.95, 1.0, 0.25),
+            Color::new(0.8, 0.9, 0.95, 0.15),
+        )
+        .with_border(1.0, Color::WHITE.with_alpha(0.5)),
     ]
 }
 
@@ -474,31 +718,31 @@ impl MaterialGalleryApp {
             self.selected_index = Some(index);
             let mat = &self.materials[index];
             println!("\n========================================");
-            println!("  {}", mat.name);
+            println!("  {} [{}]", mat.name, mat.category);
             println!("========================================");
             println!("  {}", mat.description);
             println!();
             if mat.uses_blur {
-                println!("  Type: Backdrop blur material");
+                println!("  Type: Backdrop blur");
                 println!("  Blur radius: {:.1}", mat.config.blur_radius);
                 println!("  Vibrancy: {:.2}", mat.config.vibrancy);
-                println!("  Brightness: {:.2}", mat.config.brightness);
-                println!(
-                    "  Tint: rgba({:.2}, {:.2}, {:.2}, {:.2})",
-                    mat.config.tint.r, mat.config.tint.g, mat.config.tint.b, mat.config.tint.a
-                );
             } else {
-                println!("  Type: Solid surface (no blur)");
-                println!(
-                    "  Fill: rgba({:.2}, {:.2}, {:.2}, {:.2})",
-                    mat.fill.r, mat.fill.g, mat.fill.b, mat.fill.a
-                );
+                println!("  Type: Solid surface");
             }
-            if mat.gradient.is_some() {
-                println!("  Gradient: Yes");
+            match &mat.gradient {
+                GradientType::None => {}
+                GradientType::Simple(_, _) => {
+                    println!("  Gradient: 2-color linear");
+                }
+                GradientType::Advanced { kind, .. } => {
+                    println!("  Gradient: {}", kind);
+                }
             }
-            if let Some((r, _, _, _)) = mat.shadow {
-                println!("  Shadow radius: {:.1}", r);
+            if mat.skew.is_some() {
+                println!("  Transform: Skew applied");
+            }
+            if mat.distortion.is_some() {
+                println!("  Effect: Edge distortion");
             }
             println!();
         }
@@ -514,15 +758,11 @@ fn create_background(width: f32, height: f32, material_id: u32) -> Vec<QuadInsta
     vec![QuadInstance::new()
         .at(0.0, 0.0)
         .size(width, height)
-        .color(Color::WHITE) // Base color (gradient is applied on top)
+        .color(Color::WHITE)
         .material(material_id)]
 }
 
 /// Creates all material cards (both blur and solid).
-///
-/// With the unified material API, blur cards have their BackdropConfig embedded
-/// in their material. The compositor automatically extracts backdrop regions
-/// from quads with backdrop materials via `render_with_auto_backdrop`.
 fn create_all_cards(
     materials: &[MaterialDef],
     hovered: Option<usize>,
@@ -549,13 +789,12 @@ fn create_all_cards(
         let corner = 16.0;
 
         // Determine fill color
-        let fill_color = if let Some((top, _bottom)) = mat.gradient {
-            top // Use top gradient color as base
-        } else {
-            mat.fill
+        let fill_color = match &mat.gradient {
+            GradientType::Simple(top, _) => *top,
+            _ => mat.fill,
         };
 
-        // Card with material (shadow, border, gradient, and backdrop blur if applicable)
+        // Card with material
         let card = QuadInstance::new()
             .at(x, y)
             .size(CARD_WIDTH, CARD_HEIGHT)
@@ -565,7 +804,7 @@ fn create_all_cards(
 
         instances.push(card);
 
-        // Selection/hover indicator using a border material overlay
+        // Selection/hover indicator
         if is_selected || is_hovered {
             let border_material = if is_selected {
                 selected_border_material
@@ -622,25 +861,24 @@ impl ApplicationHandler for MaterialGalleryApp {
         let mut compositor = Compositor::builder()
             .size(size.width, size.height)
             .scale(scale_factor)
-            .prewarm(PipelineSet::rich()) // Need blur + material pipelines
-            .max_backdrop_regions(16) // Gallery has 9 blur materials visible at once
-            .with_text() // Enable high-level text API
+            .prewarm(PipelineSet::rich())
+            .max_backdrop_regions(16)
+            .with_text()
             .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
             .expect("create compositor");
 
-        // Create vibrant multi-stop background gradient using advanced gradient API
-        // Rich purple-to-teal with Oklab interpolation for smooth, vibrant colors
+        // Create vibrant multi-stop background gradient
         let bg_gradient_id = compositor
             .gradients_mut()
             .expect("compositor initialized")
             .add(
-                Gradient::linear(135.0) // Diagonal: top-left to bottom-right
-                    .stop(Color::new(0.12, 0.08, 0.22, 1.0), 0.0)   // Deep purple
-                    .stop(Color::new(0.18, 0.06, 0.28, 1.0), 0.25)  // Rich violet
-                    .stop(Color::new(0.08, 0.14, 0.26, 1.0), 0.55)  // Deep blue-teal
-                    .stop(Color::new(0.04, 0.10, 0.18, 1.0), 0.8)   // Dark teal
-                    .stop(Color::new(0.02, 0.06, 0.12, 1.0), 1.0)   // Near black
-                    .oklab() // Perceptual interpolation for vibrant transitions
+                Gradient::linear(135.0)
+                    .stop(Color::new(0.12, 0.08, 0.22, 1.0), 0.0)
+                    .stop(Color::new(0.18, 0.06, 0.28, 1.0), 0.25)
+                    .stop(Color::new(0.08, 0.14, 0.26, 1.0), 0.55)
+                    .stop(Color::new(0.04, 0.10, 0.18, 1.0), 0.8)
+                    .stop(Color::new(0.02, 0.06, 0.12, 1.0), 1.0)
+                    .oklab()
                     .build(),
             );
 
@@ -650,38 +888,47 @@ impl ApplicationHandler for MaterialGalleryApp {
             .get_or_insert(Material::new().advanced_gradient(bg_gradient_id).build());
         self.background_material_id = Some(bg_material_id);
 
-        // Create hover/selected border overlay materials with glow effects
-        // Hover: Bright cyan glow for high visibility
+        // Hover border material with glow
         let hover_border_id = compositor
             .materials_mut()
             .expect("compositor initialized")
             .get_or_insert(
                 Material::new()
-                    .border(2.0, Color::new(0.4, 0.9, 1.0, 0.9)) // Bright cyan border
-                    .shadow(12.0, Color::new(0.2, 0.8, 1.0, 0.5), [0.0, 0.0]) // Cyan glow
+                    .border(2.0, Color::new(0.4, 0.9, 1.0, 0.9))
+                    .shadow(12.0, Color::new(0.2, 0.8, 1.0, 0.5), [0.0, 0.0])
                     .build(),
             );
         self.hover_border_material_id = Some(hover_border_id);
 
-        // Selected: Vibrant magenta/pink glow for clear selection state
+        // Selected border material with glow
         let selected_border_id = compositor
             .materials_mut()
             .expect("compositor initialized")
             .get_or_insert(
                 Material::new()
-                    .border(3.0, Color::new(1.0, 0.4, 0.8, 1.0)) // Bright magenta border
-                    .shadow(16.0, Color::new(1.0, 0.3, 0.7, 0.6), [0.0, 0.0]) // Magenta glow
+                    .border(3.0, Color::new(1.0, 0.4, 0.8, 1.0))
+                    .shadow(16.0, Color::new(1.0, 0.3, 0.7, 0.6), [0.0, 0.0])
                     .build(),
             );
         self.selected_border_material_id = Some(selected_border_id);
 
-        // Register materials for each card
-        // Unified materials include all effects (shadow, border, gradient, backdrop blur)
-        {
-            let materials_cache = compositor.materials_mut().expect("compositor initialized");
-            for mat_def in &mut self.materials {
-                mat_def.material_id = materials_cache.get_or_insert(mat_def.to_material());
+        // Register advanced gradients and materials for each card
+        for mat_def in &mut self.materials {
+            // Register advanced gradient if needed
+            if let GradientType::Advanced { builder, .. } = &mat_def.gradient {
+                let gradient_def = builder();
+                let gid = compositor
+                    .gradients_mut()
+                    .expect("compositor initialized")
+                    .add(gradient_def);
+                mat_def.gradient_id = Some(gid);
             }
+
+            // Register material
+            mat_def.material_id = compositor
+                .materials_mut()
+                .expect("compositor initialized")
+                .get_or_insert(mat_def.to_material());
         }
 
         self.compositor = Some(compositor);
@@ -695,14 +942,14 @@ impl ApplicationHandler for MaterialGalleryApp {
         println!("==========================================\n");
         println!("Displaying {} materials:\n", self.materials.len());
         for (i, mat) in self.materials.iter().enumerate() {
-            let blur_marker = if mat.uses_blur { "[blur]" } else { "[solid]" };
-            println!("  {:2}. {} {}", i + 1, mat.name, blur_marker);
+            let marker = if mat.uses_blur { "[blur]" } else { "[solid]" };
+            println!("  {:2}. {} {} - {}", i + 1, mat.name, marker, mat.category);
         }
         println!("\nControls:");
         println!("  Mouse hover - Highlight material");
         println!("  Click       - Select and show details");
         println!("  Arrow keys  - Navigate selection");
-        println!("  Scroll      - Scroll gallery (if needed)");
+        println!("  Scroll      - Scroll gallery");
         println!("  Q/Esc       - Quit\n");
     }
 
@@ -785,7 +1032,6 @@ impl ApplicationHandler for MaterialGalleryApp {
             WindowEvent::RedrawRequested => {
                 let frame_start = Instant::now();
 
-                // Collect values before mutable borrows
                 let avg_fps = self.avg_fps();
                 let scroll_offset = self.scroll_offset;
                 let hovered_index = self.hovered_index;
@@ -795,7 +1041,6 @@ impl ApplicationHandler for MaterialGalleryApp {
                 let hover_border_id = self.hover_border_material_id.unwrap_or(0);
                 let selected_border_id = self.selected_border_material_id.unwrap_or(0);
 
-                // Compute card positions for text labels
                 let card_positions: Vec<(f32, f32, &str)> = self
                     .materials
                     .iter()
@@ -813,7 +1058,6 @@ impl ApplicationHandler for MaterialGalleryApp {
 
                 let (width, height) = compositor.logical_size();
 
-                // Create scene - unified API handles backdrop extraction automatically
                 let mut quads = create_background(width, height, bg_material_id);
                 let cards = create_all_cards(
                     &self.materials,
@@ -825,8 +1069,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                 );
                 quads.extend(cards);
 
-                // Queue text using high-level API
-                // Title
+                // Queue text
                 compositor
                     .text("Material Gallery")
                     .at(GRID_MARGIN_X, 28.0)
@@ -834,15 +1077,13 @@ impl ApplicationHandler for MaterialGalleryApp {
                     .color(Color::WHITE)
                     .queue();
 
-                // Subtitle
                 compositor
-                    .text("Hover to highlight • Click to select • Arrow keys to navigate")
+                    .text("Hover to highlight \u{2022} Click to select \u{2022} Arrow keys to navigate")
                     .at(GRID_MARGIN_X, 58.0)
                     .size(14.0)
                     .color(Color::new(1.0, 1.0, 1.0, 0.5))
                     .queue();
 
-                // FPS counter (top right)
                 let fps_text = format!("{:.0} FPS", avg_fps);
                 compositor
                     .text(&fps_text)
@@ -851,14 +1092,10 @@ impl ApplicationHandler for MaterialGalleryApp {
                     .color(Color::new(0.6, 0.8, 1.0, 0.8))
                     .queue();
 
-                // Material card labels
                 for (x, y, name) in &card_positions {
-                    // Skip if off-screen
                     if *y + CARD_HEIGHT < 0.0 || *y > height {
                         continue;
                     }
-
-                    // Material name on card
                     compositor
                         .text(name)
                         .at(*x + 16.0, *y + CARD_HEIGHT - 28.0)
@@ -897,9 +1134,6 @@ impl ApplicationHandler for MaterialGalleryApp {
                     a: 1.0,
                 };
 
-                // Render with automatic backdrop extraction
-                // The compositor scans quads for materials with backdrop_blur enabled
-                // and automatically extracts BackdropRegions from them
                 compositor.render_with_auto_backdrop(
                     &gpu.device,
                     &gpu.queue,
@@ -917,7 +1151,6 @@ impl ApplicationHandler for MaterialGalleryApp {
                 gpu.queue.submit(std::iter::once(encoder.finish()));
                 output.present();
 
-                // Track FPS
                 let frame_time = frame_start.elapsed().as_secs_f64();
                 if self.frame_times.len() >= FPS_SAMPLE_COUNT {
                     self.frame_times.pop_front();
