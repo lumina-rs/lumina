@@ -20,7 +20,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::RenderRequest;
-use lumina::{Compositor, QuadInstance, TextureId, TextureManager, TextureOptions};
+use lumina::{Compositor, Quad, TextureId, TextureManager, TextureOptions};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -321,7 +321,7 @@ impl App {
         self.spectrogram_column = (column + 1) % 256;
     }
 
-    fn create_blend_quads(&self, _width: f32, _height: f32) -> Vec<QuadInstance> {
+    fn create_blend_quads(&self, _width: f32, _height: f32) -> Vec<Quad> {
         let Some(tex_id) = self.checkerboard else {
             return vec![];
         };
@@ -333,7 +333,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, &blend)| {
-                QuadInstance::new()
+                Quad::new()
                     .at(50.0 + i as f32 * 140.0, 100.0)
                     .size(120.0, 120.0)
                     .color(Color::from_rgb(0.2, 0.4, 0.8)) // Blue base
@@ -344,7 +344,7 @@ impl App {
             .collect()
     }
 
-    fn create_noise_quads(&self, time: f32) -> Vec<QuadInstance> {
+    fn create_noise_quads(&self, time: f32) -> Vec<Quad> {
         let Some(tex_id) = self.noise else {
             return vec![];
         };
@@ -353,14 +353,14 @@ impl App {
 
         vec![
             // Large animated noise display
-            QuadInstance::new()
+            Quad::new()
                 .at(100.0, 100.0)
                 .size(300.0 * pulse, 300.0 * pulse)
                 .with_texture(tex_id, 1.0)
                 .corner_radius(20.0)
                 .shadow(20.0, Color::from_rgba(0.0, 0.0, 0.0, 0.4), [0.0, 10.0]),
             // Smaller tiled version
-            QuadInstance::new()
+            Quad::new()
                 .at(450.0, 100.0)
                 .size(200.0, 200.0)
                 .with_texture(tex_id, 1.0)
@@ -370,21 +370,21 @@ impl App {
         ]
     }
 
-    fn create_spectrogram_quads(&self) -> Vec<QuadInstance> {
+    fn create_spectrogram_quads(&self) -> Vec<Quad> {
         let Some(tex_id) = self.spectrogram else {
             return vec![];
         };
 
         vec![
             // Main spectrogram display
-            QuadInstance::new()
+            Quad::new()
                 .at(50.0, 100.0)
                 .size(512.0, 256.0)
                 .with_texture(tex_id, 1.0)
                 .corner_radius(8.0)
                 .border(2.0, Color::from_rgba(0.5, 0.5, 0.5, 0.5)),
             // Smaller secondary view
-            QuadInstance::new()
+            Quad::new()
                 .at(580.0, 100.0)
                 .size(150.0, 100.0)
                 .with_texture(tex_id, 1.0)
@@ -392,7 +392,7 @@ impl App {
         ]
     }
 
-    fn create_mipmap_quads(&self) -> Vec<QuadInstance> {
+    fn create_mipmap_quads(&self) -> Vec<Quad> {
         let mip_id = match self.mipmap_tex {
             Some(id) => id,
             None => return vec![],
@@ -410,7 +410,7 @@ impl App {
         let mut x = 50.0;
         for size in sizes {
             quads.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(x, 80.0)
                     .size(size, size)
                     .with_texture(mip_id, 1.0)
@@ -423,7 +423,7 @@ impl App {
         x = 50.0;
         for size in sizes {
             quads.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(x, 320.0)
                     .size(size, size)
                     .with_texture(no_mip_id, 1.0)
@@ -464,7 +464,7 @@ impl App {
         // Add mode label background
         quads.insert(
             0,
-            QuadInstance::new()
+            Quad::new()
                 .at(10.0, 10.0)
                 .size(200.0, 40.0)
                 .color(Color::from_rgba(0.0, 0.0, 0.0, 0.7))

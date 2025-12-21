@@ -1242,6 +1242,13 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f32,
     ) -> Result<(), CompositorError> {
+        // Pre-convert all Quads to QuadInstances (registers materials)
+        let mut converted_groups = Vec::with_capacity(groups.len());
+        for group in groups {
+            let instances = self.convert_quads(&group.quads);
+            converted_groups.push((group.clip_rect, instances));
+        }
+
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
 
@@ -1285,9 +1292,8 @@ impl Compositor {
         });
 
         // Render each group with its scissor rect
-        for group in groups {
-            let quads = &group.quads;
-            let count = quads.len();
+        for (clip_rect, instances) in &converted_groups {
+            let count = instances.len();
 
             if count == 0 {
                 continue;
@@ -1297,18 +1303,18 @@ impl Compositor {
             if needs_scaling {
                 self.state.scaled_quad_buffer.clear();
                 self.state.scaled_quad_buffer
-                    .extend(quads.iter().map(|i| i.scaled(scale)));
+                    .extend(instances.iter().map(|i| i.scaled(scale)));
                 queue.write_buffer(
                     resources.background_buffer.raw_buffer(),
                     0,
                     bytemuck::cast_slice(&self.state.scaled_quad_buffer),
                 );
             } else {
-                queue.write_buffer(resources.background_buffer.raw_buffer(), 0, bytemuck::cast_slice(quads));
+                queue.write_buffer(resources.background_buffer.raw_buffer(), 0, bytemuck::cast_slice(instances));
             }
 
             // Set scissor rect if clipping is enabled
-            if let Some([x, y, w, h]) = group.clip_rect {
+            if let Some([x, y, w, h]) = clip_rect {
                 // Convert from logical to physical pixels
                 let px = (x * scale) as u32;
                 let py = (y * scale) as u32;

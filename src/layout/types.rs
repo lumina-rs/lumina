@@ -9,8 +9,7 @@
 use taffy::NodeId;
 
 use crate::api::text_content::TextOverflow;
-use crate::api::ViewId;
-use crate::backend::buffers::QuadInstance;
+use crate::api::{Quad, ViewId};
 
 /// A group of quads that share the same clip rect.
 ///
@@ -22,7 +21,7 @@ pub struct ClippedQuadGroup {
     /// `None` means no clipping (full viewport).
     pub clip_rect: Option<[f32; 4]>,
     /// Quads that should be rendered with this clip rect.
-    pub quads: Vec<QuadInstance>,
+    pub quads: Vec<Quad>,
 }
 
 /// A rectangle defined by position and size.

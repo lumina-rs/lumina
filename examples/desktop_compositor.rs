@@ -23,7 +23,7 @@ use std::time::Instant;
 use lumina::compositor::{OpaqueRegion, RenderRequest};
 use lumina::layout::Rect;
 use lumina::backend::PresentationMode;
-use lumina::{Color, Compositor, QuadInstance};
+use lumina::{Color, Compositor, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -50,7 +50,7 @@ struct Layer {
     /// Whether this layer is opaque (blocks layers behind)
     opaque: bool,
     /// The quad to render
-    quad: QuadInstance,
+    quad: Quad,
 }
 
 impl Layer {
@@ -59,7 +59,7 @@ impl Layer {
             bounds: Rect::new(x, y, w, h),
             z_index: z,
             opaque: true,
-            quad: QuadInstance::new()
+            quad: Quad::new()
                 .at(x, y)
                 .size(w, h)
                 .color(color)
@@ -72,7 +72,7 @@ impl Layer {
             bounds: Rect::new(x, y, w, h),
             z_index: z,
             opaque: true,
-            quad: QuadInstance::new()
+            quad: Quad::new()
                 .at(x, y)
                 .size(w, h)
                 .color(color)
@@ -172,13 +172,13 @@ impl DesktopState {
             // Make browser window fullscreen
             if let Some(window) = self.windows.get_mut(1) {
                 window.bounds = Rect::new(0.0, 0.0, width, height);
-                window.quad = window.quad.at(0.0, 0.0).size(width, height);
+                window.quad = window.quad.clone().at(0.0, 0.0).size(width, height);
             }
         } else {
             // Restore browser window
             if let Some(window) = self.windows.get_mut(1) {
                 window.bounds = Rect::new(200.0, 100.0, 500.0, 400.0);
-                window.quad = window.quad.at(200.0, 100.0).size(500.0, 400.0);
+                window.quad = window.quad.clone().at(200.0, 100.0).size(500.0, 400.0);
             }
         }
     }
@@ -186,7 +186,7 @@ impl DesktopState {
     fn resize(&mut self, width: f32, height: f32) {
         // Resize wallpaper
         self.wallpaper.bounds = Rect::new(0.0, 0.0, width, height);
-        self.wallpaper.quad = self.wallpaper.quad.at(0.0, 0.0).size(width, height);
+        self.wallpaper.quad = self.wallpaper.quad.clone().at(0.0, 0.0).size(width, height);
 
         // Reposition dock
         let dock_height = 70.0;
@@ -200,13 +200,14 @@ impl DesktopState {
         self.dock.quad = self
             .dock
             .quad
+            .clone()
             .at((width - dock_width) / 2.0, height - dock_height - 10.0);
 
         // Update fullscreen window if active
         if self.fullscreen {
             if let Some(window) = self.windows.get_mut(1) {
                 window.bounds = Rect::new(0.0, 0.0, width, height);
-                window.quad = window.quad.at(0.0, 0.0).size(width, height);
+                window.quad = window.quad.clone().at(0.0, 0.0).size(width, height);
             }
         }
     }
@@ -380,7 +381,7 @@ impl App {
         layers_to_render.reverse();
 
         // Collect quads for visible layers
-        let mut quads: Vec<QuadInstance> = Vec::new();
+        let mut quads: Vec<Quad> = Vec::new();
 
         for layer in &layers_to_render {
             let visible = if desktop.culling_enabled {
@@ -391,7 +392,7 @@ impl App {
 
             if visible {
                 desktop.layers_rendered += 1;
-                quads.push(layer.quad);
+                quads.push(layer.quad.clone());
             } else {
                 desktop.layers_culled += 1;
             }

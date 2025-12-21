@@ -1,5 +1,6 @@
 //! Request types for the unified render API.
 
+use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::engine::DamageRegion;
@@ -33,7 +34,7 @@ pub struct AutoBackdropRequest<'a> {
     /// Output texture view to render to.
     pub output: &'a wgpu::TextureView,
 
-    /// All quad instances to render.
+    /// All quads to render.
     ///
     /// The compositor will automatically partition these into:
     /// - Background: quads without backdrop materials
@@ -41,7 +42,9 @@ pub struct AutoBackdropRequest<'a> {
     ///
     /// Backdrop regions are extracted from quads with `backdrop_blur` enabled
     /// in their materials, using the quad's bounds and the material's blur settings.
-    pub quads: &'a [QuadInstance],
+    ///
+    /// Quads are automatically converted to GPU instances with material registration.
+    pub quads: &'a [Quad],
 
     /// Background clear color.
     pub clear_color: wgpu::Color,
@@ -97,12 +100,16 @@ pub struct RenderRequest<'a> {
     /// Output texture view to render to.
     pub output: &'a wgpu::TextureView,
 
-    /// Quad instances to render (background layer when using backdrop).
+    /// Quads to render (background layer when using backdrop).
     ///
     /// All coordinates should be in **logical pixels**. The compositor
     /// automatically scales them to physical pixels based on the configured
     /// scale factor.
-    pub quads: &'a [QuadInstance],
+    ///
+    /// The compositor automatically converts Quads to GPU instances and
+    /// registers any materials (shadows, borders, gradients, etc.) with
+    /// the internal material cache. No manual material management needed.
+    pub quads: &'a [Quad],
 
     /// Background clear color.
     pub clear_color: wgpu::Color,
@@ -143,7 +150,7 @@ pub struct BackdropRequest<'a> {
     ///
     /// These are rendered after backdrop blur is applied, so they appear
     /// sharp on top of the blurred background.
-    pub foreground: &'a [QuadInstance],
+    pub foreground: &'a [Quad],
 }
 
 impl<'a> RenderRequest<'a> {
@@ -163,6 +170,88 @@ impl<'a> RenderRequest<'a> {
     #[inline]
     pub fn is_simple(&self) -> bool {
         !self.needs_backdrop()
+    }
+}
+
+/// Request for rendering pre-converted QuadInstances directly.
+///
+/// This is an advanced API for performance-critical code paths that work with
+/// `QuadInstance` directly, such as the engine interpolation module. Most users
+/// should use [`RenderRequest`] with `&[Quad]` instead.
+///
+/// # When to Use
+///
+/// Use `InstanceRenderRequest` when:
+/// - You're integrating with the engine's interpolation system (240Hz physics)
+/// - You've pre-converted quads and want to avoid redundant conversions
+/// - You need zero-allocation rendering in a hot loop
+///
+/// # Example
+///
+/// ```ignore
+/// // With engine interpolation
+/// let instances = interpolated_state.render(alpha);
+/// compositor.render_instances(&device, &queue, InstanceRenderRequest {
+///     encoder: &mut encoder,
+///     output: &view,
+///     instances,
+///     clear_color: wgpu::Color::BLACK,
+///     time: elapsed,
+///     damage: None,
+///     texture: None,
+///     backdrop: None,
+/// })?;
+/// ```
+pub struct InstanceRenderRequest<'a> {
+    /// Command encoder to record GPU commands into.
+    pub encoder: &'a mut wgpu::CommandEncoder,
+
+    /// Output texture view to render to.
+    pub output: &'a wgpu::TextureView,
+
+    /// Pre-converted quad instances to render.
+    ///
+    /// These are rendered directly without conversion. Material IDs must
+    /// already be set correctly (typically 0 for simple colors, or registered
+    /// with the compositor for effects).
+    pub instances: &'a [QuadInstance],
+
+    /// Background clear color.
+    pub clear_color: wgpu::Color,
+
+    /// Animation time in seconds for animated effects.
+    pub time: f32,
+
+    /// Optional damage region for partial redraws.
+    pub damage: Option<&'a DamageRegion>,
+
+    /// Optional texture bind group for textured quads.
+    pub texture: Option<&'a wgpu::BindGroup>,
+
+    /// Optional backdrop blur configuration with pre-converted foreground.
+    pub backdrop: Option<InstanceBackdropRequest<'a>>,
+}
+
+/// Backdrop request with pre-converted QuadInstances.
+///
+/// This is the instance-based version of [`BackdropRequest`] for use with
+/// [`InstanceRenderRequest`].
+pub struct InstanceBackdropRequest<'a> {
+    /// Regions to apply backdrop effects.
+    pub regions: &'a [BackdropRegion],
+
+    /// Pre-converted foreground instances to render on top of blurred regions.
+    pub foreground: &'a [QuadInstance],
+}
+
+impl<'a> InstanceRenderRequest<'a> {
+    /// Returns true if this request needs backdrop blur processing.
+    #[inline]
+    pub fn needs_backdrop(&self) -> bool {
+        self.backdrop
+            .as_ref()
+            .map(|b| !b.regions.is_empty())
+            .unwrap_or(false)
     }
 }
 
@@ -212,8 +301,8 @@ mod tests {
     #[test]
     fn backdrop_request_with_foreground() {
         let quads = [
-            QuadInstance::new().at(10.0, 10.0).size(50.0, 50.0),
-            QuadInstance::new().at(100.0, 100.0).size(30.0, 30.0),
+            Quad::new().at(10.0, 10.0).size(50.0, 50.0),
+            Quad::new().at(100.0, 100.0).size(30.0, 30.0),
         ];
         let backdrop = BackdropRequest {
             regions: &[],
@@ -290,7 +379,7 @@ mod tests {
 
     #[test]
     fn is_simple_with_foreground_but_no_regions() {
-        let quads = [QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0)];
+        let quads = [Quad::new().at(0.0, 0.0).size(100.0, 100.0)];
         let backdrop = BackdropRequest {
             regions: &[],
             foreground: &quads,

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::buffers::QuadInstance;
+use lumina::Quad;
 use lumina::backend::pipelines::PipelineSet;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{
@@ -185,7 +185,7 @@ impl MaterialsApp {
 }
 
 /// Creates a vibrant, colorful animated background.
-fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
+fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(150);
 
     // Animated color gradient strips
@@ -196,7 +196,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         let wave = (time * 1.5 + i as f32 * 0.3).sin() * 0.15;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.75 + wave, 0.45);
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(0.0, i as f32 * strip_height)
                 .size(width, strip_height + 1.0)
                 .color(Color::new(r, g, b, 1.0)),
@@ -214,7 +214,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.9, 0.5);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(160.0, 160.0)
                 .color(Color::new(r, g, b, 0.95))
@@ -235,7 +235,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.55);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(70.0, 50.0)
                 .color(Color::new(r, g, b, 0.9))
@@ -250,7 +250,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         let brightness = if i % 2 == 0 { 1.0 } else { 0.02 };
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(100.0, 60.0)
                 .color(Color::new(brightness, brightness, brightness, 1.0))
@@ -263,7 +263,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
 }
 
 /// Creates the four material showcase panels.
-fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
+fn create_material_panels(width: f32, height: f32) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(32);
 
     let panel_w = 420.0;
@@ -289,7 +289,7 @@ fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
     for (i, (pos, (_, tint, corner))) in positions.iter().zip(panels.iter()).enumerate() {
         // Main panel
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(pos.0, pos.1)
                 .size(panel_w, panel_h)
                 .color(Color::new(tint[0], tint[1], tint[2], tint[3]))
@@ -308,7 +308,7 @@ fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
         for j in 0..4 {
             let bar_y = pos.1 + 80.0 + j as f32 * 55.0;
             instances.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(pos.0 + 25.0, bar_y)
                     .size(panel_w - 50.0, 45.0)
                     .color(Color::new(inner_color[0], inner_color[1], inner_color[2], inner_color[3]))
@@ -324,7 +324,7 @@ fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
     let center_y = (height - center_h) / 2.0;
 
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(center_x, center_y)
             .size(center_w, center_h)
             .color(Color::new(0.98, 0.98, 1.0, 0.88))
@@ -336,7 +336,7 @@ fn create_material_panels(width: f32, height: f32) -> Vec<QuadInstance> {
     // Decorative inner elements in center panel
     for j in 0..2 {
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(center_x + 20.0, center_y + 60.0 + j as f32 * 50.0)
                 .size(center_w - 40.0, 40.0)
                 .color(Color::new(0.0, 0.0, 0.0, 0.05))

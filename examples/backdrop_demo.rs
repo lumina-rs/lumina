@@ -5,7 +5,7 @@
 //! applies a Gaussian blur and overlays translucent panels.
 //!
 //! **Architecture Note:** This demo shows two rendering patterns:
-//! 1. **Procedural rendering** (`create_background_instances`) - Manual QuadInstance
+//! 1. **Procedural rendering** (`create_background_instances`) - Manual Quad
 //!    creation for animated/procedural content that can't be expressed declaratively.
 //! 2. **ViewTree-first rendering** - The foreground panels use `ViewTree::generate_quads()`
 //!    as the single source of truth. This is the recommended pattern for most UIs as it
@@ -21,7 +21,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::QuadInstance;
+use lumina::Quad;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, RenderRequest};
 
@@ -31,7 +31,7 @@ use lumina::{
 };
 
 #[cfg(feature = "dev-tools")]
-use lumina::{Inspector, Key};
+use lumina::{Inspector, Key, Quad};
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -183,7 +183,7 @@ impl BackdropApp {
 }
 
 /// Creates animated background quads.
-fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
+fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(100);
 
     // Animated colorful rectangles as background content
@@ -196,7 +196,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.9, 0.6);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(120.0, 80.0)
                 .color(Color::new(r, g, b, 1.0))
@@ -213,7 +213,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let y = height / 2.0 + angle.sin() * radius - 50.0;
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(150.0, 100.0)
                 .color(Color::new(0.2, 0.5, 0.9, 0.9))
@@ -247,11 +247,11 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 ///
 /// This is the **single source of truth** for foreground panel layout. The ViewTree:
 /// 1. Defines the UI structure using proper flexbox layout
-/// 2. Generates QuadInstances for rendering via `generate_quads()`
+/// 2. Generates Quads for rendering via `generate_quads()`
 /// 3. Enables inspector hit-testing when dev-tools feature is enabled
 ///
 /// This approach eliminates the need to maintain parallel representations
-/// (manual QuadInstances + ViewTree) and ensures they stay in sync.
+/// (manual Quads + ViewTree) and ensures they stay in sync.
 ///
 /// ## Layout Structure
 /// - Root: Full viewport, centers its content
@@ -542,7 +542,7 @@ impl ApplicationHandler for BackdropApp {
                 // Use logical size for layout - compositor will scale to physical
                 let (width, height) = compositor.logical_size();
 
-                // Background: Procedural animated content (manual QuadInstance creation)
+                // Background: Procedural animated content (manual Quad creation)
                 // This is the appropriate pattern for animated/procedural content.
                 let background = create_background_instances(width, height, time);
 

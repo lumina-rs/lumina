@@ -25,7 +25,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::gradients::{Gradient, GradientDefinition};
 use lumina::backend::PresentationMode;
-use lumina::backend::buffers::QuadInstance;
+use lumina::Quad;
 use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{AutoBackdropRequest, BackdropConfig, Compositor};
 use lumina::Material;
@@ -754,8 +754,8 @@ impl MaterialGalleryApp {
 // ============================================================================
 
 /// Creates a single-quad background using a gradient material.
-fn create_background(width: f32, height: f32, material_id: u32) -> Vec<QuadInstance> {
-    vec![QuadInstance::new()
+fn create_background(width: f32, height: f32, material_id: u32) -> Vec<Quad> {
+    vec![Quad::new()
         .at(0.0, 0.0)
         .size(width, height)
         .color(Color::WHITE)
@@ -770,7 +770,7 @@ fn create_all_cards(
     scroll_offset: f32,
     hover_border_material: u32,
     selected_border_material: u32,
-) -> Vec<QuadInstance> {
+) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(materials.len() * 5);
 
     for (i, mat) in materials.iter().enumerate() {
@@ -795,7 +795,7 @@ fn create_all_cards(
         };
 
         // Card with material
-        let card = QuadInstance::new()
+        let card = Quad::new()
             .at(x, y)
             .size(CARD_WIDTH, CARD_HEIGHT)
             .color(fill_color)
@@ -812,7 +812,7 @@ fn create_all_cards(
                 hover_border_material
             };
             instances.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(x, y)
                     .size(CARD_WIDTH, CARD_HEIGHT)
                     .color(Color::TRANSPARENT)
@@ -823,7 +823,7 @@ fn create_all_cards(
 
         // Label background
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x + 8.0, y + CARD_HEIGHT - 36.0)
                 .size(CARD_WIDTH - 16.0, 28.0)
                 .color(Color::new(0.0, 0.0, 0.0, 0.4))

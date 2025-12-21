@@ -1,0 +1,1234 @@
+//! Music Visualizer Demo - Flowing Winamp-style Visualization
+//!
+//! A layered, flowing visualizer inspired by classic Winamp/iTunes aesthetics:
+//!
+//! - **Multiple depth layers** - Parallax effect with far/mid/near particles
+//! - **Flowing motion** - Particles drift across the entire screen
+//! - **Backdrop blur** - Frosted glass panels that blur the scene behind
+//! - **Geometric overlays** - Pulsing rings and radial lines
+//! - **Trail effects** - Particles leave fading ribbons
+//!
+//! Controls:
+//!   Up/Down    - Adjust complexity (particle count)
+//!   Left/Right - Change color theme
+//!   Space      - Pause/resume
+//!   1/2/3      - Audio pattern: Ambient / Pulse / Chaos
+//!   T          - Toggle trails
+//!   G          - Toggle geometric overlay
+//!   B          - Toggle blur panels
+//!   Q/Escape   - Quit
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Instant;
+
+use lumina::api::Color;
+use lumina::backend::{PresentationMode, RenderError};
+use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, RenderRequest};
+use lumina::engine::Engine;
+use lumina::math::spring_step;
+use lumina::{Quad, Rotation3D};
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowAttributes, WindowId};
+
+// ============================================================================
+// Configuration
+// ============================================================================
+
+const TRAIL_LENGTH: usize = 12;
+const RING_COUNT: usize = 5;
+const RADIAL_LINE_COUNT: usize = 16;
+const FPS_UPDATE_INTERVAL: f32 = 0.5; // Update FPS display every 0.5 seconds
+
+// Complexity levels (particle counts scale with level)
+const COMPLEXITY_LEVELS: [(usize, usize, usize, usize); 5] = [
+    // (far, mid, near, wanderers)
+    (10, 50, 20, 5),    // Level 1: Minimal
+    (25, 120, 50, 12),  // Level 2: Light
+    (40, 200, 80, 20),  // Level 3: Medium (default)
+    (60, 350, 120, 35), // Level 4: Heavy
+    (80, 500, 160, 50), // Level 5: Intense
+];
+
+// ============================================================================
+// Audio Simulation
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct AudioSimulator {
+    time: f32,
+    pattern: AudioPattern,
+    bass: f32,
+    mids: f32,
+    highs: f32,
+    bass_vel: f32,
+    mids_vel: f32,
+    highs_vel: f32,
+    energy: f32,
+    energy_vel: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AudioPattern {
+    Ambient,
+    Pulse,
+    Chaos,
+}
+
+impl AudioSimulator {
+    fn new() -> Self {
+        Self {
+            time: 0.0,
+            pattern: AudioPattern::Pulse,
+            bass: 0.0,
+            mids: 0.0,
+            highs: 0.0,
+            bass_vel: 0.0,
+            mids_vel: 0.0,
+            highs_vel: 0.0,
+            energy: 0.0,
+            energy_vel: 0.0,
+        }
+    }
+
+    fn update(&mut self, dt: f32) {
+        self.time += dt;
+
+        let (tb, tm, th) = match self.pattern {
+            AudioPattern::Ambient => {
+                let wave1 = (self.time * 0.3).sin() * 0.5 + 0.5;
+                let wave2 = (self.time * 0.5 + 1.0).sin() * 0.5 + 0.5;
+                let wave3 = (self.time * 0.7 + 2.0).sin() * 0.5 + 0.5;
+                (wave1 * 0.6 + 0.2, wave2 * 0.5 + 0.3, wave3 * 0.4 + 0.2)
+            }
+            AudioPattern::Pulse => {
+                let beat = (self.time * 2.0 * std::f32::consts::PI).sin();
+                let beat_env = (beat * 0.5 + 0.5).powf(3.0);
+                let offbeat = ((self.time + 0.25) * 4.0 * std::f32::consts::PI).sin();
+                let offbeat_env = (offbeat * 0.5 + 0.5).powf(6.0);
+                let melody = (self.time * 1.2).sin() * 0.5 + 0.5;
+                (beat_env * 0.8 + 0.15, melody * 0.6 + 0.2, offbeat_env * 0.6 + 0.15)
+            }
+            AudioPattern::Chaos => {
+                let f1 = (self.time * 2.3).sin();
+                let f2 = (self.time * 3.7).sin();
+                let f3 = (self.time * 5.1).sin();
+                let f4 = (self.time * 7.3).sin();
+                let bass = ((f1 + f2 * 0.5) * 0.33 + 0.5).powf(2.0);
+                let mids = ((f2 + f3 * 0.6) * 0.33 + 0.5).clamp(0.0, 1.0);
+                let highs = ((f3 + f4 * 0.7) * 0.33 + 0.5).clamp(0.0, 1.0);
+                (bass, mids, highs)
+            }
+        };
+
+        (self.bass, self.bass_vel) = spring_step(self.bass, self.bass_vel, tb, 180.0, 0.75, dt);
+        (self.mids, self.mids_vel) = spring_step(self.mids, self.mids_vel, tm, 150.0, 0.8, dt);
+        (self.highs, self.highs_vel) = spring_step(self.highs, self.highs_vel, th, 220.0, 0.7, dt);
+
+        let target_energy = (self.bass * 0.5 + self.mids * 0.3 + self.highs * 0.2).clamp(0.0, 1.0);
+        (self.energy, self.energy_vel) = spring_step(self.energy, self.energy_vel, target_energy, 60.0, 0.9, dt);
+    }
+
+    fn bass(&self) -> f32 { self.bass }
+    fn mids(&self) -> f32 { self.mids }
+    fn highs(&self) -> f32 { self.highs }
+    fn energy(&self) -> f32 { self.energy }
+}
+
+// ============================================================================
+// Particle System
+// ============================================================================
+
+#[derive(Clone, Copy)]
+enum ParticleLayer {
+    Far,
+    Mid,
+    Near,
+}
+
+/// Orbital particle - orbits around center
+struct OrbitalParticle {
+    angle: f32,
+    distance: f32,
+    angular_velocity: f32,
+    radial_velocity: f32,
+    base_distance: f32,
+    target_angular_vel: f32,
+    size: f32,
+    base_size: f32,
+    alpha: f32,
+    hue_offset: f32,
+    layer: ParticleLayer,
+    frequency_band: u8,
+    trail: VecDeque<(f32, f32)>,
+}
+
+/// Wandering particle - moves freely across the entire screen
+struct WanderingParticle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    target_vx: f32,
+    target_vy: f32,
+    size: f32,
+    base_size: f32,
+    alpha: f32,
+    hue_offset: f32,
+    frequency_band: u8,
+    trail: VecDeque<(f32, f32)>,
+    // Perlin-like movement
+    noise_offset: f32,
+}
+
+impl OrbitalParticle {
+    fn new_far(index: usize, total: usize, max_radius: f32) -> Self {
+        let i = index as u32;
+        let angle = (index as f32 / total as f32) * std::f32::consts::TAU + hash_float2(i, 0) * 0.5;
+        let distance = max_radius * (0.3 + hash_float2(i, 1) * 0.6);
+        let base_angular_vel = 0.02 + hash_float2(i, 2) * 0.03;
+        let base_size = 30.0 + hash_float2(i, 3) * 40.0;
+
+        Self {
+            angle,
+            distance,
+            angular_velocity: base_angular_vel,
+            radial_velocity: 0.0,
+            base_distance: distance,
+            target_angular_vel: base_angular_vel,
+            size: base_size,
+            base_size,
+            alpha: 0.15 + hash_float2(i, 4) * 0.1,
+            hue_offset: hash_float2(i, 5),
+            layer: ParticleLayer::Far,
+            frequency_band: (index % 3) as u8,
+            trail: VecDeque::with_capacity(TRAIL_LENGTH),
+        }
+    }
+
+    fn new_mid(index: usize, total: usize, max_radius: f32) -> Self {
+        let i = index as u32;
+        let golden_angle = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+        let angle = index as f32 * golden_angle;
+        let ring = (index as f32 / total as f32).sqrt();
+        let distance = ring * max_radius * 0.8 + 30.0;
+        let base_angular_vel = 0.1 + (1.0 - ring) * 0.15;
+        let base_size = 6.0 + ring * 8.0;
+
+        Self {
+            angle,
+            distance,
+            angular_velocity: base_angular_vel * (0.8 + hash_float2(i, 10) * 0.4),
+            radial_velocity: 0.0,
+            base_distance: distance,
+            target_angular_vel: base_angular_vel,
+            size: base_size,
+            base_size,
+            alpha: 0.7 + hash_float2(i, 11) * 0.3,
+            hue_offset: hash_float2(i, 12),
+            layer: ParticleLayer::Mid,
+            frequency_band: if ring < 0.33 { 0 } else if ring < 0.66 { 1 } else { 2 },
+            trail: VecDeque::with_capacity(TRAIL_LENGTH),
+        }
+    }
+
+    fn new_near(index: usize, _total: usize, max_radius: f32) -> Self {
+        let i = index as u32;
+        let angle = hash_float2(i, 20) * std::f32::consts::TAU;
+        let distance = max_radius * (0.5 + hash_float2(i, 21) * 0.45);
+        let base_angular_vel = 0.3 + hash_float2(i, 22) * 0.2;
+        let base_size = 3.0 + hash_float2(i, 23) * 4.0;
+
+        Self {
+            angle,
+            distance,
+            angular_velocity: 0.3 + hash_float2(i, 24) * 0.4,
+            radial_velocity: 0.0,
+            base_distance: distance,
+            target_angular_vel: base_angular_vel,
+            size: base_size,
+            base_size,
+            alpha: 0.9,
+            hue_offset: hash_float2(i, 25),
+            layer: ParticleLayer::Near,
+            frequency_band: (index % 3) as u8,
+            trail: VecDeque::with_capacity(TRAIL_LENGTH),
+        }
+    }
+
+    fn update(&mut self, dt: f32, audio: &AudioSimulator, enable_trails: bool) {
+        if enable_trails {
+            self.trail.push_front((self.angle, self.distance));
+            while self.trail.len() > TRAIL_LENGTH {
+                self.trail.pop_back();
+            }
+        }
+
+        let audio_level = match self.frequency_band {
+            0 => audio.bass(),
+            1 => audio.mids(),
+            _ => audio.highs(),
+        };
+
+        match self.layer {
+            ParticleLayer::Far => {
+                self.angular_velocity = self.target_angular_vel * (1.0 + audio.energy() * 0.3);
+                self.angle += self.angular_velocity * dt;
+                let breath = (audio.energy() * 0.2).sin() * 20.0;
+                self.distance = self.base_distance + breath;
+                self.size = self.base_size * (1.0 + audio.energy() * 0.15);
+            }
+            ParticleLayer::Mid => {
+                let speed_mult = 1.0 + audio_level * 0.8;
+                self.angular_velocity = self.target_angular_vel * speed_mult;
+                self.angle += self.angular_velocity * dt;
+                let expansion = audio_level * 40.0;
+                let target_dist = self.base_distance + expansion;
+                (self.distance, self.radial_velocity) = spring_step(
+                    self.distance, self.radial_velocity, target_dist, 100.0, 0.85, dt
+                );
+                self.size = self.base_size * (1.0 + audio_level * 0.4);
+            }
+            ParticleLayer::Near => {
+                let speed_mult = 1.0 + audio_level * 1.5;
+                self.angular_velocity = self.target_angular_vel * speed_mult;
+                self.angle += self.angular_velocity * dt;
+                let expansion = audio_level * 60.0;
+                let target_dist = self.base_distance + expansion;
+                (self.distance, self.radial_velocity) = spring_step(
+                    self.distance, self.radial_velocity, target_dist, 200.0, 0.7, dt
+                );
+                self.size = self.base_size * (1.0 + audio_level * 0.6);
+                self.alpha = 0.6 + audio_level * 0.4;
+            }
+        }
+    }
+
+    fn position(&self, cx: f32, cy: f32) -> (f32, f32) {
+        (cx + self.angle.cos() * self.distance, cy + self.angle.sin() * self.distance)
+    }
+}
+
+impl WanderingParticle {
+    fn new(index: usize, width: f32, height: f32) -> Self {
+        let i = index as u32;
+        let x = hash_float2(i, 100) * width;
+        let y = hash_float2(i, 101) * height;
+        let speed = 30.0 + hash_float2(i, 102) * 50.0;
+        let angle = hash_float2(i, 103) * std::f32::consts::TAU;
+
+        Self {
+            x,
+            y,
+            vx: angle.cos() * speed,
+            vy: angle.sin() * speed,
+            target_vx: angle.cos() * speed,
+            target_vy: angle.sin() * speed,
+            size: 15.0 + hash_float2(i, 104) * 25.0,
+            base_size: 15.0 + hash_float2(i, 104) * 25.0,
+            alpha: 0.3 + hash_float2(i, 105) * 0.3,
+            hue_offset: hash_float2(i, 106),
+            frequency_band: (index % 3) as u8,
+            trail: VecDeque::with_capacity(TRAIL_LENGTH * 2),
+            noise_offset: hash_float2(i, 107) * 1000.0,
+        }
+    }
+
+    fn update(&mut self, dt: f32, time: f32, width: f32, height: f32, audio: &AudioSimulator, enable_trails: bool) {
+        if enable_trails {
+            self.trail.push_front((self.x, self.y));
+            while self.trail.len() > TRAIL_LENGTH * 2 {
+                self.trail.pop_back();
+            }
+        }
+
+        let audio_level = match self.frequency_band {
+            0 => audio.bass(),
+            1 => audio.mids(),
+            _ => audio.highs(),
+        };
+
+        // Flowing noise-based direction changes
+        let noise_time = time * 0.3 + self.noise_offset;
+        let noise_angle = (noise_time.sin() + (noise_time * 1.7).cos() * 0.5) * std::f32::consts::PI;
+        let speed = 40.0 + audio_level * 80.0;
+
+        self.target_vx = noise_angle.cos() * speed;
+        self.target_vy = noise_angle.sin() * speed;
+
+        // Smooth velocity with springs
+        (self.vx, _) = spring_step(self.vx, 0.0, self.target_vx, 30.0, 0.9, dt);
+        (self.vy, _) = spring_step(self.vy, 0.0, self.target_vy, 30.0, 0.9, dt);
+
+        self.x += self.vx * dt;
+        self.y += self.vy * dt;
+
+        // Wrap around screen edges with margin
+        let margin = self.size * 2.0;
+        if self.x < -margin { self.x = width + margin; self.trail.clear(); }
+        if self.x > width + margin { self.x = -margin; self.trail.clear(); }
+        if self.y < -margin { self.y = height + margin; self.trail.clear(); }
+        if self.y > height + margin { self.y = -margin; self.trail.clear(); }
+
+        self.size = self.base_size * (1.0 + audio_level * 0.5);
+        self.alpha = 0.2 + audio_level * 0.4;
+    }
+}
+
+// ============================================================================
+// Color Themes
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ColorTheme {
+    Nebula,
+    Aurora,
+    Sunset,
+    Ocean,
+    Monochrome,
+}
+
+impl ColorTheme {
+    fn next(self) -> Self {
+        match self {
+            Self::Nebula => Self::Aurora,
+            Self::Aurora => Self::Sunset,
+            Self::Sunset => Self::Ocean,
+            Self::Ocean => Self::Monochrome,
+            Self::Monochrome => Self::Nebula,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Nebula => Self::Monochrome,
+            Self::Aurora => Self::Nebula,
+            Self::Sunset => Self::Aurora,
+            Self::Ocean => Self::Sunset,
+            Self::Monochrome => Self::Ocean,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Nebula => "Nebula",
+            Self::Aurora => "Aurora",
+            Self::Sunset => "Sunset",
+            Self::Ocean => "Ocean",
+            Self::Monochrome => "Monochrome",
+        }
+    }
+
+    fn background_color(self, energy: f32) -> Color {
+        let pulse = energy * 0.02;
+        match self {
+            Self::Nebula => Color::new(0.02 + pulse, 0.01, 0.05 + pulse, 1.0),
+            Self::Aurora => Color::new(0.01, 0.03 + pulse, 0.04 + pulse, 1.0),
+            Self::Sunset => Color::new(0.05 + pulse, 0.02, 0.04 + pulse, 1.0),
+            Self::Ocean => Color::new(0.01, 0.02 + pulse, 0.06 + pulse, 1.0),
+            Self::Monochrome => Color::new(0.02 + pulse, 0.02 + pulse, 0.03 + pulse, 1.0),
+        }
+    }
+
+    fn particle_color(self, time: f32, energy: f32, hue_offset: f32, band: u8, layer: ParticleLayer) -> Color {
+        let t = time * 0.1 + hue_offset;
+        let band_shift = band as f32 * 0.15;
+
+        let (h, s, l) = match self {
+            Self::Nebula => {
+                let h = 270.0 + (t * 30.0).sin() * 40.0 + band_shift * 60.0;
+                (h, 0.8, 0.5 + energy * 0.2)
+            }
+            Self::Aurora => {
+                let h = 150.0 + (t * 25.0).sin() * 50.0 + band_shift * 40.0;
+                (h, 0.7, 0.45 + energy * 0.25)
+            }
+            Self::Sunset => {
+                let h = 20.0 + (t * 20.0).sin() * 30.0 + band_shift * 50.0;
+                (h, 0.85, 0.5 + energy * 0.2)
+            }
+            Self::Ocean => {
+                let h = 200.0 + (t * 15.0).sin() * 30.0 + band_shift * 30.0;
+                (h, 0.6, 0.4 + energy * 0.3)
+            }
+            Self::Monochrome => (220.0, 0.05, 0.6 + energy * 0.3),
+        };
+
+        let sat_mult: f32 = match layer {
+            ParticleLayer::Far => 0.5,
+            ParticleLayer::Mid => 1.0,
+            ParticleLayer::Near => 1.2,
+        };
+
+        let sat = (s * sat_mult).min(1.0);
+        let (r, g, b) = hsl_to_rgb(h % 360.0, sat, l);
+        Color::new(r, g, b, 1.0)
+    }
+
+    fn ring_color(self, energy: f32, ring_index: usize) -> Color {
+        let alpha = 0.1 + energy * 0.15;
+        let offset = ring_index as f32 * 0.1;
+        match self {
+            Self::Nebula => Color::new(0.6 + offset, 0.3, 0.8, alpha),
+            Self::Aurora => Color::new(0.2, 0.7 + offset, 0.6, alpha),
+            Self::Sunset => Color::new(0.9, 0.5 - offset * 0.3, 0.3, alpha),
+            Self::Ocean => Color::new(0.3, 0.5 + offset, 0.9, alpha),
+            Self::Monochrome => Color::new(0.8, 0.8, 0.85, alpha),
+        }
+    }
+
+    fn blur_tint(self) -> Color {
+        match self {
+            Self::Nebula => Color::new(0.4, 0.2, 0.6, 0.15),
+            Self::Aurora => Color::new(0.2, 0.5, 0.4, 0.15),
+            Self::Sunset => Color::new(0.6, 0.3, 0.3, 0.15),
+            Self::Ocean => Color::new(0.2, 0.4, 0.6, 0.15),
+            Self::Monochrome => Color::new(0.5, 0.5, 0.55, 0.1),
+        }
+    }
+}
+
+// ============================================================================
+// GPU State
+// ============================================================================
+
+struct GpuState {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+}
+
+impl GpuState {
+    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+
+        let surface = instance.create_surface(window)?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .map_err(|_| RenderError::AdapterRequest)?;
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Lumina Device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                ..Default::default()
+            })
+            .await?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(caps.formats[0]);
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: PresentationMode::Mailbox.select_best(&caps),
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &surface_config);
+
+        Ok(Self { device, queue, surface, surface_config })
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.surface_config.width = width;
+            self.surface_config.height = height;
+            self.surface.configure(&self.device, &self.surface_config);
+        }
+    }
+}
+
+// ============================================================================
+// Application
+// ============================================================================
+
+struct VisualizerApp {
+    window: Option<Arc<Window>>,
+    gpu: Option<GpuState>,
+    compositor: Option<Compositor>,
+    engine: Engine,
+
+    audio: AudioSimulator,
+
+    // Particles
+    far_particles: Vec<OrbitalParticle>,
+    mid_particles: Vec<OrbitalParticle>,
+    near_particles: Vec<OrbitalParticle>,
+    wanderers: Vec<WanderingParticle>,
+
+    // Settings
+    color_theme: ColorTheme,
+    complexity_level: usize, // 0-4
+    enable_trails: bool,
+    enable_geometry: bool,
+    enable_blur: bool,
+    paused: bool,
+    pause_time: f32,
+    start_time: Instant,
+
+    // FPS tracking
+    frame_count: u64,
+    fps_frame_count: u32,
+    fps_timer: f32,
+    current_fps: f32,
+    last_frame_time: Instant,
+}
+
+impl VisualizerApp {
+    fn new() -> Self {
+        Self {
+            window: None,
+            gpu: None,
+            compositor: None,
+            engine: Engine::new(240),
+            audio: AudioSimulator::new(),
+            far_particles: Vec::new(),
+            mid_particles: Vec::new(),
+            near_particles: Vec::new(),
+            wanderers: Vec::new(),
+            color_theme: ColorTheme::Nebula,
+            complexity_level: 2, // Medium
+            enable_trails: true,
+            enable_geometry: true,
+            enable_blur: true,
+            paused: false,
+            pause_time: 0.0,
+            start_time: Instant::now(),
+            frame_count: 0,
+            fps_frame_count: 0,
+            fps_timer: 0.0,
+            current_fps: 0.0,
+            last_frame_time: Instant::now(),
+        }
+    }
+
+    fn init_particles(&mut self, width: f32, height: f32) {
+        let max_radius = (width.min(height) / 2.0) * 0.85;
+        let (far_count, mid_count, near_count, wanderer_count) = COMPLEXITY_LEVELS[self.complexity_level];
+
+        self.far_particles.clear();
+        self.mid_particles.clear();
+        self.near_particles.clear();
+        self.wanderers.clear();
+
+        for i in 0..far_count {
+            self.far_particles.push(OrbitalParticle::new_far(i, far_count, max_radius));
+        }
+        for i in 0..mid_count {
+            self.mid_particles.push(OrbitalParticle::new_mid(i, mid_count, max_radius));
+        }
+        for i in 0..near_count {
+            self.near_particles.push(OrbitalParticle::new_near(i, near_count, max_radius));
+        }
+        for i in 0..wanderer_count {
+            self.wanderers.push(WanderingParticle::new(i, width, height));
+        }
+    }
+
+    fn particle_count(&self) -> usize {
+        self.far_particles.len() + self.mid_particles.len() +
+        self.near_particles.len() + self.wanderers.len()
+    }
+
+    fn run_physics_tick(&mut self, dt: f32, time: f32, width: f32, height: f32) {
+        self.audio.update(dt);
+
+        for p in &mut self.far_particles {
+            p.update(dt, &self.audio, false);
+        }
+        for p in &mut self.mid_particles {
+            p.update(dt, &self.audio, self.enable_trails);
+        }
+        for p in &mut self.near_particles {
+            p.update(dt, &self.audio, self.enable_trails);
+        }
+        for w in &mut self.wanderers {
+            w.update(dt, time, width, height, &self.audio, self.enable_trails);
+        }
+    }
+
+    fn generate_instances(&self, width: f32, height: f32, time: f32) -> (Vec<Quad>, Vec<BackdropRegion>, Vec<Quad>) {
+        let cx = width / 2.0;
+        let cy = height / 2.0;
+        let energy = self.audio.energy();
+
+        let mut background_quads = Vec::new();
+        let mut blur_regions: Vec<BackdropRegion> = Vec::new();
+        let mut foreground_quads = Vec::new();
+
+        // === Background fill ===
+        let bg_color = self.color_theme.background_color(energy);
+        background_quads.push(
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(width, height)
+                .color(bg_color),
+        );
+
+        // === Wandering particles (behind blur panels) ===
+        for w in &self.wanderers {
+            // Draw trails
+            if self.enable_trails {
+                for (trail_idx, &(tx, ty)) in w.trail.iter().enumerate() {
+                    let fade = 1.0 - (trail_idx as f32 / (TRAIL_LENGTH * 2) as f32);
+                    let trail_size = w.size * fade * 0.6;
+                    let trail_alpha = w.alpha * fade * 0.25;
+                    let color = self.color_theme.particle_color(time, energy, w.hue_offset, w.frequency_band, ParticleLayer::Mid);
+
+                    background_quads.push(
+                        Quad::new()
+                            .at(tx - trail_size / 2.0, ty - trail_size / 2.0)
+                            .size(trail_size, trail_size)
+                            .color(color.with_alpha(trail_alpha))
+                            .corner_radius(trail_size / 2.0),
+                    );
+                }
+            }
+
+            let color = self.color_theme.particle_color(time, energy, w.hue_offset, w.frequency_band, ParticleLayer::Mid);
+            background_quads.push(
+                Quad::new()
+                    .at(w.x - w.size / 2.0, w.y - w.size / 2.0)
+                    .size(w.size, w.size)
+                    .color(color.with_alpha(w.alpha))
+                    .corner_radius(w.size / 2.0)
+                    .shadow(w.size * 0.6, color.with_alpha(w.alpha * 0.4), [0.0, 0.0])
+,
+            );
+        }
+
+        // === Far particles ===
+        for p in &self.far_particles {
+            let (x, y) = p.position(cx, cy);
+            let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+
+            background_quads.push(
+                Quad::new()
+                    .at(x - p.size / 2.0, y - p.size / 2.0)
+                    .size(p.size, p.size)
+                    .color(color.with_alpha(p.alpha))
+                    .corner_radius(p.size / 2.0)
+                    .shadow(p.size * 0.4, color.with_alpha(p.alpha * 0.3), [0.0, 0.0])
+,
+            );
+        }
+
+        // === Blur panels (frosted glass effect) ===
+        if self.enable_blur {
+            // Three floating blur panels that drift across the screen
+            let panel_positions = [
+                (
+                    100.0 + (time * 0.15).sin() * 80.0,
+                    100.0 + (time * 0.2).cos() * 60.0,
+                    200.0 + energy * 40.0,
+                    150.0 + energy * 30.0,
+                ),
+                (
+                    width - 350.0 + (time * 0.12).cos() * 70.0,
+                    height - 300.0 + (time * 0.18).sin() * 50.0,
+                    220.0 + energy * 50.0,
+                    180.0 + energy * 35.0,
+                ),
+                (
+                    cx - 120.0 + (time * 0.1).sin() * 100.0,
+                    cy + 80.0 + (time * 0.14).cos() * 80.0,
+                    240.0 + energy * 60.0,
+                    120.0 + energy * 25.0,
+                ),
+            ];
+
+            let blur_config = BackdropConfig {
+                blur_radius: 20.0,
+                ..Default::default()
+            };
+
+            for (px, py, pw, ph) in panel_positions {
+                blur_regions.push(
+                    BackdropRegion::new(px, py, pw, ph, blur_config.clone())
+                        .with_corner_radius(20.0)
+                );
+
+                let tint = self.color_theme.blur_tint();
+                foreground_quads.push(
+                    Quad::new()
+                        .at(px, py)
+                        .size(pw, ph)
+                        .color(tint)
+                        .corner_radius(20.0)
+                        .border(1.0, Color::new(1.0, 1.0, 1.0, 0.1))
+,
+                );
+            }
+        }
+
+        // === Geometric overlay (center) ===
+        if self.enable_geometry {
+            for i in 0..RING_COUNT {
+                let ring_progress = i as f32 / RING_COUNT as f32;
+                let base_radius = 60.0 + ring_progress * (cx.min(cy) - 80.0);
+                let pulse = self.audio.bass() * 20.0 * (1.0 - ring_progress * 0.5);
+                let radius = base_radius + pulse;
+                let ring_color = self.color_theme.ring_color(energy, i);
+                let thickness = 1.5 + energy * 2.0;
+
+                foreground_quads.push(
+                    Quad::new()
+                        .at(cx - radius, cy - radius)
+                        .size(radius * 2.0, radius * 2.0)
+                        .color(Color::TRANSPARENT)
+                        .corner_radius(radius)
+                        .border(thickness, ring_color)
+,
+                );
+            }
+
+            let line_rotation = time * 0.1;
+            for i in 0..RADIAL_LINE_COUNT {
+                let angle = (i as f32 / RADIAL_LINE_COUNT as f32) * std::f32::consts::TAU + line_rotation;
+                let inner_radius = 40.0;
+                let outer_radius = 80.0 + self.audio.mids() * 60.0;
+                let length = outer_radius - inner_radius;
+                let line_cx = cx + angle.cos() * (inner_radius + length / 2.0);
+                let line_cy = cy + angle.sin() * (inner_radius + length / 2.0);
+                let alpha = 0.15 + energy * 0.2;
+
+                foreground_quads.push(
+                    Quad::new()
+                        .at(line_cx - length / 2.0, line_cy - 1.0)
+                        .size(length, 2.0)
+                        .color(self.color_theme.ring_color(energy, i % 3).with_alpha(alpha))
+                        .rotation_3d(Rotation3D::rotate_z(angle.to_degrees()))
+                        .transform_origin(0.5, 0.5),
+                );
+            }
+        }
+
+        // === Central glow ===
+        let glow_size = 120.0 + self.audio.bass() * 80.0;
+        let glow_color = self.color_theme.particle_color(time, energy, 0.5, 0, ParticleLayer::Mid);
+        foreground_quads.push(
+            Quad::new()
+                .at(cx - glow_size, cy - glow_size)
+                .size(glow_size * 2.0, glow_size * 2.0)
+                .color(glow_color.with_alpha(0.08 + energy * 0.06))
+                .corner_radius(glow_size)
+                .shadow(glow_size * 0.5, glow_color.with_alpha(0.05), [0.0, 0.0])
+,
+        );
+
+        // === Mid particles with trails ===
+        for p in &self.mid_particles {
+            if self.enable_trails {
+                for (trail_idx, &(trail_angle, trail_dist)) in p.trail.iter().enumerate() {
+                    let fade = 1.0 - (trail_idx as f32 / TRAIL_LENGTH as f32);
+                    let trail_x = cx + trail_angle.cos() * trail_dist;
+                    let trail_y = cy + trail_angle.sin() * trail_dist;
+                    let trail_size = p.size * fade * 0.7;
+                    let trail_alpha = p.alpha * fade * 0.3;
+                    let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+
+                    foreground_quads.push(
+                        Quad::new()
+                            .at(trail_x - trail_size / 2.0, trail_y - trail_size / 2.0)
+                            .size(trail_size, trail_size)
+                            .color(color.with_alpha(trail_alpha))
+                            .corner_radius(trail_size / 2.0),
+                    );
+                }
+            }
+
+            let (x, y) = p.position(cx, cy);
+            let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+
+            foreground_quads.push(
+                Quad::new()
+                    .at(x - p.size / 2.0, y - p.size / 2.0)
+                    .size(p.size, p.size)
+                    .color(color.with_alpha(p.alpha))
+                    .corner_radius(p.size / 2.0)
+                    .shadow(p.size * 0.3, color.with_alpha(0.2), [0.0, 0.0])
+,
+            );
+        }
+
+        // === Near particles with trails ===
+        for p in &self.near_particles {
+            if self.enable_trails {
+                for (trail_idx, &(trail_angle, trail_dist)) in p.trail.iter().enumerate() {
+                    let fade = 1.0 - (trail_idx as f32 / TRAIL_LENGTH as f32);
+                    let trail_x = cx + trail_angle.cos() * trail_dist;
+                    let trail_y = cy + trail_angle.sin() * trail_dist;
+                    let trail_size = p.size * fade * 0.8;
+                    let trail_alpha = p.alpha * fade * 0.4;
+                    let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+
+                    foreground_quads.push(
+                        Quad::new()
+                            .at(trail_x - trail_size / 2.0, trail_y - trail_size / 2.0)
+                            .size(trail_size, trail_size)
+                            .color(color.with_alpha(trail_alpha))
+                            .corner_radius(trail_size / 2.0),
+                    );
+                }
+            }
+
+            let (x, y) = p.position(cx, cy);
+            let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+
+            foreground_quads.push(
+                Quad::new()
+                    .at(x - p.size / 2.0, y - p.size / 2.0)
+                    .size(p.size, p.size)
+                    .color(color.with_alpha(p.alpha))
+                    .corner_radius(p.size / 2.0)
+                    .shadow(p.size * 0.5, color.with_alpha(0.3), [0.0, 0.0])
+,
+            );
+        }
+
+        (background_quads, blur_regions, foreground_quads)
+    }
+
+    fn update_fps(&mut self, dt: f32) {
+        self.fps_frame_count += 1;
+        self.fps_timer += dt;
+
+        if self.fps_timer >= FPS_UPDATE_INTERVAL {
+            self.current_fps = self.fps_frame_count as f32 / self.fps_timer;
+            print!("\rFPS: {:6.1} | Particles: {:5} | Theme: {:10} | Complexity: {}/5",
+                self.current_fps, self.particle_count(), self.color_theme.name(), self.complexity_level + 1);
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            self.fps_frame_count = 0;
+            self.fps_timer = 0.0;
+        }
+    }
+
+    fn render(&mut self) -> Result<(), RenderError> {
+        if self.gpu.is_none() || self.compositor.is_none() {
+            return Ok(());
+        }
+
+        let now = Instant::now();
+        let frame_dt = now.duration_since(self.last_frame_time).as_secs_f32();
+        self.last_frame_time = now;
+
+        if !self.paused {
+            self.update_fps(frame_dt);
+        }
+
+        let time = if self.paused {
+            self.pause_time
+        } else {
+            self.start_time.elapsed().as_secs_f32()
+        };
+
+        let (width, height) = self.compositor.as_ref().unwrap().logical_size();
+
+        // Run physics
+        if !self.paused {
+            let (ticks, _) = self.engine.update();
+            let dt = 1.0 / self.engine.tick_rate_hz() as f32;
+            for _ in 0..ticks {
+                self.run_physics_tick(dt, time, width, height);
+            }
+        }
+
+        let (background_quads, blur_regions, foreground_quads) = self.generate_instances(width, height, time);
+
+        let gpu = self.gpu.as_ref().unwrap();
+        let compositor = self.compositor.as_mut().unwrap();
+
+        let output = gpu.surface.get_current_texture()?;
+        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Render Encoder"),
+        });
+
+        let bg = self.color_theme.background_color(self.audio.energy());
+        let clear_color = wgpu::Color { r: bg.r as f64, g: bg.g as f64, b: bg.b as f64, a: 1.0 };
+
+        // Combine all quads for scene, use backdrop if blur is enabled
+        let mut all_quads = background_quads;
+        all_quads.extend(foreground_quads);
+
+        if self.enable_blur && !blur_regions.is_empty() {
+            // Use backdrop blur API
+            compositor
+                .render(
+                    &gpu.device,
+                    &gpu.queue,
+                    RenderRequest {
+                        encoder: &mut encoder,
+                        output: &view,
+                        quads: &all_quads,
+                        clear_color,
+                        time,
+                        damage: None,
+                        texture: None,
+                        backdrop: Some(BackdropRequest {
+                            regions: &blur_regions,
+                            foreground: &[],
+                        }),
+                    },
+                )
+                .expect("render failed");
+        } else {
+            compositor
+                .render(
+                    &gpu.device,
+                    &gpu.queue,
+                    RenderRequest {
+                        encoder: &mut encoder,
+                        output: &view,
+                        quads: &all_quads,
+                        clear_color,
+                        time,
+                        damage: None,
+                        texture: None,
+                        backdrop: None,
+                    },
+                )
+                .expect("render failed");
+        }
+
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+
+        self.frame_count += 1;
+        Ok(())
+    }
+
+    fn print_status(&self) {
+        println!();
+        println!("Theme: {} | Complexity: {}/5 | Particles: {} | Trails: {} | Geometry: {} | Blur: {}",
+            self.color_theme.name(),
+            self.complexity_level + 1,
+            self.particle_count(),
+            if self.enable_trails { "ON" } else { "OFF" },
+            if self.enable_geometry { "ON" } else { "OFF" },
+            if self.enable_blur { "ON" } else { "OFF" },
+        );
+    }
+}
+
+impl ApplicationHandler for VisualizerApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        let window_attrs = WindowAttributes::default()
+            .with_title("Lumina Music Visualizer")
+            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+
+        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
+        let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
+
+        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
+            .expect("Failed to create GPU state");
+
+        let compositor = Compositor::builder()
+            .size(size.width, size.height)
+            .scale(scale_factor)
+            .buffer_capacity(10000) // More capacity for complex scenes
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("Failed to create compositor");
+
+        let (lw, lh) = compositor.logical_size();
+        self.init_particles(lw, lh);
+
+        self.window = Some(window);
+        self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
+        self.start_time = Instant::now();
+        self.last_frame_time = Instant::now();
+        self.engine.reset();
+
+        println!();
+        println!("╔══════════════════════════════════════════════════════════════╗");
+        println!("║              Lumina Music Visualizer                         ║");
+        println!("╚══════════════════════════════════════════════════════════════╝");
+        println!();
+        println!("Controls:");
+        println!("  ↑/↓      Complexity (particle count)");
+        println!("  ←/→      Color theme");
+        println!("  1/2/3    Audio: Ambient/Pulse/Chaos");
+        println!("  T        Toggle trails");
+        println!("  G        Toggle geometry");
+        println!("  B        Toggle blur panels");
+        println!("  Space    Pause");
+        println!("  Q/Esc    Quit");
+        self.print_status();
+        println!();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                println!(); // Clear FPS line
+                event_loop.exit();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state.is_pressed() {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
+                            println!();
+                            event_loop.exit();
+                        }
+                        PhysicalKey::Code(KeyCode::Space) => {
+                            self.paused = !self.paused;
+                            if self.paused {
+                                self.pause_time = self.start_time.elapsed().as_secs_f32();
+                                println!("\n⏸ Paused");
+                            } else {
+                                self.start_time = Instant::now() - std::time::Duration::from_secs_f32(self.pause_time);
+                                println!("\n▶ Playing");
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowUp) => {
+                            if self.complexity_level < COMPLEXITY_LEVELS.len() - 1 {
+                                self.complexity_level += 1;
+                                if let Some(compositor) = &self.compositor {
+                                    let (w, h) = compositor.logical_size();
+                                    self.init_particles(w, h);
+                                }
+                                self.print_status();
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowDown) => {
+                            if self.complexity_level > 0 {
+                                self.complexity_level -= 1;
+                                if let Some(compositor) = &self.compositor {
+                                    let (w, h) = compositor.logical_size();
+                                    self.init_particles(w, h);
+                                }
+                                self.print_status();
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowRight) => {
+                            self.color_theme = self.color_theme.next();
+                            self.print_status();
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowLeft) => {
+                            self.color_theme = self.color_theme.prev();
+                            self.print_status();
+                        }
+                        PhysicalKey::Code(KeyCode::Digit1) => {
+                            self.audio.pattern = AudioPattern::Ambient;
+                            println!("\nAudio: Ambient (slow waves)");
+                        }
+                        PhysicalKey::Code(KeyCode::Digit2) => {
+                            self.audio.pattern = AudioPattern::Pulse;
+                            println!("\nAudio: Pulse (steady beat)");
+                        }
+                        PhysicalKey::Code(KeyCode::Digit3) => {
+                            self.audio.pattern = AudioPattern::Chaos;
+                            println!("\nAudio: Chaos (complex)");
+                        }
+                        PhysicalKey::Code(KeyCode::KeyT) => {
+                            self.enable_trails = !self.enable_trails;
+                            self.print_status();
+                        }
+                        PhysicalKey::Code(KeyCode::KeyG) => {
+                            self.enable_geometry = !self.enable_geometry;
+                            self.print_status();
+                        }
+                        PhysicalKey::Code(KeyCode::KeyB) => {
+                            self.enable_blur = !self.enable_blur;
+                            self.print_status();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
+                    gpu.resize(size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
+                    let (lw, lh) = compositor.logical_size();
+                    self.init_particles(lw, lh);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Err(e) = self.render() {
+                    match e {
+                        RenderError::Surface(wgpu::SurfaceError::Lost) => {
+                            if let Some(gpu) = &mut self.gpu {
+                                let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
+                                gpu.resize(w, h);
+                            }
+                        }
+                        RenderError::Surface(wgpu::SurfaceError::OutOfMemory) => {
+                            eprintln!("\nOut of GPU memory!");
+                            event_loop.exit();
+                        }
+                        _ => eprintln!("\nRender error: {e}"),
+                    }
+                }
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// ============================================================================
+// Utilities
+// ============================================================================
+
+fn hash_float(seed: u32) -> f32 {
+    let h = seed.wrapping_mul(2654435761);
+    let h = h ^ (h >> 16);
+    let h = h.wrapping_mul(2246822519);
+    let h = h ^ (h >> 13);
+    (h as f32) / (u32::MAX as f32)
+}
+
+fn hash_float2(seed1: u32, seed2: u32) -> f32 {
+    hash_float(seed1.wrapping_mul(31).wrapping_add(seed2))
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0) as u32 % 6 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (r + m, g + m, b + m)
+}
+
+fn main() {
+    env_logger::init();
+    let event_loop = EventLoop::new().unwrap();
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = VisualizerApp::new();
+    event_loop.run_app(&mut app).unwrap();
+}

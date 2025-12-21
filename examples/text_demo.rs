@@ -12,7 +12,7 @@ use std::time::Instant;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, QuadInstance, TextInstance};
+use lumina::{Color, Quad, TextInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -143,7 +143,7 @@ impl App {
         // Create background panels
         let bg_instances = vec![
             // Main background panel
-            QuadInstance::new()
+            Quad::new()
                 .at(40.0, 40.0)
                 .size(width - 80.0, height - 80.0)
                 .color(Color::new(0.15, 0.15, 0.2, 1.0))
@@ -151,7 +151,7 @@ impl App {
                 .border(2.0, Color::new(0.3, 0.3, 0.4, 1.0))
                 .shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), [4.0, 4.0]),
             // Accent bar
-            QuadInstance::new()
+            Quad::new()
                 .at(60.0, 60.0)
                 .size(width - 120.0, 6.0)
                 .color(Color::new(0.4, 0.6, 1.0, 1.0))

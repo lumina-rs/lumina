@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::buffers::QuadInstance;
+use lumina::Quad;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{
     BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm, Compositor, RenderRequest,
@@ -252,7 +252,7 @@ impl VibrancyApp {
 }
 
 /// Creates a rich, colorful animated background to showcase vibrancy effects.
-fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
+fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(200);
 
     // Gradient background strips
@@ -262,7 +262,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let hue = (i as f32 / strip_count as f32 + time * 0.05) % 1.0;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.7, 0.4);
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(0.0, i as f32 * strip_height)
                 .size(width, strip_height + 1.0)
                 .color(Color::new(r, g, b, 1.0)),
@@ -280,7 +280,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.95, 0.55);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(200.0, 200.0)
                 .color(Color::new(r, g, b, 0.9))
@@ -301,7 +301,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.5);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(80.0, 60.0)
                 .color(Color::new(r, g, b, 0.85))
@@ -318,7 +318,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let brightness = if i % 2 == 0 { 1.0 } else { 0.05 };
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(120.0, 80.0)
                 .color(Color::new(brightness, brightness, brightness, 1.0))
@@ -336,7 +336,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<QuadIn
         let t = i as f32 / (gradient_steps - 1) as f32;
         let gray = 0.2 + t * 0.3; // Very subtle gradient
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(100.0 + i as f32 * step_width, gradient_y)
                 .size(step_width + 1.0, 40.0)
                 .color(Color::new(gray, gray, gray + 0.02, 1.0)),
@@ -352,7 +352,7 @@ fn create_foreground_panels(
     height: f32,
     presets: &[MaterialPreset; 4],
     active_config: &BackdropConfig,
-) -> Vec<QuadInstance> {
+) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(20);
 
     let panel_width = 380.0;
@@ -374,7 +374,7 @@ fn create_foreground_panels(
         // Main panel
         let tint = preset.config.tint;
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(*x, *y)
                 .size(panel_width, panel_height)
                 .color(tint)
@@ -388,7 +388,7 @@ fn create_foreground_panels(
         for j in 0..3 {
             let inner_y = *y + inner_margin + 70.0 + j as f32 * 60.0;
             instances.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(*x + inner_margin, inner_y)
                     .size(panel_width - inner_margin * 2.0, 50.0)
                     .color(Color::new(1.0, 1.0, 1.0, 0.08))
@@ -406,7 +406,7 @@ fn create_foreground_panels(
     // Use current active config tint
     let info_tint = active_config.tint;
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(info_x, info_y)
             .size(info_width, info_height)
             .color(Color::new(info_tint.r, info_tint.g, info_tint.b, info_tint.a * 0.95))

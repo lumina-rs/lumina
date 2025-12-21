@@ -20,7 +20,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::RenderRequest;
-use lumina::{Compositor, QuadInstance};
+use lumina::{Compositor, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -110,7 +110,7 @@ impl GpuState {
 // Benchmark Quad Generation
 // ============================================================================
 
-fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) -> Vec<QuadInstance> {
+fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(count);
 
     // Grid layout with animation
@@ -158,7 +158,7 @@ fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) 
         let rotation = if i % 17 == 0 { time * 0.5 } else { 0.0 };
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(base_x + offset_x, base_y + offset_y)
                 .size(size, size)
                 .color(Color::new(r, g, b, 1.0))

@@ -23,7 +23,7 @@ use lumina::backend::pipelines::{StyledTextPipeline, TextUniforms};
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer, TextStyle, TextTransform};
-use lumina::{Color, QuadInstance};
+use lumina::{Color, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -198,42 +198,42 @@ impl App {
         // Create background panels with gradients
         let bg_instances = vec![
             // Main background with gradient
-            QuadInstance::new()
+            Quad::new()
                 .at(40.0, 40.0)
                 .size(width - 80.0, height - 80.0)
                 .gradient(
                     Color::new(0.1, 0.1, 0.2, 1.0),
                     Color::new(0.2, 0.15, 0.25, 1.0),
                 )
-                .gradient_angle(std::f32::consts::FRAC_PI_2) // Top to bottom
+                .gradient_angle_degrees(std::f32::consts::FRAC_PI_2) // Top to bottom
                 .corner_radius(16.0)
                 .border(2.0, Color::new(0.3, 0.3, 0.4, 1.0))
                 .shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), [4.0, 4.0]),
             // Accent bar with horizontal gradient
-            QuadInstance::new()
+            Quad::new()
                 .at(60.0, 60.0)
                 .size(width - 120.0, 6.0)
                 .gradient(
                     Color::new(0.4, 0.6, 1.0, 1.0),
                     Color::new(1.0, 0.4, 0.6, 1.0),
                 )
-                .gradient_angle(0.0) // Left to right
+                .gradient_angle_degrees(0.0) // Left to right
                 .corner_radius(3.0),
             // SDF section divider (if SDF enabled)
             #[cfg(feature = "text-sdf")]
-            QuadInstance::new()
+            Quad::new()
                 .at(width / 2.0 - 1.0, 80.0)
                 .size(2.0, height - 180.0)
                 .color(Color::new(0.3, 0.3, 0.4, 0.5)),
             // Animated accent with diagonal gradient
-            QuadInstance::new()
+            Quad::new()
                 .at(60.0, height - 100.0)
                 .size(200.0, 40.0)
                 .gradient(
                     Color::new(0.2, 0.8, 0.4, 0.8),
                     Color::new(0.8, 0.4, 0.2, 0.8),
                 )
-                .gradient_angle(time * 0.5) // Rotating gradient
+                .gradient_angle_degrees(time * 0.5) // Rotating gradient
                 .corner_radius(8.0)
                 .skew(-0.15),
         ];

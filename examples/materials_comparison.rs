@@ -20,14 +20,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::buffers::QuadInstance;
+use lumina::{Color, Quad};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{
     BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm, Compositor, RenderRequest,
 };
 use lumina::engine::DamageTracker;
-use lumina::Color;
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -184,7 +183,7 @@ impl ComparisonApp {
 }
 
 /// Creates a vibrant animated background for testing blur and vibrancy.
-fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
+fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(100);
 
     // Animated gradient strips
@@ -194,7 +193,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         let hue = (i as f32 / strip_count as f32 + time * 0.05) % 1.0;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.8, 0.5);
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(0.0, i as f32 * strip_height)
                 .size(width, strip_height + 1.0)
                 .color(Color::from_rgba(r, g, b, 1.0)),
@@ -211,7 +210,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.9, 0.55);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(120.0, 120.0)
                 .color(Color::from_rgba(r, g, b, 0.95))
@@ -229,7 +228,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.5);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(60.0, 40.0)
                 .color(Color::from_rgba(r, g, b, 0.85))
@@ -244,7 +243,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         let brightness = if i % 2 == 0 { 1.0 } else { 0.0 };
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(80.0, 50.0)
                 .color(Color::from_rgba(brightness, brightness, brightness, 1.0))
@@ -256,7 +255,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
 }
 
 /// Creates semi-transparent panels overlaying each quadrant.
-fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<QuadInstance> {
+fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(20);
 
     let margin = 10.0;
@@ -273,7 +272,7 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
     for (i, (x, y)) in positions.iter().enumerate() {
         // Panel background (rendered on top of the blurred backdrop)
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(*x, *y)
                 .size(half_w, half_h)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, 0.15))
@@ -283,7 +282,7 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
 
         // Label background bar at top
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(*x + 10.0, *y + 10.0)
                 .size(half_w - 20.0, 36.0)
                 .color(Color::from_rgba(0.0, 0.0, 0.0, 0.4))
@@ -293,7 +292,7 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
         // Content placeholder bars
         for j in 0..3 {
             instances.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(*x + 20.0, *y + 70.0 + j as f32 * 50.0)
                     .size(half_w - 40.0, 40.0)
                     .color(Color::from_rgba(0.0, 0.0, 0.0, 0.08))

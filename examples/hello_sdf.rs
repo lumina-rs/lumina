@@ -3,8 +3,8 @@
 //! This example showcases Lumina's core rendering capabilities:
 //!
 //! - **Compositor**: Multi-pass rendering with HiDPI support
-//! - **QuadInstance**: SDF-based shapes with shadows, borders, transforms
-//! - **Animations**: Bobbing, rotation, skew, distortion effects
+//! - **Quad**: Fluent API for styled shapes with auto-material registration
+//! - **Animations**: Bobbing, rotation effects
 //!
 //! Controls:
 //! - Q/Escape: Quit
@@ -15,7 +15,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::RenderRequest;
-use lumina::{Compositor, QuadInstance};
+use lumina::{Compositor, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -99,15 +99,15 @@ impl GpuState {
 }
 
 // ============================================================================
-// Demo Shapes
+// Demo Shapes - using Quad's fluent API with auto-material registration
 // ============================================================================
 
-fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
-    let mut instances = Vec::new();
+fn create_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
+    let mut quads = Vec::new();
 
-    // Background card with shadow
-    instances.push(
-        QuadInstance::new()
+    // Background card with shadow and subtle border
+    quads.push(
+        Quad::new()
             .at(50.0, 50.0)
             .size(width - 100.0, height - 100.0)
             .color(Color::new(0.1, 0.1, 0.15, 1.0))
@@ -116,10 +116,10 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .shadow(30.0, Color::new(0.0, 0.0, 0.0, 0.5), [0.0, 10.0]),
     );
 
-    // Animated floating card
+    // Animated floating card (position animated)
     let bob = (time * 2.0).sin() * 10.0;
-    instances.push(
-        QuadInstance::new()
+    quads.push(
+        Quad::new()
             .at(100.0, 120.0 + bob)
             .size(200.0, 150.0)
             .color(Color::new(0.4, 0.2, 0.8, 1.0))
@@ -129,8 +129,8 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
     );
 
     // Skewed card (slanted geometry)
-    instances.push(
-        QuadInstance::new()
+    quads.push(
+        Quad::new()
             .at(350.0, 120.0)
             .size(180.0, 140.0)
             .color(Color::new(0.2, 0.6, 0.4, 1.0))
@@ -139,22 +139,23 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .skew(0.2),
     );
 
-    // Rotating card
-    let rotation = time * 0.5;
-    instances.push(
-        QuadInstance::new()
+    // Rotating card - uses 3D rotation via Style
+    let rotation_deg = time * 0.5 * 180.0 / std::f32::consts::PI;
+    quads.push(
+        Quad::new()
             .at(580.0, 140.0)
             .size(120.0, 120.0)
             .color(Color::new(0.8, 0.4, 0.2, 1.0))
             .corner_radii([8.0, 8.0, 8.0, 8.0])
             .border(3.0, Color::new(1.0, 0.8, 0.6, 0.5))
             .shadow(12.0, Color::new(0.3, 0.1, 0.0, 0.3), [3.0, 5.0])
-            .rotation(rotation),
+            .rotate_degrees(rotation_deg)
+            .transform_origin(0.5, 0.5),
     );
 
     // Wobbly/distorted card
-    instances.push(
-        QuadInstance::new()
+    quads.push(
+        Quad::new()
             .at(100.0, 320.0)
             .size(220.0, 160.0)
             .color(Color::new(0.6, 0.3, 0.5, 1.0))
@@ -172,8 +173,8 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
         Color::new(0.9, 0.9, 0.3, 1.0),
     ];
     for (i, color) in colors.iter().enumerate() {
-        instances.push(
-            QuadInstance::new()
+        quads.push(
+            Quad::new()
                 .at(370.0 + (i as f32 * 70.0), 350.0)
                 .size(60.0, 36.0)
                 .color(*color)
@@ -183,8 +184,8 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
     }
 
     // Mixed corner radii card
-    instances.push(
-        QuadInstance::new()
+    quads.push(
+        Quad::new()
             .at(370.0, 420.0)
             .size(260.0, 80.0)
             .color(Color::new(0.15, 0.15, 0.2, 1.0))
@@ -193,7 +194,7 @@ fn create_instances(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
             .shadow(10.0, Color::new(0.0, 0.0, 0.0, 0.25), [0.0, 4.0]),
     );
 
-    instances
+    quads
 }
 
 // ============================================================================
@@ -229,8 +230,8 @@ impl App {
         let (w, h) = compositor.logical_size();
         let time = self.start_time.elapsed().as_secs_f32();
 
-        // Create demo shapes in logical coordinates
-        let quads = create_instances(w, h, time);
+        // Create Quads with fluent API - materials are auto-registered by compositor
+        let quads = create_quads(w, h, time);
 
         // Get surface texture
         let output = gpu.surface.get_current_texture()?;

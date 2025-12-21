@@ -31,7 +31,7 @@ use std::time::Instant;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::RenderRequest;
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, Compositor, ImeEvent, QuadInstance, TextInstance};
+use lumina::{Color, Compositor, ImeEvent, Quad, TextInstance};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -228,12 +228,17 @@ impl ImeTextState {
 // Create Visual Elements
 // ============================================================================
 
-fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<QuadInstance> {
+fn create_background_quads(
+    compositor: &mut Compositor,
+    width: f32,
+    height: f32,
+    ime_enabled: bool,
+) -> Vec<Quad> {
     let mut instances = Vec::new();
 
     // Background
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(0.0, 0.0)
             .size(width, height)
             .color(Color::new(0.08, 0.08, 0.10, 1.0)),
@@ -241,7 +246,7 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
 
     // Title bar
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(PADDING, PADDING)
             .size(width - PADDING * 2.0, 50.0)
             .color(Color::new(0.15, 0.2, 0.35, 1.0))
@@ -250,12 +255,13 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
 
     // Text input area background
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(PADDING, PADDING + 50.0)
             .size(width - PADDING * 2.0, 120.0)
             .color(Color::new(0.12, 0.12, 0.15, 1.0))
             .corner_radii([0.0, 0.0, 12.0, 12.0])
-            .border(2.0, Color::new(0.25, 0.25, 0.35, 1.0)),
+            .border(2.0, Color::new(0.25, 0.25, 0.35, 1.0))
+,
     );
 
     // IME status indicator
@@ -265,7 +271,7 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
         Color::new(0.5, 0.5, 0.5, 1.0) // Gray when direct input
     };
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(PADDING + 12.0, PADDING + 19.0)
             .size(12.0, 12.0)
             .color(status_color)
@@ -275,12 +281,13 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
     // Instructions panel
     let instructions_y = height - 180.0;
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(PADDING, instructions_y)
             .size(width - PADDING * 2.0, 160.0)
             .color(Color::new(0.1, 0.1, 0.12, 1.0))
             .corner_radii([8.0, 8.0, 8.0, 8.0])
-            .border(1.0, Color::new(0.2, 0.2, 0.25, 1.0)),
+            .border(1.0, Color::new(0.2, 0.2, 0.25, 1.0))
+,
     );
 
     instances
@@ -334,7 +341,7 @@ impl App {
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Create background quads
-        let quads = create_background_quads(width, height, self.ime_state.ime_enabled);
+        let quads = create_background_quads(compositor, width, height, self.ime_state.ime_enabled);
 
         // Prepare text instances
         let mut all_text_instances = Vec::new();

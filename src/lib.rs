@@ -72,6 +72,8 @@ pub use api::{
     JustifyContent, Key, KeyEvent, Modifier, Modifiers, Overflow, PointerEvent, PointerEventKind,
     PointerType, Position, Rotation3D, ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId,
     Style, TextureId, View, ViewId,
+    // Quad (direct GPU rendering with fluent API)
+    Quad,
     // Text content types
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
     // IME (Input Method Editor) types

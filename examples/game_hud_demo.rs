@@ -20,12 +20,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::buffers::QuadInstance;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{
     AdaptiveVibrancyConfig, BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm,
     Compositor, MaterialQuality, RenderRequest, VibrancyBlendMode,
 };
+use lumina::Quad;
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -202,7 +202,7 @@ impl GameHudApp {
 }
 
 /// Creates an animated game scene background.
-fn create_game_background(width: f32, height: f32, time: f32) -> Vec<QuadInstance> {
+fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(150);
 
     // Moving gradient background (camera pan simulation)
@@ -219,7 +219,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<QuadInstanc
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.6, intensity);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(0.0, y)
                 .size(width, strip_height)
                 .color(Color::new(r, g, b, 1.0)),
@@ -236,7 +236,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<QuadInstanc
             let size = 150.0 + flash_intensity * 100.0;
 
             instances.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(x - size / 2.0, y - size / 2.0)
                     .size(size, size)
                     .color(Color::new(1.0, 0.9, 0.7, flash_intensity * 0.8))
@@ -255,7 +255,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<QuadInstanc
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.8, 0.5);
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x - 25.0, y - 25.0)
                 .size(50.0, 50.0)
                 .color(Color::new(r, g, b, 0.9))
@@ -270,7 +270,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<QuadInstanc
         let brightness = if i % 2 == 0 { 1.0 } else { 0.02 };
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(x, y)
                 .size(80.0, 50.0)
                 .color(Color::new(brightness, brightness, brightness, 1.0))
@@ -283,11 +283,12 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<QuadInstanc
 
 /// Creates HUD elements (health bar, minimap, notifications).
 fn create_hud_foreground(
+    _compositor: &mut Compositor,
     width: f32,
     height: f32,
     notification_visible: bool,
     notification_slide: f32,
-) -> Vec<QuadInstance> {
+) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(20);
 
     // Health bar background
@@ -297,7 +298,7 @@ fn create_hud_foreground(
     let health_y = 30.0;
 
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(health_x, health_y)
             .size(health_width, health_height)
             .color(Color::new(0.1, 0.1, 0.1, 0.7))
@@ -307,7 +308,7 @@ fn create_hud_foreground(
 
     // Health bar fill (75%)
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(health_x + 5.0, health_y + 5.0)
             .size((health_width - 10.0) * 0.75, health_height - 10.0)
             .color(Color::new(0.2, 0.8, 0.3, 0.9))
@@ -320,7 +321,7 @@ fn create_hud_foreground(
     let minimap_y = 30.0;
 
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(minimap_x, minimap_y)
             .size(minimap_size, minimap_size)
             .color(Color::new(0.05, 0.05, 0.1, 0.8))
@@ -330,7 +331,7 @@ fn create_hud_foreground(
 
     // Minimap player dot
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(minimap_x + minimap_size / 2.0 - 6.0, minimap_y + minimap_size / 2.0 - 6.0)
             .size(12.0, 12.0)
             .color(Color::new(0.2, 0.6, 1.0, 1.0))
@@ -345,7 +346,7 @@ fn create_hud_foreground(
         let notif_y = height - notif_height - 30.0;
 
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(notif_x, notif_y)
                 .size(notif_width, notif_height)
                 .color(Color::new(0.15, 0.1, 0.2, 0.85))
@@ -356,7 +357,7 @@ fn create_hud_foreground(
 
         // Icon placeholder
         instances.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(notif_x + 15.0, notif_y + 15.0)
                 .size(50.0, 50.0)
                 .color(Color::new(0.8, 0.6, 1.0, 0.3))
@@ -371,14 +372,14 @@ fn create_hud_foreground(
 
     // Horizontal line
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(cx - 15.0, cy - crosshair_size / 2.0)
             .size(30.0, crosshair_size)
             .color(Color::new(1.0, 1.0, 1.0, 0.8)),
     );
     // Vertical line
     instances.push(
-        QuadInstance::new()
+        Quad::new()
             .at(cx - crosshair_size / 2.0, cy - 15.0)
             .size(crosshair_size, 30.0)
             .color(Color::new(1.0, 1.0, 1.0, 0.8)),
@@ -585,7 +586,7 @@ impl ApplicationHandler for GameHudApp {
 
                 // Create game scene
                 let background = create_game_background(width, height, time);
-                let foreground = create_hud_foreground(width, height, notification_visible, notification_slide);
+                let foreground = create_hud_foreground(compositor, width, height, notification_visible, notification_slide);
 
                 // Get surface texture
                 let output = match gpu.surface.get_current_texture() {

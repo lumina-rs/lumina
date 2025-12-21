@@ -233,9 +233,9 @@ fn draw_taskbar(buffer: &mut lumina::platform::DumbBuffer, screen_w: u32, screen
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::Arc;
     use lumina::api::Color;
-    use lumina::backend::buffers::QuadInstance;
     use lumina::backend::PresentationMode;
     use lumina::compositor::{Compositor, RenderRequest};
+    use lumina::Quad;
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, MouseButton, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -361,12 +361,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        fn create_scene(&self, screen_w: f32, screen_h: f32) -> Vec<QuadInstance> {
+        fn create_scene(&self, screen_w: f32, screen_h: f32) -> Vec<Quad> {
             let mut quads = Vec::new();
 
             // Desktop background
             quads.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(0.0, 0.0)
                     .size(screen_w, screen_h)
                     .color(Color::new(0.176, 0.204, 0.212, 1.0)) // #2d3436
@@ -380,7 +380,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let shadow_alpha = if win.active { 0.5 } else { 0.3 };
                 let shadow_softness = if win.active { 20.0 } else { 12.0 };
                 quads.push(
-                    QuadInstance::new()
+                    Quad::new()
                         .at(win.x - 4.0, win.y - 4.0)
                         .size(win.width + 8.0, total_height + 8.0)
                         .color(Color::TRANSPARENT)
@@ -404,7 +404,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
 
                 quads.push(
-                    QuadInstance::new()
+                    Quad::new()
                         .at(win.x, win.y)
                         .size(win.width, TITLE_BAR_HEIGHT)
                         .color(title_color)
@@ -417,7 +417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Close button (red)
                 quads.push(
-                    QuadInstance::new()
+                    Quad::new()
                         .at(win.x + win.width - 28.0, button_y)
                         .size(button_size, button_size)
                         .color(Color::new(0.91, 0.30, 0.24, 1.0)) // #e74c3c
@@ -426,7 +426,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Maximize button (yellow)
                 quads.push(
-                    QuadInstance::new()
+                    Quad::new()
                         .at(win.x + win.width - 52.0, button_y)
                         .size(button_size, button_size)
                         .color(Color::new(0.95, 0.61, 0.07, 1.0)) // #f39c12
@@ -435,7 +435,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Minimize button (green)
                 quads.push(
-                    QuadInstance::new()
+                    Quad::new()
                         .at(win.x + win.width - 76.0, button_y)
                         .size(button_size, button_size)
                         .color(Color::new(0.15, 0.68, 0.38, 1.0)) // #27ae60
@@ -444,7 +444,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Content area
                 quads.push(
-                    QuadInstance::new()
+                    Quad::new()
                         .at(win.x, win.y + TITLE_BAR_HEIGHT)
                         .size(win.width, win.height)
                         .color(Color::from(win.content_color))
@@ -454,7 +454,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // Taskbar
             quads.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(0.0, screen_h - 48.0)
                     .size(screen_w, 48.0)
                     .color(Color::new(0.125, 0.125, 0.125, 0.95))
@@ -462,7 +462,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // Launcher button
             quads.push(
-                QuadInstance::new()
+                Quad::new()
                     .at(8.0, screen_h - 42.0)
                     .size(44.0, 36.0)
                     .color(Color::new(0.29, 0.62, 1.0, 1.0))
@@ -478,7 +478,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Color::new(0.25, 0.25, 0.25, 1.0)
                 };
                 quads.push(
-                    QuadInstance::new()
+                    Quad::new()
                         .at(button_x, screen_h - 42.0)
                         .size(100.0, 36.0)
                         .color(button_color)

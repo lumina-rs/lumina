@@ -64,6 +64,9 @@ pub use error::CompositorError;
 pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;
 pub use region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};
-pub use request::{AutoBackdropRequest, BackdropRequest, RenderRequest};
+pub use request::{
+    AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
+    RenderRequest,
+};
 #[cfg(feature = "text")]
 pub use text_builder::TextBuilder;

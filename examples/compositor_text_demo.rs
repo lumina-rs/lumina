@@ -19,7 +19,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::RenderRequest;
-use lumina::{Compositor, CompositorBuilder, PipelineSet, QuadInstance};
+use lumina::{Compositor, CompositorBuilder, PipelineSet, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -153,7 +153,7 @@ impl App {
 
         // Main background
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(0.0, 0.0)
                 .size(w, h)
                 .color(Color::from_rgb(0.08, 0.08, 0.12)),
@@ -161,7 +161,7 @@ impl App {
 
         // Header panel
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(20.0, 20.0)
                 .size(w - 40.0, 80.0)
                 .color(Color::from_rgba(0.15, 0.15, 0.2, 0.95))
@@ -176,7 +176,7 @@ impl App {
             Color::from_rgb(0.8, 0.2, 0.2)
         };
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(40.0, 50.0)
                 .size(20.0, 20.0)
                 .color(status_color)
@@ -189,7 +189,7 @@ impl App {
 
         // Left panel - API showcase
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(20.0, panel_y)
                 .size(w / 2.0 - 30.0, panel_height)
                 .color(Color::from_rgba(0.12, 0.12, 0.16, 0.9))
@@ -199,7 +199,7 @@ impl App {
 
         // Right panel - Animation demo
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(w / 2.0 + 10.0, panel_y)
                 .size(w / 2.0 - 30.0, panel_height)
                 .color(Color::from_rgba(0.12, 0.12, 0.16, 0.9))

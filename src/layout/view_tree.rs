@@ -13,8 +13,7 @@ use taffy::prelude::*;
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 use crate::api::shortcuts::Key;
 use crate::api::text_content::{TextAlign, TextValign};
-use crate::api::{Overflow, View, ViewId};
-use crate::backend::buffers::QuadInstance;
+use crate::api::{Overflow, Quad, View, ViewId};
 
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
@@ -221,11 +220,12 @@ impl ViewTree {
     // Quad Generation
     // ==========================================================================
 
-    /// Generates QuadInstances for rendering the view tree.
+    /// Generates Quads for rendering the view tree.
     ///
-    /// Returns a vector of QuadInstances positioned according to the computed layout.
-    pub fn generate_quads(&self) -> Vec<QuadInstance> {
-        let mut quads_with_z: Vec<(f32, QuadInstance)> = Vec::new();
+    /// Returns a vector of Quads positioned according to the computed layout.
+    /// Pass these to `compositor.render()` for rendering.
+    pub fn generate_quads(&self) -> Vec<Quad> {
+        let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
         if self.root_node.is_some() {
             self.generate_quads_recursive(&self.root, 0.0, 0.0, &mut quads_with_z);
         }
@@ -243,7 +243,7 @@ impl ViewTree {
         view: &View,
         parent_x: f32,
         parent_y: f32,
-        quads: &mut Vec<(f32, QuadInstance)>,
+        quads: &mut Vec<(f32, Quad)>,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -262,21 +262,10 @@ impl ViewTree {
         if style.background.a > 0.0 || style.material_id > 0 {
             quads.push((
                 style.z_index,
-                QuadInstance {
+                Quad {
                     position: [x, y, style.z_index],
                     size: [width, height],
-                    rotation: style.rotation_3d.to_quaternion(),
-                    scale: style.scale_3d,
-                    transform_origin: [
-                        style.transform_origin[0],
-                        style.transform_origin[1],
-                        style.transform_origin_z,
-                    ],
-                    color: style.background,
-                    radii: style.corner_radii,
-                    material_id: style.material_id,
-                    flags: 0,
-                    _reserved: [0; 2],
+                    style: style.clone(),
                 },
             ));
         }
@@ -287,12 +276,12 @@ impl ViewTree {
         }
     }
 
-    /// Generates QuadInstances grouped by clip rect for scissor clipping.
+    /// Generates Quads grouped by clip rect for scissor clipping.
     ///
     /// This method respects the `overflow` property on views. Views with
     /// `Overflow::Hidden` will clip their children to their bounds.
     pub fn generate_clipped_quads(&self) -> Vec<ClippedQuadGroup> {
-        let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, QuadInstance)> = Vec::new();
+        let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
 
         if self.root_node.is_some() {
             self.generate_clipped_quads_recursive(&self.root, 0.0, 0.0, None, &mut quads_with_z);
@@ -320,7 +309,7 @@ impl ViewTree {
         parent_x: f32,
         parent_y: f32,
         current_clip: Option<[f32; 4]>,
-        quads: &mut Vec<(f32, Option<[f32; 4]>, QuadInstance)>,
+        quads: &mut Vec<(f32, Option<[f32; 4]>, Quad)>,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -337,21 +326,10 @@ impl ViewTree {
         // Generate quad for this view if it has visible content
         let style = &view.style;
         if style.background.a > 0.0 || style.material_id > 0 {
-            let quad = QuadInstance {
+            let quad = Quad {
                 position: [x, y, style.z_index],
                 size: [width, height],
-                rotation: style.rotation_3d.to_quaternion(),
-                scale: style.scale_3d,
-                transform_origin: [
-                    style.transform_origin[0],
-                    style.transform_origin[1],
-                    style.transform_origin_z,
-                ],
-                color: style.background,
-                radii: style.corner_radii,
-                material_id: style.material_id,
-                flags: 0,
-                _reserved: [0; 2],
+                style: style.clone(),
             };
 
             quads.push((style.z_index, current_clip, quad));
@@ -375,7 +353,7 @@ impl ViewTree {
     fn add_quad_to_group(
         groups: &mut Vec<ClippedQuadGroup>,
         clip_rect: Option<[f32; 4]>,
-        quad: QuadInstance,
+        quad: Quad,
     ) {
         for group in groups.iter_mut() {
             if group.clip_rect == clip_rect {
@@ -525,7 +503,7 @@ impl ViewTree {
     }
 
     /// Convenience method to generate both quads and positioned text.
-    pub fn generate_render_data(&self) -> (Vec<QuadInstance>, Vec<PositionedText>) {
+    pub fn generate_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
         (self.generate_quads(), self.generate_positioned_text())
     }
 

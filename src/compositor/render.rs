@@ -4,6 +4,7 @@
 //! legacy render methods (`render`, `render_overlay`, `render_with_backdrop`,
 //! `render_with_backdrop_regions`).
 
+use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{
     BlitCopyParams, BlurPassParams, KawasePipeline, MaterialCompositeParams,
@@ -12,10 +13,89 @@ use crate::backend::pipelines::{
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
-use crate::compositor::request::{AutoBackdropRequest, RenderRequest};
+use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
 use crate::compositor::Compositor;
 
 impl Compositor {
+    /// Converts a slice of Quads to QuadInstances, auto-registering materials.
+    ///
+    /// This is the batch conversion that makes the ergonomic Quad API work.
+    /// Each Quad's effects (shadow, border, gradient, skew, distortion) are converted
+    /// to a material and registered with the compositor's material cache.
+    pub(crate) fn convert_quads(&mut self, quads: &[Quad]) -> Vec<QuadInstance> {
+        quads.iter().map(|q| q.to_instance_with(self)).collect()
+    }
+
+    /// Internal render method that works with pre-converted QuadInstances.
+    ///
+    /// This is used by both `render()` (after converting Quads) and
+    /// `render_with_auto_backdrop()` (which already works with QuadInstances).
+    fn render_with_instances(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        instances: &[QuadInstance],
+        clear_color: wgpu::Color,
+        time: f32,
+        damage: Option<&crate::engine::DamageRegion>,
+        texture: Option<&wgpu::BindGroup>,
+        backdrop: Option<(&[crate::compositor::backdrop::BackdropRegion], &[QuadInstance])>,
+    ) -> Result<(), CompositorError> {
+        use crate::compositor::request::{BackdropRequest, RenderRequest};
+
+        // Sync materials and gradients to GPU
+        if let Some(resources) = self.resources.as_mut() {
+            resources.materials.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            resources.gradients.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+
+            resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                device,
+                resources.materials.gpu_buffer(),
+                resources.gradients.gpu_buffer(),
+            );
+        }
+
+        // Create a dummy slice for the request (we'll use the pre-converted instances)
+        let empty_quads: &[Quad] = &[];
+        let empty_foreground: &[Quad] = &[];
+
+        if let Some((regions, foreground_instances)) = backdrop {
+            if !regions.is_empty() {
+                let request = RenderRequest {
+                    encoder,
+                    output,
+                    quads: empty_quads,
+                    clear_color,
+                    time,
+                    damage,
+                    texture,
+                    backdrop: Some(BackdropRequest {
+                        regions,
+                        foreground: empty_foreground,
+                    }),
+                };
+                return self.render_with_backdrop_internal(device, queue, request, instances, foreground_instances);
+            }
+        }
+
+        // Simple path
+        let request = RenderRequest {
+            encoder,
+            output,
+            quads: empty_quads,
+            clear_color,
+            time,
+            damage,
+            texture,
+            backdrop: None,
+        };
+        self.render_simple_impl(device, queue, request, instances)
+    }
+
     /// Renders a frame using the unified render API.
     ///
     /// This is the primary render entry point that automatically selects the optimal
@@ -58,6 +138,15 @@ impl Compositor {
         queue: &wgpu::Queue,
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
+        // Convert Quads to QuadInstances, auto-registering materials
+        // This is the key ergonomic improvement - users never have to think about materials
+        let instances = self.convert_quads(request.quads);
+        let foreground_instances = request
+            .backdrop
+            .as_ref()
+            .map(|b| self.convert_quads(b.foreground))
+            .unwrap_or_default();
+
         // Sync materials and gradients to GPU if any were added/modified
         // Then rebuild the combined bind group in case buffers were reallocated
         if let Some(resources) = self.resources.as_mut() {
@@ -76,11 +165,68 @@ impl Compositor {
 
         // Fast path: no backdrop effects
         if request.is_simple() {
-            return self.render_simple(device, queue, request);
+            return self.render_simple_impl(device, queue, request, &instances);
         }
 
         // Backdrop path: multi-pass rendering with blur
-        self.render_with_backdrop_impl(device, queue, request)
+        self.render_with_backdrop_internal(device, queue, request, &instances, &foreground_instances)
+    }
+
+    /// Renders pre-converted QuadInstances directly without Quad-to-instance conversion.
+    ///
+    /// This is an advanced API for performance-critical code paths that work with
+    /// `QuadInstance` directly, such as the engine interpolation module. Most users
+    /// should use [`render`](Self::render) with `&[Quad]` instead.
+    ///
+    /// # When to Use
+    ///
+    /// Use this method when:
+    /// - Integrating with the engine's interpolation system (240Hz physics)
+    /// - You've pre-converted quads and want to avoid redundant conversions
+    /// - Zero-allocation rendering is required in a hot loop
+    ///
+    /// # Note on Materials
+    ///
+    /// Unlike `render()`, this method does NOT auto-register materials. The instances
+    /// must have correct `material_id` values already set. For simple solid-color quads,
+    /// use `material_id = 0`. For effects (shadows, borders, gradients), you must
+    /// pre-register materials with the compositor.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // With engine interpolation
+    /// let instances = interpolated_state.render(alpha);
+    /// compositor.render_instances(&device, &queue, InstanceRenderRequest {
+    ///     encoder: &mut encoder,
+    ///     output: &view,
+    ///     instances,
+    ///     clear_color: wgpu::Color::BLACK,
+    ///     time: elapsed,
+    ///     damage: None,
+    ///     texture: None,
+    ///     backdrop: None,
+    /// })?;
+    /// ```
+    pub fn render_instances(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: InstanceRenderRequest,
+    ) -> Result<(), CompositorError> {
+        let backdrop = request.backdrop.map(|b| (b.regions, b.foreground));
+        self.render_with_instances(
+            device,
+            queue,
+            request.encoder,
+            request.output,
+            request.instances,
+            request.clear_color,
+            request.time,
+            request.damage,
+            request.texture,
+            backdrop,
+        )
     }
 
     /// Renders a frame with automatic backdrop extraction from materials.
@@ -144,7 +290,9 @@ impl Compositor {
         request: AutoBackdropRequest,
     ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
-        use crate::compositor::request::BackdropRequest;
+
+        // Convert Quads to QuadInstances, auto-registering materials
+        let instances = self.convert_quads(request.quads);
 
         // Get materials to scan for backdrop-enabled quads
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -154,7 +302,7 @@ impl Compositor {
         let mut foreground_quads: Vec<QuadInstance> = Vec::new();
         let mut backdrop_regions: Vec<BackdropRegion> = Vec::new();
 
-        for quad in request.quads {
+        for quad in &instances {
             let material_id = quad.material_id;
             if let Some(material) = resources.materials.get(material_id) {
                 if material.backdrop_blur_enabled != 0 {
@@ -182,40 +330,44 @@ impl Compositor {
 
         // If no backdrop regions were extracted, use fast path
         if backdrop_regions.is_empty() {
-            return self.render(device, queue, RenderRequest {
-                encoder: request.encoder,
-                output: request.output,
-                quads: &background_quads,
-                clear_color: request.clear_color,
-                time: request.time,
-                damage: None,
-                texture: request.texture,
-                backdrop: None,
-            });
+            return self.render_with_instances(
+                device,
+                queue,
+                request.encoder,
+                request.output,
+                &background_quads,
+                request.clear_color,
+                request.time,
+                None,
+                request.texture,
+                None,
+            );
         }
 
         // Render with extracted backdrop
-        self.render(device, queue, RenderRequest {
-            encoder: request.encoder,
-            output: request.output,
-            quads: &background_quads,
-            clear_color: request.clear_color,
-            time: request.time,
-            damage: None,
-            texture: request.texture,
-            backdrop: Some(BackdropRequest {
-                regions: &backdrop_regions,
-                foreground: &foreground_quads,
-            }),
-        })
+        self.render_with_instances(
+            device,
+            queue,
+            request.encoder,
+            request.output,
+            &background_quads,
+            request.clear_color,
+            request.time,
+            None,
+            request.texture,
+            Some((&backdrop_regions, &foreground_quads)),
+        )
     }
 
     /// Fast-path rendering without backdrop effects.
-    fn render_simple(
+    ///
+    /// This is the internal implementation that works with pre-converted QuadInstances.
+    fn render_simple_impl(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         request: RenderRequest,
+        instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
@@ -231,19 +383,14 @@ impl Compositor {
             resources.sdf_pipeline.update_uniforms(queue, &uniforms);
         }
 
-        // Upload background quads to dedicated buffer
+        // Upload background quads to dedicated buffer (using pre-converted instances)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, request.quads);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
         }
 
-        // Upload foreground quads if present
-        let foreground_count = if let Some(ref backdrop) = request.backdrop {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, backdrop.foreground)
-        } else {
-            0
-        };
+        // Simple path has no foreground (backdrop.foreground is for backdrop path only)
+        let foreground_count = 0;
 
         // Create render pass for background
         {
@@ -335,11 +482,15 @@ impl Compositor {
     ///
     /// This implementation uses per-region blur targets from the RegionBlurPool
     /// to avoid artifacts when multiple regions have different blur configurations.
-    fn render_with_backdrop_impl(
+    ///
+    /// This is the internal implementation that works with pre-converted QuadInstances.
+    fn render_with_backdrop_internal(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         request: RenderRequest,
+        instances: &[QuadInstance],
+        foreground_instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
         let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
 
@@ -352,7 +503,7 @@ impl Compositor {
             .any(|r| r.config.reduced_transparency);
 
         if any_reduced_transparency {
-            return self.render_with_solid_backdrop_impl(device, queue, request);
+            return self.render_with_solid_backdrop_impl(device, queue, request, instances, foreground_instances);
         }
 
         // Validate blur pipeline availability
@@ -427,16 +578,16 @@ impl Compositor {
             resources.sdf_pipeline.update_uniforms(queue, &uniforms);
         }
 
-        // Upload background quads to dedicated buffer
+        // Upload background quads to dedicated buffer (using pre-converted instances)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, request.quads);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
         }
 
-        // Upload foreground quads to dedicated buffer
+        // Upload foreground quads to dedicated buffer (using pre-converted instances)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, backdrop.foreground);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, foreground_instances);
         }
 
         // =========================================================================
@@ -795,6 +946,8 @@ impl Compositor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         request: RenderRequest,
+        instances: &[QuadInstance],
+        foreground_instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
         let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
 
@@ -831,10 +984,10 @@ impl Compositor {
             })
             .collect();
 
-        // Upload background to dedicated buffer
+        // Upload background to dedicated buffer (using pre-converted instances)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, request.quads);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
         }
 
         // Upload solid regions to dedicated buffer
@@ -843,10 +996,10 @@ impl Compositor {
             self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads);
         }
 
-        // Upload foreground to dedicated buffer
+        // Upload foreground to dedicated buffer (using pre-converted instances)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, backdrop.foreground);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, foreground_instances);
         }
 
         // =========================================================================

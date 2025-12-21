@@ -63,7 +63,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use crate::backend::buffers::QuadInstance;
+use crate::api::Quad;
 use crate::compositor::{
     BackdropRegion, BackdropRequest, Compositor, CompositorBuilder, CompositorError,
     RenderRequest,
@@ -538,7 +538,7 @@ impl Renderer<'static> {
 /// Backdrop configuration for a frame.
 struct FrameBackdrop<'a> {
     regions: &'a [BackdropRegion],
-    foreground: &'a [QuadInstance],
+    foreground: &'a [Quad],
 }
 
 /// A frame being built for rendering.
@@ -549,7 +549,7 @@ struct FrameBackdrop<'a> {
 /// # Example
 /// ```no_run
 /// # use lumina::Renderer;
-/// # fn example(renderer: &mut Renderer, quads: &[lumina::QuadInstance]) -> Result<(), lumina::backend::RenderError> {
+/// # fn example(renderer: &mut Renderer, quads: &[lumina::Quad]) -> Result<(), lumina::backend::RenderError> {
 /// renderer.frame(wgpu::Color::BLACK, 0.0)?
 ///     .quads(quads)
 ///     .present()?;
@@ -562,20 +562,21 @@ pub struct Frame<'r, 'window> {
     view: wgpu::TextureView,
     clear_color: wgpu::Color,
     time: f32,
-    quads: Option<&'r [QuadInstance]>,
+    quads: Option<&'r [Quad]>,
     backdrop: Option<FrameBackdrop<'r>>,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
-    /// Adds quad instances to render.
+    /// Adds quads to render.
     ///
     /// Quads are rendered first (background layer). When using backdrop effects,
     /// these become the background that gets blurred.
     ///
     /// Coordinates are in logical pixels; HiDPI scaling is automatic.
+    /// Materials (shadows, borders, gradients) are auto-registered with the compositor.
     #[inline]
-    pub fn quads(mut self, instances: &'r [QuadInstance]) -> Self {
-        self.quads = Some(instances);
+    pub fn quads(mut self, quads: &'r [Quad]) -> Self {
+        self.quads = Some(quads);
         self
     }
 
@@ -609,7 +610,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     pub fn backdrop(
         mut self,
         regions: &'r [BackdropRegion],
-        foreground: &'r [QuadInstance],
+        foreground: &'r [Quad],
     ) -> Self {
         self.backdrop = Some(FrameBackdrop {
             regions,

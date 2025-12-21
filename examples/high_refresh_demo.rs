@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::{QuadInstance, TextInstance};
+use lumina::{Color, Quad};
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{Compositor, RenderRequest};
+use lumina::compositor::{Compositor, InstanceRenderRequest};
 use lumina::engine::{DamageTracker, Engine, InterpolatedState, QuadState};
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::Color;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -225,13 +225,14 @@ impl HighRefreshApp {
                 0.0,
             );
 
-            let base_instance = QuadInstance::new()
+            let base_instance = Quad::new()
                 .at(0.0, 0.0)
                 .size(ball.radius * 2.0, ball.radius * 2.0)
                 .color(Color::new(ball.color[0], ball.color[1], ball.color[2], ball.color[3]))
                 .corner_radii([ball.radius, ball.radius, ball.radius, ball.radius])
                 .border(2.0, Color::new(1.0, 1.0, 1.0, 0.3))
-                .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.4), [3.0, 4.0]);
+                .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.4), [3.0, 4.0])
+                .to_instance();
 
             self.interpolated_state.push(base_instance, initial_state);
             self.balls.push(ball);
@@ -344,8 +345,8 @@ impl HighRefreshApp {
         let render_alpha = if self.interpolation_enabled { alpha } else { 1.0 };
         let ball_instances = self.interpolated_state.render(render_alpha);
 
-        // Build all quad instances
-        let mut all_quads: Vec<QuadInstance> = ball_instances.to_vec();
+        // Build all quad instances - start with interpolated ball instances
+        let mut all_instances: Vec<QuadInstance> = ball_instances.to_vec();
 
         // Mark HUD panel as damaged (it updates every frame)
         self.damage_tracker.mark_quad_damaged(10.0, 10.0, 320.0, 140.0, 2.0);
@@ -355,24 +356,24 @@ impl HighRefreshApp {
 
         // Add damage visualization if enabled
         if self.show_damage && !self.damage_tracker.needs_full_redraw() {
-            all_quads.push(
-                QuadInstance::new()
+            all_instances.push(
+                Quad::new()
                     .at(damage.x as f32, damage.y as f32)
                     .size(damage.width as f32, damage.height as f32)
                     .color(Color::new(1.0, 0.0, 0.0, 0.1))
-                    .border(2.0, Color::new(1.0, 0.0, 0.0, 0.5))
+                    .to_instance()
             );
         }
 
         // Add HUD background panel
         let hud_height = 140.0;
-        all_quads.push(
-            QuadInstance::new()
+        all_instances.push(
+            Quad::new()
                 .at(10.0, 10.0)
                 .size(320.0, hud_height)
                 .color(Color::new(0.0, 0.0, 0.0, 0.7))
                 .corner_radius(8.0)
-                .border(1.0, Color::new(0.3, 0.3, 0.4, 0.8))
+                .to_instance()
         );
 
         // Capture values for text rendering before borrowing glyph_atlas
@@ -497,13 +498,13 @@ impl HighRefreshApp {
 
         // Render quads (balls + HUD background) with damage-aware scissoring
         let compositor = self.compositor.as_mut().unwrap();
-        compositor.render(
+        compositor.render_instances(
             &gpu.device,
             &gpu.queue,
-            RenderRequest {
+            InstanceRenderRequest {
                 encoder: &mut encoder,
                 output: &view,
-                quads: &all_quads,
+                instances: &all_instances,
                 clear_color: wgpu::Color {
                     r: 0.05,
                     g: 0.05,

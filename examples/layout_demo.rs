@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::Quad;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::pipelines::SdfPipeline;
 use lumina::backend::{PresentationMode, RenderError};
@@ -82,7 +83,7 @@ impl GpuState {
 
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Instance Buffer"),
-            size: (1024 * std::mem::size_of::<QuadInstance>()) as u64,
+            size: (1024 * std::mem::size_of::<Quad>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -279,8 +280,9 @@ impl App {
         view_tree.compute_layout(width as f32, height as f32)
             .expect("layout computation failed");
 
-        // Generate quads from the view tree
+        // Generate quads from the view tree and convert to GPU instances
         let quads = view_tree.generate_quads();
+        let instances: Vec<QuadInstance> = quads.iter().map(|q| q.to_instance()).collect();
 
         // Update uniforms
         let uniforms = lumina::backend::pipelines::Uniforms {
@@ -291,9 +293,9 @@ impl App {
         gpu.sdf_pipeline.update_uniforms(&gpu.queue, &uniforms);
 
         // Upload instance data
-        if !quads.is_empty() {
+        if !instances.is_empty() {
             gpu.queue
-                .write_buffer(&gpu.instance_buffer, 0, bytemuck::cast_slice(&quads));
+                .write_buffer(&gpu.instance_buffer, 0, bytemuck::cast_slice(&instances));
         }
 
         // Get surface texture
@@ -328,13 +330,13 @@ impl App {
                 occlusion_query_set: None,
             });
 
-            if !quads.is_empty() {
+            if !instances.is_empty() {
                 render_pass.set_pipeline(gpu.sdf_pipeline.pipeline());
                 render_pass.set_bind_group(0, gpu.sdf_pipeline.uniform_bind_group(), &[]);
                 render_pass.set_bind_group(1, gpu.sdf_pipeline.dummy_texture_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, gpu.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, gpu.instance_buffer.slice(..));
-                render_pass.draw(0..6, 0..quads.len() as u32);
+                render_pass.draw(0..6, 0..instances.len() as u32);
             }
         }
 

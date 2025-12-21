@@ -16,7 +16,7 @@ use std::time::Instant;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, Computed, QuadInstance, Signal, TextInstance};
+use lumina::{Color, Computed, Quad, Signal, TextInstance};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -242,7 +242,7 @@ impl App {
         // === Card 1: Counter ===
         let card1_x = margin;
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(card1_x, card_y)
                 .size(card_width, card_height)
                 .color(card_color)
@@ -301,7 +301,7 @@ impl App {
         // === Card 2: Temperature ===
         let card2_x = margin + card_width + card_gap;
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(card2_x, card_y)
                 .size(card_width, card_height)
                 .color(card_color)
@@ -365,7 +365,7 @@ impl App {
         // === Card 3: Theme ===
         let card3_x = margin + (card_width + card_gap) * 2.0;
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(card3_x, card_y)
                 .size(card_width, card_height)
                 .color(card_color)
@@ -392,7 +392,7 @@ impl App {
         let indicator_x = card3_x + 24.0;
         let indicator_y = card_y + 60.0;
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(indicator_x, indicator_y)
                 .size(indicator_size, indicator_size)
                 .color(if is_dark {

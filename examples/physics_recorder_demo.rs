@@ -23,7 +23,7 @@ use lumina::compositor::{Compositor, RenderRequest};
 use lumina::math::Spring1D;
 use lumina::text::{GlyphAtlas, TextRenderer};
 use lumina::tools::{PhysicsRecorder, SpringSnapshot, TimelineHit, TimelineOverlay};
-use lumina::{Color, QuadInstance, TextInstance};
+use lumina::{Color, Quad, TextInstance};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -78,14 +78,14 @@ impl AnimatedBox {
         x >= cx && x <= cx + scaled_size && y >= cy && y <= cy + scaled_size
     }
 
-    fn to_quad(&self) -> QuadInstance {
+    fn to_quad(&self) -> Quad {
         let scale = self.scale_spring.position();
         let offset = self.offset_spring.position();
         let scaled_size = self.size * scale;
         let x = self.base_x + offset - (scaled_size - self.size) / 2.0;
         let y = self.base_y + offset - (scaled_size - self.size) / 2.0;
 
-        QuadInstance::new()
+        Quad::new()
             .at(x, y)
             .size(scaled_size, scaled_size)
             .color(Color::new(self.color[0], self.color[1], self.color[2], self.color[3]))
@@ -307,7 +307,7 @@ impl PhysicsRecorderApp {
         };
 
         // Build quad instances
-        let mut quads: Vec<QuadInstance> = Vec::new();
+        let mut quads: Vec<Quad> = Vec::new();
 
         // Add animated boxes
         for b in &self.boxes {
@@ -316,7 +316,7 @@ impl PhysicsRecorderApp {
 
         // Add HUD background
         quads.push(
-            QuadInstance::new()
+            Quad::new()
                 .at(10.0, 10.0)
                 .size(280.0, 130.0)
                 .color(Color::new(0.0, 0.0, 0.0, 0.8))
