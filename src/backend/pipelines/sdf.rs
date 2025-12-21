@@ -1,11 +1,19 @@
 //! SDF (Signed Distance Field) rendering pipeline.
 //!
-//! This pipeline supports a two-tier uniform system for late-latching input:
-//! - **Early uniforms** (group 0): Viewport size, time - updated once per frame
-//! - **Late uniforms** (group 2): Cursor position - updated just before GPU submission
+//! This pipeline uses **push constants** for uniforms, enabling:
+//! - Late-latching cursor input (cursor position set just before render pass)
+//! - Reduced bind group usage (2 bind groups instead of 4)
+//! - Faster uniform updates (no buffer write, direct command stream)
 //!
-//! The late uniforms allow cursor position to be sampled as late as possible,
-//! reducing input-to-display latency from ~16ms to ~1-2ms.
+//! # Bind Groups
+//!
+//! - Group 0: Texture atlas + sampler
+//! - Group 1: Materials + Gradients storage buffers
+//!
+//! # Push Constants (32 bytes)
+//!
+//! Contains viewport size, time, and cursor position - all set via
+//! `set_push_constants()` in the render pass for minimal latency.
 //!
 //! # Stencil Operations
 //!
@@ -16,12 +24,90 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::backend::buffers::{QuadInstance, QuadVertex};
-use crate::backend::cursors::LateUniforms;
+use crate::backend::cursors::CursorPosition;
 
-/// Early uniform data passed to the SDF shader.
+/// Push constants for SDF pipeline (32 bytes).
 ///
-/// These uniforms are stable throughout the frame and updated once
-/// during frame preparation.
+/// Contains all per-frame uniforms in a single struct that's set via
+/// `set_push_constants()` in the render pass. This is faster than uniform
+/// buffer updates and allows cursor position to be sampled as late as possible.
+///
+/// # Late-Latching
+///
+/// Push constants are set directly in the render pass command stream, after
+/// all buffer uploads. This means cursor position can be sampled just before
+/// GPU submission, reducing input-to-display latency from ~16ms to ~1-2ms.
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct SdfPushConstants {
+    /// Viewport size in pixels [width, height]
+    pub viewport_size: [f32; 2],
+    /// Time in seconds for animated effects
+    pub time: f32,
+    /// Cursor X position in logical pixels
+    pub cursor_x: f32,
+    /// Cursor Y position in logical pixels
+    pub cursor_y: f32,
+    /// Cursor pressure (0.0-1.0) for stylus/touch
+    pub cursor_pressure: f32,
+    /// Padding to align to 32 bytes
+    pub _padding: [f32; 2],
+}
+
+impl Default for SdfPushConstants {
+    fn default() -> Self {
+        Self {
+            viewport_size: [800.0, 600.0],
+            time: 0.0,
+            cursor_x: 0.0,
+            cursor_y: 0.0,
+            cursor_pressure: 1.0,
+            _padding: [0.0, 0.0],
+        }
+    }
+}
+
+impl SdfPushConstants {
+    /// Size in bytes (must be 32 for GPU alignment).
+    pub const SIZE: u32 = 32;
+
+    /// Creates push constants with the given parameters.
+    pub fn new(viewport_size: [f32; 2], time: f32, cursor: Option<&CursorPosition>) -> Self {
+        let (cursor_x, cursor_y, cursor_pressure) = cursor
+            .map(|c| c.read_with_pressure())
+            .unwrap_or((0.0, 0.0, 1.0));
+        Self {
+            viewport_size,
+            time,
+            cursor_x,
+            cursor_y,
+            cursor_pressure,
+            _padding: [0.0, 0.0],
+        }
+    }
+
+    /// Creates push constants without cursor (cursor at origin, pressure 1.0).
+    pub fn without_cursor(viewport_size: [f32; 2], time: f32) -> Self {
+        Self {
+            viewport_size,
+            time,
+            cursor_x: 0.0,
+            cursor_y: 0.0,
+            cursor_pressure: 1.0,
+            _padding: [0.0, 0.0],
+        }
+    }
+
+    /// Returns the push constants as a byte slice for `set_push_constants()`.
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(self)
+    }
+}
+
+/// Legacy uniform struct for backward compatibility with non-SDF pipelines.
+///
+/// The SDF pipeline now uses [`SdfPushConstants`] instead.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Uniforms {
@@ -193,29 +279,28 @@ impl StencilCompare {
 /// Pipeline for rendering SDF-based shapes.
 ///
 /// Uses instance batching to render many shapes in a single draw call.
-/// Supports late-latching input via separate early and late uniform buffers.
+/// Uses push constants for uniforms (viewport, time, cursor) for minimal latency.
 ///
 /// # Bind Groups
 ///
-/// - Group 0: Early uniforms (viewport, time)
-/// - Group 1: Texture atlas + sampler
-/// - Group 2: Late uniforms (cursor position)
-/// - Group 3: Materials storage buffer
-/// - Group 4: Gradients storage buffer (for advanced multi-stop gradients)
+/// - Group 0: Texture atlas + sampler
+/// - Group 1: Materials + Gradients storage buffers
+///
+/// # Push Constants (32 bytes)
+///
+/// Set via `set_push_constants()` in the render pass:
+/// - viewport_size: [f32; 2]
+/// - time: f32
+/// - cursor_x, cursor_y, cursor_pressure: f32 each
+/// - padding: [f32; 2]
 pub struct SdfPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
-    /// Early uniforms (viewport, time) - updated once per frame
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
-    /// Late uniforms (cursor position) - updated just before GPU submission
-    late_uniform_buffer: wgpu::Buffer,
-    late_uniform_bind_group: wgpu::BindGroup,
+    /// Texture bind group layout (Group 0)
     texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Dummy texture bind group used when no texture is provided
     dummy_texture_bind_group: wgpu::BindGroup,
-    /// Materials & Gradients bind group layout (Group 3)
-    /// Consolidated to stay within wgpu's default max_bind_groups limit of 4.
+    /// Materials & Gradients bind group layout (Group 1)
     materials_gradients_bind_group_layout: wgpu::BindGroupLayout,
     /// Default gradients buffer with single empty gradient (for creating combined bind groups)
     default_gradients_buffer: wgpu::Buffer,
@@ -237,23 +322,7 @@ impl SdfPipeline {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sdf.wgsl").into()),
         });
 
-        // Create uniform bind group layout (group 0)
-        let uniform_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("SDF Uniform Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-
-        // Create texture bind group layout (group 1)
+        // Create texture bind group layout (group 0)
         let texture_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("SDF Texture Bind Group Layout"),
@@ -277,24 +346,7 @@ impl SdfPipeline {
                 ],
             });
 
-        // Create late uniform bind group layout (group 2) - for late-latching cursor input
-        let late_uniform_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("SDF Late Uniform Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-
-        // Create combined materials + gradients bind group layout (group 3)
-        // Consolidated to stay within wgpu's default max_bind_groups limit of 4.
+        // Create combined materials + gradients bind group layout (group 1)
         let materials_gradients_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("SDF Materials & Gradients Bind Group Layout"),
@@ -325,15 +377,17 @@ impl SdfPipeline {
                 ],
             });
 
+        // Pipeline layout with push constants (32 bytes) and 2 bind groups
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Pipeline Layout"),
             bind_group_layouts: &[
-                &uniform_bind_group_layout,
                 &texture_bind_group_layout,
-                &late_uniform_bind_group_layout,
                 &materials_gradients_bind_group_layout,
             ],
-            push_constant_ranges: &[],
+            push_constant_ranges: &[wgpu::PushConstantRange {
+                stages: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                range: 0..SdfPushConstants::SIZE,
+            }],
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -378,50 +432,6 @@ impl SdfPipeline {
             mapped_at_creation: false,
         });
         queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&QuadVertex::UNIT_QUAD));
-
-        // Create uniform buffer
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Uniform Buffer"),
-            size: std::mem::size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Create uniform bind group
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SDF Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        // Create late uniform buffer (for cursor position - updated just before GPU submission)
-        let late_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Late Uniform Buffer"),
-            size: std::mem::size_of::<LateUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Initialize late uniform buffer with default values (cursor at 0,0, pressure 1.0)
-        let default_late_uniforms = LateUniforms::default();
-        queue.write_buffer(
-            &late_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&default_late_uniforms),
-        );
-
-        // Create late uniform bind group
-        let late_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SDF Late Uniform Bind Group"),
-            layout: &late_uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: late_uniform_buffer.as_entire_binding(),
-            }],
-        });
 
         // Create a 1x1 white dummy texture for when no texture is bound
         let dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -536,10 +546,6 @@ impl SdfPipeline {
         Self {
             pipeline,
             vertex_buffer,
-            uniform_buffer,
-            uniform_bind_group,
-            late_uniform_buffer,
-            late_uniform_bind_group,
             texture_bind_group_layout,
             dummy_texture_bind_group,
             materials_gradients_bind_group_layout,
@@ -563,19 +569,7 @@ impl SdfPipeline {
         &self.vertex_buffer
     }
 
-    /// Returns a reference to the uniform buffer.
-    #[inline]
-    pub fn uniform_buffer(&self) -> &wgpu::Buffer {
-        &self.uniform_buffer
-    }
-
-    /// Returns a reference to the uniform bind group.
-    #[inline]
-    pub fn uniform_bind_group(&self) -> &wgpu::BindGroup {
-        &self.uniform_bind_group
-    }
-
-    /// Returns a reference to the texture bind group layout.
+    /// Returns a reference to the texture bind group layout (group 0).
     #[inline]
     pub fn texture_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.texture_bind_group_layout
@@ -590,7 +584,7 @@ impl SdfPipeline {
     /// Returns a reference to the combined materials & gradients bind group layout.
     ///
     /// Use this layout when creating custom bind groups that are
-    /// compatible with this pipeline (bind group 3).
+    /// compatible with this pipeline (bind group 1).
     ///
     /// The layout has two bindings:
     /// - Binding 0: Materials storage buffer
@@ -664,7 +658,7 @@ impl SdfPipeline {
     ///     device,
     ///     materials_buffer.gpu_buffer(),
     /// );
-    /// render_pass.set_bind_group(3, &bind_group, &[]);
+    /// render_pass.set_bind_group(1, &bind_group, &[]);
     /// ```
     pub fn create_materials_bind_group_with_default_gradients(
         &self,
@@ -672,42 +666,6 @@ impl SdfPipeline {
         materials_buffer: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         self.create_materials_gradients_bind_group(device, materials_buffer, &self.default_gradients_buffer)
-    }
-
-    /// Updates the early uniform buffer with new values.
-    ///
-    /// Call this once per frame during frame preparation.
-    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
-    }
-
-    /// Returns a reference to the late uniform buffer.
-    #[inline]
-    pub fn late_uniform_buffer(&self) -> &wgpu::Buffer {
-        &self.late_uniform_buffer
-    }
-
-    /// Returns a reference to the late uniform bind group.
-    #[inline]
-    pub fn late_uniform_bind_group(&self) -> &wgpu::BindGroup {
-        &self.late_uniform_bind_group
-    }
-
-    /// Updates the late uniform buffer with cursor position.
-    ///
-    /// Call this just before GPU submission for minimal input latency.
-    /// This should be the last uniform update before the render pass.
-    pub fn update_late_uniforms(&self, queue: &wgpu::Queue, late_uniforms: &LateUniforms) {
-        queue.write_buffer(&self.late_uniform_buffer, 0, bytemuck::bytes_of(late_uniforms));
-    }
-
-    /// Updates the late uniform buffer from a cursor position.
-    ///
-    /// Convenience method that reads from a [`CursorPosition`] and updates
-    /// the late uniform buffer in one call.
-    pub fn update_cursor(&self, queue: &wgpu::Queue, cursor: &crate::backend::cursors::CursorPosition) {
-        let late_uniforms = LateUniforms::from_cursor(cursor);
-        self.update_late_uniforms(queue, &late_uniforms);
     }
 
     /// Creates a stencil-enabled pipeline variant.
@@ -798,8 +756,8 @@ impl SdfPipeline {
     ///
     /// To use texture arrays, create a shader variant that declares:
     /// ```wgsl
-    /// @group(1) @binding(0) var texture_array: texture_2d_array<f32>;
-    /// @group(1) @binding(1) var texture_sampler: sampler;
+    /// @group(0) @binding(0) var texture_array: texture_2d_array<f32>;
+    /// @group(0) @binding(1) var texture_sampler: sampler;
     /// ```
     ///
     /// Then sample using the `texture_layer` from the vertex output:
@@ -872,11 +830,12 @@ impl SdfPipeline {
 /// let stencil_write = sdf_pipeline.create_stencil_variant(&device, StencilMode::write(1));
 ///
 /// // In render pass (with stencil attachment)
+/// let push_constants = SdfPushConstants::without_cursor(viewport_size, time);
 /// render_pass.set_pipeline(stencil_write.pipeline());
 /// render_pass.set_stencil_reference(stencil_write.stencil_reference());
-/// render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
-/// render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
-/// render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
+/// render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+/// render_pass.set_bind_group(0, sdf_pipeline.dummy_texture_bind_group(), &[]);
+/// render_pass.set_bind_group(1, materials_bind_group, &[]);
 /// // ... draw
 /// ```
 pub struct SdfStencilPipeline {

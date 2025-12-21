@@ -108,6 +108,24 @@ Current allocation in `QuadInstance`:
 
 When planning features that need per-instance GPU data, always check the location budget first.
 
+**Bind Group Architecture (Post-Push Constants Migration):**
+
+The SDF pipeline uses only 2 bind groups plus push constants:
+
+| Slot | Contents | Notes |
+|------|----------|-------|
+| Push Constants | Viewport size, time, cursor position | 32 bytes, updated per-frame |
+| Group 0 | Texture atlas + sampler | Or TextureArray for batched textures |
+| Group 1 | Materials + Gradients storage buffers | Combined for single bind |
+
+**This leaves 2 bind group slots free** for future features (animations, particles, mesh deformations, etc.).
+
+**Required Device Features:**
+- `wgpu::Features::PUSH_CONSTANTS` - Required for all Lumina rendering
+- `max_push_constant_size: 128` - Set in device limits
+
+**Late-Latching Cursor:** Pass cursor position via `RenderRequest::cursor` for minimum input-to-display latency. The cursor is encoded into push constants just before GPU submission.
+
 **WGSL/Rust Struct Alignment Mismatch:** When creating structs shared between Rust and WGSL shaders, **never use `vec2<f32>` or `vec3<f32>` in WGSL storage buffers**. These types have different alignment requirements:
 
 | Type | Rust `[f32; N]` | WGSL `vecN<f32>` |

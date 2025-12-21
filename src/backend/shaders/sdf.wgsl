@@ -3,6 +3,7 @@
 // - Rounded rectangles via Signed Distance Fields
 // - 3D transforms (quaternion rotation, scale)
 // - Material system for shared visual properties
+// - Push constants for efficient uniform updates
 
 // ============================================================================
 // Structures
@@ -95,45 +96,33 @@ struct VertexOutput {
     @location(6) texture_layer: u32,
 }
 
-// Early uniforms - updated once per frame during frame preparation
-struct Uniforms {
-    viewport_size: vec2<f32>,
-    time: f32,        // For animated distortion
-    _padding: f32,
+// Push constants - updated per draw call for late-latching input
+// 32 bytes total, containing all per-frame uniforms
+struct PushConstants {
+    viewport_size: vec2<f32>,   // Viewport dimensions in pixels
+    time: f32,                   // Time in seconds for animated effects
+    cursor_x: f32,               // Cursor X position in logical pixels
+    cursor_y: f32,               // Cursor Y position in logical pixels
+    cursor_pressure: f32,        // Cursor pressure (0.0-1.0) for stylus/touch
+    _padding: vec2<f32>,         // Padding to 32 bytes
 }
 
-// Late uniforms - updated just before GPU submission for minimal input latency
-struct LateUniforms {
-    cursor_x: f32,      // Cursor X position in logical pixels
-    cursor_y: f32,      // Cursor Y position in logical pixels
-    cursor_pressure: f32, // Cursor pressure (0.0-1.0) for stylus/touch
-    _padding: f32,
-}
+var<push_constant> push_constants: PushConstants;
 
-@group(0) @binding(0)
-var<uniform> uniforms: Uniforms;
-
-// Texture bindings for material system
+// Texture bindings for material system (Group 0)
 // Note: Use texture_array_bind_group_layout() for TextureArray support.
 // When using arrays, bind texture_2d_array instead of texture_2d.
-@group(1) @binding(0)
+@group(0) @binding(0)
 var texture_atlas: texture_2d<f32>;
-@group(1) @binding(1)
+@group(0) @binding(1)
 var texture_sampler: sampler;
 
-// Late-latching cursor input - bound at group 2 for independent update
-@group(2) @binding(0)
-var<uniform> late_uniforms: LateUniforms;
-
 // ============================================================================
-// Materials & Gradients (Bind Group 3)
+// Materials & Gradients (Bind Group 1)
 // ============================================================================
-//
-// Materials and gradients are consolidated into a single bind group to stay
-// within wgpu's default max_bind_groups limit of 4.
 
 // Materials storage buffer - indexed by material_id from InstanceInput
-@group(3) @binding(0)
+@group(1) @binding(0)
 var<storage, read> materials: array<QuadMaterial>;
 
 // Gradient definition structure (256 bytes, matches Rust GradientDefinition)
@@ -155,7 +144,7 @@ struct GradientDefinition {
 }
 
 // Gradient storage buffer - indexed by gradient_id from QuadMaterial
-@group(3) @binding(1)
+@group(1) @binding(1)
 var<storage, read> gradients: array<GradientDefinition>;
 
 // Gradient type constants (matches Rust GradientType enum)
@@ -231,7 +220,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Convert to NDC
     // z position is used for depth ordering (not perspective - that's deferred)
-    let ndc = (world_pos / uniforms.viewport_size) * 2.0 - 1.0;
+    let ndc = (world_pos / push_constants.viewport_size) * 2.0 - 1.0;
     out.clip_position = vec4<f32>(ndc.x, -ndc.y, instance.quad_pos.z, 1.0);
 
     // Pass local position (pre-transform) for SDF calculation

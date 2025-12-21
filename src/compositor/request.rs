@@ -2,6 +2,7 @@
 
 use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
+use crate::backend::cursors::CursorPosition;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::engine::DamageRegion;
 
@@ -133,6 +134,16 @@ pub struct RenderRequest<'a> {
     /// When `Some`, enables multi-pass rendering with backdrop blur effects.
     /// When `None`, uses fast single-pass rendering.
     pub backdrop: Option<BackdropRequest<'a>>,
+
+    /// Optional cursor position for late-latching.
+    ///
+    /// Pass the cursor position for low-latency cursor-relative effects
+    /// (hover highlights, ripples, etc.). The cursor position is sent to
+    /// the GPU via push constants, enabling minimal latency between input
+    /// sampling and display.
+    ///
+    /// Pass `None` for cursor at origin with pressure 1.0.
+    pub cursor: Option<&'a CursorPosition>,
 }
 
 /// Backdrop blur request with regions and foreground.

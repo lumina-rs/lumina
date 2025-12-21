@@ -125,8 +125,8 @@ impl GpuState {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
+                required_features: wgpu::Features::PUSH_CONSTANTS,
+                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
                 memory_hints: wgpu::MemoryHints::Performance,
                 ..Default::default()
             })
@@ -458,6 +458,7 @@ impl PhysicsRecorderApp {
                     damage: None,
                     texture: None,
                     backdrop: None,
+                cursor: None,
                 },
             )
             .expect("render failed");

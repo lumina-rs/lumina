@@ -8,7 +8,7 @@ use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{
     BlitCopyParams, BlurPassParams, KawasePipeline, MaterialCompositeParams,
-    TemporalCompositeParams, TextUniforms, Uniforms,
+    SdfPushConstants, TemporalCompositeParams, TextUniforms,
 };
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
@@ -76,6 +76,7 @@ impl Compositor {
                     regions,
                     foreground: empty_foreground,
                 }),
+                cursor: None,
             };
             return self.render_with_backdrop_internal(device, queue, request, instances, foreground_instances);
         }
@@ -90,6 +91,7 @@ impl Compositor {
             damage,
             texture,
             backdrop: None,
+            cursor: None,
         };
         self.render_simple_impl(device, queue, request, instances)
     }
@@ -370,16 +372,12 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
-        // Update SDF uniforms
-        {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let uniforms = Uniforms {
-                viewport_size: [width as f32, height as f32],
-                time: request.time,
-                _padding: 0.0,
-            };
-            resources.sdf_pipeline.update_uniforms(queue, &uniforms);
-        }
+        // Prepare push constants for SDF pipeline (with optional cursor for late-latching)
+        let push_constants = SdfPushConstants::new(
+            [width as f32, height as f32],
+            request.time,
+            request.cursor,
+        );
 
         // Upload background quads to dedicated buffer (using pre-converted instances)
         {
@@ -430,10 +428,9 @@ impl Compositor {
                     .texture
                     .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, tex_bind_group, &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, tex_bind_group, &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -461,10 +458,9 @@ impl Compositor {
             });
 
             render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-            render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-            render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+            render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
             render_pass.draw(0..6, 0..foreground_count as u32);
@@ -565,16 +561,12 @@ impl Compositor {
         // Using separate buffers eliminates the timing-dependent overwrite bug
         // that occurred when background and foreground shared a single buffer.
 
-        // Update SDF uniforms
-        {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let uniforms = Uniforms {
-                viewport_size: [width as f32, height as f32],
-                time,
-                _padding: 0.0,
-            };
-            resources.sdf_pipeline.update_uniforms(queue, &uniforms);
-        }
+        // Prepare push constants for SDF pipeline (with optional cursor for late-latching)
+        let push_constants = SdfPushConstants::new(
+            [width as f32, height as f32],
+            time,
+            request.cursor,
+        );
 
         // Upload background quads to dedicated buffer (using pre-converted instances)
         {
@@ -618,10 +610,9 @@ impl Compositor {
                     .texture
                     .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, tex_bind_group, &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, tex_bind_group, &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -657,10 +648,9 @@ impl Compositor {
                     .texture
                     .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, tex_bind_group, &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, tex_bind_group, &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -913,10 +903,9 @@ impl Compositor {
                 });
 
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -952,16 +941,12 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let time = request.time;
 
-        // Update SDF uniforms
-        {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let uniforms = Uniforms {
-                viewport_size: [width as f32, height as f32],
-                time,
-                _padding: 0.0,
-            };
-            resources.sdf_pipeline.update_uniforms(queue, &uniforms);
-        }
+        // Prepare push constants for SDF pipeline (with optional cursor for late-latching)
+        let push_constants = SdfPushConstants::new(
+            [width as f32, height as f32],
+            time,
+            request.cursor,
+        );
 
         // =========================================================================
         // BUFFER UPLOAD: Each render stage uses its own buffer
@@ -1028,10 +1013,9 @@ impl Compositor {
                     .texture
                     .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, tex_bind_group, &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, tex_bind_group, &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -1063,10 +1047,9 @@ impl Compositor {
                 });
 
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -1098,10 +1081,9 @@ impl Compositor {
                 });
 
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-                render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);

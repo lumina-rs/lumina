@@ -50,7 +50,7 @@ pub use material::{
     RegionCapacityError, TemporalCompositeParams,
 };
 pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
-pub use sdf::{SdfPipeline, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
+pub use sdf::{SdfPipeline, SdfPushConstants, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
 

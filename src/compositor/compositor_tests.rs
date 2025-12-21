@@ -273,19 +273,6 @@ fn compositor_builder_returns_builder() {
 }
 
 // ========================================================================
-// Update Uniforms Tests
-// ========================================================================
-
-#[test]
-fn compositor_update_late_uniforms_returns_false_when_uninitialized() {
-    let _compositor = Compositor::create_empty(800, 600, 1.0);
-    let _late_uniforms = LateUniforms::default();
-    // Can't mock queue easily, but we can test the uninitialized case
-    // by checking if it returns false without a valid resources
-    // Actually this requires a queue, so skip direct testing
-}
-
-// ========================================================================
 // Occlusion Culling Additional Tests
 // ========================================================================
 

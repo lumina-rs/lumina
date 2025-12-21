@@ -15,7 +15,7 @@
 
 use crate::backend::buffers::{QuadInstance, StyledTextInstance, TextInstance};
 use crate::backend::materials::MaterialBuffer;
-use crate::backend::pipelines::{SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, Uniforms};
+use crate::backend::pipelines::{SdfPipeline, SdfPushConstants, StyledTextPipeline, TextPipeline, TextUniforms};
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 
@@ -182,8 +182,8 @@ impl HeadlessContext {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Headless Device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
+                required_features: wgpu::Features::PUSH_CONSTANTS,
+                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
                 memory_hints: wgpu::MemoryHints::default(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -307,13 +307,11 @@ impl HeadlessContext {
         self.queue
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
 
-        // Update uniforms
-        let uniforms = Uniforms {
-            viewport_size: [self.width as f32, self.height as f32],
-            time: 0.0,
-            _padding: 0.0,
-        };
-        self.sdf_pipeline.update_uniforms(&self.queue, &uniforms);
+        // Prepare push constants
+        let push_constants = SdfPushConstants::without_cursor(
+            [self.width as f32, self.height as f32],
+            0.0,
+        );
 
         // Create command encoder and render pass
         let mut encoder = self
@@ -340,10 +338,9 @@ impl HeadlessContext {
             });
 
             pass.set_pipeline(self.sdf_pipeline.pipeline());
-            pass.set_bind_group(0, self.sdf_pipeline.uniform_bind_group(), &[]);
-            pass.set_bind_group(1, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            pass.set_bind_group(2, self.sdf_pipeline.late_uniform_bind_group(), &[]);
-            pass.set_bind_group(3, self.sdf_pipeline.default_materials_gradients_bind_group(), &[]);
+            pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+            pass.set_bind_group(0, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            pass.set_bind_group(1, self.sdf_pipeline.default_materials_gradients_bind_group(), &[]);
             pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             pass.draw(0..6, 0..instances.len() as u32);
@@ -427,13 +424,11 @@ impl HeadlessContext {
         self.queue
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
 
-        // Update uniforms
-        let uniforms = Uniforms {
-            viewport_size: [self.width as f32, self.height as f32],
-            time: 0.0,
-            _padding: 0.0,
-        };
-        self.sdf_pipeline.update_uniforms(&self.queue, &uniforms);
+        // Prepare push constants
+        let push_constants = SdfPushConstants::without_cursor(
+            [self.width as f32, self.height as f32],
+            0.0,
+        );
 
         // Create command encoder and render pass
         let mut encoder = self
@@ -466,10 +461,9 @@ impl HeadlessContext {
             );
 
             pass.set_pipeline(self.sdf_pipeline.pipeline());
-            pass.set_bind_group(0, self.sdf_pipeline.uniform_bind_group(), &[]);
-            pass.set_bind_group(1, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            pass.set_bind_group(2, self.sdf_pipeline.late_uniform_bind_group(), &[]);
-            pass.set_bind_group(3, &combined_bind_group, &[]);
+            pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+            pass.set_bind_group(0, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            pass.set_bind_group(1, &combined_bind_group, &[]);
             pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             pass.draw(0..6, 0..instances.len() as u32);
@@ -562,13 +556,11 @@ impl HeadlessContext {
         self.queue
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
 
-        // Update uniforms
-        let uniforms = Uniforms {
-            viewport_size: [self.width as f32, self.height as f32],
-            time: 0.0,
-            _padding: 0.0,
-        };
-        self.sdf_pipeline.update_uniforms(&self.queue, &uniforms);
+        // Prepare push constants
+        let push_constants = SdfPushConstants::without_cursor(
+            [self.width as f32, self.height as f32],
+            0.0,
+        );
 
         // Create command encoder and render pass
         let mut encoder = self
@@ -602,10 +594,9 @@ impl HeadlessContext {
             );
 
             pass.set_pipeline(self.sdf_pipeline.pipeline());
-            pass.set_bind_group(0, self.sdf_pipeline.uniform_bind_group(), &[]);
-            pass.set_bind_group(1, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            pass.set_bind_group(2, self.sdf_pipeline.late_uniform_bind_group(), &[]);
-            pass.set_bind_group(3, &combined_bind_group, &[]);
+            pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+            pass.set_bind_group(0, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            pass.set_bind_group(1, &combined_bind_group, &[]);
             pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             pass.draw(0..6, 0..instances.len() as u32);

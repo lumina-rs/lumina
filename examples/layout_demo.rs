@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use lumina::Quad;
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::pipelines::SdfPipeline;
+use lumina::backend::pipelines::{SdfPipeline, SdfPushConstants};
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::{AlignItems, Color, JustifyContent, View, ViewTree};
 use winit::application::ApplicationHandler;
@@ -51,8 +51,8 @@ impl GpuState {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
+                required_features: wgpu::Features::PUSH_CONSTANTS,
+                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -284,13 +284,11 @@ impl App {
         let quads = view_tree.generate_quads();
         let instances: Vec<QuadInstance> = quads.iter().map(|q| q.to_instance()).collect();
 
-        // Update uniforms
-        let uniforms = lumina::backend::pipelines::Uniforms {
-            viewport_size: [width as f32, height as f32],
+        // Prepare push constants
+        let push_constants = SdfPushConstants::without_cursor(
+            [width as f32, height as f32],
             time,
-            _padding: 0.0,
-        };
-        gpu.sdf_pipeline.update_uniforms(&gpu.queue, &uniforms);
+        );
 
         // Upload instance data
         if !instances.is_empty() {
@@ -332,8 +330,9 @@ impl App {
 
             if !instances.is_empty() {
                 render_pass.set_pipeline(gpu.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, gpu.sdf_pipeline.uniform_bind_group(), &[]);
-                render_pass.set_bind_group(1, gpu.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, gpu.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(1, gpu.sdf_pipeline.default_materials_gradients_bind_group(), &[]);
                 render_pass.set_vertex_buffer(0, gpu.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, gpu.instance_buffer.slice(..));
                 render_pass.draw(0..6, 0..instances.len() as u32);

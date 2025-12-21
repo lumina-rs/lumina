@@ -15,11 +15,10 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::buffers::TextInstance;
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
-use crate::backend::cursors::LateUniforms;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, KawasePipeline, MaterialPipeline, Pipeline,
-    PipelineSet, SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, Uniforms,
+    PipelineSet, SdfPipeline, SdfPushConstants, StyledTextPipeline, TextPipeline, TextUniforms,
     VibrantTextPipeline,
 };
 #[cfg(feature = "text")]
@@ -725,36 +724,6 @@ impl Compositor {
         self.resources.as_ref().map(|r| r.sdf_pipeline.texture_bind_group_layout())
     }
 
-    /// Updates the late-latching uniforms for cursor position.
-    ///
-    /// This enables low-latency cursor tracking by updating the cursor position
-    /// in the shader uniforms just before GPU submission. Call this after
-    /// creating the command encoder but before calling [`render`](Self::render).
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Just before rendering, update cursor position for minimum latency
-    /// let late_uniforms = LateUniforms::from_cursor(engine.cursor());
-    /// compositor.update_late_uniforms(&queue, &late_uniforms);
-    ///
-    /// // Now render - cursor position will be as fresh as possible
-    /// compositor.render(&device, &queue, RenderRequest { ... })?;
-    /// ```
-    ///
-    /// # Returns
-    ///
-    /// Returns `true` if the uniforms were updated, `false` if the compositor
-    /// is not initialized.
-    pub fn update_late_uniforms(&self, queue: &wgpu::Queue, late_uniforms: &LateUniforms) -> bool {
-        if let Some(resources) = &self.resources {
-            resources.sdf_pipeline.update_late_uniforms(queue, late_uniforms);
-            true
-        } else {
-            false
-        }
-    }
-
     // =========================================================================
     // HiDPI / Display Configuration
     // =========================================================================
@@ -1151,13 +1120,11 @@ impl Compositor {
         let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
-        // Update SDF uniforms
-        let uniforms = Uniforms {
-            viewport_size: [width as f32, height as f32],
+        // Prepare push constants
+        let push_constants = SdfPushConstants::without_cursor(
+            [width as f32, height as f32],
             time,
-            _padding: 0.0,
-        };
-        resources.sdf_pipeline.update_uniforms(queue, &uniforms);
+        );
 
         // Scale and upload instance data
         let count = quads.len();
@@ -1205,10 +1172,9 @@ impl Compositor {
 
         if count > 0 {
             render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-            render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-            render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+            render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
             render_pass.draw(0..6, 0..count as u32);
@@ -1256,13 +1222,11 @@ impl Compositor {
         let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
-        // Update SDF uniforms
-        let uniforms = Uniforms {
-            viewport_size: [width as f32, height as f32],
+        // Prepare push constants
+        let push_constants = SdfPushConstants::without_cursor(
+            [width as f32, height as f32],
             time,
-            _padding: 0.0,
-        };
-        resources.sdf_pipeline.update_uniforms(queue, &uniforms);
+        );
 
         // Create render pass with optional clear
         let load_op = match clear_color {
@@ -1333,10 +1297,9 @@ impl Compositor {
 
             // Draw this group
             render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_bind_group(0, resources.sdf_pipeline.uniform_bind_group(), &[]);
-            render_pass.set_bind_group(1, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            render_pass.set_bind_group(2, resources.sdf_pipeline.late_uniform_bind_group(), &[]);
-            render_pass.set_bind_group(3, &resources.materials_gradients_bind_group, &[]);
+            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+            render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
             render_pass.draw(0..6, 0..count as u32);
@@ -1822,13 +1785,11 @@ impl Compositor {
             let scale = self.state.scale_factor;
             let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
-            // Update SDF uniforms
-            let uniforms = Uniforms {
-                viewport_size: [width as f32, height as f32],
+            // Prepare push constants
+            let push_constants = SdfPushConstants::without_cursor(
+                [width as f32, height as f32],
                 time,
-                _padding: 0.0,
-            };
-            sdf_pipeline.update_uniforms(queue, &uniforms);
+            );
 
             // Scale and upload instance data
             if needs_scaling {
@@ -1862,10 +1823,9 @@ impl Compositor {
             });
 
             render_pass.set_pipeline(sdf_pipeline.pipeline());
-            render_pass.set_bind_group(0, sdf_pipeline.uniform_bind_group(), &[]);
-            render_pass.set_bind_group(1, sdf_pipeline.dummy_texture_bind_group(), &[]);
-            render_pass.set_bind_group(2, sdf_pipeline.late_uniform_bind_group(), &[]);
-            render_pass.set_bind_group(3, sdf_pipeline.default_materials_gradients_bind_group(), &[]);
+            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+            render_pass.set_bind_group(0, sdf_pipeline.dummy_texture_bind_group(), &[]);
+            render_pass.set_bind_group(1, sdf_pipeline.default_materials_gradients_bind_group(), &[]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);
