@@ -108,6 +108,29 @@ Current allocation in `QuadInstance`:
 
 When planning features that need per-instance GPU data, always check the location budget first.
 
+**WGSL/Rust Struct Alignment Mismatch:** When creating structs shared between Rust and WGSL shaders, **never use `vec2<f32>` or `vec3<f32>` in WGSL storage buffers**. These types have different alignment requirements:
+
+| Type | Rust `[f32; N]` | WGSL `vecN<f32>` |
+|------|-----------------|------------------|
+| 2 floats | 4-byte align | **8-byte align** |
+| 3 floats | 4-byte align | **16-byte align** |
+| 4 floats | 4-byte align | 16-byte align ✓ |
+
+This causes silent size mismatches. A struct with `vec3<f32>` padding will be larger in WGSL than the "identical" Rust struct with `[f32; 3]`.
+
+**Solution:** Use only `f32` and `vec4<f32>` in WGSL structs for storage buffers. Replace `vec2` with two `f32` fields, and `vec3` with three `f32` fields:
+
+```wgsl
+// BAD - causes alignment mismatch
+shadow_offset: vec2<f32>,
+_pad: vec3<f32>,
+
+// GOOD - matches Rust [f32; 2] and [f32; 3] exactly
+shadow_offset_x: f32,
+shadow_offset_y: f32,
+_pad_a: f32, _pad_b: f32, _pad_c: f32,
+```
+
 ### Rendering Layer Architecture
 
 Lumina has three rendering APIs layered for different use cases:
@@ -320,6 +343,60 @@ When implementing the SDF renderer, the validation should have been:
 > "Ravi needs warning symbols → caution signs are triangles → **we need triangle shapes**"
 
 This would have identified the shape primitives gap before it became technical debt.
+
+### Plan Complete Data Flow (CRITICAL)
+
+**When planning changes to data structures, trace the complete data flow through the system.** Don't stop at "update the struct"—follow the data to where it's consumed.
+
+#### The Failure Pattern
+
+A plan like this is incomplete:
+1. ✅ Add `backdrop_blur` field to `QuadMaterial` struct
+2. ✅ Update WGSL shader struct to match
+3. ✅ Add builder method to `Material`
+4. ❌ **Missing: How does the compositor extract and render backdrop regions?**
+
+The data change was planned, but the *consumption* of that data was not.
+
+#### Required Planning Steps
+
+For any feature that changes data structures:
+
+1. **Identify all consumers** - Who reads this data? Search for usages.
+2. **Trace the render path** - For GPU data: Rust struct → buffer → shader → render pass → output
+3. **Map integration points** - Where does this connect to existing systems?
+4. **Plan the API** - How will users access this feature?
+
+#### Planning Checklist for GPU Data Changes
+
+- [ ] Rust struct updated
+- [ ] WGSL shader struct matches (alignment!)
+- [ ] Bind group visibility correct (VERTEX vs FRAGMENT vs VERTEX_FRAGMENT)
+- [ ] Pipeline uses the data correctly
+- [ ] Compositor/Renderer orchestrates the feature
+- [ ] Public API exposes the feature
+- [ ] Example demonstrates usage
+
+#### Example: What Should Have Been Planned
+
+For "embed BackdropConfig in materials":
+
+1. ✅ Update `QuadMaterial` with blur fields
+2. ✅ Update WGSL `QuadMaterial` struct
+3. ⚠️ **Integration**: Compositor extracts backdrop regions from quads with `backdrop_blur_radius > 0`
+4. ⚠️ **Integration**: Compositor renders multi-pass blur for extracted regions
+5. ⚠️ **API**: Add `render_with_auto_backdrop()` or modify `render()` to detect materials
+6. ⚠️ **Example**: Update material_gallery to use new API
+
+Steps 3-6 were missed because the plan stopped at data structure changes.
+
+#### Defensive Questions
+
+Before finalizing any implementation plan, ask:
+
+- "The data is now available—**who uses it and how?**"
+- "If I add this field, **what code path renders it?**"
+- "Does the existing render loop know about this feature?"
 
 ### Avoid Over-Engineering
 
