@@ -805,3 +805,101 @@ fn golden_swirl_displacement() {
         result.diff_percentage()
     );
 }
+
+/// Test liquid_glass preset with full optical effects
+///
+/// This tests the complete liquid glass effect including:
+/// - Corner smoothing (squircle geometry)
+/// - Convex lens displacement (center magnification)
+/// - Subtle blur with vibrancy
+/// - Specular highlights
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_preset_liquid_glass() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Create a colorful striped pattern to show displacement clearly
+    let mut background = vec![
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .color(Color::from_rgb(0.15, 0.18, 0.22)),
+    ];
+
+    // Vertical stripes - alternating warm/cool colors
+    for i in 0..20 {
+        let x = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgb(0.3, 0.5, 0.8)
+        } else {
+            Color::from_rgb(0.8, 0.5, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(x, 0.0)
+                .size(10.0, 300.0)
+                .color(color),
+        );
+    }
+
+    // Horizontal stripes - semi-transparent for layered effect
+    for i in 0..15 {
+        let y = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgba(0.2, 0.7, 0.4, 0.4)
+        } else {
+            Color::from_rgba(0.7, 0.2, 0.5, 0.4)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(0.0, y)
+                .size(400.0, 10.0)
+                .color(color),
+        );
+    }
+
+    // Create backdrop config based on Material::liquid_glass() but with
+    // stronger displacement to clearly show the effect in the golden image
+    let mut config = BackdropConfig::default()
+        .blur_radius(12.0) // Less blur to show displacement more clearly
+        .vibrancy(1.05)
+        .brightness(-0.05);
+    config.displacement_shape = 1; // ConvexLens
+    config.displacement_strength = 0.25; // Higher than preset (0.06) for visibility
+    config.displacement_ior = 1.5;
+
+    let regions = [
+        BackdropRegion::new_rounded(75.0, 50.0, 250.0, 200.0, [24.0; 4], config)
+    ];
+
+    // Foreground panel with the liquid glass appearance
+    let foreground = [
+        QuadInstance::new()
+            .at(75.0, 50.0)
+            .size(250.0, 200.0)
+            .color(Color::from_rgba(0.1, 0.1, 0.12, 0.7))
+            .corner_radii([24.0; 4]),
+    ];
+
+    let result = harness
+        .render_backdrop_and_compare(
+            "backdrop/liquid_glass",
+            &background,
+            &regions,
+            &foreground,
+            wgpu::Color {
+                r: 0.15,
+                g: 0.18,
+                b: 0.22,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
