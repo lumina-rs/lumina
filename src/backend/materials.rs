@@ -257,6 +257,21 @@ pub struct QuadMaterial {
     pub lighting_strength: f32,
     /// Padding for GPU alignment.
     pub _pad_lighting: [f32; 2],
+
+    // === Corner Smoothing (Liquid Glass squircle) ===
+
+    /// Corner smoothing for squircle geometry (G3 continuity).
+    ///
+    /// Standard rounded rectangles have abrupt curvature changes at corners.
+    /// Corner smoothing blends toward a superellipse (squircle) for smoother
+    /// optical effects, especially important for Liquid Glass refraction.
+    ///
+    /// - `0.0` = standard corners (default)
+    /// - `0.6` = squircle (recommended for UI)
+    /// - `1.0` = full superellipse
+    pub corner_smoothing: f32,
+    /// Padding for GPU alignment.
+    pub _pad_corner: [f32; 3],
 }
 
 impl Default for QuadMaterial {
@@ -316,6 +331,10 @@ impl QuadMaterial {
         lighting_mode: 0, // Static
         lighting_strength: 0.0,
         _pad_lighting: [0.0; 2],
+
+        // Corner smoothing disabled by default
+        corner_smoothing: 0.0,
+        _pad_corner: [0.0; 3],
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -332,6 +351,7 @@ impl QuadMaterial {
             && self.specular_intensity == 0.0
             && self.surface_effect_intensity == 0.0
             && self.inset_intensity == 0.0
+            && self.corner_smoothing == 0.0
     }
 
     /// Computes a hash of the material's content for deduplication.
@@ -393,6 +413,7 @@ impl QuadMaterial {
         }
         self.lighting_mode.hash(&mut hasher);
         self.lighting_strength.to_bits().hash(&mut hasher);
+        self.corner_smoothing.to_bits().hash(&mut hasher);
 
         hasher.finish()
     }
@@ -766,6 +787,34 @@ impl Material {
     pub fn dynamic_lighting(mut self, mode: LightingMode, strength: f32) -> Self {
         self.inner.lighting_mode = mode as u32;
         self.inner.lighting_strength = strength;
+        self
+    }
+
+    /// Sets corner smoothing for squircle geometry.
+    ///
+    /// Standard rounded rectangles have abrupt curvature changes at corners.
+    /// Corner smoothing blends toward a superellipse (squircle) for smoother
+    /// optical effects, especially important for Liquid Glass refraction.
+    ///
+    /// # Arguments
+    /// * `smoothing` - Smoothing factor:
+    ///   - `0.0` = standard corners (default)
+    ///   - `0.6` = squircle (recommended for UI)
+    ///   - `1.0` = full superellipse
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Squircle Liquid Glass
+    /// Material::liquid_glass()
+    ///     .corner_smoothing(0.6)
+    ///
+    /// // Full superellipse for softer look
+    /// Material::new()
+    ///     .corner_smoothing(1.0)
+    ///     .border(1.0, Color::WHITE.with_alpha(0.2))
+    /// ```
+    pub fn corner_smoothing(mut self, smoothing: f32) -> Self {
+        self.inner.corner_smoothing = smoothing.clamp(0.0, 1.0);
         self
     }
 
@@ -1366,8 +1415,8 @@ mod tests {
         // Print size for verification (visible in test output with --nocapture)
         println!("QuadMaterial size: {size} bytes");
         assert_eq!(size % 16, 0, "QuadMaterial size {size} is not 16-byte aligned");
-        // With optical effects: original 224 bytes + 80 bytes = 304 bytes
-        assert_eq!(size, 304, "QuadMaterial size changed unexpectedly");
+        // With optical effects + corner smoothing: 304 + 16 = 320 bytes
+        assert_eq!(size, 320, "QuadMaterial size changed unexpectedly");
     }
 
     #[test]
@@ -1558,5 +1607,36 @@ mod tests {
 
         assert_eq!(mat.surface_effect, SurfaceEffect::Static as u32);
         assert_eq!(mat.surface_effect_speed, 1.0);
+    }
+
+    #[test]
+    fn test_material_builder_corner_smoothing() {
+        // Test standard corners (default)
+        let mat = Material::new().build();
+        assert_eq!(mat.corner_smoothing, 0.0);
+
+        // Test squircle
+        let mat = Material::new()
+            .corner_smoothing(0.6)
+            .build();
+        assert_eq!(mat.corner_smoothing, 0.6);
+        assert!(!mat.is_empty());
+
+        // Test full superellipse
+        let mat = Material::new()
+            .corner_smoothing(1.0)
+            .build();
+        assert_eq!(mat.corner_smoothing, 1.0);
+
+        // Test clamping
+        let mat = Material::new()
+            .corner_smoothing(1.5)
+            .build();
+        assert_eq!(mat.corner_smoothing, 1.0);
+
+        let mat = Material::new()
+            .corner_smoothing(-0.5)
+            .build();
+        assert_eq!(mat.corner_smoothing, 0.0);
     }
 }

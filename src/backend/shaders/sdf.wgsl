@@ -90,6 +90,10 @@ struct QuadMaterial {
     lighting_mode: u32,       // 0=static, 1=cursor, 2=animated
     lighting_strength: f32,   // how much mode affects highlights
     _pad_lighting_a: f32, _pad_lighting_b: f32,
+
+    // Corner smoothing for squircle geometry (Liquid Glass)
+    corner_smoothing: f32,    // 0.0=standard, 0.6=squircle, 1.0=superellipse
+    _pad_corner_a: f32, _pad_corner_b: f32, _pad_corner_c: f32,
 }
 
 struct InstanceInput {
@@ -338,6 +342,41 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
 }
 
+// Signed distance function for a smoothed rounded rectangle (squircle)
+// Blends between standard rounded box and superellipse for G3 continuity
+// p: point relative to rectangle center
+// b: half-size of rectangle
+// r: corner radii [top-left, top-right, bottom-right, bottom-left]
+// smoothing: 0.0 = standard corners, 1.0 = full superellipse
+fn sd_rounded_box_smooth(
+    p: vec2<f32>,
+    b: vec2<f32>,
+    r: vec4<f32>,
+    smoothing: f32
+) -> f32 {
+    if smoothing <= 0.0 {
+        return sd_rounded_box(p, b, r);
+    }
+
+    // Standard rounded box distance
+    let standard = sd_rounded_box(p, b, r);
+
+    // Superellipse exponent: higher = more rectangular
+    // smoothing 0->1 maps to n 6->2 (more squircle-like at higher smoothing)
+    let n = 2.0 + (1.0 - smoothing) * 4.0;
+
+    // Normalized coordinates for superellipse
+    let np = abs(p) / max(b, vec2<f32>(0.001));
+
+    // Superellipse distance (approximate)
+    // For a superellipse |x/a|^n + |y/b|^n = 1
+    let se = pow(pow(np.x, n) + pow(np.y, n), 1.0 / n) - 1.0;
+    let se_dist = se * min(b.x, b.y);
+
+    // Blend between standard rounded box and superellipse
+    return mix(standard, se_dist, smoothing);
+}
+
 // Signed distance function for an ellipse
 // p: point relative to ellipse center
 // ab: half-axes [a, b] where a is horizontal, b is vertical
@@ -582,12 +621,13 @@ fn calculate_shape_sdf(
     shape_type: u32,
     polygon_id: u32,
     vertex_count: u32,
+    corner_smoothing: f32,
 ) -> f32 {
     let size = half_size * 2.0;
 
     switch shape_type {
-        case 0u: { // RoundedRect (optimized)
-            return sd_rounded_box(p, half_size, rect_radii);
+        case 0u: { // RoundedRect - use smooth version if corner_smoothing > 0
+            return sd_rounded_box_smooth(p, half_size, rect_radii, corner_smoothing);
         }
         case 1u: { // Ellipse (optimized)
             return sd_ellipse(p, half_size);
@@ -629,7 +669,7 @@ fn calculate_shape_sdf(
             return sd_polygon_rounded(p, v, r, i32(vertex_count));
         }
         default: {
-            return sd_rounded_box(p, half_size, rect_radii);
+            return sd_rounded_box_smooth(p, half_size, rect_radii, corner_smoothing);
         }
     }
 }
@@ -875,14 +915,15 @@ fn calculate_surface_normal(
     radii: vec4<f32>,
     shape_type: u32,
     polygon_id: u32,
-    vertex_count: u32
+    vertex_count: u32,
+    corner_smoothing: f32
 ) -> vec2<f32> {
     let eps = 0.5;  // Sample offset for gradient calculation
 
-    let dx = calculate_shape_sdf(local_pos + vec2<f32>(eps, 0.0), half_size, radii, shape_type, polygon_id, vertex_count) -
-             calculate_shape_sdf(local_pos - vec2<f32>(eps, 0.0), half_size, radii, shape_type, polygon_id, vertex_count);
-    let dy = calculate_shape_sdf(local_pos + vec2<f32>(0.0, eps), half_size, radii, shape_type, polygon_id, vertex_count) -
-             calculate_shape_sdf(local_pos - vec2<f32>(0.0, eps), half_size, radii, shape_type, polygon_id, vertex_count);
+    let dx = calculate_shape_sdf(local_pos + vec2<f32>(eps, 0.0), half_size, radii, shape_type, polygon_id, vertex_count, corner_smoothing) -
+             calculate_shape_sdf(local_pos - vec2<f32>(eps, 0.0), half_size, radii, shape_type, polygon_id, vertex_count, corner_smoothing);
+    let dy = calculate_shape_sdf(local_pos + vec2<f32>(0.0, eps), half_size, radii, shape_type, polygon_id, vertex_count, corner_smoothing) -
+             calculate_shape_sdf(local_pos - vec2<f32>(0.0, eps), half_size, radii, shape_type, polygon_id, vertex_count, corner_smoothing);
 
     let grad = vec2<f32>(dx, dy);
     let len = length(grad);
@@ -1129,7 +1170,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         radii,
         in.shape_type,
         in.polygon_id,
-        in.vertex_count
+        in.vertex_count,
+        mat.corner_smoothing
     );
 
     // Anti-aliased edge calculation.
@@ -1158,7 +1200,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             radii,
             in.shape_type,
             in.polygon_id,
-            in.vertex_count
+            in.vertex_count,
+            mat.corner_smoothing
         );
 
         // Soft shadow using smoothstep with configurable softness
@@ -1251,7 +1294,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             radii,
             in.shape_type,
             in.polygon_id,
-            in.vertex_count
+            in.vertex_count,
+            mat.corner_smoothing
         );
 
         // Get effective light position based on lighting mode

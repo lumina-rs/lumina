@@ -713,6 +713,185 @@ fn golden_surface_effect_gallery() {
 // Multiple Elements Test
 // =============================================================================
 
+// =============================================================================
+// Corner Smoothing (Squircle) Tests
+// =============================================================================
+
+/// Test standard corners (corner_smoothing = 0.0, baseline)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_corner_smoothing_0() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Standard corners - no smoothing
+    let material = Material::new()
+        .corner_smoothing(0.0)
+        .border(2.0, Color::from_rgba(0.0, 0.0, 0.0, 0.5))
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.9, 0.9, 0.95))
+        .material(mat_id)
+        .corner_radii([40.0; 4])]; // Large radius to show corner shape
+
+    let result = harness
+        .render_and_compare("optical/corner_smoothing_0", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test squircle corners (corner_smoothing = 0.6, recommended for UI)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_corner_smoothing_06() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Squircle - smooth corners with G3 continuity
+    let material = Material::new()
+        .corner_smoothing(0.6)
+        .border(2.0, Color::from_rgba(0.0, 0.0, 0.0, 0.5))
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.9, 0.9, 0.95))
+        .material(mat_id)
+        .corner_radii([40.0; 4])]; // Large radius to show corner shape
+
+    let result = harness
+        .render_and_compare("optical/corner_smoothing_06", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test full superellipse (corner_smoothing = 1.0)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_corner_smoothing_10() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Full superellipse - maximum smoothing
+    let material = Material::new()
+        .corner_smoothing(1.0)
+        .border(2.0, Color::from_rgba(0.0, 0.0, 0.0, 0.5))
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.9, 0.9, 0.95))
+        .material(mat_id)
+        .corner_radii([40.0; 4])]; // Large radius to show corner shape
+
+    let result = harness
+        .render_and_compare("optical/corner_smoothing_10", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test corner smoothing comparison (0.0, 0.6, 1.0 side-by-side)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_corner_smoothing_comparison() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(600, 280))
+        .expect("Failed to create harness");
+
+    // Standard corners (0.0)
+    let standard = Material::new()
+        .corner_smoothing(0.0)
+        .border(2.0, Color::from_rgba(0.2, 0.4, 0.8, 0.8))
+        .build();
+
+    // Squircle (0.6)
+    let squircle = Material::new()
+        .corner_smoothing(0.6)
+        .border(2.0, Color::from_rgba(0.2, 0.7, 0.5, 0.8))
+        .build();
+
+    // Full superellipse (1.0)
+    let superellipse = Material::new()
+        .corner_smoothing(1.0)
+        .border(2.0, Color::from_rgba(0.7, 0.3, 0.5, 0.8))
+        .build();
+
+    let standard_id = harness.add_custom_material(standard);
+    let squircle_id = harness.add_custom_material(squircle);
+    let superellipse_id = harness.add_custom_material(superellipse);
+    harness.sync().expect("sync failed");
+
+    let quads = [
+        // Left: Standard (0.0)
+        QuadInstance::new()
+            .at(20.0, 40.0)
+            .size(170.0, 200.0)
+            .color(Color::from_rgb(0.85, 0.9, 0.95))
+            .material(standard_id)
+            .corner_radii([40.0; 4]),
+        // Center: Squircle (0.6)
+        QuadInstance::new()
+            .at(215.0, 40.0)
+            .size(170.0, 200.0)
+            .color(Color::from_rgb(0.85, 0.95, 0.9))
+            .material(squircle_id)
+            .corner_radii([40.0; 4]),
+        // Right: Superellipse (1.0)
+        QuadInstance::new()
+            .at(410.0, 40.0)
+            .size(170.0, 200.0)
+            .color(Color::from_rgb(0.95, 0.85, 0.9))
+            .material(superellipse_id)
+            .corner_radii([40.0; 4]),
+    ];
+
+    let result = harness
+        .render_and_compare(
+            "optical/corner_smoothing_comparison",
+            &quads,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Multiple Elements Test
+// =============================================================================
+
 /// Test multiple cards with different optical materials
 #[test]
 #[ignore = "requires GPU backend"]
