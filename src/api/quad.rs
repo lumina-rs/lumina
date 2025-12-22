@@ -367,6 +367,7 @@ impl Quad {
             || self.style.skew_x != 0.0
             || self.style.distortion != 0.0
             || self.style.gradient_enabled
+            || (self.style.texture_mix > 0.0 && self.style.texture.0 > 0)
     }
 
     /// Returns true if this quad needs backdrop blur processing.
@@ -496,6 +497,15 @@ impl Quad {
                     self.style.gradient_angle.to_degrees(),
                 );
             }
+        }
+
+        // Add texture if enabled (texture_mix > 0 means texture should blend)
+        if self.style.texture_mix > 0.0 && self.style.texture.0 > 0 {
+            mat = mat.texture_scaled(
+                self.style.texture,
+                self.style.texture_mix,
+                self.style.texture_scale,
+            );
         }
 
         mat.build()

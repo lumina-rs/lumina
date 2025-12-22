@@ -911,9 +911,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Base color and gradient
+    // 2. Base color, texture, and gradient
     // -------------------------------------------------------------------------
     var fill_color = in.color;
+
+    // Apply texture if texture_id > 0 (blends over base color)
+    if mat.texture_id > 0u {
+        // Calculate texture UV with tiling scale
+        let tex_uv = in.uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
+        let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
+
+        // Blend between vector color and texture based on texture_blend
+        // When texture_blend = 0: pure vector color
+        // When texture_blend = 1: pure texture
+        fill_color = mix(fill_color, tex_color, mat.texture_blend);
+    }
 
     // Apply gradient: advanced (gradient_id > 0) or simple (2-color)
     if mat.gradient_id > 0u {
