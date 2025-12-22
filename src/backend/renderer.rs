@@ -12,7 +12,7 @@
 //! │              (convenience wrapper - owns GPU)                │
 //! │                                                              │
 //! │  • Owns: device, queue, surface, Compositor                 │
-//! │  • API: frame().quads().backdrop().present()                │
+//! │  • API: frame().quads().present()                            │
 //! │  • API: text("Hello").at(x,y).queue()                       │
 //! │  • For: Apps that want "just works"                         │
 //! └─────────────────────────────────────────────────────────────┘
@@ -65,8 +65,7 @@ use thiserror::Error;
 
 use crate::api::Quad;
 use crate::compositor::{
-    BackdropRegion, BackdropRequest, Compositor, CompositorBuilder, CompositorError,
-    FeedbackConfig, RenderRequest,
+    Compositor, CompositorBuilder, CompositorError, FeedbackConfig,
 };
 use crate::CursorPosition;
 #[cfg(feature = "text")]
@@ -547,7 +546,6 @@ impl<'window> Renderer<'window> {
             clear_color,
             time,
             quads: None,
-            backdrop: None,
             cursor: None,
         })
     }
@@ -698,12 +696,6 @@ impl Renderer<'static> {
     }
 }
 
-/// Backdrop configuration for a frame.
-struct FrameBackdrop<'a> {
-    regions: &'a [BackdropRegion],
-    foreground: &'a [Quad],
-}
-
 /// A frame being built for rendering.
 ///
 /// Collects draw commands via builder methods, then executes them
@@ -726,7 +718,6 @@ pub struct Frame<'r, 'window> {
     clear_color: wgpu::Color,
     time: f32,
     quads: Option<&'r [Quad]>,
-    backdrop: Option<FrameBackdrop<'r>>,
     cursor: Option<&'r CursorPosition>,
 }
 
@@ -765,50 +756,16 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Adds backdrop blur effect with foreground quads.
-    ///
-    /// This enables multi-pass rendering with blur effects:
-    /// 1. Background quads (from `.quads()`) are rendered
-    /// 2. Blur is applied to the specified regions
-    /// 3. Foreground quads are rendered on top of the blur
-    ///
-    /// # Arguments
-    /// * `regions` - Regions to blur (each can have different blur settings)
-    /// * `foreground` - Quads to render on top of blurred regions
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// use lumina::compositor::{BackdropRegion, BackdropConfig};
-    ///
-    /// let panel_blur = BackdropRegion::new(
-    ///     Rect::new(100.0, 100.0, 300.0, 200.0),
-    ///     BackdropConfig::default().blur_radius(20.0),
-    /// );
-    ///
-    /// renderer.frame(wgpu::Color::BLACK, 0.0)?
-    ///     .quads(&background_quads)
-    ///     .backdrop(&[panel_blur], &panel_quads)
-    ///     .present()?;
-    /// ```
-    #[inline]
-    pub fn backdrop(
-        mut self,
-        regions: &'r [BackdropRegion],
-        foreground: &'r [Quad],
-    ) -> Self {
-        self.backdrop = Some(FrameBackdrop {
-            regions,
-            foreground,
-        });
-        self
-    }
-
     /// Executes all draw commands and presents the frame.
+    ///
+    /// Automatically detects quads with backdrop blur materials and renders them
+    /// correctly using multi-pass blur. No need to manually specify backdrop regions.
     ///
     /// # Errors
     /// Returns an error if rendering fails.
     pub fn present(self) -> Result<(), RenderError> {
+        use crate::compositor::AutoBackdropRequest;
+
         // Create command encoder
         let mut encoder = self
             .renderer
@@ -817,25 +774,18 @@ impl<'r, 'window> Frame<'r, 'window> {
                 label: Some("Renderer Frame Encoder"),
             });
 
-        // Build backdrop request if configured
-        let backdrop_request = self.backdrop.map(|b| BackdropRequest {
-            regions: b.regions,
-            foreground: b.foreground,
-        });
-
-        // Delegate to Compositor
-        self.renderer.compositor.render(
+        // Use auto-backdrop rendering which automatically detects materials
+        // with backdrop blur and handles them correctly
+        self.renderer.compositor.render_with_auto_backdrop(
             &self.renderer.device,
             &self.renderer.queue,
-            RenderRequest {
+            AutoBackdropRequest {
                 encoder: &mut encoder,
                 output: &self.view,
                 quads: self.quads.unwrap_or(&[]),
                 clear_color: self.clear_color,
                 time: self.time,
-                damage: None,
                 texture: None,
-                backdrop: backdrop_request,
                 cursor: self.cursor,
             },
         )?;

@@ -1056,11 +1056,12 @@ impl Compositor {
                     ];
                     uniform.corner_radii = *physical_corner_radii;
                     // Add displacement parameters for Liquid Glass lens effect
+                    // w = raw time for animated effects (Ripple, HeatHaze, Swirl)
                     uniform.displacement = [
                         config.displacement_shape as f32,
                         config.displacement_strength,
                         config.displacement_ior,
-                        0.0, // reserved
+                        time, // raw time for animated displacement effects
                     ];
                     uniform
                 }).collect();

@@ -1167,6 +1167,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                         clear_color,
                         time,
                         texture: None,
+                        cursor: None,
                     },
                 )
                 .expect("render failed");

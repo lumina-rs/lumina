@@ -1,0 +1,435 @@
+//! Displacement Effects Demo
+//!
+//! Showcases Lumina's UV displacement effects for optical distortion:
+//!
+//! - **ConvexLens**: Center magnifies, edges compress (Liquid Glass)
+//! - **ConcaveLens**: Center shrinks, edges expand (fisheye)
+//! - **Ripple**: Animated concentric waves (water surface)
+//! - **HeatHaze**: Animated noise shimmer (heat distortion)
+//! - **Swirl**: Rotational vortex (portal effects)
+//!
+//! Unlike surface effects (color overlays), displacement effects actually
+//! distort the UV coordinates used to sample the backdrop, creating
+//! realistic refraction like looking through glass or water.
+//!
+//! Controls:
+//! - **Q/Escape**: Quit
+//! - **Space**: Pause/resume animation
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use lumina::api::Color;
+use lumina::backend::pipelines::PipelineSet;
+use lumina::backend::PresentationMode;
+use lumina::compositor::{AutoBackdropRequest, BackdropConfig, Compositor};
+use lumina::{DisplacementShape, Material, Quad};
+
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowAttributes, WindowId};
+
+const WINDOW_WIDTH: u32 = 900;
+const WINDOW_HEIGHT: u32 = 600;
+
+// ============================================================================
+// GPU State
+// ============================================================================
+
+struct GpuState {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface_config: wgpu::SurfaceConfiguration,
+}
+
+impl GpuState {
+    async fn new(window: Arc<Window>, width: u32, height: u32) -> Self {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+
+        let surface = instance.create_surface(window).expect("create surface");
+
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .expect("request adapter");
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Lumina Device"),
+                required_features: wgpu::Features::PUSH_CONSTANTS,
+                required_limits: wgpu::Limits {
+                    max_push_constant_size: 128,
+                    ..wgpu::Limits::default()
+                },
+                memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .expect("request device");
+
+        let surface_caps = surface.get_capabilities(&adapter);
+        let surface_format = surface_caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
+            .unwrap_or(surface_caps.formats[0]);
+
+        let present_mode = PresentationMode::Vsync.select_best(&surface_caps);
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: surface_format,
+            width,
+            height,
+            present_mode,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &surface_config);
+
+        Self {
+            surface,
+            device,
+            queue,
+            surface_config,
+        }
+    }
+}
+
+// ============================================================================
+// Displacement Effect Configuration
+// ============================================================================
+
+struct DisplacementConfig {
+    title: &'static str,
+    shape: DisplacementShape,
+    strength: f32,
+    ior: f32,
+    color: Color,
+}
+
+fn create_displacement_configs() -> Vec<DisplacementConfig> {
+    vec![
+        DisplacementConfig {
+            title: "Convex Lens",
+            shape: DisplacementShape::ConvexLens,
+            strength: 0.3,
+            ior: 1.5,
+            color: Color::new(0.3, 0.6, 1.0, 0.3),
+        },
+        DisplacementConfig {
+            title: "Concave Lens",
+            shape: DisplacementShape::ConcaveLens,
+            strength: 0.3,
+            ior: 1.5,
+            color: Color::new(1.0, 0.5, 0.3, 0.3),
+        },
+        DisplacementConfig {
+            title: "Ripple",
+            shape: DisplacementShape::Ripple,
+            strength: 0.1,
+            ior: 2.0, // wave frequency
+            color: Color::new(0.2, 0.7, 0.9, 0.3),
+        },
+        DisplacementConfig {
+            title: "Heat Haze",
+            shape: DisplacementShape::HeatHaze,
+            strength: 0.05,
+            ior: 1.5, // noise scale
+            color: Color::new(1.0, 0.6, 0.2, 0.3),
+        },
+        DisplacementConfig {
+            title: "Swirl",
+            shape: DisplacementShape::Swirl,
+            strength: 0.8,
+            ior: 2.0, // falloff
+            color: Color::new(0.6, 0.3, 0.9, 0.3),
+        },
+    ]
+}
+
+// ============================================================================
+// Application State
+// ============================================================================
+
+struct App {
+    window: Option<Arc<Window>>,
+    gpu: Option<GpuState>,
+    compositor: Option<Compositor>,
+    configs: Vec<DisplacementConfig>,
+    start_time: Instant,
+    paused: bool,
+    pause_time: f32,
+    scale_factor: f32,
+}
+
+impl App {
+    fn new() -> Self {
+        Self {
+            window: None,
+            gpu: None,
+            compositor: None,
+            configs: create_displacement_configs(),
+            start_time: Instant::now(),
+            paused: false,
+            pause_time: 0.0,
+            scale_factor: 1.0,
+        }
+    }
+
+    fn get_time(&self) -> f32 {
+        if self.paused {
+            self.pause_time
+        } else {
+            self.start_time.elapsed().as_secs_f32()
+        }
+    }
+
+    fn toggle_pause(&mut self) {
+        if self.paused {
+            let elapsed_since_pause = self.pause_time;
+            self.start_time =
+                Instant::now() - std::time::Duration::from_secs_f32(elapsed_since_pause);
+            self.paused = false;
+        } else {
+            self.pause_time = self.start_time.elapsed().as_secs_f32();
+            self.paused = true;
+        }
+    }
+
+    fn render(&mut self) {
+        let time = self.get_time();
+
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let Some(compositor) = self.compositor.as_mut() else { return };
+
+        let output = match gpu.surface.get_current_texture() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Surface error: {:?}", e);
+                return;
+            }
+        };
+
+        let view = output.texture.create_view(&Default::default());
+
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Render Encoder"),
+        });
+
+        // Build quads
+        let mut quads = Vec::new();
+
+        let w = gpu.surface_config.width as f32 / self.scale_factor;
+        let h = gpu.surface_config.height as f32 / self.scale_factor;
+
+        // === Background with colorful stripes to show displacement ===
+
+        // Base dark background
+        quads.push(
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(w, h)
+                .color(Color::new(0.08, 0.08, 0.12, 1.0)),
+        );
+
+        // Vertical stripes
+        for i in 0..45 {
+            let x = i as f32 * 20.0;
+            let color = if i % 2 == 0 {
+                Color::new(0.3, 0.5, 0.8, 1.0)
+            } else {
+                Color::new(0.8, 0.5, 0.3, 1.0)
+            };
+            quads.push(
+                Quad::new()
+                    .at(x, 0.0)
+                    .size(10.0, h)
+                    .color(color),
+            );
+        }
+
+        // Horizontal stripes (semi-transparent)
+        for i in 0..30 {
+            let y = i as f32 * 20.0;
+            let color = if i % 2 == 0 {
+                Color::new(0.2, 0.7, 0.3, 0.4)
+            } else {
+                Color::new(0.7, 0.2, 0.6, 0.4)
+            };
+            quads.push(
+                Quad::new()
+                    .at(0.0, y)
+                    .size(w, 10.0)
+                    .color(color),
+            );
+        }
+
+        // === Title ===
+        // (Text would go here if we had text support in this low-level path)
+
+        // === Displacement effect panels ===
+        let panel_width = 150.0;
+        let panel_height = 150.0;
+        let gap = 20.0;
+        let start_x = (w - (5.0 * panel_width + 4.0 * gap)) / 2.0;
+        let panel_y = (h - panel_height) / 2.0;
+
+        for (i, config) in self.configs.iter().enumerate() {
+            let x = start_x + i as f32 * (panel_width + gap);
+
+            // Create backdrop config with displacement
+            let mut backdrop_config = BackdropConfig::default()
+                .blur_radius(8.0)
+                .vibrancy(1.1);
+            backdrop_config.displacement_shape = config.shape as u32;
+            backdrop_config.displacement_strength = config.strength;
+            backdrop_config.displacement_ior = config.ior;
+
+            // Panel with backdrop blur and displacement
+            let material = Material::new()
+                .backdrop_blur(backdrop_config)
+                .specular(0.3, 20.0)
+                .border(1.0, Color::WHITE.with_alpha(0.2))
+                .build();
+
+            let material_id = compositor
+                .materials_mut()
+                .expect("compositor initialized")
+                .get_or_insert(material);
+
+            quads.push(
+                Quad::new()
+                    .at(x, panel_y)
+                    .size(panel_width, panel_height)
+                    .color(config.color)
+                    .corner_radius(16.0)
+                    .material(material_id),
+            );
+        }
+
+        // === Render with auto-backdrop ===
+        let clear_color = wgpu::Color {
+            r: 0.08,
+            g: 0.08,
+            b: 0.12,
+            a: 1.0,
+        };
+
+        compositor
+            .render_with_auto_backdrop(
+                &gpu.device,
+                &gpu.queue,
+                AutoBackdropRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &quads,
+                    clear_color,
+                    time,
+                    texture: None,
+                    cursor: None,
+                },
+            )
+            .expect("render failed");
+
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+    }
+}
+
+// ============================================================================
+// Event Handling
+// ============================================================================
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let window_attrs = WindowAttributes::default()
+            .with_title("Lumina - UV Displacement Effects Demo")
+            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
+
+        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
+        let size = window.inner_size();
+        self.scale_factor = window.scale_factor() as f32;
+
+        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height));
+
+        let compositor = Compositor::builder()
+            .size(size.width, size.height)
+            .scale(self.scale_factor)
+            .prewarm(PipelineSet::rich())
+            .max_backdrop_regions(8)
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("create compositor");
+
+        self.window = Some(window);
+        self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
+        self.start_time = Instant::now();
+
+        println!("UV Displacement Effects Demo");
+        println!("============================");
+        println!("Controls:");
+        println!("  Space - Pause/Resume animation");
+        println!("  Q/Esc - Quit");
+        println!();
+        println!("Effects shown (left to right):");
+        for config in &self.configs {
+            println!("  - {}: shape={:?}, strength={:.2}, ior={:.1}",
+                     config.title, config.shape, config.strength, config.ior);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::KeyQ) | PhysicalKey::Code(KeyCode::Escape) => {
+                        event_loop.exit();
+                    }
+                    PhysicalKey::Code(KeyCode::Space) => {
+                        self.toggle_pause();
+                        println!(
+                            "Animation {}",
+                            if self.paused { "PAUSED" } else { "RESUMED" }
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.render();
+            }
+            _ => {}
+        }
+
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+}
+
+fn main() {
+    let event_loop = EventLoop::new().expect("Failed to create event loop");
+    event_loop.set_control_flow(ControlFlow::Poll);
+
+    let mut app = App::new();
+    if let Err(e) = event_loop.run_app(&mut app) {
+        eprintln!("Event loop error: {e}");
+    }
+}

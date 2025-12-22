@@ -82,10 +82,10 @@ pub struct MaterialUniforms {
     /// Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
     /// UV Displacement (Liquid Glass lens effect):
-    /// x: displacement_shape (0=none, 1=convex_lens)
+    /// x: displacement_shape (0=none, 1=convex_lens, 2=concave_lens, 3=ripple, 4=heat_haze, 5=swirl)
     /// y: displacement_strength (0.0-1.0)
-    /// z: displacement_ior (1.0-3.0)
-    /// w: reserved
+    /// z: displacement_ior (1.0-3.0, also used as frequency/scale for animated effects)
+    /// w: raw time for animated displacement effects
     pub displacement: [f32; 4],
 }
 

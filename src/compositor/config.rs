@@ -364,19 +364,35 @@ pub struct BackdropConfig {
 
     /// Displacement shape for UV refraction.
     ///
-    /// 0 = none (disabled), 1 = convex lens (center magnifies).
+    /// - 0 = none (disabled)
+    /// - 1 = convex lens (center magnifies) - Liquid Glass effect
+    /// - 2 = concave lens (center shrinks/fisheye)
+    /// - 3 = ripple (animated concentric waves)
+    /// - 4 = heat haze (animated noise shimmer)
+    /// - 5 = swirl (rotational vortex)
+    ///
     /// Default: 0 (disabled)
     pub displacement_shape: u32,
 
-    /// Displacement strength (magnification amount).
+    /// Displacement strength.
     ///
-    /// For convex lens: 0.0 = no effect, 0.1-0.2 = subtle glass, 0.3+ = heavy distortion.
+    /// The meaning varies by shape:
+    /// - ConvexLens/ConcaveLens: magnification amount (0.0-0.5, typical: 0.1-0.2)
+    /// - Ripple: wave amplitude (0.0-0.3, typical: 0.05-0.15)
+    /// - HeatHaze: distortion amount (0.0-0.2, typical: 0.03-0.08)
+    /// - Swirl: rotation in radians (0.0-2.0, typical: 0.3-1.0)
+    ///
     /// Default: 0.0
     pub displacement_strength: f32,
 
-    /// Index of refraction for displacement calculations.
+    /// Index of refraction / secondary parameter for displacement.
     ///
-    /// 1.0 = air (no refraction), 1.5 = glass, 2.0 = heavy crystal.
+    /// The meaning varies by shape:
+    /// - ConvexLens/ConcaveLens: IOR (1.0 = air, 1.5 = glass, 2.0 = crystal)
+    /// - Ripple: wave frequency multiplier (higher = more waves)
+    /// - HeatHaze: noise scale (higher = finer detail)
+    /// - Swirl: falloff exponent (higher = rotation concentrated at center)
+    ///
     /// Default: 1.5
     pub displacement_ior: f32,
 }

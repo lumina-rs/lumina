@@ -97,6 +97,12 @@ pub enum SurfaceEffect {
 /// - Edges compress slightly (spherical aberration)
 /// - Combined with backdrop blur, creates the signature "floating glass" look
 ///
+/// # Animated Effects
+///
+/// Some shapes like `Ripple`, `HeatHaze`, and `Swirl` are animated and use
+/// the compositor's time uniform. These create dynamic distortion effects
+/// useful for water, heat shimmer, and vortex visuals.
+///
 /// # Example
 ///
 /// ```ignore
@@ -104,6 +110,11 @@ pub enum SurfaceEffect {
 /// Material::liquid_glass()
 ///     .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
 ///     .corner_smoothing(0.6)
+///
+/// // Water ripple effect
+/// Material::new()
+///     .backdrop_blur_simple(1.0, Color::TRANSPARENT)
+///     .displacement(DisplacementShape::Ripple, 0.1, 1.0)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
@@ -121,6 +132,50 @@ pub enum DisplacementShape {
     /// - `strength`: Magnification amount (0.0-0.5, typical: 0.1-0.2)
     /// - `ior`: Index of refraction (1.0-2.0, glass ≈ 1.5)
     ConvexLens = 1,
+    /// Concave lens minification - center shrinks, edges expand (fisheye).
+    ///
+    /// Opposite of convex lens. Creates a "looking through a peephole" effect
+    /// where the center appears smaller/further away.
+    ///
+    /// Use cases: Minimap views, portal effects, security camera look
+    ///
+    /// Parameters:
+    /// - `strength`: Minification amount (0.0-0.5, typical: 0.1-0.3)
+    /// - `ior`: Index of refraction (affects edge distortion)
+    ConcaveLens = 2,
+    /// Concentric waves from center (animated).
+    ///
+    /// Creates expanding circular ripples like water after a droplet impact.
+    /// The effect is time-animated for continuous motion.
+    ///
+    /// Use cases: Water surfaces, impact effects, sonar/radar displays
+    ///
+    /// Parameters:
+    /// - `strength`: Wave amplitude (0.0-0.3, typical: 0.05-0.15)
+    /// - `ior`: Wave frequency multiplier (higher = more waves)
+    Ripple = 3,
+    /// Animated noise displacement (heat shimmer).
+    ///
+    /// Creates wavy distortion like heat rising from hot surfaces.
+    /// Uses time-animated noise for organic movement.
+    ///
+    /// Use cases: Hot surfaces, mirages, force fields, dream sequences
+    ///
+    /// Parameters:
+    /// - `strength`: Distortion amount (0.0-0.2, typical: 0.03-0.08)
+    /// - `ior`: Noise scale (higher = finer detail)
+    HeatHaze = 4,
+    /// Rotational displacement (vortex).
+    ///
+    /// Creates a swirling effect that rotates UVs around the center.
+    /// The rotation amount varies by distance from center.
+    ///
+    /// Use cases: Portals, loading spinners, magical effects, whirlpools
+    ///
+    /// Parameters:
+    /// - `strength`: Maximum rotation in radians (0.0-2.0, typical: 0.3-1.0)
+    /// - `ior`: Falloff exponent (higher = rotation concentrated at center)
+    Swirl = 5,
 }
 
 /// Error type for material operations.
@@ -651,6 +706,10 @@ impl Material {
         self.inner.backdrop_brightness = config.brightness;
         self.inner.backdrop_noise = config.noise_intensity;
         self.inner.backdrop_tint = config.tint.into();
+        // Copy displacement settings from config
+        self.inner.displacement_shape = config.displacement_shape;
+        self.inner.displacement_strength = config.displacement_strength;
+        self.inner.displacement_ior = config.displacement_ior;
         self
     }
 
@@ -1744,6 +1803,10 @@ mod tests {
     fn test_displacement_shape_values() {
         assert_eq!(DisplacementShape::None as u32, 0);
         assert_eq!(DisplacementShape::ConvexLens as u32, 1);
+        assert_eq!(DisplacementShape::ConcaveLens as u32, 2);
+        assert_eq!(DisplacementShape::Ripple as u32, 3);
+        assert_eq!(DisplacementShape::HeatHaze as u32, 4);
+        assert_eq!(DisplacementShape::Swirl as u32, 5);
     }
 
     #[test]

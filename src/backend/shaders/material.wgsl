@@ -29,10 +29,10 @@ struct MaterialUniforms {
     // Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left]
     corner_radii: vec4<f32>,
     // UV Displacement (Liquid Glass lens effect)
-    // x: displacement_shape (0=none, 1=convex_lens)
+    // x: displacement_shape (0=none, 1=convex_lens, 2=concave_lens, 3=ripple, 4=heat_haze, 5=swirl)
     // y: displacement_strength (0.0-1.0)
-    // z: displacement_ior (1.0-3.0)
-    // w: reserved
+    // z: displacement_ior (1.0-3.0, also used as frequency/scale for animated effects)
+    // w: raw time for animated displacement effects (Ripple, HeatHaze, Swirl)
     displacement: vec4<f32>,
 }
 
@@ -226,9 +226,149 @@ fn displacement_convex_lens(uv: vec2<f32>, strength: f32, ior: f32) -> vec2<f32>
     return displaced;
 }
 
+// Concave lens displacement - center shrinks, edges expand (fisheye)
+// Opposite of convex lens - creates a peephole/security camera effect.
+//
+// Parameters:
+// - uv: UV coordinate relative to element (0-1 range)
+// - strength: Minification amount (0.0-0.5 typical)
+// - ior: Index of refraction (affects edge distortion)
+fn displacement_concave_lens(uv: vec2<f32>, strength: f32, ior: f32) -> vec2<f32> {
+    let center = vec2<f32>(0.5);
+    let to_center = uv - center;
+    let dist = length(to_center);
+
+    // Concave lens: minification at center, expansion at edges
+    // Uses barrel distortion formula for fisheye effect
+    let normalized_dist = dist * 2.0; // 0 at center, 1 at edge
+    let distortion = 1.0 + strength * (ior - 1.0) * normalized_dist * normalized_dist;
+
+    // Multiply (not divide) to achieve minification
+    let displaced = center + to_center * distortion;
+
+    return displaced;
+}
+
+// Ripple displacement - concentric waves from center (animated)
+// Creates expanding circular ripples like water after a droplet impact.
+//
+// Parameters:
+// - uv: UV coordinate relative to element (0-1 range)
+// - strength: Wave amplitude (0.0-0.3 typical)
+// - frequency: Wave frequency multiplier (passed via ior parameter)
+// - time: Animation time (from screen_offset)
+fn displacement_ripple(uv: vec2<f32>, strength: f32, frequency: f32, time: f32) -> vec2<f32> {
+    let center = vec2<f32>(0.5);
+    let to_center = uv - center;
+    let dist = length(to_center);
+
+    // Skip if at exact center to avoid division by zero
+    if dist < 0.001 {
+        return uv;
+    }
+
+    // Wave parameters
+    let wave_count = frequency * 10.0; // More waves with higher frequency
+    let speed = 2.0;
+
+    // Animated concentric waves - sin creates the oscillation
+    // Waves expand outward over time
+    let wave = sin(dist * wave_count - time * speed) * strength;
+
+    // Attenuate effect toward edges (less distortion at boundaries)
+    let edge_falloff = 1.0 - smoothstep(0.3, 0.5, dist);
+
+    // Displace along the radial direction
+    let direction = normalize(to_center);
+    let offset = direction * wave * edge_falloff;
+
+    return uv + offset;
+}
+
+// Heat haze displacement - animated noise (heat shimmer)
+// Creates wavy distortion like heat rising from hot surfaces.
+//
+// Parameters:
+// - uv: UV coordinate relative to element (0-1 range)
+// - strength: Distortion amount (0.0-0.2 typical)
+// - scale: Noise scale (passed via ior parameter, higher = finer detail)
+// - time: Animation time (from screen_offset)
+fn displacement_heat_haze(uv: vec2<f32>, strength: f32, scale: f32, time: f32) -> vec2<f32> {
+    // Generate two different noise values for x and y displacement
+    // Using simple sine-based noise for GPU efficiency
+
+    // Create undulating wave pattern
+    let noise_scale = scale * 5.0;
+    let speed = 1.5;
+
+    // Multiple overlapping waves for organic look
+    let wave1_x = sin(uv.y * noise_scale + time * speed) * 0.5;
+    let wave2_x = sin(uv.y * noise_scale * 1.7 + time * speed * 0.8 + 1.3) * 0.3;
+    let wave3_x = sin(uv.y * noise_scale * 2.3 - time * speed * 1.2) * 0.2;
+
+    let wave1_y = cos(uv.x * noise_scale * 0.8 + time * speed * 0.7) * 0.3;
+    let wave2_y = cos(uv.x * noise_scale * 1.5 + time * speed * 1.1 + 2.1) * 0.2;
+
+    // Combine waves
+    let noise_x = (wave1_x + wave2_x + wave3_x) * strength;
+    let noise_y = (wave1_y + wave2_y) * strength * 0.5; // Less vertical distortion
+
+    // Attenuate toward edges for clean boundaries
+    let edge_x = smoothstep(0.0, 0.1, uv.x) * smoothstep(1.0, 0.9, uv.x);
+    let edge_y = smoothstep(0.0, 0.1, uv.y) * smoothstep(1.0, 0.9, uv.y);
+    let edge_mask = edge_x * edge_y;
+
+    return uv + vec2<f32>(noise_x, noise_y) * edge_mask;
+}
+
+// Swirl displacement - rotational vortex effect
+// Creates a swirling effect that rotates UVs around the center.
+//
+// Parameters:
+// - uv: UV coordinate relative to element (0-1 range)
+// - strength: Maximum rotation in radians (0.0-2.0 typical)
+// - falloff: Falloff exponent (passed via ior parameter, higher = rotation at center)
+// - time: Animation time (from screen_offset, optional animation)
+fn displacement_swirl(uv: vec2<f32>, strength: f32, falloff: f32, time: f32) -> vec2<f32> {
+    let center = vec2<f32>(0.5);
+    let to_center = uv - center;
+    let dist = length(to_center);
+
+    // Skip if at exact center
+    if dist < 0.001 {
+        return uv;
+    }
+
+    // Rotation amount decreases with distance from center
+    // Using power function for controllable falloff
+    let normalized_dist = dist * 2.0; // 0 at center, 1 at edge
+    let rotation_factor = pow(1.0 - normalized_dist, max(falloff, 0.5));
+
+    // Apply rotation (with optional slow animation)
+    let angle = strength * rotation_factor + time * 0.2;
+
+    // Rotation matrix
+    let cos_a = cos(angle);
+    let sin_a = sin(angle);
+    let rotated = vec2<f32>(
+        to_center.x * cos_a - to_center.y * sin_a,
+        to_center.x * sin_a + to_center.y * cos_a
+    );
+
+    return center + rotated;
+}
+
 // Apply displacement based on shape type
 // Returns the displaced UV coordinate for sampling
-fn apply_displacement(uv: vec2<f32>, shape: u32, strength: f32, ior: f32) -> vec2<f32> {
+//
+// Shape values:
+// 0 = None (no displacement)
+// 1 = ConvexLens (center magnifies)
+// 2 = ConcaveLens (center shrinks/fisheye)
+// 3 = Ripple (animated water waves)
+// 4 = HeatHaze (animated heat shimmer)
+// 5 = Swirl (rotational vortex)
+fn apply_displacement(uv: vec2<f32>, shape: u32, strength: f32, ior: f32, time: f32) -> vec2<f32> {
     // Shape 0 = None (no displacement)
     if shape == 0u || strength < 0.001 {
         return uv;
@@ -237,6 +377,26 @@ fn apply_displacement(uv: vec2<f32>, shape: u32, strength: f32, ior: f32) -> vec
     // Shape 1 = Convex Lens
     if shape == 1u {
         return displacement_convex_lens(uv, strength, ior);
+    }
+
+    // Shape 2 = Concave Lens
+    if shape == 2u {
+        return displacement_concave_lens(uv, strength, ior);
+    }
+
+    // Shape 3 = Ripple (animated)
+    if shape == 3u {
+        return displacement_ripple(uv, strength, ior, time);
+    }
+
+    // Shape 4 = Heat Haze (animated)
+    if shape == 4u {
+        return displacement_heat_haze(uv, strength, ior, time);
+    }
+
+    // Shape 5 = Swirl
+    if shape == 5u {
+        return displacement_swirl(uv, strength, ior, time);
     }
 
     // Unknown shape, return unchanged
@@ -530,7 +690,9 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Apply displacement in local space
-    let displaced_local = apply_displacement(local_uv, displacement_shape, displacement_strength, displacement_ior);
+    // Use displacement.w as raw animation time for animated effects (Ripple, HeatHaze, Swirl)
+    let time = uniforms.displacement.w;
+    let displaced_local = apply_displacement(local_uv, displacement_shape, displacement_strength, displacement_ior, time);
 
     // Calculate displacement offset and apply to the sampling UV
     let local_offset = displaced_local - local_uv;

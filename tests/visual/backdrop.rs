@@ -491,3 +491,317 @@ fn golden_convex_lens_displacement() {
         result.diff_percentage()
     );
 }
+
+/// Test concave lens UV displacement (fisheye effect)
+///
+/// This tests the minification effect where the center of the glass element
+/// appears to shrink the content behind it, like a peephole or security camera.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_concave_lens_displacement() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Create a striped pattern background to make displacement visible
+    let mut background = vec![
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .color(Color::WHITE),
+    ];
+
+    // Add vertical stripes
+    for i in 0..20 {
+        let x = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgb(0.3, 0.5, 0.8)
+        } else {
+            Color::from_rgb(0.8, 0.5, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(x, 0.0)
+                .size(10.0, 300.0)
+                .color(color),
+        );
+    }
+
+    // Add horizontal stripes
+    for i in 0..15 {
+        let y = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgba(0.2, 0.7, 0.2, 0.3)
+        } else {
+            Color::from_rgba(0.7, 0.2, 0.7, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(0.0, y)
+                .size(400.0, 10.0)
+                .color(color),
+        );
+    }
+
+    // Create backdrop config with concave lens displacement
+    let mut config = BackdropConfig::default();
+    config.blur_radius = 6.0;
+    config.displacement_shape = 2; // ConcaveLens
+    config.displacement_strength = 0.35;
+    config.displacement_ior = 1.5;
+
+    let regions = [
+        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
+    ];
+
+    let foreground: Vec<QuadInstance> = vec![];
+
+    let result = harness
+        .render_backdrop_and_compare(
+            "backdrop/concave_lens",
+            &background,
+            &regions,
+            &foreground,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test ripple displacement (animated water waves)
+///
+/// This tests the concentric wave effect that simulates water ripples.
+/// The test captures a single frame at time=0.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_ripple_displacement() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Create a striped pattern background
+    let mut background = vec![
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .color(Color::WHITE),
+    ];
+
+    for i in 0..20 {
+        let x = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgb(0.2, 0.4, 0.8)
+        } else {
+            Color::from_rgb(0.8, 0.6, 0.2)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(x, 0.0)
+                .size(10.0, 300.0)
+                .color(color),
+        );
+    }
+
+    for i in 0..15 {
+        let y = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgba(0.1, 0.6, 0.3, 0.3)
+        } else {
+            Color::from_rgba(0.6, 0.1, 0.6, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(0.0, y)
+                .size(400.0, 10.0)
+                .color(color),
+        );
+    }
+
+    // Create backdrop config with ripple displacement
+    let mut config = BackdropConfig::default();
+    config.blur_radius = 4.0;
+    config.displacement_shape = 3; // Ripple
+    config.displacement_strength = 0.12; // Wave amplitude
+    config.displacement_ior = 1.5; // Wave frequency multiplier
+
+    let regions = [
+        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
+    ];
+
+    let foreground: Vec<QuadInstance> = vec![];
+
+    let result = harness
+        .render_backdrop_and_compare(
+            "backdrop/ripple",
+            &background,
+            &regions,
+            &foreground,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test heat haze displacement (animated shimmer)
+///
+/// This tests the wavy distortion effect that simulates heat rising.
+/// The test captures a single frame at time=0.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_heat_haze_displacement() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Create a striped pattern background
+    let mut background = vec![
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .color(Color::WHITE),
+    ];
+
+    for i in 0..20 {
+        let x = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgb(0.8, 0.3, 0.2)
+        } else {
+            Color::from_rgb(0.9, 0.7, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(x, 0.0)
+                .size(10.0, 300.0)
+                .color(color),
+        );
+    }
+
+    for i in 0..15 {
+        let y = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgba(0.9, 0.5, 0.1, 0.3)
+        } else {
+            Color::from_rgba(0.7, 0.2, 0.1, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(0.0, y)
+                .size(400.0, 10.0)
+                .color(color),
+        );
+    }
+
+    // Create backdrop config with heat haze displacement
+    let mut config = BackdropConfig::default();
+    config.blur_radius = 4.0;
+    config.displacement_shape = 4; // HeatHaze
+    config.displacement_strength = 0.06; // Distortion amount
+    config.displacement_ior = 1.2; // Noise scale
+
+    let regions = [
+        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
+    ];
+
+    let foreground: Vec<QuadInstance> = vec![];
+
+    let result = harness
+        .render_backdrop_and_compare(
+            "backdrop/heat_haze",
+            &background,
+            &regions,
+            &foreground,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test swirl displacement (rotational vortex)
+///
+/// This tests the swirling effect that rotates UVs around the center.
+/// The rotation amount is strongest at the center and fades toward edges.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_swirl_displacement() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Create a striped pattern background
+    let mut background = vec![
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .color(Color::WHITE),
+    ];
+
+    for i in 0..20 {
+        let x = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgb(0.4, 0.2, 0.7)
+        } else {
+            Color::from_rgb(0.2, 0.7, 0.6)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(x, 0.0)
+                .size(10.0, 300.0)
+                .color(color),
+        );
+    }
+
+    for i in 0..15 {
+        let y = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgba(0.5, 0.1, 0.8, 0.3)
+        } else {
+            Color::from_rgba(0.1, 0.5, 0.8, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(0.0, y)
+                .size(400.0, 10.0)
+                .color(color),
+        );
+    }
+
+    // Create backdrop config with swirl displacement
+    let mut config = BackdropConfig::default();
+    config.blur_radius = 4.0;
+    config.displacement_shape = 5; // Swirl
+    config.displacement_strength = 0.8; // Rotation in radians
+    config.displacement_ior = 2.0; // Falloff exponent
+
+    let regions = [
+        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
+    ];
+
+    let foreground: Vec<QuadInstance> = vec![];
+
+    let result = harness
+        .render_backdrop_and_compare(
+            "backdrop/swirl",
+            &background,
+            &regions,
+            &foreground,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
