@@ -821,6 +821,9 @@ impl Material {
             .specular(0.35, 16.0) // Subtle rim, tighter highlight
             .light_position(0.5, 0.0)
             .dynamic_lighting(LightingMode::Animated, 0.4)
+            .displacement(0.1, 1.3) // Subtle shimmer effect
+            .displacement_mode(DisplacementMode::Shimmer)
+            .displacement_speed(1.5)
             .border(1.0, Color::new(0.4, 0.8, 1.0, 0.4))
     }
 
@@ -836,6 +839,9 @@ impl Material {
             .light_position(0.5, 0.5)  // Center light
             .inset(0.25, 16.0)         // Edge glow via inset
             .dynamic_lighting(LightingMode::Animated, 0.5)
+            .displacement(0.15, 1.5) // Pulsing force field
+            .displacement_mode(DisplacementMode::Pulse)
+            .displacement_speed(1.0)
             .border(2.0, Color::new(0.3, 0.7, 1.0, 0.5))
     }
 

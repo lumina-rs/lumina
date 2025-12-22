@@ -475,6 +475,12 @@ impl RenderTarget {
 ///
 /// A depth/stencil buffer can be lazily created via [`ensure_depth_stencil`](Self::ensure_depth_stencil)
 /// for advanced rendering techniques like stencil-masked blur.
+///
+/// # Displacement Support
+///
+/// A normal texture can be lazily created via [`ensure_normal_target`](Self::ensure_normal_target)
+/// for displacement/refraction effects. The normal texture stores surface normals
+/// from SDF shapes, which are then used to offset backdrop UV sampling.
 pub struct RenderTargetManager {
     /// Full-resolution scene target (for capturing the scene before blur)
     pub scene: RenderTarget,
@@ -494,6 +500,8 @@ pub struct RenderTargetManager {
     pool: TexturePool,
     /// Optional depth/stencil buffer (lazy-created)
     depth_stencil: Option<DepthStencilBuffer>,
+    /// Optional normal texture for displacement effects (lazy-created)
+    normal_target: Option<RenderTarget>,
 }
 
 impl RenderTargetManager {
@@ -532,6 +540,7 @@ impl RenderTargetManager {
             format,
             pool,
             depth_stencil: None,
+            normal_target: None,
         }
     }
 
@@ -610,6 +619,21 @@ impl RenderTargetManager {
                 mode,
                 Some("Depth/Stencil Buffer"),
             ).expect("existing depth/stencil buffer has valid mode"));
+        }
+
+        // Resize normal target if it exists and dimensions changed
+        if let Some(ref normal) = self.normal_target
+            && (normal.width != new_scene_bucket.0 || normal.height != new_scene_bucket.1)
+        {
+            let old_normal = self.normal_target.take().unwrap();
+            self.pool.release(old_normal);
+            self.normal_target = Some(self.pool.acquire(
+                device,
+                new_scene_bucket.0,
+                new_scene_bucket.1,
+                wgpu::TextureFormat::Rgba16Float, // Higher precision for normals
+                Some("Normal Target"),
+            ));
         }
     }
 
@@ -724,6 +748,67 @@ impl RenderTargetManager {
     /// Drops the depth/stencil buffer, freeing GPU memory.
     pub fn clear_depth_stencil(&mut self) {
         self.depth_stencil = None;
+    }
+
+    // ========================================================================
+    // Normal Target Management (for Displacement)
+    // ========================================================================
+
+    /// Ensures a normal texture exists for displacement effects.
+    ///
+    /// The normal texture stores surface normals from SDF shapes, which are
+    /// then used to offset backdrop UV sampling for refraction/distortion effects.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Enable normal texture for displacement
+    /// manager.ensure_normal_target(device);
+    ///
+    /// // Get the normal texture for a render pass
+    /// if let Some(normal) = manager.normal_target() {
+    ///     // Use normal.view as a render target in SDF pipeline
+    /// }
+    /// ```
+    pub fn ensure_normal_target(&mut self, device: &wgpu::Device) {
+        if self.normal_target.is_some() {
+            return; // Already exists
+        }
+
+        // Use RGBA16Float for accurate normal storage
+        // RGB = normal XYZ, A = displacement strength
+        self.normal_target = Some(self.pool.acquire(
+            device,
+            self.scene.width,
+            self.scene.height,
+            wgpu::TextureFormat::Rgba16Float,
+            Some("Normal Target"),
+        ));
+    }
+
+    /// Returns a reference to the normal texture, if one exists.
+    ///
+    /// Call [`ensure_normal_target`](Self::ensure_normal_target) first to create the texture.
+    #[inline]
+    pub fn normal_target(&self) -> Option<&RenderTarget> {
+        self.normal_target.as_ref()
+    }
+
+    /// Returns true if a normal texture exists.
+    #[inline]
+    pub fn has_normal_target(&self) -> bool {
+        self.normal_target.is_some()
+    }
+
+    /// Drops the normal texture, freeing GPU memory.
+    pub fn clear_normal_target(&mut self) {
+        if let Some(normal) = self.normal_target.take() {
+            self.pool.release(normal);
+        }
     }
 }
 

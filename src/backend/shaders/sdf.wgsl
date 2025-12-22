@@ -967,6 +967,108 @@ fn calculate_inset(
     return vec4<f32>(shadow_color.rgb, shadow_alpha);
 }
 
+// Displacement mode constants
+const DISPLACEMENT_STATIC: u32 = 0u;
+const DISPLACEMENT_SHIMMER: u32 = 1u;
+const DISPLACEMENT_PULSE: u32 = 2u;
+const DISPLACEMENT_RIPPLE: u32 = 3u;
+
+// Calculate animated displacement effect based on mode
+// Returns a distortion offset that can be added to UV or position
+fn calculate_displacement_animation(
+    local_pos: vec2<f32>,
+    size: vec2<f32>,
+    mode: u32,
+    speed: f32,
+    strength: f32
+) -> vec2<f32> {
+    let time = push_constants.time * speed;
+    let norm_pos = local_pos / size; // Normalize to [-0.5, 0.5]
+
+    if mode == DISPLACEMENT_STATIC {
+        // Static refraction - subtle constant distortion based on position
+        return vec2<f32>(norm_pos.y, norm_pos.x) * strength * 0.5;
+    } else if mode == DISPLACEMENT_SHIMMER {
+        // Vertical wave pattern (heat shimmer, rising air)
+        let wave = sin(norm_pos.y * 10.0 + time * 2.0) * cos(norm_pos.x * 5.0 + time * 0.5);
+        return vec2<f32>(wave * strength, 0.0);
+    } else if mode == DISPLACEMENT_PULSE {
+        // Radial pulse from center (force fields, shields)
+        let dist_from_center = length(norm_pos) * 2.0; // 0 at center, 1 at edges
+        let pulse = sin(dist_from_center * 8.0 - time * 1.5) * 0.5 + 0.5;
+        let radial_dir = normalize(norm_pos + vec2<f32>(0.001));
+        return radial_dir * pulse * strength;
+    } else {
+        // DISPLACEMENT_RIPPLE: Concentric ripples (water, impact waves)
+        let dist_from_center = length(norm_pos) * 2.0;
+        let ripple = sin(dist_from_center * 12.0 - time * 1.0);
+        let radial_dir = normalize(norm_pos + vec2<f32>(0.001));
+        return radial_dir * ripple * strength;
+    }
+}
+
+// Calculate displacement color overlay effect
+// Creates visual distortion patterns based on displacement mode
+fn calculate_displacement_overlay(
+    local_pos: vec2<f32>,
+    size: vec2<f32>,
+    mode: u32,
+    speed: f32,
+    strength: f32,
+    ior: f32
+) -> vec4<f32> {
+    if strength <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+
+    let time = push_constants.time * speed;
+    let norm_pos = local_pos / size + vec2<f32>(0.5); // Normalize to [0, 1]
+
+    // Calculate the displacement animation
+    let displacement = calculate_displacement_animation(local_pos, size, mode, speed, strength);
+    let disp_length = length(displacement);
+
+    // IOR affects how much the "refraction" bends light
+    // Higher IOR = more color separation (chromatic aberration effect)
+    let chromatic = (ior - 1.0) * 0.5; // 0 at ior=1, 0.5 at ior=2
+
+    // Create subtle chromatic aberration-like color shift
+    // This gives the illusion of light bending through the material
+    var overlay = vec4<f32>(0.0);
+
+    if mode == DISPLACEMENT_SHIMMER {
+        // Shimmer: subtle iridescent highlight
+        let hue_shift = sin(time + norm_pos.x * 6.28) * 0.5 + 0.5;
+        overlay = vec4<f32>(
+            mix(1.0, hue_shift, chromatic) * disp_length,
+            mix(1.0, 1.0 - hue_shift, chromatic) * disp_length * 0.8,
+            disp_length * 0.7,
+            disp_length * 0.2 * strength
+        );
+    } else if mode == DISPLACEMENT_PULSE {
+        // Pulse: energy glow effect
+        let pulse_intensity = disp_length * (0.5 + sin(time * 2.0) * 0.25);
+        overlay = vec4<f32>(
+            0.3 + chromatic * 0.5,
+            0.6 + chromatic * 0.3,
+            1.0,
+            pulse_intensity * 0.3 * strength
+        );
+    } else if mode == DISPLACEMENT_RIPPLE {
+        // Ripple: water caustics effect
+        let caustic = abs(sin(displacement.x * 20.0) * sin(displacement.y * 20.0));
+        overlay = vec4<f32>(
+            0.8 + caustic * 0.2,
+            0.9 + caustic * 0.1,
+            1.0,
+            caustic * disp_length * 0.2 * strength
+        );
+    }
+    // Static mode: no overlay, just uses UV distortion
+
+    return overlay;
+}
+
 // ============================================================================
 // Fragment Shader
 // ============================================================================
@@ -976,7 +1078,8 @@ fn calculate_inset(
 // 2. Base color with optional gradient overlay
 // 3. Inset shadow (if inset_intensity > 0) - edge darkening
 // 4. Border (if border_width > 0) - rendered at shape edge
-// 5. Specular highlight (if specular_intensity > 0) - top layer
+// 5. Specular highlight (if specular_intensity > 0) - glossy surface
+// 6. Displacement overlay (if displacement_strength > 0) - animated distortion
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -1153,6 +1256,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let spec_alpha = spec * shape_alpha;
         let spec_color = vec4<f32>(1.0, 1.0, 1.0, spec_alpha);
         result = blend_over(result, spec_color);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Displacement Effect (animated distortion overlay)
+    // -------------------------------------------------------------------------
+    if mat.displacement_strength > 0.0 {
+        let disp_overlay = calculate_displacement_overlay(
+            skewed_pos,
+            in.size,
+            mat.displacement_mode,
+            mat.displacement_speed,
+            mat.displacement_strength,
+            mat.displacement_ior
+        );
+
+        // Apply displacement overlay, masked by shape
+        let disp_masked = vec4<f32>(disp_overlay.rgb, disp_overlay.a * shape_alpha);
+        result = blend_over(result, disp_masked);
     }
 
     return result;
