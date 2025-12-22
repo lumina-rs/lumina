@@ -136,6 +136,7 @@ impl GpuState {
 // IME State
 // ============================================================================
 
+#[derive(Default)]
 struct ImeTextState {
     /// Committed text buffer
     buffer: String,
@@ -145,17 +146,6 @@ struct ImeTextState {
     preedit_cursor: Option<(usize, usize)>,
     /// Whether IME is currently enabled
     ime_enabled: bool,
-}
-
-impl Default for ImeTextState {
-    fn default() -> Self {
-        Self {
-            buffer: String::new(),
-            preedit: String::new(),
-            preedit_cursor: None,
-            ime_enabled: false,
-        }
-    }
 }
 
 impl ImeTextState {
@@ -229,7 +219,7 @@ impl ImeTextState {
 // ============================================================================
 
 fn create_background_quads(
-    compositor: &mut Compositor,
+    _compositor: &mut Compositor,
     width: f32,
     height: f32,
     ime_enabled: bool,

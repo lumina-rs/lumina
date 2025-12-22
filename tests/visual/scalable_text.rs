@@ -2,16 +2,6 @@
 //!
 //! These tests verify that text rendered via `compositor.text().scalable().queue()`
 //! works correctly using the SDF pipeline.
-//!
-//! Run with:
-//! ```
-//! cargo test --test scalable_text_golden --features "testing,text-sdf" -- --nocapture
-//! ```
-//!
-//! To update golden images after intentional changes:
-//! ```
-//! UPDATE_GOLDEN=1 cargo test --test scalable_text_golden --features "testing,text-sdf" -- --nocapture
-//! ```
 
 #![cfg(feature = "text-sdf")]
 
@@ -21,19 +11,15 @@ use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::text::{SdfAtlas, SdfGenerator, TextRenderer};
 
+use crate::common::save_png;
+
 /// Output directory for test images
 const OUTPUT_DIR: &str = "tests/golden/scalable_text";
 
 /// Save image to the output directory
 fn save_image(name: &str, pixels: &[u8], width: u32, height: u32) {
     let path = format!("{}/{}.png", OUTPUT_DIR, name);
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-    if let Some(img) = image::RgbaImage::from_raw(width, height, pixels.to_vec()) {
-        img.save(&path).expect("Failed to save image");
-        println!("Saved: {}", path);
-    }
+    save_png(&path, pixels, width, height);
 }
 
 // =============================================================================

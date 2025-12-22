@@ -1,0 +1,35 @@
+//! Feature integration tests.
+//!
+//! This module consolidates feature-specific integration tests that don't
+//! require visual comparison (golden images), but do require GPU backend.
+//!
+//! ## Running Tests
+//!
+//! ```bash
+//! # Run all feature tests
+//! cargo test --features testing --test features
+//!
+//! # Run GPU-requiring tests
+//! cargo test --features testing --test features -- --ignored
+//!
+//! # Run specific category
+//! cargo test --features testing --test features blur -- --ignored
+//! cargo test --features testing --test features damage
+//! ```
+
+mod common;
+
+#[path = "features/blur.rs"]
+mod blur;
+
+#[path = "features/damage.rs"]
+mod damage;
+
+#[path = "features/stencil.rs"]
+mod stencil;
+
+#[path = "features/texture.rs"]
+mod texture;
+
+#[path = "features/vibrancy.rs"]
+mod vibrancy;

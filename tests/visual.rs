@@ -1,0 +1,54 @@
+//! Golden image tests for visual regression testing.
+//!
+//! This module consolidates all visual/golden image tests into a single test binary
+//! to reduce compilation overhead. Tests are organized into submodules by category.
+//!
+//! ## Running Tests
+//!
+//! ```bash
+//! # Run all golden image tests (requires GPU)
+//! cargo test --features testing --test visual -- --ignored
+//!
+//! # Update golden baselines
+//! UPDATE_GOLDEN=1 cargo test --features testing --test visual -- --ignored
+//!
+//! # Run specific category
+//! cargo test --features testing --test visual simple -- --ignored
+//! cargo test --features testing --test visual backdrop -- --ignored
+//! cargo test --features testing --test visual gradients -- --ignored
+//! ```
+//!
+//! ## Golden Image Location
+//!
+//! Baseline images are stored in `tests/golden/` subdirectories:
+//! - `tests/golden/simple/` - Basic quad rendering
+//! - `tests/golden/backdrop/` - Blur and backdrop effects
+//! - `tests/golden/gradients/` - Gradient rendering
+//! - `tests/golden/accessibility/` - Accessibility fallbacks
+//! - `tests/golden/edge_cases/` - Edge case handling
+
+mod common;
+
+#[path = "visual/simple.rs"]
+mod simple;
+
+#[path = "visual/backdrop.rs"]
+mod backdrop;
+
+#[path = "visual/accessibility.rs"]
+mod accessibility;
+
+#[path = "visual/gradients.rs"]
+mod gradients;
+
+#[path = "visual/edge_cases.rs"]
+mod edge_cases;
+
+#[path = "visual/text.rs"]
+mod text;
+
+#[path = "visual/scalable_text.rs"]
+mod scalable_text;
+
+#[path = "visual/feedback.rs"]
+mod feedback;

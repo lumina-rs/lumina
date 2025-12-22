@@ -6,7 +6,7 @@ use lumina::compositor::{AdaptiveVibrancyConfig, MaterialQuality, VibrancyBlendM
 fn adaptive_config_defaults() {
     let config = AdaptiveVibrancyConfig::default();
 
-    assert!((config.sample_radius - 1.0).abs() < 0.001); // 3x3 kernel
+    assert!((config.sample_radius - 1.0).abs() < 0.001);
     assert!((config.vibrancy_boost - 0.0).abs() < 0.001);
     assert!((config.border_blend - 0.0).abs() < 0.001);
     assert!((config.temporal_blend - 0.2).abs() < 0.001);
@@ -33,7 +33,7 @@ fn preset_augmented_reality_has_high_temporal() {
 #[test]
 fn quality_scaling_clamps_sample_radius() {
     let config = AdaptiveVibrancyConfig {
-        sample_radius: 2.5, // High sample radius
+        sample_radius: 2.5,
         ..Default::default()
     };
 
@@ -52,7 +52,6 @@ fn quality_scaling_clamps_sample_radius() {
 
 #[test]
 fn temporal_blend_preserved_across_quality() {
-    // Temporal blend should NOT be scaled by quality - it affects stability, not performance
     let config = AdaptiveVibrancyConfig {
         temporal_blend: 0.35,
         ..Default::default()
@@ -92,7 +91,6 @@ fn all_blend_modes_exist() {
 
 #[test]
 fn sample_radius_valid_range() {
-    // Sample radius should be between 1.0 (3x3) and 3.0 (7x7)
     let config = AdaptiveVibrancyConfig::default();
     assert!(config.sample_radius >= 1.0);
     assert!(config.sample_radius <= 3.0);
@@ -104,7 +102,6 @@ fn sample_radius_valid_range() {
 
 #[test]
 fn temporal_blend_valid_range() {
-    // Temporal blend should be between 0.0 and 0.5
     let config = AdaptiveVibrancyConfig::default();
     assert!(config.temporal_blend >= 0.0);
     assert!(config.temporal_blend <= 0.5);

@@ -4,36 +4,12 @@
 //! - Reduced transparency fallback (per-region config)
 //! - Solid color alternatives to blur effects
 //! - High contrast modes
-//!
-//! Run with `cargo test --features testing --test render_accessibility_golden -- --ignored`
-//! Update golden images with `UPDATE_GOLDEN=1 cargo test ...`
 
+use crate::common::create_backdrop_background;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::compositor::{BackdropConfig, BackdropRegion};
 use lumina::testing::CompositorTestHarness;
-
-/// Helper to create a colorful background pattern
-fn create_background() -> Vec<QuadInstance> {
-    vec![
-        QuadInstance::new()
-            .at(0.0, 0.0)
-            .size(200.0, 300.0)
-            .color(Color::from_rgb(0.2, 0.4, 0.8)),
-        QuadInstance::new()
-            .at(200.0, 0.0)
-            .size(200.0, 300.0)
-            .color(Color::from_rgb(0.8, 0.3, 0.5)),
-        QuadInstance::new()
-            .at(50.0, 50.0)
-            .size(100.0, 100.0)
-            .color(Color::from_rgb(1.0, 0.8, 0.2)),
-        QuadInstance::new()
-            .at(250.0, 150.0)
-            .size(80.0, 80.0)
-            .color(Color::from_rgb(0.2, 0.8, 0.4)),
-    ]
-}
 
 /// Test reduced transparency mode - blur replaced with solid fallback
 #[test]
@@ -42,7 +18,7 @@ fn golden_reduced_transparency() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     // Use with_reduced_transparency to enable solid fallback for this region
     let config = BackdropConfig::frosted_glass()
@@ -76,7 +52,7 @@ fn golden_solid_fallback_dark() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     // Vibrant dark with reduced transparency shows dark solid fallback
     let config = BackdropConfig::vibrant_dark()
@@ -110,7 +86,7 @@ fn golden_multiple_solid_regions() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     // Multiple regions with different reduced_transparency colors
     let config_light = BackdropConfig::frosted_glass()
@@ -154,7 +130,7 @@ fn golden_blur_vs_solid_comparison() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     // Left region uses blur
     let config_blur = BackdropConfig::frosted_glass();
@@ -194,7 +170,7 @@ fn golden_custom_fallback_colors() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     // Custom colored fallbacks
     let config_blue = BackdropConfig::default()
@@ -238,7 +214,7 @@ fn golden_fallback_corner_radii() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     // All regions use reduced_transparency to test solid rendering with various corners
     let config = BackdropConfig::frosted_glass()

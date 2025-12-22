@@ -3,10 +3,8 @@
 //! These tests verify the basic SDF rendering pipeline including:
 //! - Single and multiple quad rendering
 //! - Empty quad list handling
-//! - Damage-based scissor optimization
-//!
-//! Run with `cargo test --features testing --test render_simple_golden -- --ignored`
-//! Update golden images with `UPDATE_GOLDEN=1 cargo test ...`
+//! - Corner radii variations
+//! - Transparency blending
 
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
@@ -99,8 +97,6 @@ fn golden_quad_with_shadow() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    // Note: Shadow effects now require material system integration.
-    // This test verifies basic quad rendering works.
     let quads = [QuadInstance::new()
         .at(80.0, 60.0)
         .size(240.0, 180.0)
@@ -134,8 +130,6 @@ fn golden_quad_with_border() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    // Note: Border effects now require material system integration.
-    // This test verifies basic quad rendering works.
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)

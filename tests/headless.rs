@@ -3,20 +3,13 @@
 //! These tests require a GPU backend (hardware or software).
 //! Run with `cargo test --ignored` to execute GPU tests.
 
+mod common;
+
+use common::save_png;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::math::calculate_gaussian_weights;
-
-/// Helper to save pixels as PNG for visual inspection
-fn save_png(path: &str, pixels: &[u8], width: u32, height: u32) {
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Some(img) = image::RgbaImage::from_raw(width, height, pixels.to_vec()) {
-        let _ = img.save(path);
-    }
-}
 
 /// Test that blur weights are computed correctly
 #[test]
@@ -82,7 +75,7 @@ fn render_simple_quad() {
 /// Test rendering a rounded rectangle
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
-fn golden_image_rounded_rect() {
+fn render_rounded_rect() {
     let config = HeadlessConfig::new(400, 300).force_software(true);
     let mut ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create HeadlessContext");
@@ -110,61 +103,8 @@ fn golden_image_rounded_rect() {
         "Center should be blue-ish"
     );
 
-    // Save for visual inspection (optional)
+    // Save for visual inspection
     save_png("tests/golden/rounded_rect_actual.png", &pixels, 400, 300);
-}
-
-/// Test rendering a quad with shadow (shadow effects now via material system)
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn golden_image_shadow() {
-    let config = HeadlessConfig::new(400, 300).force_software(true);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
-
-    // White card (shadow effects now require material integration)
-    let instances = vec![QuadInstance {
-        position: [80.0, 60.0, 0.0],
-        size: [240.0, 180.0],
-        color: Color::WHITE,
-        radii: [8.0, 8.0, 8.0, 8.0],
-        ..QuadInstance::new()
-    }];
-
-    ctx.render(&instances, wgpu::Color { r: 0.95, g: 0.95, b: 0.95, a: 1.0 });
-    let pixels = ctx.read_pixels();
-
-    // Check that we got pixels
-    assert_eq!(pixels.len(), 400 * 300 * 4);
-
-    // Save for visual inspection
-    save_png("tests/golden/shadow_actual.png", &pixels, 400, 300);
-}
-
-/// Test rendering a quad with border (border effects now via material system)
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn golden_image_border() {
-    let config = HeadlessConfig::new(400, 300).force_software(true);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
-
-    // Light box (border effects now require material integration)
-    let instances = vec![QuadInstance {
-        position: [50.0, 50.0, 0.0],
-        size: [300.0, 200.0],
-        color: Color::from_rgb(0.9, 0.9, 0.9), // Light gray
-        radii: [12.0, 12.0, 12.0, 12.0],
-        ..QuadInstance::new()
-    }];
-
-    ctx.render(&instances, wgpu::Color::WHITE);
-    let pixels = ctx.read_pixels();
-
-    assert_eq!(pixels.len(), 400 * 300 * 4);
-
-    // Save for visual inspection
-    save_png("tests/golden/border_actual.png", &pixels, 400, 300);
 }
 
 /// Test rendering multiple overlapping quads
@@ -206,10 +146,35 @@ fn render_multiple_quads() {
     save_png("tests/golden/multiple_quads_actual.png", &pixels, 400, 300);
 }
 
-/// Placeholder for backdrop blur effect test (requires compositor)
+/// Test font system can be queried for debug info
+#[cfg(feature = "text-sdf")]
 #[test]
-#[ignore = "requires compositor integration - Phase 5.1"]
-fn golden_image_backdrop_effect() {
-    // TODO: Implement when compositor is integrated with headless context
-    // This will test the blur and backdrop compositing pipeline
+fn debug_font_selection() {
+    use lumina::text::TextRenderer;
+
+    let mut renderer = TextRenderer::new();
+
+    // Create a simple buffer
+    let buffer = renderer.create_buffer("A", 48.0, 58.0);
+
+    // Get font system to inspect
+    let fs = renderer.font_system();
+
+    // Iterate through layout to find the font used
+    for run in buffer.layout_runs() {
+        for glyph in run.glyphs.iter() {
+            // Access via physical_glyph
+            let physical = glyph.physical((0., 0.), 1.0);
+            let font_id = physical.cache_key.font_id;
+            println!("Selected font_id for 'A': {:?}", font_id);
+
+            if let Some(face) = fs.db().face(font_id) {
+                println!("Font families: {:?}", face.families);
+                println!("Font post_script_name: {:?}", face.post_script_name);
+                println!("Font source: {:?}", face.source);
+            }
+            return; // Found it
+        }
+    }
+    println!("No glyph found!");
 }

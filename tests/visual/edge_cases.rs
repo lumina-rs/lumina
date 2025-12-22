@@ -2,9 +2,6 @@
 //!
 //! These tests verify that the rendering pipeline handles unusual or
 //! boundary conditions correctly without crashes or visual artifacts.
-//!
-//! Run with `cargo test --features testing --test render_edge_cases -- --ignored`
-//! Update golden images with `UPDATE_GOLDEN=1 cargo test ...`
 
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
@@ -23,17 +20,17 @@ fn golden_zero_size_quads() {
         QuadInstance::new()
             .at(50.0, 50.0)
             .size(0.0, 100.0)
-            .color(Color::from_rgb(1.0, 0.0, 0.0)), // Red
+            .color(Color::from_rgb(1.0, 0.0, 0.0)),
         // Zero height
         QuadInstance::new()
             .at(100.0, 50.0)
             .size(100.0, 0.0)
-            .color(Color::from_rgb(0.0, 1.0, 0.0)), // Green
+            .color(Color::from_rgb(0.0, 1.0, 0.0)),
         // Both zero
         QuadInstance::new()
             .at(75.0, 100.0)
             .size(0.0, 0.0)
-            .color(Color::from_rgb(0.0, 0.0, 1.0)), // Blue
+            .color(Color::from_rgb(0.0, 0.0, 1.0)),
         // Normal quad for reference
         QuadInstance::new()
             .at(60.0, 60.0)

@@ -1,8 +1,7 @@
 //! Integration tests for stencil-based blur optimization.
 //!
 //! These tests verify that the stencil-enabled blur pipelines correctly
-//! limit blur processing to marked regions, saving GPU work for
-//! non-rectangular shapes.
+//! limit blur processing to marked regions.
 
 use lumina::backend::pipelines::StencilCompare;
 

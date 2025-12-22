@@ -254,5 +254,21 @@ required-features = ["dev-tools"]
 # === Feature-gated tests ===
 
 [[test]]
-name = "styled_text_golden"
+name = "visual"
+required-features = ["testing"]
+
+[[test]]
+name = "features"
+required-features = ["testing"]
+
+[[test]]
+name = "platform"
+required-features = ["testing"]
+
+[[test]]
+name = "headless"
+required-features = ["testing"]
+
+[[test]]
+name = "performance"
 required-features = ["testing"]

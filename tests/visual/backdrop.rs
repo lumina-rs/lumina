@@ -5,38 +5,12 @@
 //! - Different blur algorithms (Gaussian, Kawase, DualFilter)
 //! - Different blur radii
 //! - Vibrancy and color overlays
-//!
-//! Run with `cargo test --features testing --test render_backdrop_golden -- --ignored`
-//! Update golden images with `UPDATE_GOLDEN=1 cargo test ...`
 
+use crate::common::create_backdrop_background;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm};
 use lumina::testing::CompositorTestHarness;
-
-/// Helper to create a colorful background pattern
-fn create_background() -> Vec<QuadInstance> {
-    vec![
-        // Base gradient-like pattern
-        QuadInstance::new()
-            .at(0.0, 0.0)
-            .size(200.0, 300.0)
-            .color(Color::from_rgb(0.2, 0.4, 0.8)),
-        QuadInstance::new()
-            .at(200.0, 0.0)
-            .size(200.0, 300.0)
-            .color(Color::from_rgb(0.8, 0.3, 0.5)),
-        // Some overlaid shapes
-        QuadInstance::new()
-            .at(50.0, 50.0)
-            .size(100.0, 100.0)
-            .color(Color::from_rgb(1.0, 0.8, 0.2)),
-        QuadInstance::new()
-            .at(250.0, 150.0)
-            .size(80.0, 80.0)
-            .color(Color::from_rgb(0.2, 0.8, 0.4)),
-    ]
-}
 
 /// Test single backdrop blur region with default config
 #[test]
@@ -45,7 +19,7 @@ fn golden_single_blur_region() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
     let regions = [BackdropRegion::frosted_glass(100.0, 75.0, 200.0, 150.0)
         .with_corner_radius(12.0)];
 
@@ -82,7 +56,7 @@ fn golden_multiple_blur_regions() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
     let regions = [
         BackdropRegion::frosted_glass(20.0, 20.0, 150.0, 100.0).with_corner_radius(8.0),
         BackdropRegion::frosted_glass(230.0, 50.0, 150.0, 100.0).with_corner_radius(8.0),
@@ -115,7 +89,7 @@ fn golden_blur_kawase() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     let mut config = BackdropConfig::default();
     config.blur_radius = 20.0;
@@ -149,7 +123,7 @@ fn golden_blur_gaussian() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     let mut config = BackdropConfig::default();
     config.blur_radius = 15.0;
@@ -183,7 +157,7 @@ fn golden_blur_dual_filter() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     let mut config = BackdropConfig::default();
     config.blur_radius = 25.0;
@@ -366,13 +340,13 @@ fn golden_blur_with_foreground() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
 
     let regions = [BackdropRegion::frosted_glass(75.0, 50.0, 250.0, 200.0).with_corner_radius(20.0)];
 
     // Foreground content on top of the blur
     let foreground = vec![
-        // Panel (border effects now via material system)
+        // Panel
         QuadInstance::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -416,7 +390,7 @@ fn golden_empty_regions() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    let background = create_background();
+    let background = create_backdrop_background();
     let regions: &[BackdropRegion] = &[];
     let foreground: Vec<QuadInstance> = vec![];
 
