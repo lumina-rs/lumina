@@ -998,12 +998,12 @@ impl Material {
 
         // Configure backdrop with convex lens displacement
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(24.0) // Less blur than frosted glass
+            .blur_radius(20.0) // Less blur to show displacement
             .vibrancy(1.05)
             .brightness(-0.05);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.06;
-        backdrop.displacement_ior = 1.4;
+        backdrop.displacement_strength = 0.15; // Visible but not extreme
+        backdrop.displacement_ior = 1.45;
 
         Self::new()
             // Geometry: G3-continuous squircle

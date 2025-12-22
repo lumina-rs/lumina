@@ -945,6 +945,10 @@ fn fresnel_schlick(cos_theta: f32, f0: f32) -> f32 {
 }
 
 // Calculate specular highlight intensity
+//
+// Uses a soft gaussian blob model for liquid glass aesthetics.
+// The highlight is centered on the light position with soft falloff,
+// creating a natural curved-surface appearance.
 fn calculate_specular(
     surface_normal: vec2<f32>,
     light_pos: vec2<f32>,
@@ -956,24 +960,21 @@ fn calculate_specular(
     // Normalize fragment position to [0, 1]
     let norm_pos = (frag_pos / size) + vec2<f32>(0.5);
 
-    // Direction from fragment to light
+    // Distance from light position
     let to_light = light_pos - norm_pos;
-    let light_dist = length(to_light);
-    if light_dist < 0.001 {
-        return intensity;  // At light position
-    }
-    let light_dir = to_light / light_dist;
+    let dist_sq = dot(to_light, to_light);
 
-    // Specular intensity based on alignment with surface normal
-    let ndotl = max(dot(surface_normal, light_dir), 0.0);
+    // Gaussian falloff centered on light position
+    // power controls the size: higher power = smaller, tighter highlight
+    // Typical values: 8-16 for soft, 32-64 for sharp
+    let sigma = 0.4 / sqrt(max(power, 1.0));
+    let gaussian = exp(-dist_sq / (2.0 * sigma * sigma));
 
-    // Apply power for sharpness control
-    let spec = pow(ndotl, power) * intensity;
+    // Soft rim highlight at edges (subtle Fresnel-like effect)
+    let center_dist = length(norm_pos - vec2(0.5));
+    let rim = smoothstep(0.35, 0.5, center_dist) * 0.15;
 
-    // Fresnel factor - stronger at glancing angles (edges)
-    let fresnel = fresnel_schlick(1.0 - ndotl, 0.04);
-
-    return spec + fresnel * intensity * 0.5;
+    return (gaussian + rim) * intensity;
 }
 
 // Get effective light position based on lighting mode
