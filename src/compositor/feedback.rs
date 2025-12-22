@@ -164,14 +164,13 @@ impl Default for FeedbackConfig {
 impl FeedbackConfig {
     /// Creates a classic tunnel effect.
     ///
-    /// Slow zoom in with subtle rotation creates the iconic
-    /// infinite tunnel visualization.
+    /// Zoom in with rotation creates the iconic infinite tunnel visualization.
     pub fn tunnel() -> Self {
         Self {
-            decay: 0.96,
-            zoom: 1.015,
-            rotation: 0.005,
-            warp: WarpMode::Radial { strength: 0.005 },
+            decay: 0.92,
+            zoom: 1.03,
+            rotation: 0.015,
+            warp: WarpMode::Radial { strength: 0.01 },
             ..Default::default()
         }
     }
@@ -313,7 +312,7 @@ mod tests {
         let config = FeedbackConfig::tunnel();
         assert!(config.zoom > 1.0, "tunnel should zoom in");
         assert!(config.rotation > 0.0, "tunnel should rotate");
-        assert!((config.decay - 0.96).abs() < 0.001);
+        assert!((config.decay - 0.92).abs() < 0.001);
         // Tunnel uses radial warp
         if let WarpMode::Radial { strength } = config.warp {
             assert!(strength > 0.0);

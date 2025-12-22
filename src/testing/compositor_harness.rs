@@ -30,7 +30,8 @@ use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 use crate::backend::pipelines::PipelineSet;
 use crate::backend::readback::TextureReadback;
 use crate::compositor::{
-    BackdropRegion, Compositor, CompositorError, InstanceBackdropRequest, InstanceRenderRequest,
+    BackdropRegion, Compositor, CompositorError, FeedbackConfig, InstanceBackdropRequest,
+    InstanceRenderRequest,
 };
 use crate::testing::golden::{ComparisonResult, GoldenTest, GoldenTestError};
 
@@ -317,6 +318,137 @@ impl CompositorTestHarness {
     ) -> Result<ComparisonResult, CompositorHarnessError> {
         let pixels = self.render_with_backdrop(background, regions, foreground, clear_color)?;
         self.compare_golden(name, &pixels)
+    }
+
+    /// Enables feedback effects on the compositor.
+    ///
+    /// The compositor must be built with feedback support (use `new_with_feedback()`).
+    pub fn enable_feedback(&mut self, config: FeedbackConfig) -> Result<(), CompositorHarnessError> {
+        self.compositor.enable_feedback(config)?;
+        Ok(())
+    }
+
+    /// Disables feedback effects.
+    pub fn disable_feedback(&mut self) {
+        self.compositor.disable_feedback();
+    }
+
+    /// Renders a single frame with feedback effects.
+    ///
+    /// Feedback accumulates across frames, so call this multiple times to build up
+    /// the feedback effect. Returns the pixels after this frame.
+    ///
+    /// # Arguments
+    /// * `quads` - Content to render this frame
+    /// * `clear_color` - Background clear color
+    pub fn render_feedback_frame(
+        &mut self,
+        quads: &[QuadInstance],
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, CompositorHarnessError> {
+        let device = self.ctx.device();
+        let queue = self.ctx.queue();
+        let render_target = self.ctx.render_target();
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Compositor Feedback Test Encoder"),
+        });
+
+        self.compositor.render_instances(
+            device,
+            queue,
+            InstanceRenderRequest {
+                encoder: &mut encoder,
+                output: &render_target.view,
+                instances: quads,
+                clear_color,
+                time: 0.0,
+                damage: None,
+                texture: None,
+                backdrop: None,
+            },
+        )?;
+
+        queue.submit(std::iter::once(encoder.finish()));
+
+        Ok(self.read_pixels())
+    }
+
+    /// Renders multiple frames with feedback and returns the final frame's pixels.
+    ///
+    /// This is useful for testing feedback accumulation effects like tunnels
+    /// and trails where multiple frames are needed to see the full effect.
+    ///
+    /// # Arguments
+    /// * `frame_count` - Number of frames to render
+    /// * `quads_per_frame` - Callback that returns quads for each frame
+    /// * `clear_color` - Background clear color
+    pub fn render_feedback_frames<F>(
+        &mut self,
+        frame_count: usize,
+        mut quads_per_frame: F,
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, CompositorHarnessError>
+    where
+        F: FnMut(usize) -> Vec<QuadInstance>,
+    {
+        let mut pixels = Vec::new();
+        for frame in 0..frame_count {
+            let quads = quads_per_frame(frame);
+            pixels = self.render_feedback_frame(&quads, clear_color)?;
+        }
+        Ok(pixels)
+    }
+
+    /// Renders with feedback, compares to golden, and returns the result.
+    ///
+    /// This renders the specified number of frames with feedback enabled,
+    /// then compares the final frame against the golden image.
+    pub fn render_feedback_and_compare<F>(
+        &mut self,
+        name: &str,
+        frame_count: usize,
+        quads_per_frame: F,
+        clear_color: wgpu::Color,
+    ) -> Result<ComparisonResult, CompositorHarnessError>
+    where
+        F: FnMut(usize) -> Vec<QuadInstance>,
+    {
+        let pixels = self.render_feedback_frames(frame_count, quads_per_frame, clear_color)?;
+        self.compare_golden(name, &pixels)
+    }
+}
+
+impl CompositorTestHarness {
+    /// Creates a new compositor test harness with feedback support enabled.
+    ///
+    /// Use this when testing feedback effects like tunnels, trails, etc.
+    pub async fn new_with_feedback(width: u32, height: u32) -> Result<Self, CompositorHarnessError> {
+        let config = HeadlessConfig::new(width, height);
+        let format = config.format;
+
+        let ctx = HeadlessContext::new(config).await?;
+
+        // Use rich pipeline set with feedback enabled
+        let compositor = Compositor::builder()
+            .size(width, height)
+            .scale(1.0)
+            .prewarm(PipelineSet::rich())
+            .max_backdrop_regions(16)
+            .with_feedback()
+            .build(ctx.device(), ctx.queue(), format)?;
+
+        let golden = GoldenTest::new("tests/golden")
+            .with_tolerance(2)
+            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+
+        Ok(Self {
+            ctx,
+            compositor,
+            golden,
+            width,
+            height,
+        })
     }
 }
 

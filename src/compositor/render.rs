@@ -505,6 +505,13 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let (width, height) = self.state.physical_size;
 
+        // Debug: Log that feedback path is being taken
+        log::debug!(
+            "[lumina::feedback] render_with_feedback_impl called: {}x{}, {} instances, needs_clear={}, format={:?}",
+            width, height, instances.len(), self.state.feedback_needs_clear,
+            self.state.surface_format
+        );
+
         // Get feedback configuration
         let feedback_config = self.state.feedback_config.clone()
             .ok_or(CompositorError::RenderFailed("Feedback not enabled".to_string()))?;
@@ -546,23 +553,39 @@ impl Compositor {
             )
         };
 
+        // Debug: Check feedback texture sizes match output
+        if let Some(ref tex_a) = resources.feedback_texture_a {
+            let fb_size = tex_a.size();
+            if fb_size.width != width || fb_size.height != height {
+                log::warn!(
+                    "[lumina::feedback] Size mismatch! Feedback texture: {}x{}, Output: {}x{}",
+                    fb_size.width, fb_size.height, width, height
+                );
+            }
+        }
+
         // Step 1: Apply feedback transform to target buffer
         // (Read from source, write transformed to target)
         if needs_clear {
-            // First frame or reset - clear the target before applying feedback
-            feedback_pipeline.encode_feedback_clear(
-                request.encoder,
-                queue,
-                device,
-                &FeedbackPassParams {
-                    source: source_view,
-                    target: target_view,
-                    config: &feedback_config,
-                },
-                request.clear_color,
-            );
-            // Mark as no longer needing clear
-            // Note: We can't modify self.state here due to borrow, so we'll do it after
+            // First frame or reset - just clear target, don't sample garbage from source
+            {
+                let _clear_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Feedback Initial Clear"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(request.clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
+            // Note: We don't draw feedback on first frame since source is undefined
         } else {
             // Normal frame - just apply feedback transform
             // First clear the target
@@ -632,6 +655,7 @@ impl Compositor {
         }
 
         // Step 3: Copy target buffer to output
+        // Use clear: true to replace screen content entirely (not blend with undefined)
         resources.blit_pipeline.encode_copy(
             request.encoder,
             queue,
@@ -640,7 +664,7 @@ impl Compositor {
                 source: target_view,
                 target: request.output,
                 tint: [1.0, 1.0, 1.0, 1.0],
-                clear: false, // Don't clear - we want to preserve any existing content
+                clear: true, // Clear first to avoid blending with garbage
                 scissor_rect: None,
                 source_rect: None,
                 corner_radii: [0.0; 4],

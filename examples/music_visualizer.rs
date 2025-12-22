@@ -719,13 +719,17 @@ impl VisualizerApp {
         let mut foreground_quads = Vec::new();
 
         // === Background fill ===
-        let bg_color = self.color_theme.background_color(energy);
-        background_quads.push(
-            Quad::new()
-                .at(0.0, 0.0)
-                .size(width, height)
-                .color(bg_color),
-        );
+        // Only render opaque background when feedback is OFF.
+        // When feedback is enabled, the decayed previous frame provides the background.
+        if self.feedback_mode == FeedbackMode::Off {
+            let bg_color = self.color_theme.background_color(energy);
+            background_quads.push(
+                Quad::new()
+                    .at(0.0, 0.0)
+                    .size(width, height)
+                    .color(bg_color),
+            );
+        }
 
         // === Wandering particles (behind blur panels) ===
         for w in &self.wanderers {
