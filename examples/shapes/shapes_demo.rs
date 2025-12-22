@@ -1,4 +1,4 @@
-//! Shape primitives demo - showcasing triangles, ellipses, hexagons, stars, callouts, and lines.
+//! Shape primitives demo - showcasing triangles, ellipses, hexagons, stars, callouts, lines, and polylines.
 //!
 //! This example demonstrates Lumina's SDF shape rendering capabilities beyond rounded rectangles:
 //!
@@ -8,6 +8,7 @@
 //! - **Stars**: Rating displays, decorative elements
 //! - **Callouts**: Tooltips, speech bubbles
 //! - **Lines**: Separators, connectors
+//! - **Polylines**: Multi-segment connectors, flowchart paths
 //!
 //! All shapes support the same effects as rectangles: shadows, borders, rotation, skew.
 //!
@@ -18,7 +19,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::{CalloutConfig, Edge, Quad, Renderer, Shape, StrokePattern, Style, TriangleDirection};
+use lumina::{
+    CalloutConfig, Edge, JoinStyle, Quad, Renderer, Shape, StrokePattern, Style, TriangleDirection,
+};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -42,6 +45,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let row_2_y = 200.0;
     let row_3_y = 340.0;
     let row_4_y = 480.0;
+    let row_5_y = 620.0;
 
     // =========================================================================
     // Row 1: Basic shapes - RoundedRect, Ellipse, Triangle, Hexagon, Star
@@ -328,6 +332,113 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             ),
     );
 
+    // =========================================================================
+    // Row 5: Polylines (multi-segment connectors)
+    // =========================================================================
+
+    // Step connector (typical flowchart pattern)
+    if let Ok(step_path) =
+        Shape::polyline(&[(0.0, 0.5), (0.4, 0.5), (0.4, 0.0), (1.0, 0.0)], 0.06, JoinStyle::Miter)
+    {
+        quads.push(
+            Quad::new()
+                .at(50.0, row_5_y)
+                .size(140.0, 80.0)
+                .with_style(
+                    Style::new()
+                        .shape(step_path)
+                        .background(Color::new(0.4, 0.7, 0.9, 1.0))
+                        .shadow(4.0, Color::new(0.0, 0.2, 0.3, 0.3), [1.0, 2.0]),
+                ),
+        );
+    }
+
+    // Zigzag connector
+    if let Ok(zigzag) = Shape::polyline(
+        &[
+            (0.0, 0.8),
+            (0.33, 0.2),
+            (0.66, 0.8),
+            (1.0, 0.2),
+        ],
+        0.05,
+        JoinStyle::Miter,
+    ) {
+        quads.push(
+            Quad::new()
+                .at(220.0, row_5_y)
+                .size(150.0, 80.0)
+                .with_style(
+                    Style::new()
+                        .shape(zigzag)
+                        .background(Color::new(0.9, 0.5, 0.3, 1.0))
+                        .shadow(4.0, Color::new(0.3, 0.1, 0.0, 0.3), [1.0, 2.0]),
+                ),
+        );
+    }
+
+    // L-shaped connector
+    if let Ok(l_shape) =
+        Shape::polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)], 0.08, JoinStyle::Miter)
+    {
+        quads.push(
+            Quad::new()
+                .at(400.0, row_5_y)
+                .size(90.0, 80.0)
+                .with_style(
+                    Style::new()
+                        .shape(l_shape)
+                        .background(Color::new(0.5, 0.8, 0.4, 1.0))
+                        .shadow(4.0, Color::new(0.1, 0.3, 0.0, 0.3), [1.0, 2.0]),
+                ),
+        );
+    }
+
+    // U-shaped path
+    if let Ok(u_shape) = Shape::polyline(
+        &[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+        0.07,
+        JoinStyle::Miter,
+    ) {
+        quads.push(
+            Quad::new()
+                .at(520.0, row_5_y)
+                .size(100.0, 80.0)
+                .with_style(
+                    Style::new()
+                        .shape(u_shape)
+                        .background(Color::new(0.7, 0.4, 0.8, 1.0))
+                        .shadow(4.0, Color::new(0.2, 0.0, 0.3, 0.3), [1.0, 2.0]),
+                ),
+        );
+    }
+
+    // S-curve connector
+    if let Ok(s_curve) = Shape::polyline(
+        &[
+            (0.0, 0.0),
+            (0.3, 0.0),
+            (0.3, 1.0),
+            (0.7, 1.0),
+            (0.7, 0.0),
+            (1.0, 0.0),
+        ],
+        0.05,
+        JoinStyle::Miter,
+    ) {
+        quads.push(
+            Quad::new()
+                .at(650.0, row_5_y)
+                .size(120.0, 80.0)
+                .with_style(
+                    Style::new()
+                        .shape(s_curve)
+                        .background(Color::new(0.95, 0.8, 0.2, 1.0))
+                        .shadow(4.0, Color::new(0.3, 0.2, 0.0, 0.3), [1.0, 2.0]),
+                ),
+        );
+    }
+
     quads
 }
 
@@ -358,7 +469,7 @@ impl ApplicationHandler for App {
                 .create_window(
                     WindowAttributes::default()
                         .with_title("Lumina - Shape Primitives")
-                        .with_inner_size(winit::dpi::LogicalSize::new(800, 600)),
+                        .with_inner_size(winit::dpi::LogicalSize::new(800, 750)),
                 )
                 .unwrap(),
         );
@@ -382,6 +493,7 @@ impl ApplicationHandler for App {
         println!("Row 2: Triangle directions, Rotating hexagon, Pulsing star, Diamond");
         println!("Row 3: Callouts (tooltip shapes) with pointers on each edge");
         println!("Row 4: Lines (solid, dashed, dotted), Chevron, Arrow");
+        println!("Row 5: Polylines (step, zigzag, L-shape, U-shape, S-curve)");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {

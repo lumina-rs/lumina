@@ -353,6 +353,150 @@ fn golden_shape_arrows() {
     );
 }
 
+/// Test rendering polylines (connected multi-segment paths)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shape_polylines() {
+    use lumina::JoinStyle;
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(500, 300))
+        .expect("Failed to create harness");
+
+    let mut quads = Vec::new();
+
+    // Simple 3-segment connector (step pattern)
+    let step_path = Shape::polyline(
+        &[(0.0, 0.5), (0.3, 0.5), (0.3, 0.0), (1.0, 0.0)],
+        0.08, // 8% width
+        JoinStyle::Miter,
+    )
+    .expect("Valid polyline");
+
+    let step_id = harness
+        .compositor_mut()
+        .polygons_mut()
+        .expect("No polygon buffer")
+        .add_shape(&step_path);
+
+    quads.push(
+        QuadInstance::new()
+            .at(30.0, 30.0)
+            .size(150.0, 80.0)
+            .color(Color::from_rgb(0.4, 0.7, 0.9))
+            .with_shape_type(2) // Polygon (polylines render as filled polygons)
+            .with_polygon(step_id)
+            .with_vertex_count(step_path.vertex_count() as u8),
+    );
+
+    // Zigzag pattern
+    let zigzag = Shape::polyline(
+        &[
+            (0.0, 1.0),
+            (0.25, 0.0),
+            (0.5, 1.0),
+            (0.75, 0.0),
+            (1.0, 1.0),
+        ],
+        0.06,
+        JoinStyle::Miter,
+    )
+    .expect("Valid polyline");
+
+    let zigzag_id = harness
+        .compositor_mut()
+        .polygons_mut()
+        .expect("No polygon buffer")
+        .add_shape(&zigzag);
+
+    quads.push(
+        QuadInstance::new()
+            .at(220.0, 30.0)
+            .size(200.0, 80.0)
+            .color(Color::from_rgb(0.9, 0.5, 0.3))
+            .with_shape_type(2)
+            .with_polygon(zigzag_id)
+            .with_vertex_count(zigzag.vertex_count() as u8),
+    );
+
+    // L-shaped connector
+    let l_shape = Shape::polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)], 0.1, JoinStyle::Miter)
+        .expect("Valid polyline");
+
+    let l_id = harness
+        .compositor_mut()
+        .polygons_mut()
+        .expect("No polygon buffer")
+        .add_shape(&l_shape);
+
+    quads.push(
+        QuadInstance::new()
+            .at(30.0, 150.0)
+            .size(100.0, 100.0)
+            .color(Color::from_rgb(0.5, 0.8, 0.4))
+            .with_shape_type(2)
+            .with_polygon(l_id)
+            .with_vertex_count(l_shape.vertex_count() as u8),
+    );
+
+    // U-shaped path
+    let u_shape = Shape::polyline(
+        &[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+        0.08,
+        JoinStyle::Miter,
+    )
+    .expect("Valid polyline");
+
+    let u_id = harness
+        .compositor_mut()
+        .polygons_mut()
+        .expect("No polygon buffer")
+        .add_shape(&u_shape);
+
+    quads.push(
+        QuadInstance::new()
+            .at(170.0, 150.0)
+            .size(120.0, 100.0)
+            .color(Color::from_rgb(0.7, 0.4, 0.8))
+            .with_shape_type(2)
+            .with_polygon(u_id)
+            .with_vertex_count(u_shape.vertex_count() as u8),
+    );
+
+    // Arrow-like path (for flow diagrams)
+    let arrow_path = Shape::polyline(
+        &[(0.0, 0.5), (0.7, 0.5), (0.7, 0.0), (1.0, 0.5), (0.7, 1.0), (0.7, 0.5)],
+        0.05,
+        JoinStyle::Miter,
+    )
+    .expect("Valid polyline");
+
+    let arrow_id = harness
+        .compositor_mut()
+        .polygons_mut()
+        .expect("No polygon buffer")
+        .add_shape(&arrow_path);
+
+    quads.push(
+        QuadInstance::new()
+            .at(330.0, 150.0)
+            .size(140.0, 100.0)
+            .color(Color::from_rgb(0.9, 0.7, 0.2))
+            .with_shape_type(2)
+            .with_polygon(arrow_id)
+            .with_vertex_count(arrow_path.vertex_count() as u8),
+    );
+
+    let result = harness
+        .render_and_compare("shapes/polylines", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
 /// Test mixed shapes rendered together (realistic UI scenario)
 #[test]
 #[ignore = "requires GPU backend"]
