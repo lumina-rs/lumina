@@ -94,6 +94,12 @@ struct QuadMaterial {
     // Corner smoothing for squircle geometry (Liquid Glass)
     corner_smoothing: f32,    // 0.0=standard, 0.6=squircle, 1.0=superellipse
     _pad_corner_a: f32, _pad_corner_b: f32, _pad_corner_c: f32,
+
+    // UV Displacement (Liquid Glass lens effect)
+    displacement_shape: u32,      // 0=none, 1=convex_lens
+    displacement_strength: f32,   // magnification amount (0.0-1.0)
+    displacement_ior: f32,        // index of refraction (1.0-3.0)
+    _pad_displacement: f32,
 }
 
 struct InstanceInput {

@@ -63,7 +63,7 @@ pub enum LightingMode {
 /// Animated procedural surface effects.
 ///
 /// These add visual interest through animated color overlays, not optical distortion.
-/// For true refraction effects (UV displacement), see Phase 2's `DisplacementShape`.
+/// For true refraction effects (UV displacement), see [`DisplacementShape`].
 ///
 /// # Effects
 ///
@@ -82,6 +82,45 @@ pub enum SurfaceEffect {
     Pulse = 2,
     /// Caustic light patterns, like light through water.
     Ripple = 3,
+}
+
+/// Shape of UV displacement for true optical refraction.
+///
+/// Unlike [`SurfaceEffect`] which adds color overlays, displacement shapes
+/// actually distort the UV coordinates used to sample the backdrop texture,
+/// creating realistic refraction effects like a glass lens.
+///
+/// # Liquid Glass
+///
+/// The `ConvexLens` shape is the key to Apple's Liquid Glass effect:
+/// - Center of the element magnifies the backdrop (like looking through glass)
+/// - Edges compress slightly (spherical aberration)
+/// - Combined with backdrop blur, creates the signature "floating glass" look
+///
+/// # Example
+///
+/// ```ignore
+/// // Liquid Glass with convex lens displacement
+/// Material::liquid_glass()
+///     .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
+///     .corner_smoothing(0.6)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum DisplacementShape {
+    /// No UV displacement (default). Backdrop sampled at original coordinates.
+    #[default]
+    None = 0,
+    /// Convex lens magnification - center magnifies, edges compress.
+    ///
+    /// Simulates looking through a thick glass lens. The center of the element
+    /// appears magnified while edges show subtle compression. This is the core
+    /// visual effect of Apple's Liquid Glass.
+    ///
+    /// Parameters:
+    /// - `strength`: Magnification amount (0.0-0.5, typical: 0.1-0.2)
+    /// - `ior`: Index of refraction (1.0-2.0, glass ≈ 1.5)
+    ConvexLens = 1,
 }
 
 /// Error type for material operations.
@@ -272,6 +311,25 @@ pub struct QuadMaterial {
     pub corner_smoothing: f32,
     /// Padding for GPU alignment.
     pub _pad_corner: [f32; 3],
+
+    // === UV Displacement (Liquid Glass lens effect) ===
+
+    /// Displacement shape for UV refraction.
+    ///
+    /// 0 = None (disabled), 1 = ConvexLens (center magnifies).
+    /// See [`DisplacementShape`] for full documentation.
+    pub displacement_shape: u32,
+    /// Displacement strength (magnification amount).
+    ///
+    /// For ConvexLens: 0.0 = no effect, 0.1-0.2 = subtle glass, 0.3+ = heavy distortion.
+    pub displacement_strength: f32,
+    /// Index of refraction for displacement calculations.
+    ///
+    /// 1.0 = air (no refraction), 1.5 = glass, 2.0 = heavy crystal.
+    /// Higher values increase the magnification effect.
+    pub displacement_ior: f32,
+    /// Padding for GPU alignment.
+    pub _pad_displacement: f32,
 }
 
 impl Default for QuadMaterial {
@@ -335,6 +393,12 @@ impl QuadMaterial {
         // Corner smoothing disabled by default
         corner_smoothing: 0.0,
         _pad_corner: [0.0; 3],
+
+        // Displacement disabled by default
+        displacement_shape: 0, // DisplacementShape::None
+        displacement_strength: 0.0,
+        displacement_ior: 1.5, // Glass-like when enabled
+        _pad_displacement: 0.0,
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -352,6 +416,7 @@ impl QuadMaterial {
             && self.surface_effect_intensity == 0.0
             && self.inset_intensity == 0.0
             && self.corner_smoothing == 0.0
+            && self.displacement_shape == 0
     }
 
     /// Computes a hash of the material's content for deduplication.
@@ -414,6 +479,11 @@ impl QuadMaterial {
         self.lighting_mode.hash(&mut hasher);
         self.lighting_strength.to_bits().hash(&mut hasher);
         self.corner_smoothing.to_bits().hash(&mut hasher);
+
+        // Displacement
+        self.displacement_shape.hash(&mut hasher);
+        self.displacement_strength.to_bits().hash(&mut hasher);
+        self.displacement_ior.to_bits().hash(&mut hasher);
 
         hasher.finish()
     }
@@ -815,6 +885,36 @@ impl Material {
     /// ```
     pub fn corner_smoothing(mut self, smoothing: f32) -> Self {
         self.inner.corner_smoothing = smoothing.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Enables UV displacement for true optical refraction.
+    ///
+    /// Unlike surface effects which add color overlays, displacement actually
+    /// distorts the UV coordinates used to sample the backdrop texture, creating
+    /// realistic refraction effects like looking through glass.
+    ///
+    /// # Arguments
+    /// * `shape` - The displacement pattern ([`DisplacementShape`])
+    /// * `strength` - Magnification amount (0.0-0.5, typical: 0.1-0.2)
+    /// * `ior` - Index of refraction (1.0-2.0, glass ≈ 1.5)
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Liquid Glass with convex lens distortion
+    /// Material::liquid_glass()
+    ///     .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
+    ///     .corner_smoothing(0.6)
+    ///
+    /// // Subtle magnification
+    /// Material::new()
+    ///     .backdrop_blur_simple(1.0, Color::WHITE.with_alpha(0.1))
+    ///     .displacement(DisplacementShape::ConvexLens, 0.08, 1.3)
+    /// ```
+    pub fn displacement(mut self, shape: DisplacementShape, strength: f32, ior: f32) -> Self {
+        self.inner.displacement_shape = shape as u32;
+        self.inner.displacement_strength = strength.clamp(0.0, 1.0);
+        self.inner.displacement_ior = ior.clamp(1.0, 3.0);
         self
     }
 
@@ -1415,8 +1515,8 @@ mod tests {
         // Print size for verification (visible in test output with --nocapture)
         println!("QuadMaterial size: {size} bytes");
         assert_eq!(size % 16, 0, "QuadMaterial size {size} is not 16-byte aligned");
-        // With optical effects + corner smoothing: 304 + 16 = 320 bytes
-        assert_eq!(size, 320, "QuadMaterial size changed unexpectedly");
+        // With optical effects + corner smoothing + displacement: 320 + 16 = 336 bytes
+        assert_eq!(size, 336, "QuadMaterial size changed unexpectedly");
     }
 
     #[test]
@@ -1638,5 +1738,63 @@ mod tests {
             .corner_smoothing(-0.5)
             .build();
         assert_eq!(mat.corner_smoothing, 0.0);
+    }
+
+    #[test]
+    fn test_displacement_shape_values() {
+        assert_eq!(DisplacementShape::None as u32, 0);
+        assert_eq!(DisplacementShape::ConvexLens as u32, 1);
+    }
+
+    #[test]
+    fn test_material_builder_displacement() {
+        // Test basic displacement
+        let mat = Material::new()
+            .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
+            .build();
+
+        assert_eq!(mat.displacement_shape, DisplacementShape::ConvexLens as u32);
+        assert_eq!(mat.displacement_strength, 0.15);
+        assert_eq!(mat.displacement_ior, 1.5);
+        assert!(!mat.is_empty());
+
+        // Test disabled displacement
+        let mat = Material::new()
+            .displacement(DisplacementShape::None, 0.0, 1.0)
+            .build();
+        assert_eq!(mat.displacement_shape, DisplacementShape::None as u32);
+
+        // Test clamping
+        let mat = Material::new()
+            .displacement(DisplacementShape::ConvexLens, 2.0, 5.0)
+            .build();
+        assert_eq!(mat.displacement_strength, 1.0); // clamped to max
+        assert_eq!(mat.displacement_ior, 3.0); // clamped to max
+
+        let mat = Material::new()
+            .displacement(DisplacementShape::ConvexLens, -0.5, 0.5)
+            .build();
+        assert_eq!(mat.displacement_strength, 0.0); // clamped to min
+        assert_eq!(mat.displacement_ior, 1.0); // clamped to min
+    }
+
+    #[test]
+    fn test_material_displacement_composable() {
+        // Displacement should work with all other effects
+        let mat = Material::new()
+            .backdrop_blur_simple(1.1, Color::WHITE.with_alpha(0.2))
+            .displacement(DisplacementShape::ConvexLens, 0.12, 1.45)
+            .corner_smoothing(0.6)
+            .specular(0.3, 12.0)
+            .border(1.0, Color::WHITE.with_alpha(0.1))
+            .build();
+
+        assert_eq!(mat.backdrop_blur_enabled, 1);
+        assert_eq!(mat.displacement_shape, DisplacementShape::ConvexLens as u32);
+        assert_eq!(mat.displacement_strength, 0.12);
+        assert_eq!(mat.displacement_ior, 1.45);
+        assert_eq!(mat.corner_smoothing, 0.6);
+        assert_eq!(mat.specular_intensity, 0.3);
+        assert_eq!(mat.border_width, 1.0);
     }
 }

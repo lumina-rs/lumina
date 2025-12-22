@@ -28,6 +28,12 @@ struct MaterialUniforms {
     clip_rect: vec4<f32>,
     // Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left]
     corner_radii: vec4<f32>,
+    // UV Displacement (Liquid Glass lens effect)
+    // x: displacement_shape (0=none, 1=convex_lens)
+    // y: displacement_strength (0.0-1.0)
+    // z: displacement_ior (1.0-3.0)
+    // w: reserved
+    displacement: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -186,6 +192,55 @@ fn apply_noise(color: vec3<f32>, screen_pos: vec2<f32>, intensity: f32, stable: 
     }
 
     return color + vec3<f32>(noise * intensity);
+}
+
+// ============================================================================
+// UV Displacement Functions (Liquid Glass)
+// ============================================================================
+
+// Convex lens displacement - center magnifies, edges compress
+// This simulates looking through a thick convex glass lens.
+//
+// Parameters:
+// - uv: UV coordinate relative to element (0-1 range, where 0.5,0.5 is center)
+// - strength: Magnification amount (0.0-0.5 typical)
+// - ior: Index of refraction (1.0=air, 1.5=glass, 2.0=crystal)
+//
+// Returns: Displaced UV coordinate for sampling the backdrop
+fn displacement_convex_lens(uv: vec2<f32>, strength: f32, ior: f32) -> vec2<f32> {
+    // Calculate position relative to center (range -0.5 to 0.5)
+    let center = vec2<f32>(0.5);
+    let to_center = center - uv;
+    let dist = length(to_center);
+
+    // Convex lens formula: magnification decreases from center to edge
+    // At center (dist=0): magnification = 1 + strength * (ior - 1)
+    // At edge (dist=0.5): magnification approaches 1.0
+    // This creates the "looking through glass" effect
+    let magnification = 1.0 + strength * (ior - 1.0) * (1.0 - dist * 2.0);
+
+    // Apply magnification by scaling the offset from center
+    // Divide (not multiply) to achieve magnification (content appears larger)
+    let displaced = center + (uv - center) / max(magnification, 0.1);
+
+    return displaced;
+}
+
+// Apply displacement based on shape type
+// Returns the displaced UV coordinate for sampling
+fn apply_displacement(uv: vec2<f32>, shape: u32, strength: f32, ior: f32) -> vec2<f32> {
+    // Shape 0 = None (no displacement)
+    if shape == 0u || strength < 0.001 {
+        return uv;
+    }
+
+    // Shape 1 = Convex Lens
+    if shape == 1u {
+        return displacement_convex_lens(uv, strength, ior);
+    }
+
+    // Unknown shape, return unchanged
+    return uv;
 }
 
 // Signed distance function for rounded rectangle
@@ -455,8 +510,40 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     let stable_noise = (flags & 2u) != 0u;
     let use_blue_noise = (flags & 4u) != 0u;
 
-    // Sample source texture
-    var color = textureSample(source_texture, source_sampler, in.uv);
+    // Unpack displacement parameters
+    let displacement_shape = u32(uniforms.displacement.x);
+    let displacement_strength = uniforms.displacement.y;
+    let displacement_ior = uniforms.displacement.z;
+
+    // Apply UV displacement for Liquid Glass lens effect
+    // We need to compute local coordinates within the backdrop region.
+    // The clip_rect defines the region bounds in screen pixels.
+    // in.position.xy is the current fragment position in screen pixels.
+    let clip_pos = uniforms.clip_rect.xy;
+    let clip_size = uniforms.clip_rect.zw;
+
+    // Calculate local UV within the backdrop region (0-1 range)
+    // where 0.5, 0.5 is the center of the region
+    var local_uv = vec2<f32>(0.5, 0.5);
+    if clip_size.x > 0.0 && clip_size.y > 0.0 {
+        local_uv = (in.position.xy - clip_pos) / clip_size;
+    }
+
+    // Apply displacement in local space
+    let displaced_local = apply_displacement(local_uv, displacement_shape, displacement_strength, displacement_ior);
+
+    // Calculate displacement offset and apply to the sampling UV
+    let local_offset = displaced_local - local_uv;
+
+    // Scale the offset from local space to source_rect space
+    let source_size = uniforms.source_rect.zw;
+    let uv_offset = local_offset * source_size;
+
+    // Apply offset to sampling UV
+    let displaced_uv = in.uv + uv_offset;
+
+    // Sample source texture with displaced UV
+    var color = textureSample(source_texture, source_sampler, displaced_uv);
 
     // Convert to linear space if enabled (prevents dark halos)
     if use_linear {

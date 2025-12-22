@@ -410,3 +410,84 @@ fn golden_empty_regions() {
         result.diff_percentage()
     );
 }
+
+/// Test convex lens UV displacement (Liquid Glass Phase 2)
+///
+/// This tests the magnification effect where the center of the glass element
+/// appears to magnify the content behind it, simulating a convex glass lens.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_convex_lens_displacement() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Create a striped pattern background to make displacement visible
+    let mut background = vec![
+        // Base white background
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .color(Color::WHITE),
+    ];
+
+    // Add vertical stripes to make displacement visible
+    for i in 0..20 {
+        let x = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgb(0.3, 0.5, 0.8)
+        } else {
+            Color::from_rgb(0.8, 0.5, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(x, 0.0)
+                .size(10.0, 300.0)
+                .color(color),
+        );
+    }
+
+    // Also add horizontal stripes
+    for i in 0..15 {
+        let y = i as f32 * 20.0;
+        let color = if i % 2 == 0 {
+            Color::from_rgba(0.2, 0.7, 0.2, 0.3)
+        } else {
+            Color::from_rgba(0.7, 0.2, 0.7, 0.3)
+        };
+        background.push(
+            QuadInstance::new()
+                .at(0.0, y)
+                .size(400.0, 10.0)
+                .color(color),
+        );
+    }
+
+    // Create backdrop config with convex lens displacement
+    let mut config = BackdropConfig::default();
+    config.blur_radius = 6.0; // Slight blur for softness
+    config.displacement_shape = 1; // ConvexLens
+    config.displacement_strength = 0.35; // Moderate magnification - clearly visible
+    config.displacement_ior = 1.5; // Glass-like IOR
+
+    let regions = [
+        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
+    ];
+
+    let foreground: Vec<QuadInstance> = vec![];
+
+    let result = harness
+        .render_backdrop_and_compare(
+            "backdrop/convex_lens",
+            &background,
+            &regions,
+            &foreground,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}

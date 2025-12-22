@@ -359,6 +359,26 @@ pub struct BackdropConfig {
     /// let config = BackdropConfig::frosted_glass().with_temporal(0.3);
     /// ```
     pub adaptive: Option<AdaptiveVibrancyConfig>,
+
+    // === UV Displacement (Liquid Glass) ===
+
+    /// Displacement shape for UV refraction.
+    ///
+    /// 0 = none (disabled), 1 = convex lens (center magnifies).
+    /// Default: 0 (disabled)
+    pub displacement_shape: u32,
+
+    /// Displacement strength (magnification amount).
+    ///
+    /// For convex lens: 0.0 = no effect, 0.1-0.2 = subtle glass, 0.3+ = heavy distortion.
+    /// Default: 0.0
+    pub displacement_strength: f32,
+
+    /// Index of refraction for displacement calculations.
+    ///
+    /// 1.0 = air (no refraction), 1.5 = glass, 2.0 = heavy crystal.
+    /// Default: 1.5
+    pub displacement_ior: f32,
 }
 
 impl Default for BackdropConfig {
@@ -378,6 +398,9 @@ impl Default for BackdropConfig {
             reduced_transparency: false,
             solid_fallback_color: Color::new(0.95, 0.95, 0.95, 1.0),
             adaptive: None,
+            displacement_shape: 0,
+            displacement_strength: 0.0,
+            displacement_ior: 1.5,
         }
     }
 }
@@ -926,6 +949,9 @@ impl BackdropConfig {
                 material.backdrop_tint[2],
                 material.backdrop_tint[3],
             ),
+            displacement_shape: material.displacement_shape,
+            displacement_strength: material.displacement_strength,
+            displacement_ior: material.displacement_ior,
             ..Default::default()
         }
     }

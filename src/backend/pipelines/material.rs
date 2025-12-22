@@ -81,6 +81,12 @@ pub struct MaterialUniforms {
     /// Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left].
     /// Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
+    /// UV Displacement (Liquid Glass lens effect):
+    /// x: displacement_shape (0=none, 1=convex_lens)
+    /// y: displacement_strength (0.0-1.0)
+    /// z: displacement_ior (1.0-3.0)
+    /// w: reserved
+    pub displacement: [f32; 4],
 }
 
 impl Default for MaterialUniforms {
@@ -93,6 +99,7 @@ impl Default for MaterialUniforms {
             _padding: [0.0, 0.0],
             clip_rect: [0.0, 0.0, 0.0, 0.0], // Disabled by default
             corner_radii: [0.0; 4],
+            displacement: [0.0, 0.0, 1.5, 0.0], // shape=none, strength=0, ior=1.5 (glass default), reserved=0
         }
     }
 }
@@ -139,6 +146,7 @@ impl MaterialUniforms {
             _padding: [0.0, 0.0],
             clip_rect: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [0.0; 4],
+            displacement: [0.0, 0.0, 1.5, 0.0], // Disabled by default
         }
     }
 
@@ -146,6 +154,18 @@ impl MaterialUniforms {
     pub fn with_rounded_clip(mut self, clip_rect: [f32; 4], corner_radii: [f32; 4]) -> Self {
         self.clip_rect = clip_rect;
         self.corner_radii = corner_radii;
+        self
+    }
+
+    /// Sets the UV displacement parameters for Liquid Glass lens effect.
+    ///
+    /// # Arguments
+    ///
+    /// * `shape` - Displacement shape (0=none, 1=convex_lens)
+    /// * `strength` - Magnification strength (0.0-1.0)
+    /// * `ior` - Index of refraction (1.0-3.0, glass ≈ 1.5)
+    pub fn with_displacement(mut self, shape: u32, strength: f32, ior: f32) -> Self {
+        self.displacement = [shape as f32, strength, ior, 0.0];
         self
     }
 }
@@ -232,6 +252,9 @@ pub struct MaterialCompositeParams<'a> {
     /// Corner radii for SDF masking in physical pixels: [top-left, top-right, bottom-right, bottom-left].
     /// Only used when scissor_rect is Some. Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
+    /// Displacement shape (0=none, 1=convex_lens).
+    /// When non-zero, forces material pipeline for UV displacement.
+    pub displacement_shape: u32,
 }
 
 /// Parameters for a temporal composite operation (adaptive vibrancy).
@@ -923,8 +946,9 @@ impl MaterialPipeline {
         let vibrancy_active = (params.vibrancy - 1.0).abs() > 0.001;
         let brightness_active = params.brightness.abs() > 0.001;
         let noise_active = params.noise_intensity > 0.001;
+        let displacement_active = params.displacement_shape > 0;
 
-        vibrancy_active || brightness_active || noise_active
+        vibrancy_active || brightness_active || noise_active || displacement_active
     }
 
     /// Encodes a material composite pass.
@@ -1422,9 +1446,9 @@ mod tests {
 
     #[test]
     fn material_uniforms_size() {
-        // Verify uniform struct is 96 bytes (24 x f32)
-        // tint(4) + source_rect(4) + material(4) + screen_offset(2) + padding(2) + clip_rect(4) + corner_radii(4)
-        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 96);
+        // Verify uniform struct is 112 bytes (28 x f32)
+        // tint(4) + source_rect(4) + material(4) + screen_offset(2) + padding(2) + clip_rect(4) + corner_radii(4) + displacement(4)
+        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 112);
     }
 
     #[test]

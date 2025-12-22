@@ -1055,6 +1055,13 @@ impl Compositor {
                         physical_rect[3] as f32,
                     ];
                     uniform.corner_radii = *physical_corner_radii;
+                    // Add displacement parameters for Liquid Glass lens effect
+                    uniform.displacement = [
+                        config.displacement_shape as f32,
+                        config.displacement_strength,
+                        config.displacement_ior,
+                        0.0, // reserved
+                    ];
                     uniform
                 }).collect();
 
@@ -1357,7 +1364,8 @@ impl Compositor {
         // Check if material effects are needed
         let has_material_effects = (config.vibrancy - 1.0).abs() > 0.001
             || config.brightness.abs() > 0.001
-            || config.noise_intensity > 0.001;
+            || config.noise_intensity > 0.001
+            || config.displacement_shape > 0;
 
         if has_material_effects {
             if let Some(ref material_pipeline) = resources.material_pipeline {
@@ -1381,6 +1389,7 @@ impl Compositor {
                         time: 0.0, // Not used - already baked into uniforms
                         scissor_rect: Some(physical_rect),
                         corner_radii: physical_corner_radii,
+                        displacement_shape: config.displacement_shape,
                     },
                     source_rect, // Not used - already baked into uniforms
                 );
@@ -1487,6 +1496,7 @@ impl Compositor {
                         time: 0.0, // Not used - already baked into uniforms
                         scissor_rect: Some(physical_rect),
                         corner_radii: physical_corner_radii,
+                        displacement_shape: config.displacement_shape,
                     },
                     previous_frame: history_view,
                     adaptive_config: &effective_adaptive,
