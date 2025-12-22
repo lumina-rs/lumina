@@ -60,6 +60,22 @@ pub enum LightingMode {
     Animated = 2,
 }
 
+/// Animation mode for displacement effect.
+///
+/// Controls how the displacement/refraction effect animates over time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplacementMode {
+    /// No animation, static refraction (glass, ice).
+    #[default]
+    Static = 0,
+    /// Vertical wave pattern (heat shimmer, rising air).
+    Shimmer = 1,
+    /// Radial pulse from center (force fields, shields).
+    Pulse = 2,
+    /// Concentric ripples (water, impact waves).
+    Ripple = 3,
+}
+
 /// Error type for material operations.
 #[derive(Debug, thiserror::Error)]
 pub enum MaterialError {
@@ -206,8 +222,12 @@ pub struct QuadMaterial {
     /// Index of refraction approximation (affects displacement amount).
     /// 1.0 = no refraction, 1.5 = glass, 2.0 = heavy distortion.
     pub displacement_ior: f32,
-    /// Padding for GPU alignment.
-    pub _pad_optical: [f32; 2],
+    /// Displacement animation mode:
+    /// 0 = static, 1 = shimmer, 2 = pulse, 3 = ripple.
+    pub displacement_mode: u32,
+    /// Animation speed multiplier. Default speeds per mode:
+    /// Shimmer=2.0, Pulse=1.5, Ripple=1.0. Higher = faster animation.
+    pub displacement_speed: f32,
 
     /// Inset shadow intensity (0.0 = disabled).
     /// Creates edge darkening for depth. Typical: 0.2-0.5.
@@ -278,7 +298,8 @@ impl QuadMaterial {
         light_position_y: 0.0, // Top-center light by default
         displacement_strength: 0.0,
         displacement_ior: 1.5, // Glass-like when enabled
-        _pad_optical: [0.0; 2],
+        displacement_mode: 0,  // Static
+        displacement_speed: 1.0, // Normal speed
         inset_intensity: 0.0,
         inset_spread: 16.0, // Reasonable default when enabled
         _pad_inset: [0.0; 2],
@@ -354,6 +375,8 @@ impl QuadMaterial {
         self.light_position_y.to_bits().hash(&mut hasher);
         self.displacement_strength.to_bits().hash(&mut hasher);
         self.displacement_ior.to_bits().hash(&mut hasher);
+        self.displacement_mode.hash(&mut hasher);
+        self.displacement_speed.to_bits().hash(&mut hasher);
         self.inset_intensity.to_bits().hash(&mut hasher);
         self.inset_spread.to_bits().hash(&mut hasher);
         for c in &self.inset_color {
@@ -631,6 +654,46 @@ impl Material {
     pub fn displacement(mut self, strength: f32, ior: f32) -> Self {
         self.inner.displacement_strength = strength;
         self.inner.displacement_ior = ior;
+        self
+    }
+
+    /// Sets the animation mode for displacement.
+    ///
+    /// Controls how the displacement effect animates over time.
+    /// Use with [`displacement()`](Self::displacement) to enable the base effect.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Animated heat shimmer
+    /// Material::new()
+    ///     .displacement(0.1, 1.3)
+    ///     .displacement_mode(DisplacementMode::Shimmer)
+    ///
+    /// // Pulsing force field
+    /// Material::new()
+    ///     .displacement(0.2, 1.8)
+    ///     .displacement_mode(DisplacementMode::Pulse)
+    /// ```
+    pub fn displacement_mode(mut self, mode: DisplacementMode) -> Self {
+        self.inner.displacement_mode = mode as u32;
+        self
+    }
+
+    /// Overrides the default animation speed for displacement.
+    ///
+    /// Default speeds per mode: Shimmer=2.0, Pulse=1.5, Ripple=1.0.
+    /// Use this to make effects faster or slower.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Fast heat shimmer
+    /// Material::new()
+    ///     .displacement(0.1, 1.3)
+    ///     .displacement_mode(DisplacementMode::Shimmer)
+    ///     .displacement_speed(3.0)
+    /// ```
+    pub fn displacement_speed(mut self, speed: f32) -> Self {
+        self.inner.displacement_speed = speed;
         self
     }
 
@@ -1446,5 +1509,39 @@ mod tests {
         assert_eq!(LightingMode::Static as u32, 0);
         assert_eq!(LightingMode::Cursor as u32, 1);
         assert_eq!(LightingMode::Animated as u32, 2);
+    }
+
+    #[test]
+    fn test_displacement_mode_values() {
+        assert_eq!(DisplacementMode::Static as u32, 0);
+        assert_eq!(DisplacementMode::Shimmer as u32, 1);
+        assert_eq!(DisplacementMode::Pulse as u32, 2);
+        assert_eq!(DisplacementMode::Ripple as u32, 3);
+    }
+
+    #[test]
+    fn test_material_builder_displacement_with_mode() {
+        let mat = Material::new()
+            .displacement(0.2, 1.8)
+            .displacement_mode(DisplacementMode::Pulse)
+            .displacement_speed(2.5)
+            .build();
+
+        assert_eq!(mat.displacement_strength, 0.2);
+        assert_eq!(mat.displacement_ior, 1.8);
+        assert_eq!(mat.displacement_mode, DisplacementMode::Pulse as u32);
+        assert_eq!(mat.displacement_speed, 2.5);
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_displacement_mode_default() {
+        // Default should be Static with speed 1.0
+        let mat = Material::new()
+            .displacement(0.1, 1.5)
+            .build();
+
+        assert_eq!(mat.displacement_mode, DisplacementMode::Static as u32);
+        assert_eq!(mat.displacement_speed, 1.0);
     }
 }

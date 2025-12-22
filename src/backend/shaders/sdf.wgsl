@@ -77,7 +77,8 @@ struct QuadMaterial {
     // Displacement/refraction
     displacement_strength: f32,  // 0.0 = disabled
     displacement_ior: f32,       // index of refraction (1.0-2.0)
-    _pad_optical_a: f32, _pad_optical_b: f32,
+    displacement_mode: u32,      // 0=static, 1=shimmer, 2=pulse, 3=ripple
+    displacement_speed: f32,     // animation speed multiplier
 
     // Inset shadow (edge darkening)
     inset_intensity: f32,     // 0.0 = disabled
