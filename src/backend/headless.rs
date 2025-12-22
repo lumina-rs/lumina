@@ -454,8 +454,8 @@ impl HeadlessContext {
                 occlusion_query_set: None,
             });
 
-            // Create combined bind group with custom materials and default gradients
-            let combined_bind_group = self.sdf_pipeline.create_materials_bind_group_with_default_gradients(
+            // Create combined bind group with custom materials and default gradients/polygons
+            let combined_bind_group = self.sdf_pipeline.create_materials_bind_group_with_defaults(
                 &self.device,
                 materials.gpu_buffer(),
             );
@@ -586,8 +586,8 @@ impl HeadlessContext {
                 occlusion_query_set: None,
             });
 
-            // Create combined bind group with custom materials and gradients
-            let combined_bind_group = self.sdf_pipeline.create_materials_gradients_bind_group(
+            // Create combined bind group with custom materials and gradients (uses default polygons)
+            let combined_bind_group = self.sdf_pipeline.create_materials_gradients_bind_group_with_default_polygons(
                 &self.device,
                 materials.gpu_buffer(),
                 gradients.gpu_buffer(),

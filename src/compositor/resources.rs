@@ -7,6 +7,7 @@
 use crate::backend::buffers::QuadInstance;
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
+use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
     MaterialPipeline, Pipeline, SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
@@ -215,9 +216,15 @@ pub struct CompositorResources {
     /// Use `compositor.gradients_mut()` to add gradients.
     pub gradients: GradientBuffer,
 
-    /// Combined materials + gradients bind group (group 3).
+    /// Polygon buffer for shape primitives (triangles, stars, callouts, lines).
     ///
-    /// This bind group contains both materials and gradients storage buffers,
+    /// Polygons are stored in a GPU buffer and referenced by ID from quads.
+    /// Use `compositor.polygons_mut()` to add polygons.
+    pub polygons: PolygonBuffer,
+
+    /// Combined materials + gradients + polygons bind group (group 1).
+    ///
+    /// This bind group contains materials, gradients, and polygons storage buffers,
     /// consolidated to stay within wgpu's default max_bind_groups limit of 4.
     /// Use `rebuild_materials_gradients_bind_group()` after syncing to update.
     pub materials_gradients_bind_group: wgpu::BindGroup,

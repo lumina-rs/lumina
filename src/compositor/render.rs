@@ -51,11 +51,14 @@ impl Compositor {
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             resources.gradients.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            resources.polygons.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
                 device,
                 resources.materials.gpu_buffer(),
                 resources.gradients.gpu_buffer(),
+                resources.polygons.gpu_buffer(),
             );
         }
 
@@ -159,12 +162,15 @@ impl Compositor {
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             resources.gradients.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            resources.polygons.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Rebuild combined bind group (cheap operation, ensures we use current buffers)
             resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
                 device,
                 resources.materials.gpu_buffer(),
                 resources.gradients.gpu_buffer(),
+                resources.polygons.gpu_buffer(),
             );
         }
 

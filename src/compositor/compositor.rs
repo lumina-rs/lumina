@@ -366,11 +366,16 @@ impl Compositor {
             let gradients = crate::backend::gradients::GradientBuffer::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            // Create combined materials + gradients bind group
+            // Polygon buffer for shape primitives
+            let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+            // Create combined materials + gradients + polygons bind group
             let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
                 device,
                 materials.gpu_buffer(),
                 gradients.gpu_buffer(),
+                polygons.gpu_buffer(),
             );
 
             Some(CompositorResources {
@@ -382,6 +387,7 @@ impl Compositor {
                 solid_region_buffer,
                 materials,
                 gradients,
+                polygons,
                 materials_gradients_bind_group,
                 blur_pipeline,
                 kawase_pipeline,
@@ -470,11 +476,15 @@ impl Compositor {
             let gradients = crate::backend::gradients::GradientBuffer::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            // Create combined materials + gradients bind group
+            let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+            // Create combined materials + gradients + polygons bind group
             let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
                 device,
                 materials.gpu_buffer(),
                 gradients.gpu_buffer(),
+                polygons.gpu_buffer(),
             );
 
             self.resources = Some(CompositorResources {
@@ -486,6 +496,7 @@ impl Compositor {
                 solid_region_buffer,
                 materials,
                 gradients,
+                polygons,
                 materials_gradients_bind_group,
                 blur_pipeline: None,
                 kawase_pipeline: None,
@@ -720,11 +731,15 @@ impl Compositor {
         let gradients = crate::backend::gradients::GradientBuffer::new(&device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        // Create combined materials + gradients bind group
+        let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+        // Create combined materials + gradients + polygons bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
             &device,
             materials.gpu_buffer(),
             gradients.gpu_buffer(),
+            polygons.gpu_buffer(),
         );
 
         let resources = CompositorResources {
@@ -736,6 +751,7 @@ impl Compositor {
             solid_region_buffer,
             materials,
             gradients,
+            polygons,
             materials_gradients_bind_group,
             blur_pipeline,
             kawase_pipeline,
@@ -940,11 +956,15 @@ impl Compositor {
         let gradients = crate::backend::gradients::GradientBuffer::new(device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        // Create combined materials + gradients bind group
+        let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
+
+        // Create combined materials + gradients + polygons bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
             device,
             materials.gpu_buffer(),
             gradients.gpu_buffer(),
+            polygons.gpu_buffer(),
         );
 
         self.resources = Some(CompositorResources {
@@ -956,6 +976,7 @@ impl Compositor {
             solid_region_buffer,
             materials,
             gradients,
+            polygons,
             materials_gradients_bind_group,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),

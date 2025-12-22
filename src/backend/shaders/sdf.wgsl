@@ -94,6 +94,10 @@ struct VertexOutput {
     @location(4) uv: vec2<f32>,
     @location(5) material_id: u32,
     @location(6) texture_layer: u32,
+    // Shape rendering data
+    @location(7) @interpolate(flat) shape_type: u32,      // 0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line
+    @location(8) @interpolate(flat) polygon_id: u32,      // Index into polygons storage buffer
+    @location(9) @interpolate(flat) vertex_count: u32,    // Number of vertices (for polygons)
 }
 
 // Push constants - updated per draw call for late-latching input
@@ -147,6 +151,35 @@ struct GradientDefinition {
 @group(1) @binding(1)
 var<storage, read> gradients: array<GradientDefinition>;
 
+// ============================================================================
+// Polygon Data (Bind Group 1, Binding 2)
+// ============================================================================
+
+// Polygon vertex and radius data for arbitrary shapes (144 bytes).
+// Matches Rust PolygonData struct layout exactly.
+//
+// For Polygon shapes: stores up to 12 vertices and per-vertex corner radii
+// For Line shapes: verts_01 = [start.x, start.y, end.x, end.y]
+//                  verts_23 = [cap_style, dash, gap, offset]
+struct PolygonData {
+    // Vertices 0-11 as 6 vec4s (pairs of x,y coords)
+    verts_01: vec4<f32>,  // [v0.x, v0.y, v1.x, v1.y]
+    verts_23: vec4<f32>,  // [v2.x, v2.y, v3.x, v3.y] (or line params for Line shape)
+    verts_45: vec4<f32>,  // [v4.x, v4.y, v5.x, v5.y]
+    verts_67: vec4<f32>,  // [v6.x, v6.y, v7.x, v7.y]
+    verts_89: vec4<f32>,  // [v8.x, v8.y, v9.x, v9.y]
+    verts_ab: vec4<f32>,  // [v10.x, v10.y, v11.x, v11.y]
+
+    // Per-vertex corner radii as 3 vec4s
+    radii_0: vec4<f32>,   // [r0, r1, r2, r3]
+    radii_1: vec4<f32>,   // [r4, r5, r6, r7]
+    radii_2: vec4<f32>,   // [r8, r9, r10, r11]
+}
+
+// Polygon storage buffer - indexed by polygon_id from instance flags
+@group(1) @binding(2)
+var<storage, read> polygons: array<PolygonData>;
+
 // Gradient type constants (matches Rust GradientType enum)
 const GRADIENT_LINEAR: u32 = 0u;
 const GRADIENT_RADIAL: u32 = 1u;
@@ -160,6 +193,17 @@ const TILE_MIRROR: u32 = 2u;
 // Color space constants (matches Rust ColorSpace enum)
 const COLORSPACE_LINEAR_SRGB: u32 = 0u;
 const COLORSPACE_OKLAB: u32 = 1u;
+
+// Shape type constants (matches Rust Shape enum / QuadInstance flags bits 0-7)
+const SHAPE_ROUNDED_RECT: u32 = 0u;
+const SHAPE_ELLIPSE: u32 = 1u;
+const SHAPE_POLYGON: u32 = 2u;
+const SHAPE_LINE: u32 = 3u;
+
+// Line cap style constants (matches Rust CapStyle enum)
+const CAP_ROUND: i32 = 0;
+const CAP_SQUARE: i32 = 1;
+const CAP_FLAT: i32 = 2;
 
 // Pi constants
 const PI: f32 = 3.14159265359;
@@ -234,6 +278,13 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.material_id = material_id;
     out.texture_layer = instance.material_flags.z;
 
+    // Extract shape rendering data from flags
+    // flags layout: bits 0-7 = shape_type, bits 16-23 = vertex_count
+    let flags = instance.material_flags.y;
+    out.shape_type = flags & 0xFFu;
+    out.polygon_id = instance.material_flags.w;
+    out.vertex_count = (flags >> 16u) & 0xFFu;
+
     return out;
 }
 
@@ -261,8 +312,304 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
 }
 
+// Signed distance function for an ellipse
+// p: point relative to ellipse center
+// ab: half-axes [a, b] where a is horizontal, b is vertical
+// Based on Inigo Quilez's ellipse SDF approximation
+fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
+    // Handle degenerate cases
+    if ab.x <= 0.0 || ab.y <= 0.0 {
+        return length(p);
+    }
+
+    // Use the simpler approximation that works well for UI
+    // Scale space so ellipse becomes a circle, then scale back
+    let q = abs(p);
+    let ab_safe = max(ab, vec2<f32>(0.0001));
+
+    // Aspect ratio correction
+    let ratio = ab_safe.x / ab_safe.y;
+    let scaled = vec2<f32>(q.x, q.y * ratio);
+
+    // Distance to unit circle scaled by smaller axis
+    return (length(scaled) - ab_safe.x) / max(ratio, 1.0);
+}
+
+// Signed distance function for a 2D box (used by line square caps)
+// p: point relative to box center
+// b: half-size of box
+fn sd_box_2d(p: vec2<f32>, b: vec2<f32>) -> f32 {
+    let d = abs(p) - b;
+    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0);
+}
+
+// Signed distance to a line segment (used for line shapes)
+// p: point to test
+// a: line start point
+// b: line end point
+// Returns distance to the line segment (positive = outside)
+fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+// Signed distance for a line with configurable cap style
+// p: point relative to element center
+// start, end: line endpoints in element-local coords
+// half_width: half the line thickness
+// cap_style: 0=Round, 1=Square, 2=Flat
+fn sd_line(
+    p: vec2<f32>,
+    start: vec2<f32>,
+    end: vec2<f32>,
+    half_width: f32,
+    cap_style: i32,
+) -> f32 {
+    let pa = p - start;
+    let ba = end - start;
+    let ba_len_sq = dot(ba, ba);
+
+    // Handle degenerate line (start == end)
+    if ba_len_sq < 0.0001 {
+        return length(pa) - half_width;
+    }
+
+    let h = dot(pa, ba) / ba_len_sq;
+
+    switch cap_style {
+        case 0: { // Round caps (capsule)
+            let h_clamped = clamp(h, 0.0, 1.0);
+            return length(pa - ba * h_clamped) - half_width;
+        }
+        case 1: { // Square caps (extends by half_width)
+            let line_len = sqrt(ba_len_sq);
+            let extend = half_width / line_len;
+            let h_clamped = clamp(h, -extend, 1.0 + extend);
+
+            // Distance perpendicular to line
+            let closest = start + ba * h_clamped;
+            let perp_dist = length(p - closest);
+
+            // Distance along line (for box shape)
+            let along = (h - 0.5) * line_len;
+            let half_total_len = line_len * 0.5 + half_width;
+
+            return sd_box_2d(vec2<f32>(along, perp_dist - half_width), vec2<f32>(half_total_len, 0.0));
+        }
+        case 2: { // Flat caps (ends exactly at points)
+            if h < 0.0 || h > 1.0 {
+                return 1e10;  // Outside line, effectively invisible
+            }
+            return length(pa - ba * h) - half_width;
+        }
+        default: { // Default to round
+            let h_clamped = clamp(h, 0.0, 1.0);
+            return length(pa - ba * h_clamped) - half_width;
+        }
+    }
+}
+
+// Apply dash pattern to determine if a point is in a dash or gap
+// Returns true if in dash (visible), false if in gap
+fn apply_dash_pattern(
+    line_pos: f32,     // Position along line in pixels
+    dash: f32,         // Dash length in pixels
+    gap: f32,          // Gap length in pixels
+    offset: f32,       // Animation offset
+) -> bool {
+    // Solid line if no pattern
+    if dash <= 0.0 || gap <= 0.0 {
+        return true;
+    }
+    let pattern_length = dash + gap;
+    let pos_in_pattern = fract((line_pos + offset) / pattern_length) * pattern_length;
+    return pos_in_pattern < dash;
+}
+
+// General polygon SDF (based on Inigo Quilez)
+// Works for any convex or concave simple polygon
+// p: point to test
+// v: array of vertices (up to 12)
+// n: number of vertices
+fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 12>, n: i32) -> f32 {
+    if n < 3 {
+        return 1e10;
+    }
+
+    // Distance to closest edge
+    var d = dot(p - v[0], p - v[0]);
+
+    // Winding number sign
+    var s = 1.0;
+
+    var j = n - 1;
+    for (var i = 0; i < n; i++) {
+        // Edge from v[j] to v[i]
+        let e = v[j] - v[i];
+        let w = p - v[i];
+
+        // Distance to edge segment
+        let b = w - e * clamp(dot(w, e) / dot(e, e), 0.0, 1.0);
+        d = min(d, dot(b, b));
+
+        // Winding number contribution
+        let c = vec3<bool>(
+            p.y >= v[i].y,
+            p.y < v[j].y,
+            e.x * w.y > e.y * w.x
+        );
+        if all(c) || all(!c) {
+            s = -s;
+        }
+
+        j = i;
+    }
+
+    return s * sqrt(d);
+}
+
+// Polygon SDF with per-vertex corner rounding
+// This is an approximation that works well for typical UI shapes
+fn sd_polygon_rounded(
+    p: vec2<f32>,
+    v: array<vec2<f32>, 12>,
+    r: array<f32, 12>,
+    n: i32
+) -> f32 {
+    // Get base polygon distance
+    var base_dist = sd_polygon_general(p, v, n);
+
+    // Apply corner rounding by subtracting radius from corners
+    // This is a simplified approach that works for small radii
+    for (var i = 0; i < n; i++) {
+        if r[i] > 0.0 {
+            let to_vertex = length(p - v[i]);
+            // If we're near a corner, blend in the rounded corner
+            if to_vertex < r[i] * 2.0 {
+                let corner_dist = to_vertex - r[i];
+                base_dist = max(base_dist, corner_dist * 0.5);
+            }
+        }
+    }
+
+    return base_dist;
+}
+
 // ============================================================================
-// Fragment Shader Utilities
+// Polygon Data Accessors
+// ============================================================================
+
+// Extract vertices from PolygonData, transforming from normalized (0-1) to element-local coords
+fn get_polygon_vertices(polygon_id: u32, size: vec2<f32>, half_size: vec2<f32>) -> array<vec2<f32>, 12> {
+    let poly = polygons[polygon_id];
+    var v: array<vec2<f32>, 12>;
+
+    // Transform from normalized (0-1) coords to element-local coords centered at origin
+    v[0] = vec2<f32>(poly.verts_01.x, poly.verts_01.y) * size - half_size;
+    v[1] = vec2<f32>(poly.verts_01.z, poly.verts_01.w) * size - half_size;
+    v[2] = vec2<f32>(poly.verts_23.x, poly.verts_23.y) * size - half_size;
+    v[3] = vec2<f32>(poly.verts_23.z, poly.verts_23.w) * size - half_size;
+    v[4] = vec2<f32>(poly.verts_45.x, poly.verts_45.y) * size - half_size;
+    v[5] = vec2<f32>(poly.verts_45.z, poly.verts_45.w) * size - half_size;
+    v[6] = vec2<f32>(poly.verts_67.x, poly.verts_67.y) * size - half_size;
+    v[7] = vec2<f32>(poly.verts_67.z, poly.verts_67.w) * size - half_size;
+    v[8] = vec2<f32>(poly.verts_89.x, poly.verts_89.y) * size - half_size;
+    v[9] = vec2<f32>(poly.verts_89.z, poly.verts_89.w) * size - half_size;
+    v[10] = vec2<f32>(poly.verts_ab.x, poly.verts_ab.y) * size - half_size;
+    v[11] = vec2<f32>(poly.verts_ab.z, poly.verts_ab.w) * size - half_size;
+
+    return v;
+}
+
+// Extract per-vertex radii, scaled by element size
+fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 12> {
+    let poly = polygons[polygon_id];
+    var r: array<f32, 12>;
+
+    r[0] = poly.radii_0.x * scale;
+    r[1] = poly.radii_0.y * scale;
+    r[2] = poly.radii_0.z * scale;
+    r[3] = poly.radii_0.w * scale;
+    r[4] = poly.radii_1.x * scale;
+    r[5] = poly.radii_1.y * scale;
+    r[6] = poly.radii_1.z * scale;
+    r[7] = poly.radii_1.w * scale;
+    r[8] = poly.radii_2.x * scale;
+    r[9] = poly.radii_2.y * scale;
+    r[10] = poly.radii_2.z * scale;
+    r[11] = poly.radii_2.w * scale;
+
+    return r;
+}
+
+// ============================================================================
+// Shape SDF Dispatch
+// ============================================================================
+
+// Calculate SDF for any shape type
+fn calculate_shape_sdf(
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    rect_radii: vec4<f32>,
+    shape_type: u32,
+    polygon_id: u32,
+    vertex_count: u32,
+) -> f32 {
+    let size = half_size * 2.0;
+
+    switch shape_type {
+        case 0u: { // RoundedRect (optimized)
+            return sd_rounded_box(p, half_size, rect_radii);
+        }
+        case 1u: { // Ellipse (optimized)
+            return sd_ellipse(p, half_size);
+        }
+        case 3u: { // Line
+            let poly = polygons[polygon_id];
+            // Line endpoints from verts_01
+            let start = vec2<f32>(poly.verts_01.x, poly.verts_01.y) * size - half_size;
+            let end = vec2<f32>(poly.verts_01.z, poly.verts_01.w) * size - half_size;
+            // Cap style from verts_23.x
+            let cap_style = i32(poly.verts_23.x);
+            // Line width is element height
+            let half_width = half_size.y;
+
+            var d = sd_line(p, start, end, half_width, cap_style);
+
+            // Apply dash pattern if present
+            let dash = poly.verts_23.y;
+            let gap = poly.verts_23.z;
+            if dash > 0.0 && gap > 0.0 {
+                // Calculate position along line for dash pattern
+                let ba = end - start;
+                let pa = p - start;
+                let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+                let line_pos = h * length(ba);
+                let offset = poly.verts_23.w;
+
+                if !apply_dash_pattern(line_pos, dash, gap, offset) {
+                    d = 1e10;  // In gap, make invisible
+                }
+            }
+
+            return d;
+        }
+        case 2u: { // Polygon
+            let v = get_polygon_vertices(polygon_id, size, half_size);
+            let scale = min(size.x, size.y);
+            let r = get_polygon_radii(polygon_id, scale);
+            return sd_polygon_rounded(p, v, r, i32(vertex_count));
+        }
+        default: {
+            return sd_rounded_box(p, half_size, rect_radii);
+        }
+    }
+}
+
+// ============================================================================
+// Gradient Utilities
 // ============================================================================
 
 // Compute gradient interpolation factor based on angle
@@ -512,12 +859,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let half_size = in.size * 0.5;
 
-    // Clamp radii to prevent artifacts
+    // Clamp radii to prevent artifacts (used for RoundedRect shape)
     let max_radius = min(half_size.x, half_size.y);
     let radii = min(in.radii, vec4<f32>(max_radius));
 
-    // Main shape SDF
-    let dist = sd_rounded_box(skewed_pos, half_size, radii);
+    // Main shape SDF - dispatches to appropriate SDF based on shape_type
+    let dist = calculate_shape_sdf(
+        skewed_pos,
+        half_size,
+        radii,
+        in.shape_type,
+        in.polygon_id,
+        in.vertex_count
+    );
 
     // Anti-aliased edge calculation.
     // Minimum of 0.5 ensures stable anti-aliasing even with sub-pixel movement,
@@ -538,7 +892,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 shadow_pos.y - mat.skew_y * shadow_pos.x
             );
         }
-        let shadow_dist = sd_rounded_box(shadow_pos, half_size, radii);
+        // Shadow uses the same shape SDF
+        let shadow_dist = calculate_shape_sdf(
+            shadow_pos,
+            half_size,
+            radii,
+            in.shape_type,
+            in.polygon_id,
+            in.vertex_count
+        );
 
         // Soft shadow using smoothstep with configurable softness
         let shadow_alpha = 1.0 - smoothstep(-mat.shadow_softness, mat.shadow_softness * 0.5, shadow_dist);
