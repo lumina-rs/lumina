@@ -88,6 +88,19 @@ AccessKit on desktop, ARIA on web. Screen reader tested. If it's not accessible,
 
 All shapes use Signed Distance Fields (SDFs) with a single unit quad instanced for all rendering. Shadows computed analytically in shader. Shaders in `src/backend/shaders/`.
 
+**Shape Types:**
+
+| Type | ID | SDF Function | Notes |
+|------|----|--------------|-------|
+| RoundedRect | 0 | `sd_rounded_box` | Per-corner radii, default shape |
+| Ellipse | 1 | `sd_ellipse` | Circles, ovals |
+| Polygon | 2 | `sd_polygon_rounded` | Triangles, hexagons, stars, etc. |
+| Line | 3 | `sd_line` | Capsules with round/square/flat caps |
+
+**Polygon Buffer:** Complex shapes (polygons, lines) store vertex data in a GPU storage buffer indexed by `polygon_id`. Use `Shape::triangle()`, `Shape::hexagon()`, `Shape::star()`, etc. to create shapes, then register with `compositor.polygons_mut().add_shape(&shape)`.
+
+**Line Thickness:** For `Shape::Line`, thickness is controlled by the element's height (`half_size.y` in shader). A 200x4 quad renders a 4px thick line.
+
 ### GPU Constraints
 
 **Vertex Attribute Limit:** wgpu enforces a maximum of 16 vertex attribute locations (0-15). This is the lowest common denominator across D3D11, Vulkan, and Metal.
@@ -200,8 +213,9 @@ compositor.render(&device, &queue, RenderRequest { quads: &quads, ... })?;
 
 ## Implementation Status
 
-### Complete (Phases 1-6, 8-10, 8.5)
+### Complete (Phases 1-6, 8-10, 8.5, Shape Primitives)
 - Visual Core (SDF renderer with stylized effects)
+- **Shape Primitives** (ellipse, triangle, polygon, star, line, callout shapes)
 - Compositor (multi-pass blur, backdrop effects)
 - Text & Layout (cosmic-text, Taffy flexbox/grid)
 - Developer API (View, Style, Signal/Effect/Computed, spring physics)

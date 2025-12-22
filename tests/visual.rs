@@ -26,6 +26,7 @@
 //! - `tests/golden/gradients/` - Gradient rendering
 //! - `tests/golden/accessibility/` - Accessibility fallbacks
 //! - `tests/golden/edge_cases/` - Edge case handling
+//! - `tests/golden/shapes/` - Shape primitives (ellipse, triangles, polygons, lines)
 
 mod common;
 
@@ -52,3 +53,6 @@ mod scalable_text;
 
 #[path = "visual/feedback.rs"]
 mod feedback;
+
+#[path = "visual/shapes.rs"]
+mod shapes;

@@ -102,7 +102,7 @@ This is the foundation. **[lumina-ui](https://github.com/example/lumina-ui)** bu
 ### Developer Ergonomics
 
 ```rust
-use lumina::{View, Style, Color};
+use lumina::{View, Style, Color, Shape, TriangleDirection};
 
 // Declarative, type-safe, zero-magic
 let card = View::new()
@@ -113,6 +113,23 @@ let card = View::new()
             .backdrop(24.0)  // Real background blur
             .shadow(20.0, Color::BLACK.with_alpha(0.4), [0.0, 8.0])
             .padding(24.0),
+    );
+
+// Shape primitives for icons, indicators, decorations
+let dropdown_indicator = View::new()
+    .style(
+        Style::new()
+            .shape(Shape::triangle(TriangleDirection::Down))
+            .background(Color::GRAY)
+            .size(12.0, 8.0),
+    );
+
+let status_dot = View::new()
+    .style(
+        Style::new()
+            .shape(Shape::Ellipse)  // Circle when width == height
+            .background(Color::GREEN)
+            .size(8.0, 8.0),
     );
 ```
 
@@ -384,6 +401,7 @@ Advanced capabilities we're working on that others don't have:
 ### What's Complete
 
 - **SDF renderer** with stylized effects (skew, rotation, distortion, textures)
+- **Shape primitives** — ellipse, triangle, polygon, star, line, callout shapes with SDF rendering
 - **Multi-pass compositor** with real-time blur and backdrop effects
 - **Text rendering** with cosmic-text (shaping, ligatures, emoji)
 - **Flexbox/Grid layout** via Taffy
