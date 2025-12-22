@@ -468,6 +468,25 @@ impl<'window> Renderer<'window> {
         self.compositor.set_scale_factor(scale);
     }
 
+    /// Converts physical pixel coordinates to logical coordinates.
+    ///
+    /// Use this to convert mouse/touch positions from window events
+    /// (which are in physical pixels) to the logical coordinate system
+    /// used by Lumina for layout and hit testing.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// WindowEvent::CursorMoved { position, .. } => {
+    ///     let (x, y) = renderer.to_logical(position.x as f32, position.y as f32);
+    ///     // Use (x, y) for hit testing against view bounds
+    /// }
+    /// ```
+    #[inline]
+    pub fn to_logical(&self, physical_x: f32, physical_y: f32) -> (f32, f32) {
+        self.compositor.to_logical(physical_x, physical_y)
+    }
+
     /// Returns a reference to the underlying Compositor.
     ///
     /// Use this for advanced rendering scenarios that need direct

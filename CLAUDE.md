@@ -39,6 +39,24 @@ Linux/Vulkan is the **primary** target. SteamOS/Steam Deck is a priority. Waylan
 ### 4. Accessibility is Non-Negotiable
 AccessKit on desktop, ARIA on web. Screen reader tested. If it's not accessible, it's not done.
 
+### 5. Ergonomics First
+**The best API is the one users don't have to think about.** Every public interface should feel obvious and require minimal boilerplate.
+
+- **Always use the highest-level API available.** If `Renderer` exists, don't use `Compositor` directly. If `Renderer::from_arc_window()` exists, don't manually create device/queue/surface.
+- **Hide complexity, expose simplicity.** Users shouldn't need to understand GPU internals to render a button. Coordinate conversion, HiDPI scaling, buffer management—these should be invisible.
+- **One way to do common things.** If there are multiple ways to accomplish the same task, the simple way should be obvious and the complex way should only be needed for advanced use cases.
+- **Examples are the API test.** If an example requires 60 lines of boilerplate, the API is wrong. Refactor until examples are clean.
+- **Question every manual step.** If the user has to manually convert coordinates, manually manage scale factors, or manually wire up components that always go together—that's a missing convenience method.
+
+#### Ergonomics Checklist
+
+When writing or reviewing code, ask:
+- [ ] Am I using the highest-level API that accomplishes this task?
+- [ ] Could this be a one-liner instead of five lines?
+- [ ] Does the user need to know implementation details to use this correctly?
+- [ ] Is there a convenience method that should exist but doesn't?
+- [ ] Would a new user understand this code without reading the docs?
+
 ## Pre-Release Status
 
 **Lumina is pre-1.0. Breaking API changes are expected and encouraged.**
@@ -316,6 +334,7 @@ compositor/
 6. **No unused code** - Never leave unused fields/variables/functions
 7. **No shortcuts** - If something feels hacky, it probably is
 8. **Keep modules focused** - Follow the file size guidelines above
+9. **Ergonomics over internals** - When writing examples or tests, always use the highest-level API. If you find yourself writing boilerplate, add a convenience method instead.
 
 ### API Design Standards
 
@@ -327,6 +346,12 @@ This document defines required patterns for:
 - Re-exports from crate root
 - Naming conventions
 - Documentation requirements
+
+**Ergonomics requirements:**
+- Every low-level API must have a high-level convenience wrapper
+- Common multi-step operations should have single-method shortcuts
+- Coordinate conversion, scaling, and buffer management should be invisible to users
+- If an example needs manual setup that could be automated, add a convenience constructor
 
 All new features must pass the API Review Checklist before merging.
 
@@ -505,6 +530,12 @@ When implementing features or fixing bugs, **always flag code smells** you encou
 6. **Primitive obsession** - Passing many loose parameters instead of a cohesive type.
 
 7. **Abstraction bypass** - Code that reimplements or hardcodes values that an existing abstraction already handles (e.g., examples hardcoding `wgpu::PresentMode::AutoVsync` instead of using `PresentationMode::select_best()`). If an abstraction exists, use it.
+
+8. **Using low-level API when high-level exists** - Examples or code using `Compositor` directly when `Renderer` would suffice, or manually creating `wgpu::Device`/`Queue` when `Renderer::from_arc_window()` handles it. Always prefer the highest-level API that accomplishes the task.
+
+9. **Missing convenience methods** - When users must perform multi-step operations that always go together (e.g., manual coordinate conversion via `scale_factor()` when a `to_logical()` method should exist). If you see manual boilerplate, add a convenience method.
+
+10. **Boilerplate in examples** - Examples requiring 50+ lines of setup before doing anything interesting. Examples are the API's report card—if they're verbose, the API needs work.
 
 #### How to Flag
 

@@ -1,18 +1,21 @@
 //! View API Demo - Task Manager
 //!
-//! This example demonstrates Lumina's high-level View API:
+//! This example demonstrates Lumina's high-level View API with the simplest rendering setup:
 //!
+//! - **Renderer**: High-level API that owns GPU state (no manual device/queue/surface management)
 //! - **View/Style API**: Declarative UI construction with `View::new().with_style(...)`
 //! - **ViewTree**: Automatic layout computation and quad generation
 //! - **Integrated Text**: Text as part of the View tree via `.text()` and `queue_positioned_text()`
 //! - **Reactive State**: Signal/Computed for data binding
 //! - **Mouse Interaction**: Buttons with hover states and cursor changes
-//! - **Cursor Styles**: `CursorStyle::Pointer` for clickable elements
-//! - **HiDPI Support**: Automatic scaling via `set_scale_factor()`
+//! - **HiDPI Support**: Automatic via `Renderer::from_arc_window()`
 //!
 //! ## Key API Pattern
 //!
 //! ```ignore
+//! // Create renderer - handles ALL GPU initialization
+//! let renderer = Renderer::from_arc_window(window, width, height).await?;
+//!
 //! // Build UI with text as part of the View tree
 //! let ui = View::new()
 //!     .with_style(|s| s.column().padding(24.0))
@@ -23,15 +26,13 @@
 //!
 //! // Layout with text measurement
 //! let mut tree = ViewTree::new(ui)?;
-//! tree.compute_layout_with_text(w, h, compositor.text_renderer_mut().unwrap())?;
+//! let text_renderer = renderer.compositor_mut().text_renderer_mut().unwrap();
+//! tree.compute_layout_with_text(w, h, text_renderer)?;
 //!
-//! // Generate quads and text together
+//! // Generate quads and text, queue, render
 //! let quads = tree.generate_quads();
-//! let text = tree.generate_positioned_text();
-//!
-//! // Queue text and render - text is included automatically
-//! compositor.queue_positioned_text(&text);
-//! compositor.render(...)?;
+//! renderer.compositor_mut().queue_positioned_text(&tree.generate_positioned_text());
+//! renderer.frame(clear_color, time)?.quads(&quads).present()?;
 //! ```
 //!
 //! Controls:
@@ -44,9 +45,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{Compositor, CompositorBuilder, RenderRequest};
-use lumina::{AlignItems, Color, Computed, CursorStyle, JustifyContent, Signal, View, ViewTree};
+use lumina::{AlignItems, Color, Computed, CursorStyle, JustifyContent, Renderer, Signal, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -240,10 +239,11 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
         // Right side: progress + button
         .child(
             View::new()
-                .with_style(|s| s.row().align(AlignItems::Center).gap(16.0))
+                .with_style(|s| s.row().align(AlignItems::Center).gap(16.0).flex_shrink(0.0))
                 // Progress indicator
                 .child(
                     View::new()
+                        .with_style(|s| s.flex_shrink(0.0))
                         .text(progress)
                         .font_size(14.0)
                         .text_color(theme.text_dim),
@@ -321,7 +321,7 @@ fn build_task_card(
         // Text content (title + status in a column)
         .child(
             View::new()
-                .with_style(|s| s.column().gap(4.0).margin_edges(0.0, 0.0, 0.0, 12.0))
+                .with_style(|s| s.column().gap(4.0).margin_edges(0.0, 0.0, 0.0, 12.0).flex_grow(1.0))
                 .child(
                     View::new()
                         .text(&task.title)
@@ -344,6 +344,7 @@ fn build_checkbox(theme: &Theme, checked: bool) -> View {
             .size(CHECKBOX_SIZE, CHECKBOX_SIZE)
             .corner_radius(5.0)
             .margin_edges(0.0, 0.0, 0.0, 16.0)
+            .flex_shrink(0.0)
             .center();
 
         if checked {
@@ -392,10 +393,12 @@ fn build_footer(theme: &Theme, w: f32) -> View {
             s.width(w - PADDING * 2.0)
                 .height(32.0)
                 .margin_edges(0.0, PADDING, PADDING, PADDING)
+                .row()
                 .align(AlignItems::Center)
         })
         .child(
             View::new()
+                .with_style(|s| s.flex_grow(1.0))
                 .text("1-4: Toggle | A: Add | D: Delete | T: Theme | Q: Quit")
                 .font_size(11.0)
                 .text_color(theme.text_dim),
@@ -419,81 +422,6 @@ fn build_ui(
         .child(build_footer(theme, w))
 }
 
-// ============================================================================
-// GPU State
-// ============================================================================
-
-struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let surface = instance.create_surface(window)?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&caps),
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
-        surface.configure(&device, &surface_config);
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_config,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-}
 
 // ============================================================================
 // Application
@@ -501,8 +429,7 @@ impl GpuState {
 
 struct App {
     window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
+    renderer: Option<Renderer<'static>>,
     state: AppState,
     start_time: Instant,
     mouse_pos: (f32, f32),
@@ -514,8 +441,7 @@ impl App {
     fn new() -> Self {
         Self {
             window: None,
-            gpu: None,
-            compositor: None,
+            renderer: None,
             state: AppState::new(),
             start_time: Instant::now(),
             mouse_pos: (0.0, 0.0),
@@ -535,15 +461,12 @@ impl App {
         }
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        let Some(ref gpu) = self.gpu else {
-            return Ok(());
-        };
-        let Some(ref mut compositor) = self.compositor else {
-            return Ok(());
+    fn render(&mut self) {
+        let Some(ref mut renderer) = self.renderer else {
+            return;
         };
 
-        let (w, h) = compositor.logical_size();
+        let (w, h) = renderer.size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Get reactive state
@@ -568,11 +491,12 @@ impl App {
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");
 
         // =====================================================================
-        // KEY API: Layout with text measurement via compositor's TextRenderer
+        // KEY API: Layout with text measurement via Renderer's text support
         // =====================================================================
-        let text_renderer = compositor
+        let text_renderer = renderer
+            .compositor_mut()
             .text_renderer_mut()
-            .expect("compositor should have text support");
+            .expect("renderer should have text support");
         tree.compute_layout_with_text(w, h, text_renderer)
             .expect("layout computation failed");
 
@@ -600,51 +524,29 @@ impl App {
         }
 
         // =====================================================================
-        // KEY API: Queue positioned text - it will be rendered automatically
+        // KEY API: Queue positioned text - rendered automatically in present()
         // =====================================================================
-        compositor.queue_positioned_text(&positioned_text);
-
-        // Render
-        let output = gpu.surface.get_current_texture()?;
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
+        renderer.compositor_mut().queue_positioned_text(&positioned_text);
 
         // =====================================================================
-        // KEY API: Single render call - quads AND text rendered together
+        // KEY API: Single frame() call handles everything - quads AND text
         // =====================================================================
-        compositor
-            .render(
-                &gpu.device,
-                &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &quads,
-                    clear_color: wgpu::Color {
-                        r: theme.bg.r as f64,
-                        g: theme.bg.g as f64,
-                        b: theme.bg.b as f64,
-                        a: 1.0,
-                    },
-                    time,
-                    damage: None,
-                    texture: None,
-                    backdrop: None,
-                cursor: None,
-                },
-            )
-            .expect("render failed");
+        let clear_color = wgpu::Color {
+            r: theme.bg.r as f64,
+            g: theme.bg.g as f64,
+            b: theme.bg.b as f64,
+            a: 1.0,
+        };
 
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        let result = renderer
+            .frame(clear_color, time)
+            .map(|frame| frame.quads(&quads).present());
 
-        Ok(())
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("Render error: {e}"),
+            Err(e) => eprintln!("Frame error: {e}"),
+        }
     }
 }
 
@@ -662,42 +564,38 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
         let scale_factor = window.scale_factor() as f32;
 
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
-
         // =====================================================================
-        // KEY API: Create compositor with integrated text support
+        // KEY API: Renderer handles ALL GPU initialization - device, queue,
+        // surface, compositor, text support, HiDPI scaling
         // =====================================================================
-        let compositor = CompositorBuilder::new()
-            .size(size.width, size.height)
-            .scale(scale_factor)
-            .with_text() // Enable high-level text API
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
-            .expect("Failed to create compositor");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+        ))
+        .expect("Failed to create renderer");
 
         self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.compositor = Some(compositor);
+        self.renderer = Some(renderer);
         self.start_time = Instant::now();
 
         println!("Lumina View API Demo - Task Manager");
         println!("====================================");
         println!("Scale factor: {:.1}x", scale_factor);
         println!();
-        println!("This demo uses integrated View + Text API:");
+        println!("This demo uses high-level Renderer + View API:");
+        println!();
+        println!("  // Renderer handles ALL GPU setup");
+        println!("  let renderer = Renderer::from_arc_window(window, w, h).await?;");
         println!();
         println!("  // Text is part of the View tree");
         println!("  View::new()");
         println!("      .text(\"Task Manager\")");
         println!("      .font_size(24.0)");
-        println!("      .text_color(theme.text)");
         println!();
-        println!("  // Layout with text measurement");
-        println!("  tree.compute_layout_with_text(w, h, text_renderer)?;");
-        println!();
-        println!("  // Queue and render together");
-        println!("  compositor.queue_positioned_text(&tree.generate_positioned_text());");
-        println!("  compositor.render(...)?;");
+        println!("  // Layout, queue text, render - all via Renderer");
+        println!("  renderer.compositor_mut().queue_positioned_text(&text);");
+        println!("  renderer.frame(color, time)?.quads(&quads).present()?;");
         println!();
         println!("Controls:");
         println!("  Click tasks to toggle completion");
@@ -711,8 +609,9 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
 
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(ref compositor) = self.compositor {
-                    self.mouse_pos = compositor.to_logical(position.x as f32, position.y as f32);
+                if let Some(ref renderer) = self.renderer {
+                    // Convert physical to logical coordinates
+                    self.mouse_pos = renderer.to_logical(position.x as f32, position.y as f32);
                     self.update_hover();
 
                     // Update cursor based on hover state
@@ -750,16 +649,13 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
+                if let Some(ref mut renderer) = self.renderer {
+                    renderer.resize(size.width, size.height);
                 }
             }
 
             WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render() {
-                    eprintln!("Render error: {e}");
-                }
+                self.render();
                 if let Some(ref window) = self.window {
                     window.request_redraw();
                 }
