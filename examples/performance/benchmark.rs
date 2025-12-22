@@ -11,6 +11,7 @@
 //! Controls:
 //! - Space: Pause/Resume animation
 //! - Up/Down: Adjust quad count
+//! - 1-6: Switch shape mode (RoundedRect, Ellipse, Triangle, Hexagon, Star, Mixed)
 //! - Q/Escape: Quit
 
 use std::collections::VecDeque;
@@ -20,7 +21,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::RenderRequest;
-use lumina::{Compositor, Quad};
+use lumina::{Compositor, Quad, Shape, Style, TriangleDirection, CLASSIC_STAR_RATIO};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -29,6 +30,30 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 const QUAD_COUNT: usize = 10_000;
 const FPS_SAMPLE_COUNT: usize = 120;
+
+/// Shape rendering mode for benchmarking different primitive types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShapeMode {
+    RoundedRect,
+    Ellipse,
+    Triangle,
+    Hexagon,
+    Star,
+    Mixed,
+}
+
+impl ShapeMode {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::RoundedRect => "RoundedRect",
+            Self::Ellipse => "Ellipse",
+            Self::Triangle => "Triangle",
+            Self::Hexagon => "Hexagon",
+            Self::Star => "Star",
+            Self::Mixed => "Mixed",
+        }
+    }
+}
 
 // ============================================================================
 // GPU State
@@ -110,7 +135,13 @@ impl GpuState {
 // Benchmark Quad Generation
 // ============================================================================
 
-fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) -> Vec<Quad> {
+fn create_benchmark_instances(
+    width: f32,
+    height: f32,
+    time: f32,
+    count: usize,
+    mode: ShapeMode,
+) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(count);
 
     // Grid layout with animation
@@ -139,7 +170,7 @@ fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) 
         let hue = ((i as f32 / count as f32) + time * 0.1) % 1.0;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.8, 0.5);
 
-        // Varying corner radius
+        // Varying corner radius (for RoundedRect mode)
         let radius = (size * 0.3) * ((i % 5) as f32 / 4.0);
 
         // Some quads have shadows (every 10th)
@@ -151,22 +182,50 @@ fn create_benchmark_instances(width: f32, height: f32, time: f32, count: usize) 
         let has_border = i % 7 == 0;
         let border_width = if has_border { 1.0 } else { 0.0 };
 
-        // Some quads are skewed (every 13th)
-        let skew = if i % 13 == 0 { 0.1 } else { 0.0 };
+        // Select shape based on mode
+        let shape = match mode {
+            ShapeMode::RoundedRect => Shape::RoundedRect,
+            ShapeMode::Ellipse => Shape::Ellipse,
+            ShapeMode::Triangle => {
+                let dirs = [
+                    TriangleDirection::Up,
+                    TriangleDirection::Down,
+                    TriangleDirection::Left,
+                    TriangleDirection::Right,
+                ];
+                Shape::triangle(dirs[i % 4])
+            }
+            ShapeMode::Hexagon => Shape::hexagon(),
+            ShapeMode::Star => Shape::star(5, CLASSIC_STAR_RATIO),
+            ShapeMode::Mixed => {
+                // Cycle through different shapes for realistic UI mix
+                match i % 6 {
+                    0 => Shape::RoundedRect,
+                    1 => Shape::Ellipse,
+                    2 => Shape::triangle(TriangleDirection::Down),
+                    3 => Shape::hexagon(),
+                    4 => Shape::star(5, CLASSIC_STAR_RATIO),
+                    _ => Shape::diamond(),
+                }
+            }
+        };
 
-        // Some quads rotate (every 17th)
-        let rotation = if i % 17 == 0 { time * 0.5 } else { 0.0 };
+        let style = Style::new()
+            .shape(shape)
+            .background(Color::new(r, g, b, 1.0))
+            .corner_radius(radius) // Only affects RoundedRect
+            .border(border_width, Color::new(1.0, 1.0, 1.0, 0.5))
+            .shadow(
+                shadow_softness,
+                Color::new(0.0, 0.0, 0.0, shadow_alpha),
+                [2.0, 3.0],
+            );
 
         instances.push(
             Quad::new()
                 .at(base_x + offset_x, base_y + offset_y)
                 .size(size, size)
-                .color(Color::new(r, g, b, 1.0))
-                .corner_radii([radius, radius, radius, radius])
-                .border(border_width, Color::new(1.0, 1.0, 1.0, 0.5))
-                .shadow(shadow_softness, Color::new(0.0, 0.0, 0.0, shadow_alpha), [2.0, 3.0])
-                .skew(skew)
-                .rotation(rotation),
+                .with_style(style),
         );
     }
 
@@ -204,6 +263,7 @@ struct BenchmarkApp {
     frame_count: u64,
     quad_count: usize,
     paused: bool,
+    shape_mode: ShapeMode,
 }
 
 impl BenchmarkApp {
@@ -218,6 +278,7 @@ impl BenchmarkApp {
             frame_count: 0,
             quad_count: QUAD_COUNT,
             paused: false,
+            shape_mode: ShapeMode::RoundedRect,
         }
     }
 
@@ -263,6 +324,7 @@ impl BenchmarkApp {
         println!("Min frame time: {:.2}ms", self.min_frame_time_ms());
         println!("Max frame time: {:.2}ms", self.max_frame_time_ms());
         println!("Quad count: {}", self.quad_count);
+        println!("Shape mode: {}", self.shape_mode.name());
 
         let target_met = self.avg_fps() >= 60.0;
         println!();
@@ -294,7 +356,7 @@ impl BenchmarkApp {
 
         // Use compositor's logical size for layout (handles HiDPI automatically)
         let (width, height) = compositor.logical_size();
-        let instances = create_benchmark_instances(width, height, time, self.quad_count);
+        let instances = create_benchmark_instances(width, height, time, self.quad_count, self.shape_mode);
 
         // Get surface texture
         let output = gpu.surface.get_current_texture()?;
@@ -346,12 +408,13 @@ impl BenchmarkApp {
         // Print stats every 120 frames
         if self.frame_count % 120 == 0 {
             println!(
-                "FPS: {:.1} | Frame: {:.2}ms (min: {:.2}ms, max: {:.2}ms) | Quads: {}",
+                "FPS: {:.1} | Frame: {:.2}ms (min: {:.2}ms, max: {:.2}ms) | Quads: {} | Shape: {}",
                 self.avg_fps(),
                 self.avg_frame_time_ms(),
                 self.min_frame_time_ms(),
                 self.max_frame_time_ms(),
                 self.quad_count,
+                self.shape_mode.name(),
             );
         }
 
@@ -399,6 +462,7 @@ impl ApplicationHandler for BenchmarkApp {
         println!("Controls:");
         println!("  Space: Pause/Resume animation");
         println!("  Up/Down: Adjust quad count");
+        println!("  1-6: Switch shape mode (RoundedRect, Ellipse, Triangle, Hexagon, Star, Mixed)");
         println!("  Q/Escape: Quit");
         println!();
     }
@@ -427,6 +491,30 @@ impl ApplicationHandler for BenchmarkApp {
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
                             self.quad_count = self.quad_count.saturating_sub(1000).max(100);
                             println!("Quad count: {}", self.quad_count);
+                        }
+                        PhysicalKey::Code(KeyCode::Digit1) => {
+                            self.shape_mode = ShapeMode::RoundedRect;
+                            println!("Shape mode: {}", self.shape_mode.name());
+                        }
+                        PhysicalKey::Code(KeyCode::Digit2) => {
+                            self.shape_mode = ShapeMode::Ellipse;
+                            println!("Shape mode: {}", self.shape_mode.name());
+                        }
+                        PhysicalKey::Code(KeyCode::Digit3) => {
+                            self.shape_mode = ShapeMode::Triangle;
+                            println!("Shape mode: {}", self.shape_mode.name());
+                        }
+                        PhysicalKey::Code(KeyCode::Digit4) => {
+                            self.shape_mode = ShapeMode::Hexagon;
+                            println!("Shape mode: {}", self.shape_mode.name());
+                        }
+                        PhysicalKey::Code(KeyCode::Digit5) => {
+                            self.shape_mode = ShapeMode::Star;
+                            println!("Shape mode: {}", self.shape_mode.name());
+                        }
+                        PhysicalKey::Code(KeyCode::Digit6) => {
+                            self.shape_mode = ShapeMode::Mixed;
+                            println!("Shape mode: {}", self.shape_mode.name());
                         }
                         _ => {}
                     }

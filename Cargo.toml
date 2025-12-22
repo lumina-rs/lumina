@@ -245,11 +245,135 @@ codegen-units = 1    # Better optimization
 strip = true         # Strip symbols
 panic = "abort"      # Smaller panic handling
 
-# === Feature-gated examples ===
+# === Examples ===
+# Organized by category in subdirectories
+
+# --- Basics ---
+[[example]]
+name = "hello_lumina"
+path = "examples/basics/hello_lumina.rs"
+
+[[example]]
+name = "render_to_png"
+path = "examples/basics/render_to_png.rs"
+
+# --- Shapes ---
+[[example]]
+name = "shapes_demo"
+path = "examples/shapes/shapes_demo.rs"
+
+[[example]]
+name = "texture_demo"
+path = "examples/shapes/texture_demo.rs"
+
+# --- Text ---
+[[example]]
+name = "text_demo"
+path = "examples/text/text_demo.rs"
+
+[[example]]
+name = "styled_text_demo"
+path = "examples/text/styled_text_demo.rs"
+
+[[example]]
+name = "text_transform_demo"
+path = "examples/text/text_transform_demo.rs"
+
+[[example]]
+name = "compositor_text_demo"
+path = "examples/text/compositor_text_demo.rs"
+
+[[example]]
+name = "ime_demo"
+path = "examples/text/ime_demo.rs"
+
+# --- Materials ---
+[[example]]
+name = "backdrop_demo"
+path = "examples/materials/backdrop_demo.rs"
+
+[[example]]
+name = "material_gallery"
+path = "examples/materials/material_gallery.rs"
+
+[[example]]
+name = "materials_comparison"
+path = "examples/materials/materials_comparison.rs"
+
+[[example]]
+name = "materials_showcase"
+path = "examples/materials/materials_showcase.rs"
+
+[[example]]
+name = "vibrancy_demo"
+path = "examples/materials/vibrancy_demo.rs"
+
+# --- Layout ---
+[[example]]
+name = "layout_demo"
+path = "examples/layout/layout_demo.rs"
+
+[[example]]
+name = "view_demo"
+path = "examples/layout/view_demo.rs"
+
+# --- State ---
+[[example]]
+name = "state_demo"
+path = "examples/state/state_demo.rs"
+
+[[example]]
+name = "state_ui_demo"
+path = "examples/state/state_ui_demo.rs"
+
+# --- Performance ---
+[[example]]
+name = "benchmark"
+path = "examples/performance/benchmark.rs"
+
+[[example]]
+name = "high_refresh_demo"
+path = "examples/performance/high_refresh_demo.rs"
+
+[[example]]
+name = "late_latch_demo"
+path = "examples/performance/late_latch_demo.rs"
 
 [[example]]
 name = "physics_recorder_demo"
+path = "examples/performance/physics_recorder_demo.rs"
 required-features = ["dev-tools"]
+
+# --- Integration ---
+[[example]]
+name = "game_overlay"
+path = "examples/integration/game_overlay.rs"
+
+[[example]]
+name = "game_hud_demo"
+path = "examples/integration/game_hud_demo.rs"
+
+[[example]]
+name = "music_visualizer"
+path = "examples/integration/music_visualizer.rs"
+
+[[example]]
+name = "compositor_demo"
+path = "examples/integration/compositor_demo.rs"
+
+[[example]]
+name = "desktop_compositor"
+path = "examples/integration/desktop_compositor.rs"
+
+# --- Applications ---
+[[example]]
+name = "app_demo"
+path = "examples/applications/app_demo.rs"
+
+# --- Platform ---
+[[example]]
+name = "kiosk_demo"
+path = "examples/platform/kiosk_demo.rs"
 
 # === Feature-gated tests ===
 
