@@ -983,9 +983,11 @@ impl Material {
 
     /// Apple-style liquid glass (macOS Sequoia / iOS 18).
     ///
-    /// Translucent panel with backdrop blur, subtle dark tint, and thin
-    /// light border. The effect is refined and minimal - no prominent
-    /// specular highlights or distortion.
+    /// Full optical effect with:
+    /// - G3-continuous squircle geometry (corner smoothing)
+    /// - Convex lens refraction (center magnification)
+    /// - Cursor-reactive specular highlights
+    /// - Subtle backdrop blur with vibrancy
     ///
     /// Best for: Floating panels, sidebars, modal overlays, volume controls
     ///
@@ -993,15 +995,27 @@ impl Material {
     /// like `Color::new(0.1, 0.1, 0.12, 0.7)`.
     pub fn liquid_glass() -> Self {
         use crate::compositor::BackdropConfig;
+
+        // Configure backdrop with convex lens displacement
+        let mut backdrop = BackdropConfig::default()
+            .blur_radius(24.0) // Less blur than frosted glass
+            .vibrancy(1.05)
+            .brightness(-0.05);
+        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
+        backdrop.displacement_strength = 0.06;
+        backdrop.displacement_ior = 1.4;
+
         Self::new()
-            .backdrop_blur(
-                BackdropConfig::default()
-                    .blur_radius(40.0)
-                    .vibrancy(1.05)
-                    .brightness(-0.08),
-            )
-            // Very subtle edge darkening for depth
-            .inset(0.15, 20.0)
+            // Geometry: G3-continuous squircle
+            .corner_smoothing(0.6)
+            // Refraction: Convex lens with subtle magnification
+            .backdrop_blur(backdrop)
+            // Surface: Sharp wet highlights with cursor tracking
+            .specular(0.6, 12.0)
+            .light_position(0.5, 0.0)
+            .dynamic_lighting(LightingMode::Cursor, 0.4)
+            // Depth: Subtle inset
+            .inset(0.12, 16.0)
             // Thin light border - the signature Apple look
             .border(1.0, Color::WHITE.with_alpha(0.12))
     }
