@@ -2,6 +2,7 @@
 
 use crate::api::cursor::CursorStyle;
 use crate::api::rotation3d::Rotation3D;
+use crate::api::shape::{Shape, StrokePattern};
 use crate::api::Color;
 
 /// Texture identifier for material system.
@@ -322,6 +323,19 @@ pub struct Style {
 
     // === Visual Properties ===
 
+    /// Shape primitive for this element.
+    ///
+    /// By default, elements are rounded rectangles (`Shape::RoundedRect`).
+    /// Use `Shape::Ellipse` for circles/ovals, `Shape::Line` for separators,
+    /// or `Shape::Polygon` (via constructors like `Shape::triangle()`) for
+    /// custom shapes.
+    pub shape: Shape,
+
+    /// Stroke pattern for dashed/dotted lines and borders.
+    ///
+    /// Applies to `Shape::Line` fill and to borders on any shape.
+    pub stroke_pattern: StrokePattern,
+
     /// Background color
     pub background: Color,
     /// Corner radii [top-left, top-right, bottom-right, bottom-left]
@@ -476,6 +490,8 @@ impl Style {
             inset_bottom: None,
             inset_left: None,
             // Visual defaults
+            shape: Shape::RoundedRect,
+            stroke_pattern: StrokePattern::SOLID,
             background: Color::TRANSPARENT,
             corner_radii: [0.0; 4],
             border_width: 0.0,
@@ -745,6 +761,79 @@ impl Style {
     }
 
     // === Visual Builders ===
+
+    /// Sets the shape primitive for this element.
+    ///
+    /// By default, elements are rounded rectangles. Use this to render
+    /// triangles, ellipses, polygons, callouts, or stars instead.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Shape, TriangleDirection};
+    ///
+    /// // Dropdown indicator triangle
+    /// Style::new()
+    ///     .shape(Shape::triangle(TriangleDirection::Down))
+    ///     .size(12.0, 8.0)
+    ///     .background(Color::GRAY);
+    ///
+    /// // Circular avatar
+    /// Style::new()
+    ///     .shape(Shape::Ellipse)
+    ///     .size(48.0, 48.0)
+    ///     .background(Color::BLUE);
+    ///
+    /// // Hexagonal button
+    /// Style::new()
+    ///     .shape(Shape::hexagon())
+    ///     .size(80.0, 80.0);
+    /// ```
+    #[inline]
+    pub const fn shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    /// Sets shape to an ellipse/circle.
+    ///
+    /// Convenience method equivalent to `.shape(Shape::Ellipse)`.
+    /// A square element produces a perfect circle.
+    #[inline]
+    pub const fn ellipse(mut self) -> Self {
+        self.shape = Shape::Ellipse;
+        self
+    }
+
+    /// Sets the stroke pattern for dashed/dotted lines and borders.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Shape, StrokePattern, Color};
+    ///
+    /// // Dashed separator line
+    /// Style::new()
+    ///     .shape(Shape::line_horizontal())
+    ///     .size(200.0, 1.0)
+    ///     .stroke_pattern(StrokePattern::dashed(8.0, 4.0))
+    ///     .background(Color::GRAY);
+    ///
+    /// // Dotted focus indicator
+    /// Style::new()
+    ///     .border(1.0, Color::BLUE)
+    ///     .stroke_pattern(StrokePattern::dotted(2.0));
+    ///
+    /// // Animated "marching ants" selection
+    /// Style::new()
+    ///     .border(1.0, Color::BLACK)
+    ///     .stroke_pattern(StrokePattern::dashed(4.0, 4.0).with_offset(time * 30.0));
+    /// ```
+    #[inline]
+    pub const fn stroke_pattern(mut self, pattern: StrokePattern) -> Self {
+        self.stroke_pattern = pattern;
+        self
+    }
 
     /// Sets the background color.
     #[inline]

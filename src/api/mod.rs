@@ -21,6 +21,7 @@ pub mod events;
 pub mod ime;
 mod quad;
 mod rotation3d;
+mod shape;
 pub mod shortcuts;
 mod state;
 mod style;
@@ -32,6 +33,12 @@ pub use color::Color;
 pub use cursor::CursorStyle;
 pub use display::DisplayConfig;
 pub use rotation3d::Rotation3D;
+pub use shape::{
+    CalloutConfig, CapStyle, Edge, JoinStyle, Shape, ShapeError, StrokePattern,
+    TriangleDirection, CALLOUT_POINTER_HEIGHT_MAX, CALLOUT_POINTER_HEIGHT_MIN,
+    CALLOUT_POINTER_WIDTH_MAX, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
+    CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, MAX_POLYGON_VERTICES,
+};
 pub use drag_drop::{DragDropHandler, DragState, FileFilter};
 pub use events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 pub use ime::{ImeEvent, ImeState, PreeditStyle};

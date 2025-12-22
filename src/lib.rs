@@ -74,6 +74,11 @@ pub use api::{
     Style, TextureId, View, ViewId,
     // Quad (direct GPU rendering with fluent API)
     Quad,
+    // Shape primitives
+    CalloutConfig, CapStyle, Edge, JoinStyle, Shape, ShapeError, StrokePattern, TriangleDirection,
+    CALLOUT_POINTER_HEIGHT_MAX, CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MAX,
+    CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX, CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO,
+    MAX_POLYGON_VERTICES,
     // Text content types
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
     // IME (Input Method Editor) types
@@ -95,6 +100,8 @@ pub use backend::{Frame, HeadlessConfig, HeadlessContext, HeadlessError, Present
 pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagingBuffer};
 // Backend re-exports - material system
 pub use backend::{Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial};
+// Backend re-exports - polygon buffer
+pub use backend::{PolygonBuffer, PolygonData, PolygonError};
 // Backend re-exports - gradient system
 pub use backend::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,

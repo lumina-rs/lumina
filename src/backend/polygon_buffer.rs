@@ -1,0 +1,492 @@
+//! Polygon storage buffer for shape primitives.
+//!
+//! This module provides GPU-side storage for polygon vertex data used by
+//! non-rectangular shapes (triangles, stars, callouts, etc.) and lines.
+//!
+//! # Architecture
+//!
+//! Polygons follow the same pattern as materials: data is stored in a GPU
+//! storage buffer and referenced by ID from `QuadInstance::polygon_id`.
+//!
+//! ```text
+//! QuadInstance { polygon_id: 3, ... }
+//!                      │
+//!                      ▼
+//! ┌──────────────────────────────────────────┐
+//! │             PolygonBuffer                │
+//! │  [0] DEFAULT  [1] ...  [2] ...  [3] ◄───┼── triangle data
+//! └──────────────────────────────────────────┘
+//! ```
+//!
+//! # Usage
+//!
+//! ```ignore
+//! // Polygons are typically created via Style/Shape, not directly
+//! let shape = Shape::triangle(TriangleDirection::Down);
+//!
+//! // The compositor/renderer handles polygon buffer management internally
+//! ```
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::{CapStyle, Shape, StrokePattern};
+
+/// Error type for polygon buffer operations.
+#[derive(Debug, thiserror::Error)]
+pub enum PolygonError {
+    /// Failed to create polygon buffer.
+    #[error("Failed to create polygon buffer: {0}")]
+    BufferCreation(String),
+
+    /// Polygon buffer sync failed.
+    #[error("Polygon buffer sync failed: {0}")]
+    SyncFailed(String),
+}
+
+/// GPU-side polygon data for SDF rendering.
+///
+/// Stores vertex positions and per-vertex corner radii for arbitrary polygons.
+/// Also used to store line segment data (endpoints, cap style, dash pattern).
+///
+/// # Layout (144 bytes)
+///
+/// ```text
+/// Bytes  0-95:  12 vertices as 6 vec4s (x0,y0,x1,y1, x2,y2,x3,y3, ...)
+/// Bytes 96-143: 12 corner radii as 3 vec4s
+/// ```
+///
+/// # WGSL Alignment
+///
+/// This struct uses only `f32` and `vec4<f32>` to ensure identical layout
+/// between Rust and WGSL. See CLAUDE.md for alignment rules.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct PolygonData {
+    // === Vertices (6 vec4s = 12 vertices) ===
+    /// Vertices 0-1: [v0.x, v0.y, v1.x, v1.y]
+    ///
+    /// For lines: [start.x, start.y, end.x, end.y]
+    pub verts_01: [f32; 4],
+    /// Vertices 2-3: [v2.x, v2.y, v3.x, v3.y]
+    ///
+    /// For lines: [cap_style, dash, gap, offset]
+    pub verts_23: [f32; 4],
+    /// Vertices 4-5: [v4.x, v4.y, v5.x, v5.y]
+    pub verts_45: [f32; 4],
+    /// Vertices 6-7: [v6.x, v6.y, v7.x, v7.y]
+    pub verts_67: [f32; 4],
+    /// Vertices 8-9: [v8.x, v8.y, v9.x, v9.y]
+    pub verts_89: [f32; 4],
+    /// Vertices 10-11: [v10.x, v10.y, v11.x, v11.y]
+    pub verts_ab: [f32; 4],
+
+    // === Corner Radii (3 vec4s = 12 radii) ===
+    /// Radii 0-3: [r0, r1, r2, r3]
+    pub radii_0: [f32; 4],
+    /// Radii 4-7: [r4, r5, r6, r7]
+    pub radii_1: [f32; 4],
+    /// Radii 8-11: [r8, r9, r10, r11]
+    pub radii_2: [f32; 4],
+}
+
+impl Default for PolygonData {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl PolygonData {
+    /// Default polygon data (empty/unused).
+    ///
+    /// This is the polygon at index 0 in any PolygonBuffer. Quads with
+    /// `polygon_id = 0` and shape_type = RoundedRect/Ellipse don't use this.
+    pub const DEFAULT: Self = Self {
+        verts_01: [0.0; 4],
+        verts_23: [0.0; 4],
+        verts_45: [0.0; 4],
+        verts_67: [0.0; 4],
+        verts_89: [0.0; 4],
+        verts_ab: [0.0; 4],
+        radii_0: [0.0; 4],
+        radii_1: [0.0; 4],
+        radii_2: [0.0; 4],
+    };
+
+    /// Creates polygon data from a Shape.
+    ///
+    /// Returns `None` for shapes that don't need polygon data (RoundedRect, Ellipse).
+    pub fn from_shape(shape: &Shape) -> Option<Self> {
+        match shape {
+            Shape::RoundedRect | Shape::Ellipse => None,
+
+            Shape::Line { start, end, cap } => {
+                let cap_value = match cap {
+                    CapStyle::Round => 0.0,
+                    CapStyle::Square => 1.0,
+                    CapStyle::Flat => 2.0,
+                };
+                Some(Self {
+                    verts_01: [start.0, start.1, end.0, end.1],
+                    verts_23: [cap_value, 0.0, 0.0, 0.0], // cap, dash, gap, offset
+                    verts_45: [0.0; 4],
+                    verts_67: [0.0; 4],
+                    verts_89: [0.0; 4],
+                    verts_ab: [0.0; 4],
+                    radii_0: [0.0; 4],
+                    radii_1: [0.0; 4],
+                    radii_2: [0.0; 4],
+                })
+            }
+
+            Shape::Polygon {
+                vertices,
+                radii,
+                count: _,
+            } => {
+                Some(Self {
+                    verts_01: [
+                        vertices.get(0).map_or(0.0, |v| v.0),
+                        vertices.get(0).map_or(0.0, |v| v.1),
+                        vertices.get(1).map_or(0.0, |v| v.0),
+                        vertices.get(1).map_or(0.0, |v| v.1),
+                    ],
+                    verts_23: [
+                        vertices.get(2).map_or(0.0, |v| v.0),
+                        vertices.get(2).map_or(0.0, |v| v.1),
+                        vertices.get(3).map_or(0.0, |v| v.0),
+                        vertices.get(3).map_or(0.0, |v| v.1),
+                    ],
+                    verts_45: [
+                        vertices.get(4).map_or(0.0, |v| v.0),
+                        vertices.get(4).map_or(0.0, |v| v.1),
+                        vertices.get(5).map_or(0.0, |v| v.0),
+                        vertices.get(5).map_or(0.0, |v| v.1),
+                    ],
+                    verts_67: [
+                        vertices.get(6).map_or(0.0, |v| v.0),
+                        vertices.get(6).map_or(0.0, |v| v.1),
+                        vertices.get(7).map_or(0.0, |v| v.0),
+                        vertices.get(7).map_or(0.0, |v| v.1),
+                    ],
+                    verts_89: [
+                        vertices.get(8).map_or(0.0, |v| v.0),
+                        vertices.get(8).map_or(0.0, |v| v.1),
+                        vertices.get(9).map_or(0.0, |v| v.0),
+                        vertices.get(9).map_or(0.0, |v| v.1),
+                    ],
+                    verts_ab: [
+                        vertices.get(10).map_or(0.0, |v| v.0),
+                        vertices.get(10).map_or(0.0, |v| v.1),
+                        vertices.get(11).map_or(0.0, |v| v.0),
+                        vertices.get(11).map_or(0.0, |v| v.1),
+                    ],
+                    radii_0: [
+                        radii.get(0).copied().unwrap_or(0.0),
+                        radii.get(1).copied().unwrap_or(0.0),
+                        radii.get(2).copied().unwrap_or(0.0),
+                        radii.get(3).copied().unwrap_or(0.0),
+                    ],
+                    radii_1: [
+                        radii.get(4).copied().unwrap_or(0.0),
+                        radii.get(5).copied().unwrap_or(0.0),
+                        radii.get(6).copied().unwrap_or(0.0),
+                        radii.get(7).copied().unwrap_or(0.0),
+                    ],
+                    radii_2: [
+                        radii.get(8).copied().unwrap_or(0.0),
+                        radii.get(9).copied().unwrap_or(0.0),
+                        radii.get(10).copied().unwrap_or(0.0),
+                        radii.get(11).copied().unwrap_or(0.0),
+                    ],
+                })
+            }
+        }
+    }
+
+    /// Creates polygon data from a Shape with stroke pattern (for lines).
+    pub fn from_shape_with_stroke(shape: &Shape, stroke: &StrokePattern) -> Option<Self> {
+        let mut data = Self::from_shape(shape)?;
+
+        // Apply stroke pattern to lines
+        if let Shape::Line { .. } = shape {
+            data.verts_23[1] = stroke.dash;
+            data.verts_23[2] = stroke.gap;
+            data.verts_23[3] = stroke.offset;
+        }
+
+        Some(data)
+    }
+
+    /// Sets the stroke pattern for a line.
+    pub fn with_stroke_pattern(mut self, stroke: &StrokePattern) -> Self {
+        self.verts_23[1] = stroke.dash;
+        self.verts_23[2] = stroke.gap;
+        self.verts_23[3] = stroke.offset;
+        self
+    }
+}
+
+/// GPU storage buffer for polygon vertex data.
+///
+/// Similar to `MaterialBuffer`, this manages a storage buffer containing
+/// polygon data that can be referenced by ID from `QuadInstance::polygon_id`.
+///
+/// # Performance
+///
+/// - Polygon data is 144 bytes per entry
+/// - Buffer grows dynamically as needed
+/// - Changes are uploaded on `sync()` only if dirty
+///
+/// # Thread Safety
+///
+/// This type is not thread-safe. For multi-threaded access, wrap in
+/// appropriate synchronization primitives.
+pub struct PolygonBuffer {
+    polygons: Vec<PolygonData>,
+    gpu_buffer: wgpu::Buffer,
+    dirty: bool,
+    capacity: usize,
+}
+
+impl PolygonBuffer {
+    /// Initial capacity for the polygon buffer.
+    const INITIAL_CAPACITY: usize = 64;
+
+    /// Creates a new polygon buffer with default polygon at index 0.
+    ///
+    /// # Arguments
+    /// * `device` - The wgpu device for buffer creation
+    ///
+    /// # Errors
+    /// Returns `PolygonError::BufferCreation` if GPU buffer allocation fails.
+    pub fn new(device: &wgpu::Device) -> Result<Self, PolygonError> {
+        let capacity = Self::INITIAL_CAPACITY;
+        let buffer_size = (capacity * std::mem::size_of::<PolygonData>()) as wgpu::BufferAddress;
+
+        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Polygon Storage Buffer"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Start with default polygon at index 0
+        let polygons = vec![PolygonData::DEFAULT];
+
+        Ok(Self {
+            polygons,
+            gpu_buffer,
+            dirty: true,
+            capacity,
+        })
+    }
+
+    /// Adds a polygon and returns its ID.
+    ///
+    /// This operation is infallible - polygons are stored in a Vec.
+    pub fn add(&mut self, polygon: PolygonData) -> u32 {
+        let id = self.polygons.len() as u32;
+        self.polygons.push(polygon);
+        self.dirty = true;
+        id
+    }
+
+    /// Adds polygon data from a Shape and returns its ID.
+    ///
+    /// Returns 0 (default) if the shape doesn't need polygon data.
+    pub fn add_shape(&mut self, shape: &Shape) -> u32 {
+        if let Some(data) = PolygonData::from_shape(shape) {
+            self.add(data)
+        } else {
+            0 // RoundedRect and Ellipse don't use polygon data
+        }
+    }
+
+    /// Adds polygon data from a Shape with stroke pattern and returns its ID.
+    ///
+    /// Returns 0 (default) if the shape doesn't need polygon data.
+    pub fn add_shape_with_stroke(&mut self, shape: &Shape, stroke: &StrokePattern) -> u32 {
+        if let Some(data) = PolygonData::from_shape_with_stroke(shape, stroke) {
+            self.add(data)
+        } else {
+            0
+        }
+    }
+
+    /// Updates an existing polygon.
+    ///
+    /// # Panics
+    /// Panics if `id` is out of bounds.
+    pub fn update(&mut self, id: u32, polygon: PolygonData) {
+        self.polygons[id as usize] = polygon;
+        self.dirty = true;
+    }
+
+    /// Gets a polygon by ID, if it exists.
+    pub fn get(&self, id: u32) -> Option<&PolygonData> {
+        self.polygons.get(id as usize)
+    }
+
+    /// Uploads changes to GPU if dirty.
+    ///
+    /// # Arguments
+    /// * `device` - The wgpu device (needed if buffer needs to grow)
+    /// * `queue` - The wgpu queue for buffer writes
+    ///
+    /// # Errors
+    /// Returns `PolygonError::SyncFailed` if buffer operations fail.
+    pub fn sync(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), PolygonError> {
+        if !self.dirty {
+            return Ok(());
+        }
+
+        // Check if we need to grow the buffer
+        if self.polygons.len() > self.capacity {
+            self.grow_buffer(device)?;
+        }
+
+        // Upload data
+        let data = bytemuck::cast_slice(&self.polygons);
+        queue.write_buffer(&self.gpu_buffer, 0, data);
+
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Grows the GPU buffer to accommodate more polygons.
+    fn grow_buffer(&mut self, device: &wgpu::Device) -> Result<(), PolygonError> {
+        // Double capacity
+        self.capacity = self.capacity.max(self.polygons.len()) * 2;
+        let buffer_size =
+            (self.capacity * std::mem::size_of::<PolygonData>()) as wgpu::BufferAddress;
+
+        self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Polygon Storage Buffer"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Mark dirty to ensure data is re-uploaded to new buffer
+        self.dirty = true;
+
+        Ok(())
+    }
+
+    /// Returns a reference to the underlying GPU buffer.
+    ///
+    /// Use this to create bind groups for shader access.
+    pub fn gpu_buffer(&self) -> &wgpu::Buffer {
+        &self.gpu_buffer
+    }
+
+    /// Returns the number of polygons (including default at index 0).
+    pub fn len(&self) -> usize {
+        self.polygons.len()
+    }
+
+    /// Returns true if only the default polygon exists.
+    pub fn is_empty(&self) -> bool {
+        self.polygons.len() <= 1
+    }
+
+    /// Clears all polygons except the default at index 0.
+    ///
+    /// Use this at the start of each frame if polygons are recreated.
+    pub fn clear(&mut self) {
+        self.polygons.truncate(1);
+        self.dirty = true;
+    }
+
+    /// Returns true if changes need to be synced to GPU.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TriangleDirection;
+
+    #[test]
+    fn test_polygon_data_size() {
+        // Verify the struct is exactly 144 bytes as documented
+        assert_eq!(std::mem::size_of::<PolygonData>(), 144);
+    }
+
+    #[test]
+    fn test_polygon_data_default() {
+        let data = PolygonData::DEFAULT;
+        assert_eq!(data.verts_01, [0.0; 4]);
+        assert_eq!(data.radii_0, [0.0; 4]);
+    }
+
+    #[test]
+    fn test_from_shape_rounded_rect() {
+        let data = PolygonData::from_shape(&Shape::RoundedRect);
+        assert!(data.is_none());
+    }
+
+    #[test]
+    fn test_from_shape_ellipse() {
+        let data = PolygonData::from_shape(&Shape::Ellipse);
+        assert!(data.is_none());
+    }
+
+    #[test]
+    fn test_from_shape_line() {
+        let shape = Shape::line((0.1, 0.2), (0.9, 0.8), CapStyle::Round);
+        let data = PolygonData::from_shape(&shape).unwrap();
+
+        assert!((data.verts_01[0] - 0.1).abs() < 0.001);
+        assert!((data.verts_01[1] - 0.2).abs() < 0.001);
+        assert!((data.verts_01[2] - 0.9).abs() < 0.001);
+        assert!((data.verts_01[3] - 0.8).abs() < 0.001);
+        assert!((data.verts_23[0] - 0.0).abs() < 0.001); // Round cap = 0
+    }
+
+    #[test]
+    fn test_from_shape_line_cap_styles() {
+        let round = Shape::line((0.0, 0.0), (1.0, 1.0), CapStyle::Round);
+        let square = Shape::line((0.0, 0.0), (1.0, 1.0), CapStyle::Square);
+        let flat = Shape::line((0.0, 0.0), (1.0, 1.0), CapStyle::Flat);
+
+        assert!((PolygonData::from_shape(&round).unwrap().verts_23[0] - 0.0).abs() < 0.001);
+        assert!((PolygonData::from_shape(&square).unwrap().verts_23[0] - 1.0).abs() < 0.001);
+        assert!((PolygonData::from_shape(&flat).unwrap().verts_23[0] - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_from_shape_triangle() {
+        let shape = Shape::triangle(TriangleDirection::Up);
+        let data = PolygonData::from_shape(&shape).unwrap();
+
+        // Triangle pointing up: top vertex at (0.5, 0.0)
+        assert!((data.verts_01[0] - 0.5).abs() < 0.001);
+        assert!((data.verts_01[1] - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_from_shape_with_stroke() {
+        let shape = Shape::line_horizontal();
+        let stroke = StrokePattern::dashed(8.0, 4.0).with_offset(2.0);
+
+        let data = PolygonData::from_shape_with_stroke(&shape, &stroke).unwrap();
+
+        assert!((data.verts_23[1] - 8.0).abs() < 0.001); // dash
+        assert!((data.verts_23[2] - 4.0).abs() < 0.001); // gap
+        assert!((data.verts_23[3] - 2.0).abs() < 0.001); // offset
+    }
+
+    #[test]
+    fn test_with_stroke_pattern() {
+        let data = PolygonData::DEFAULT.with_stroke_pattern(&StrokePattern::dotted(3.0));
+        assert!((data.verts_23[1] - 3.0).abs() < 0.001);
+        assert!((data.verts_23[2] - 3.0).abs() < 0.001);
+    }
+}

@@ -421,7 +421,7 @@ impl Quad {
             material_id: self.style.material_id,
             flags,
             texture_layer: self.style.texture_layer,
-            _reserved: 0,
+            polygon_id: 0, // TODO: integrate with PolygonBuffer when shapes are wired up
         }
     }
 }
@@ -569,7 +569,7 @@ impl Quad {
             material_id,
             flags,
             texture_layer: 0,
-            _reserved: 0,
+            polygon_id: 0, // TODO: integrate with PolygonBuffer when shapes are wired up
         }
     }
 }

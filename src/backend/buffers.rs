@@ -528,8 +528,15 @@ pub struct QuadInstance {
     /// When using a texture array, this specifies which layer to sample.
     /// Ignored when using regular single textures.
     pub texture_layer: u32,
-    /// Reserved for future use (maintains GPU alignment).
-    pub _reserved: u32,
+
+    /// Index into PolygonBuffer for polygon/line vertex data.
+    ///
+    /// - 0 = no polygon data (used for RoundedRect and Ellipse shapes)
+    /// - Non-zero = index into PolygonBuffer containing vertex/radii data
+    ///
+    /// For `Shape::Polygon` and `Shape::Line`, this references the polygon data.
+    /// The shape_type in `flags` determines how the data is interpreted.
+    pub polygon_id: u32,
 }
 
 impl Default for QuadInstance {
@@ -549,8 +556,18 @@ impl QuadInstance {
     /// Use with `needs_backdrop()` builder method.
     pub const FLAG_NEEDS_BACKDROP: u32 = 1 << 8;
 
-    /// Flag bits 0-7: Shape type (reserved for future use).
+    /// Flag bits 0-7: Shape type.
+    /// - 0 = RoundedRect (default)
+    /// - 1 = Ellipse
+    /// - 2 = Polygon
+    /// - 3 = Line
     pub const FLAG_SHAPE_MASK: u32 = 0xFF;
+
+    /// Bit shift for vertex count in flags (bits 16-23).
+    /// Only meaningful when shape_type = 2 (Polygon).
+    pub const FLAG_VERTEX_COUNT_SHIFT: u32 = 16;
+    /// Bit mask for vertex count in flags (bits 16-23, 0-12 valid range).
+    pub const FLAG_VERTEX_COUNT_MASK: u32 = 0xFF << 16;
 }
 
 impl QuadInstance {
@@ -626,9 +643,9 @@ impl QuadInstance {
         color: Color::WHITE,
         radii: [0.0; 4],
         material_id: 0,
-        flags: 0,
+        flags: 0, // shape_type = 0 (RoundedRect)
         texture_layer: 0,
-        _reserved: 0,
+        polygon_id: 0,
     };
 
     /// Creates a new QuadInstance with default values.
@@ -880,6 +897,73 @@ impl QuadInstance {
     }
 
     // =========================================================================
+    // Builder Methods - Shape
+    // =========================================================================
+
+    /// Sets the shape type for this quad.
+    ///
+    /// Shape types:
+    /// - 0: RoundedRect (default) - uses corner radii from `radii` field
+    /// - 1: Ellipse - ignores corner radii
+    /// - 2: Polygon - uses polygon_id to reference PolygonBuffer
+    /// - 3: Line - uses polygon_id to reference PolygonBuffer
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Ellipse/circle
+    /// let circle = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(50.0, 50.0)
+    ///     .with_shape_type(1);  // Ellipse
+    ///
+    /// // Polygon (triangle, star, etc.)
+    /// let triangle = QuadInstance::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(50.0, 50.0)
+    ///     .with_shape_type(2)
+    ///     .with_polygon(poly_id)
+    ///     .with_vertex_count(3);
+    /// ```
+    #[inline]
+    pub const fn with_shape_type(mut self, shape_type: u8) -> Self {
+        self.flags = (self.flags & !Self::FLAG_SHAPE_MASK) | (shape_type as u32);
+        self
+    }
+
+    /// Sets the polygon ID for polygon/line shapes.
+    ///
+    /// This references an entry in the PolygonBuffer containing vertex positions
+    /// and corner radii data.
+    #[inline]
+    pub const fn with_polygon(mut self, polygon_id: u32) -> Self {
+        self.polygon_id = polygon_id;
+        self
+    }
+
+    /// Sets the vertex count for polygon shapes.
+    ///
+    /// Only meaningful when shape_type = 2 (Polygon). The shader uses this
+    /// to know how many vertices to iterate over.
+    #[inline]
+    pub const fn with_vertex_count(mut self, count: u8) -> Self {
+        self.flags = (self.flags & !Self::FLAG_VERTEX_COUNT_MASK)
+            | ((count as u32) << Self::FLAG_VERTEX_COUNT_SHIFT);
+        self
+    }
+
+    /// Returns the shape type (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line).
+    #[inline]
+    pub const fn shape_type(&self) -> u8 {
+        (self.flags & Self::FLAG_SHAPE_MASK) as u8
+    }
+
+    /// Returns the vertex count for polygon shapes.
+    #[inline]
+    pub const fn vertex_count(&self) -> u8 {
+        ((self.flags & Self::FLAG_VERTEX_COUNT_MASK) >> Self::FLAG_VERTEX_COUNT_SHIFT) as u8
+    }
+
+    // =========================================================================
     // Utility Methods
     // =========================================================================
 
@@ -918,7 +1002,7 @@ impl QuadInstance {
             material_id: self.material_id,
             flags: self.flags,
             texture_layer: self.texture_layer,
-            _reserved: self._reserved,
+            polygon_id: self.polygon_id,
         }
     }
 }
@@ -1246,9 +1330,25 @@ mod tests {
     }
 
     #[test]
-    fn quad_instance_reserved_field() {
-        // After texture_layer, there should still be a reserved u32
+    fn quad_instance_polygon_id_field() {
+        // After texture_layer, polygon_id should default to 0
         let instance = QuadInstance::new();
-        assert_eq!(instance._reserved, 0);
+        assert_eq!(instance.polygon_id, 0);
+    }
+
+    #[test]
+    fn quad_instance_shape_type_accessors() {
+        let instance = QuadInstance::new()
+            .with_shape_type(2)  // Polygon
+            .with_vertex_count(6);
+
+        assert_eq!(instance.shape_type(), 2);
+        assert_eq!(instance.vertex_count(), 6);
+    }
+
+    #[test]
+    fn quad_instance_polygon_id_accessor() {
+        let instance = QuadInstance::new().with_polygon(42);
+        assert_eq!(instance.polygon_id, 42);
     }
 }

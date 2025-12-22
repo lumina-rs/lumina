@@ -21,6 +21,7 @@ pub mod gradients;
 pub mod headless;
 pub mod materials;
 pub mod pipelines;
+pub mod polygon_buffer;
 pub mod readback;
 pub mod render_targets;
 pub mod textures;
@@ -49,6 +50,7 @@ pub use textures::{
     TextureOptions, TextureStagingBuffer,
 };
 pub use materials::{Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial};
+pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
     GradientType, MAX_GRADIENT_STOPS,
