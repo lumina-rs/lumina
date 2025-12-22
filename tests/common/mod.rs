@@ -87,6 +87,27 @@ impl GradientTestHarness {
         let result = self.golden.compare(name, &pixels, width, height)?;
         Ok(result)
     }
+
+    /// Render and compare at a specific time for animated effects.
+    pub fn render_and_compare_at_time(
+        &mut self,
+        name: &str,
+        instances: &[QuadInstance],
+        clear_color: wgpu::Color,
+        time: f32,
+    ) -> Result<ComparisonResult, Box<dyn std::error::Error>> {
+        self.context.render_with_materials_and_gradients_at_time(
+            instances,
+            &self.materials,
+            &self.gradients,
+            clear_color,
+            time,
+        );
+        let pixels = self.context.read_pixels();
+        let (width, height) = self.context.dimensions();
+        let result = self.golden.compare(name, &pixels, width, height)?;
+        Ok(result)
+    }
 }
 
 /// Helper to create a colorful background pattern for backdrop tests.

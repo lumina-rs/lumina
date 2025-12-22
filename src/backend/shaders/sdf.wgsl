@@ -1026,45 +1026,65 @@ fn calculate_displacement_overlay(
 
     // Calculate the displacement animation
     let displacement = calculate_displacement_animation(local_pos, size, mode, speed, strength);
-    let disp_length = length(displacement);
 
     // IOR affects how much the "refraction" bends light
     // Higher IOR = more color separation (chromatic aberration effect)
     let chromatic = (ior - 1.0) * 0.5; // 0 at ior=1, 0.5 at ior=2
 
-    // Create subtle chromatic aberration-like color shift
-    // This gives the illusion of light bending through the material
+    // Base intensity scaled by strength for visibility
+    let base_alpha = strength * 0.6;
+
     var overlay = vec4<f32>(0.0);
 
-    if mode == DISPLACEMENT_SHIMMER {
-        // Shimmer: subtle iridescent highlight
-        let hue_shift = sin(time + norm_pos.x * 6.28) * 0.5 + 0.5;
+    if mode == DISPLACEMENT_STATIC {
+        // Static: subtle constant refraction pattern - glass/ice look
+        // Creates subtle color fringing at edges based on position
+        let edge_dist = min(
+            min(norm_pos.x, 1.0 - norm_pos.x),
+            min(norm_pos.y, 1.0 - norm_pos.y)
+        );
+        let edge_factor = 1.0 - smoothstep(0.0, 0.15, edge_dist);
+        let refract_color = vec3<f32>(
+            1.0 + chromatic * 0.3,
+            1.0,
+            1.0 - chromatic * 0.3
+        );
+        overlay = vec4<f32>(refract_color, edge_factor * base_alpha * 0.5);
+    } else if mode == DISPLACEMENT_SHIMMER {
+        // Shimmer: vertical heat wave pattern
+        let wave = sin(norm_pos.y * 15.0 + time * 2.0) * cos(norm_pos.x * 8.0 + time * 0.7);
+        let wave_intensity = (wave * 0.5 + 0.5);
+        let hue_shift = sin(time * 0.5 + norm_pos.y * 3.14) * 0.5 + 0.5;
         overlay = vec4<f32>(
-            mix(1.0, hue_shift, chromatic) * disp_length,
-            mix(1.0, 1.0 - hue_shift, chromatic) * disp_length * 0.8,
-            disp_length * 0.7,
-            disp_length * 0.2 * strength
+            1.0 + hue_shift * chromatic * 0.5,
+            1.0 - (1.0 - hue_shift) * chromatic * 0.3,
+            1.0 - hue_shift * chromatic * 0.4,
+            wave_intensity * base_alpha
         );
     } else if mode == DISPLACEMENT_PULSE {
-        // Pulse: energy glow effect
-        let pulse_intensity = disp_length * (0.5 + sin(time * 2.0) * 0.25);
+        // Pulse: radial energy waves from center
+        let dist_from_center = length(norm_pos - vec2<f32>(0.5)) * 2.0;
+        let pulse = sin(dist_from_center * 10.0 - time * 2.0) * 0.5 + 0.5;
+        let glow = pulse * (1.0 - dist_from_center * 0.5);
         overlay = vec4<f32>(
-            0.3 + chromatic * 0.5,
-            0.6 + chromatic * 0.3,
+            0.4 + chromatic * 0.4 + glow * 0.3,
+            0.6 + chromatic * 0.2 + glow * 0.2,
             1.0,
-            pulse_intensity * 0.3 * strength
+            glow * base_alpha
         );
-    } else if mode == DISPLACEMENT_RIPPLE {
-        // Ripple: water caustics effect
-        let caustic = abs(sin(displacement.x * 20.0) * sin(displacement.y * 20.0));
-        overlay = vec4<f32>(
-            0.8 + caustic * 0.2,
-            0.9 + caustic * 0.1,
-            1.0,
-            caustic * disp_length * 0.2 * strength
+    } else {
+        // DISPLACEMENT_RIPPLE: Concentric water ripples
+        let dist_from_center = length(norm_pos - vec2<f32>(0.5)) * 2.0;
+        let ripple = sin(dist_from_center * 15.0 - time * 1.5);
+        let ripple_intensity = abs(ripple) * (1.0 - dist_from_center * 0.3);
+        // Caustic-like color variation
+        let caustic_color = vec3<f32>(
+            0.85 + ripple * chromatic * 0.15,
+            0.95 + ripple * 0.05,
+            1.0
         );
+        overlay = vec4<f32>(caustic_color, ripple_intensity * base_alpha);
     }
-    // Static mode: no overlay, just uses UV distortion
 
     return overlay;
 }

@@ -605,6 +605,112 @@ impl HeadlessContext {
         self.queue.submit(std::iter::once(encoder.finish()));
     }
 
+    /// Renders quad instances with custom materials, gradients, and time for animations.
+    ///
+    /// Use this for testing animated effects like displacement.
+    pub fn render_with_materials_and_gradients_at_time(
+        &mut self,
+        instances: &[QuadInstance],
+        materials: &crate::backend::materials::MaterialBuffer,
+        gradients: &crate::backend::gradients::GradientBuffer,
+        clear_color: wgpu::Color,
+        time: f32,
+    ) {
+        if instances.is_empty() {
+            // Still need to clear the target
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Headless Clear Encoder"),
+                });
+
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Headless Clear Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.render_target.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
+
+            self.queue.submit(std::iter::once(encoder.finish()));
+            return;
+        }
+
+        // Grow instance buffer if needed
+        if instances.len() > self.instance_capacity {
+            let new_capacity = instances.len().next_power_of_two();
+            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Headless Instance Buffer"),
+                size: (new_capacity * std::mem::size_of::<QuadInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.instance_capacity = new_capacity;
+        }
+
+        // Write instances to buffer
+        self.queue
+            .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
+
+        // Prepare push constants with specified time
+        let push_constants = SdfPushConstants::without_cursor(
+            [self.width as f32, self.height as f32],
+            time,
+        );
+
+        // Create command encoder and render pass
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless Render Encoder"),
+            });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Headless Render Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.render_target.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            // Create combined bind group with custom materials and gradients (uses default polygons)
+            let combined_bind_group = self.sdf_pipeline.create_materials_gradients_bind_group_with_default_polygons(
+                &self.device,
+                materials.gpu_buffer(),
+                gradients.gpu_buffer(),
+            );
+
+            pass.set_pipeline(self.sdf_pipeline.pipeline());
+            pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+            pass.set_bind_group(0, self.sdf_pipeline.dummy_texture_bind_group(), &[]);
+            pass.set_bind_group(1, &combined_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.sdf_pipeline.vertex_buffer().slice(..));
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            pass.draw(0..6, 0..instances.len() as u32);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
     /// Reads back pixels from the render target as RGBA bytes.
     ///
     /// Returns a Vec with `width * height * 4` bytes (RGBA).

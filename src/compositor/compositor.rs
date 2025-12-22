@@ -857,7 +857,16 @@ impl Compositor {
     /// compositor.set_scale_factor(scale);
     /// ```
     pub fn set_scale_factor(&mut self, scale: f32) {
-        self.state.scale_factor = scale.max(0.001); // Prevent division by zero
+        let clamped = scale.max(0.001); // Prevent division by zero
+        self.state.scale_factor = clamped;
+
+        // Propagate to TextRenderer for consistent HiDPI text rendering
+        #[cfg(feature = "text")]
+        if let Some(ref mut resources) = self.resources {
+            if let Some(ref mut text_renderer) = resources.text_renderer {
+                text_renderer.set_scale_factor(clamped);
+            }
+        }
     }
 
     /// Returns the current display scale factor.

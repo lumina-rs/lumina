@@ -636,6 +636,19 @@ UPDATE_GOLDEN=1 cargo test --features testing -- --ignored
 4. If a test fails, examine the diff to determine if it's a regression or intentional change
 5. Re-run with `UPDATE_GOLDEN=1` to accept new baselines after intentional changes
 
+**Golden Tests for New Visual Features (CRITICAL):**
+
+When implementing any new visual feature (effects, materials, shapes, animations), you MUST create golden tests as part of the implementation—not as an afterthought. A visual feature without golden tests is not complete.
+
+Why this matters: Without golden tests, visual bugs can ship undetected. For example, a displacement effect implementation once had alpha values of ~0.004 (essentially invisible), but because there were no golden tests, the bug wasn't caught—the demo "ran" and showed *something* (a specular highlight), so it appeared to work.
+
+**Checklist for new visual features:**
+- [ ] Create golden test covering the feature's expected visual output
+- [ ] Run with `UPDATE_GOLDEN=1` to generate baseline
+- [ ] Visually inspect the generated PNG to verify it matches expectations
+- [ ] If the output looks wrong, fix the implementation before proceeding
+- [ ] For animated effects, test at specific time values (use `render_and_compare_at_time`)
+
 The `testing` feature flag is required because:
 - Integration tests in `tests/` import `lumina::testing` module
 - The testing module is gated behind `#[cfg(any(test, feature = "testing"))]`

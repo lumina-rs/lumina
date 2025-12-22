@@ -4,6 +4,7 @@ use crate::api::cursor::CursorStyle;
 use crate::api::rotation3d::Rotation3D;
 use crate::api::shape::{Shape, StrokePattern};
 use crate::api::Color;
+use crate::backend::materials::Material;
 
 /// Texture identifier for material system.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -414,6 +415,14 @@ pub struct Style {
     /// Non-zero values reference materials in a MaterialBuffer.
     pub material_id: u32,
 
+    /// Inline material for advanced effects (displacement, specular, inset, etc.).
+    ///
+    /// When set, this material is auto-registered during quad conversion. This enables
+    /// the high-level View/Style API to use optical materials without manual pre-registration.
+    ///
+    /// Takes precedence over `material_id` and Style effect properties.
+    pub inline_material: Option<Material>,
+
     // === Gradient Properties ===
 
     /// Gradient start color. When gradient is enabled, this replaces the solid background.
@@ -514,6 +523,7 @@ impl Style {
             transform_origin_z: 0.5,
             // Material defaults
             material_id: 0,
+            inline_material: None,
             // Gradient defaults
             gradient_start: Color::TRANSPARENT,
             gradient_end: Color::TRANSPARENT,
@@ -1109,6 +1119,41 @@ impl Style {
     #[inline]
     pub const fn material(mut self, id: u32) -> Self {
         self.material_id = id;
+        self
+    }
+
+    /// Sets an inline material for advanced optical effects.
+    ///
+    /// This method allows using [`Material`] features (displacement, specular,
+    /// inset shadows, dynamic lighting) directly in the View/Style API without
+    /// manual pre-registration.
+    ///
+    /// The material is automatically registered with the compositor during
+    /// quad conversion.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Material, DisplacementMode, Color};
+    ///
+    /// // Glass panel with shimmer effect
+    /// Style::new()
+    ///     .background(Color::WHITE.with_alpha(0.2))
+    ///     .corner_radius(12.0)
+    ///     .with_material(
+    ///         Material::new()
+    ///             .displacement(0.1, 1.45)
+    ///             .displacement_mode(DisplacementMode::Shimmer)
+    ///             .specular(0.4, 16.0)
+    ///     );
+    ///
+    /// // Force field button
+    /// Style::new()
+    ///     .with_material(Material::energy_field());
+    /// ```
+    #[inline]
+    pub fn with_material(mut self, material: Material) -> Self {
+        self.inline_material = Some(material);
         self
     }
 

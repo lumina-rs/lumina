@@ -420,6 +420,299 @@ fn golden_preset_energy_field() {
 // Multiple Elements Test
 // =============================================================================
 
+// =============================================================================
+// Displacement Tests
+// =============================================================================
+
+/// Test static displacement (constant refraction, no animation)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_displacement_static() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    use lumina::DisplacementMode;
+
+    let material = Material::new()
+        .displacement(0.15, 1.5)
+        .displacement_mode(DisplacementMode::Static)
+        .specular(0.2, 16.0)
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(0.3, 0.6, 0.9, 0.8))
+        .material(mat_id)
+        .corner_radii([16.0; 4])];
+
+    let result = harness
+        .render_and_compare_at_time(
+            "optical/displacement_static",
+            &quads,
+            wgpu::Color {
+                r: 0.05,
+                g: 0.05,
+                b: 0.08,
+                a: 1.0,
+            },
+            1.0, // time = 1.0 second
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test shimmer displacement (vertical waves, heat haze effect)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_displacement_shimmer() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    use lumina::DisplacementMode;
+
+    let material = Material::new()
+        .displacement(0.2, 1.3)
+        .displacement_mode(DisplacementMode::Shimmer)
+        .displacement_speed(2.0)
+        .specular(0.15, 12.0)
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(1.0, 0.7, 0.4, 0.75))
+        .material(mat_id)
+        .corner_radii([16.0; 4])];
+
+    let result = harness
+        .render_and_compare_at_time(
+            "optical/displacement_shimmer",
+            &quads,
+            wgpu::Color {
+                r: 0.05,
+                g: 0.05,
+                b: 0.08,
+                a: 1.0,
+            },
+            1.5, // time = 1.5 seconds (mid-animation)
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test pulse displacement (radial expansion, force field effect)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_displacement_pulse() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    use lumina::DisplacementMode;
+
+    let material = Material::new()
+        .displacement(0.25, 1.6)
+        .displacement_mode(DisplacementMode::Pulse)
+        .displacement_speed(1.5)
+        .specular(0.3, 12.0)
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(0.4, 0.7, 1.0, 0.7))
+        .material(mat_id)
+        .corner_radii([16.0; 4])];
+
+    let result = harness
+        .render_and_compare_at_time(
+            "optical/displacement_pulse",
+            &quads,
+            wgpu::Color {
+                r: 0.02,
+                g: 0.03,
+                b: 0.06,
+                a: 1.0,
+            },
+            2.0, // time = 2.0 seconds
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test ripple displacement (concentric waves, water effect)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_displacement_ripple() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    use lumina::DisplacementMode;
+
+    let material = Material::new()
+        .displacement(0.3, 1.4)
+        .displacement_mode(DisplacementMode::Ripple)
+        .displacement_speed(1.0)
+        .specular(0.2, 16.0)
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(0.3, 0.8, 0.7, 0.75))
+        .material(mat_id)
+        .corner_radii([16.0; 4])];
+
+    let result = harness
+        .render_and_compare_at_time(
+            "optical/displacement_ripple",
+            &quads,
+            wgpu::Color {
+                r: 0.02,
+                g: 0.05,
+                b: 0.08,
+                a: 1.0,
+            },
+            1.0, // time = 1.0 second
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test all four displacement modes in a gallery layout
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_displacement_gallery() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(600, 400))
+        .expect("Failed to create harness");
+
+    use lumina::DisplacementMode;
+
+    // Static (top-left) - glass refraction
+    let static_mat = Material::new()
+        .displacement(0.12, 1.45)
+        .displacement_mode(DisplacementMode::Static)
+        .specular(0.2, 16.0)
+        .build();
+
+    // Shimmer (top-right) - heat haze
+    let shimmer_mat = Material::new()
+        .displacement(0.15, 1.3)
+        .displacement_mode(DisplacementMode::Shimmer)
+        .displacement_speed(2.0)
+        .specular(0.15, 12.0)
+        .build();
+
+    // Pulse (bottom-left) - force field
+    let pulse_mat = Material::new()
+        .displacement(0.18, 1.6)
+        .displacement_mode(DisplacementMode::Pulse)
+        .displacement_speed(1.5)
+        .specular(0.25, 12.0)
+        .build();
+
+    // Ripple (bottom-right) - water surface
+    let ripple_mat = Material::new()
+        .displacement(0.2, 1.4)
+        .displacement_mode(DisplacementMode::Ripple)
+        .displacement_speed(1.0)
+        .specular(0.2, 16.0)
+        .build();
+
+    let static_id = harness.add_custom_material(static_mat);
+    let shimmer_id = harness.add_custom_material(shimmer_mat);
+    let pulse_id = harness.add_custom_material(pulse_mat);
+    let ripple_id = harness.add_custom_material(ripple_mat);
+    harness.sync().expect("sync failed");
+
+    let quads = [
+        // Top-left: Static (glass blue)
+        QuadInstance::new()
+            .at(20.0, 20.0)
+            .size(260.0, 160.0)
+            .color(Color::from_rgba(0.7, 0.85, 0.95, 0.8))
+            .material(static_id)
+            .corner_radii([12.0; 4]),
+        // Top-right: Shimmer (warm orange)
+        QuadInstance::new()
+            .at(320.0, 20.0)
+            .size(260.0, 160.0)
+            .color(Color::from_rgba(1.0, 0.85, 0.6, 0.75))
+            .material(shimmer_id)
+            .corner_radii([12.0; 4]),
+        // Bottom-left: Pulse (energy blue)
+        QuadInstance::new()
+            .at(20.0, 220.0)
+            .size(260.0, 160.0)
+            .color(Color::from_rgba(0.4, 0.7, 1.0, 0.7))
+            .material(pulse_id)
+            .corner_radii([12.0; 4]),
+        // Bottom-right: Ripple (aqua)
+        QuadInstance::new()
+            .at(320.0, 220.0)
+            .size(260.0, 160.0)
+            .color(Color::from_rgba(0.5, 0.9, 0.8, 0.75))
+            .material(ripple_id)
+            .corner_radii([12.0; 4]),
+    ];
+
+    let result = harness
+        .render_and_compare_at_time(
+            "optical/displacement_gallery",
+            &quads,
+            wgpu::Color {
+                r: 0.06,
+                g: 0.06,
+                b: 0.09,
+                a: 1.0,
+            },
+            1.5, // time = 1.5 seconds
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Multiple Elements Test
+// =============================================================================
+
 /// Test multiple cards with different optical materials
 #[test]
 #[ignore = "requires GPU backend"]

@@ -259,7 +259,7 @@ impl ViewTree {
 
         // Only generate a quad if the view has visible content
         let style = &view.style;
-        if style.background.a > 0.0 || style.material_id > 0 {
+        if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
             quads.push((
                 style.z_index,
                 Quad {
@@ -325,7 +325,7 @@ impl ViewTree {
 
         // Generate quad for this view if it has visible content
         let style = &view.style;
-        if style.background.a > 0.0 || style.material_id > 0 {
+        if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
             let quad = Quad {
                 position: [x, y, style.z_index],
                 size: [width, height],

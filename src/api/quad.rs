@@ -539,8 +539,19 @@ impl Quad {
         use crate::api::Rotation3D;
         use crate::backend::buffers::QuadInstance;
 
-        // Determine material_id: use existing if set, otherwise register from effects
-        let material_id = if self.style.material_id != 0 {
+        // Determine material_id: priority order:
+        // 1. inline_material (auto-registered from Style)
+        // 2. material_id (pre-registered by user)
+        // 3. has_effects() (auto-generated from Style properties)
+        // 4. 0 (default material)
+        let material_id = if let Some(ref mat) = self.style.inline_material {
+            // Inline material from Style - auto-register
+            if let Some(cache) = compositor.materials_mut() {
+                cache.get_or_insert(mat.clone().build())
+            } else {
+                0
+            }
+        } else if self.style.material_id != 0 {
             // User explicitly set a material_id
             self.style.material_id
         } else if self.has_effects() {
