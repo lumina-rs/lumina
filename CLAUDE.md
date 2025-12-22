@@ -92,21 +92,18 @@ All shapes use Signed Distance Fields (SDFs) with a single unit quad instanced f
 
 **Vertex Attribute Limit:** wgpu enforces a maximum of 16 vertex attribute locations (0-15). This is the lowest common denominator across D3D11, Vulkan, and Metal.
 
-Current allocation in `QuadInstance`:
-- Locations 0-1: Reserved for `QuadVertex` (position, uv)
-- Locations 2-15: Used by `QuadInstance` (14 attributes total)
+Current allocation:
+- Locations 0-1: `QuadVertex` (position, uv)
+- Locations 2-9: `QuadInstance` (8 attributes: position, size, rotation, scale, transform_origin, color, radii, material_flags)
+- **Locations 10-15: Available** (6 slots free)
 
-**All 16 locations are currently in use.** Adding new per-instance fields to `QuadInstance` requires one of:
+**QuadInstance is 108 bytes** using only 8 vertex attribute locations. For features needing additional per-instance data:
 
-1. **Separate instance type + pipeline** - New struct (e.g., `MaskedQuadInstance`) with its own pipeline. Clean separation, no packing hacks. Use when the feature is optional and distinct.
+1. **Storage buffer (preferred)** - Follow the `material_id` → `MaterialBuffer` pattern. New data goes in a storage buffer, indexed by an ID field. This is how polygons will work (`polygon_id` → `PolygonBuffer`).
 
-2. **Storage buffer for extended data** - Keep `QuadInstance` as-is, put additional data in a separate GPU buffer indexed by instance ID. Adds shader complexity but preserves batching.
+2. **Use available locations 10-15** - 6 free vec4 slots = 96 bytes available. Use for data that every instance needs.
 
-3. **Pack into existing unused slots** - **Avoid this.** Repurposing fields like `gradient_params[2,3]` for unrelated data violates API design standards (creates "field X ignored when Y" guardrails).
-
-4. **Reduce existing fields** - Combine or remove fields to free locations. Only if the removed functionality is truly obsolete.
-
-When planning features that need per-instance GPU data, always check the location budget first.
+3. **Separate pipeline** - For specialized instance types (e.g., text instances have their own `TextInstance` struct and pipeline).
 
 **Bind Group Architecture (Post-Push Constants Migration):**
 

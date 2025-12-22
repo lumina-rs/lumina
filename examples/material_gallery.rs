@@ -776,11 +776,11 @@ fn create_all_cards(
     for (i, mat) in materials.iter().enumerate() {
         let col = i % GRID_COLS;
         let row = i / GRID_COLS;
-        let x = GRID_MARGIN_X + col as f32 * (CARD_WIDTH + CARD_SPACING);
-        let y = GRID_MARGIN_Y + row as f32 * (CARD_HEIGHT + CARD_SPACING) - scroll_offset;
+        let base_x = GRID_MARGIN_X + col as f32 * (CARD_WIDTH + CARD_SPACING);
+        let base_y = GRID_MARGIN_Y + row as f32 * (CARD_HEIGHT + CARD_SPACING) - scroll_offset;
 
         // Skip if off-screen
-        if y + CARD_HEIGHT < 0.0 || y > WINDOW_HEIGHT as f32 {
+        if base_y + CARD_HEIGHT < 0.0 || base_y > WINDOW_HEIGHT as f32 {
             continue;
         }
 
@@ -794,10 +794,23 @@ fn create_all_cards(
             _ => mat.fill,
         };
 
+        // For skewed cards, adjust size and position so the skewed shape fits in the grid cell
+        let (card_x, card_y, card_w, card_h, label_x_offset) = if let Some((skew_x, _)) = mat.skew {
+            // Skew shifts bottom edge by skew_x * height
+            // Make card narrower and offset to fit within cell
+            let skew_offset = skew_x.abs() * CARD_HEIGHT;
+            let adjusted_width = CARD_WIDTH - skew_offset;
+            // Center the narrower card, offset label to align with skewed bottom
+            let x_offset = skew_offset / 2.0;
+            (base_x + x_offset, base_y, adjusted_width, CARD_HEIGHT, skew_x * (CARD_HEIGHT - 36.0) / 2.0)
+        } else {
+            (base_x, base_y, CARD_WIDTH, CARD_HEIGHT, 0.0)
+        };
+
         // Card with material
         let card = Quad::new()
-            .at(x, y)
-            .size(CARD_WIDTH, CARD_HEIGHT)
+            .at(card_x, card_y)
+            .size(card_w, card_h)
             .color(fill_color)
             .corner_radii([corner; 4])
             .material(mat.material_id);
@@ -813,19 +826,20 @@ fn create_all_cards(
             };
             instances.push(
                 Quad::new()
-                    .at(x, y)
-                    .size(CARD_WIDTH, CARD_HEIGHT)
+                    .at(card_x, card_y)
+                    .size(card_w, card_h)
                     .color(Color::TRANSPARENT)
                     .corner_radii([corner; 4])
                     .material(border_material),
             );
         }
 
-        // Label background
+        // Label background - offset for skewed cards
+        let label_w = card_w - 16.0;
         instances.push(
             Quad::new()
-                .at(x + 8.0, y + CARD_HEIGHT - 36.0)
-                .size(CARD_WIDTH - 16.0, 28.0)
+                .at(card_x + 8.0 + label_x_offset, card_y + card_h - 36.0)
+                .size(label_w, 28.0)
                 .color(Color::new(0.0, 0.0, 0.0, 0.4))
                 .corner_radii([6.0; 4]),
         );
@@ -1041,13 +1055,22 @@ impl ApplicationHandler for MaterialGalleryApp {
                 let hover_border_id = self.hover_border_material_id.unwrap_or(0);
                 let selected_border_id = self.selected_border_material_id.unwrap_or(0);
 
-                let card_positions: Vec<(f32, f32, &str)> = self
+                // Compute card positions with skew adjustments for text alignment
+                let card_positions: Vec<(f32, f32, f32, &str)> = self
                     .materials
                     .iter()
                     .enumerate()
                     .map(|(i, mat)| {
-                        let (x, y) = self.card_position(i);
-                        (x, y, mat.name)
+                        let (base_x, y) = self.card_position(i);
+                        // Apply same skew adjustment as in create_all_cards
+                        let (card_x, label_x_offset) = if let Some((skew_x, _)) = mat.skew {
+                            let skew_offset = skew_x.abs() * CARD_HEIGHT;
+                            let x_offset = skew_offset / 2.0;
+                            (base_x + x_offset, skew_x * (CARD_HEIGHT - 36.0) / 2.0)
+                        } else {
+                            (base_x, 0.0)
+                        };
+                        (card_x, y, label_x_offset, mat.name)
                     })
                     .collect();
 
@@ -1092,13 +1115,13 @@ impl ApplicationHandler for MaterialGalleryApp {
                     .color(Color::new(0.6, 0.8, 1.0, 0.8))
                     .queue();
 
-                for (x, y, name) in &card_positions {
+                for (x, y, label_offset, name) in &card_positions {
                     if *y + CARD_HEIGHT < 0.0 || *y > height {
                         continue;
                     }
                     compositor
                         .text(name)
-                        .at(*x + 16.0, *y + CARD_HEIGHT - 28.0)
+                        .at(*x + 16.0 + *label_offset, *y + CARD_HEIGHT - 28.0)
                         .size(13.0)
                         .color(Color::WHITE)
                         .queue();

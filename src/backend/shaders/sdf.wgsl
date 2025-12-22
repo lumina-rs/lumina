@@ -499,6 +499,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Look up material properties
     let mat = materials[in.material_id];
 
+    // Apply inverse skew transform to sample coordinates.
+    // This creates the visual effect of a skewed shape.
+    // Inverse shear matrix: [1, -skew_x; -skew_y, 1]
+    var skewed_pos = in.local_pos;
+    if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
+        skewed_pos = vec2<f32>(
+            in.local_pos.x - mat.skew_x * in.local_pos.y,
+            in.local_pos.y - mat.skew_y * in.local_pos.x
+        );
+    }
+
     let half_size = in.size * 0.5;
 
     // Clamp radii to prevent artifacts
@@ -506,7 +517,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let radii = min(in.radii, vec4<f32>(max_radius));
 
     // Main shape SDF
-    let dist = sd_rounded_box(in.local_pos, half_size, radii);
+    let dist = sd_rounded_box(skewed_pos, half_size, radii);
 
     // Anti-aliased edge calculation.
     // Minimum of 0.5 ensures stable anti-aliasing even with sub-pixel movement,
@@ -519,8 +530,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var result = vec4<f32>(0.0);
 
     if mat.shadow_softness > 0.0 {
-        // Offset the position for shadow
-        let shadow_pos = in.local_pos - vec2<f32>(mat.shadow_offset_x, mat.shadow_offset_y);
+        // Offset the position for shadow, then apply skew
+        var shadow_pos = in.local_pos - vec2<f32>(mat.shadow_offset_x, mat.shadow_offset_y);
+        if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
+            shadow_pos = vec2<f32>(
+                shadow_pos.x - mat.skew_x * shadow_pos.y,
+                shadow_pos.y - mat.skew_y * shadow_pos.x
+            );
+        }
         let shadow_dist = sd_rounded_box(shadow_pos, half_size, radii);
 
         // Soft shadow using smoothstep with configurable softness
