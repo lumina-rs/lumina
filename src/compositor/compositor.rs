@@ -1328,6 +1328,45 @@ impl Compositor {
         self.resources.as_mut().map(|r| &mut r.gradients)
     }
 
+    /// Returns a mutable reference to the polygon buffer.
+    ///
+    /// Use this to register polygon shapes (triangles, stars, callouts, etc.)
+    /// for GPU rendering. Polygons are referenced by ID from [`QuadInstance::polygon_id`].
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Shape, PolygonData};
+    ///
+    /// // Create a triangle shape
+    /// let triangle = Shape::triangle(TriangleDirection::Down);
+    ///
+    /// // Add polygon data to buffer and get ID
+    /// if let Some(polygons) = compositor.polygons_mut() {
+    ///     if let Some(data) = PolygonData::from_shape(&triangle) {
+    ///         let polygon_id = polygons.add(data);
+    ///         // Use polygon_id in QuadInstance.polygon_id
+    ///     }
+    /// }
+    /// ```
+    pub fn polygons_mut(&mut self) -> Option<&mut crate::backend::polygon_buffer::PolygonBuffer> {
+        self.resources.as_mut().map(|r| &mut r.polygons)
+    }
+
+    /// Clears all registered polygons, resetting the polygon buffer.
+    ///
+    /// Use this at the start of a frame if you have many dynamically-generated
+    /// shapes. Most applications don't need this - use `Quad::to_instance_with()`
+    /// which handles polygon registration automatically.
+    ///
+    /// **Note:** This invalidates all previously returned polygon IDs. Call this
+    /// at the start of a frame, before creating new shapes.
+    pub fn clear_polygons(&mut self) {
+        if let Some(resources) = self.resources.as_mut() {
+            resources.polygons.clear();
+        }
+    }
+
     // =========================================================================
     // Game Engine Integration (Render-to-Texture)
     // =========================================================================

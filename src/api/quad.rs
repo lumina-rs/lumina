@@ -400,10 +400,15 @@ impl Quad {
             ref r => r.to_quaternion(),
         };
 
-        // Build flags
-        let mut flags = 0u32;
+        // Build flags: shape_type (bits 0-7), backdrop (bit 8), vertex_count (bits 16-23)
+        let mut flags = self.style.shape.shape_type_id() as u32;
         if self.style.backdrop {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
+        }
+        // Set vertex count for polygon shapes
+        let vertex_count = self.style.shape.vertex_count();
+        if vertex_count > 0 {
+            flags |= (vertex_count as u32) << QuadInstance::FLAG_VERTEX_COUNT_SHIFT;
         }
 
         QuadInstance {
@@ -421,7 +426,7 @@ impl Quad {
             material_id: self.style.material_id,
             flags,
             texture_layer: self.style.texture_layer,
-            polygon_id: 0, // TODO: integrate with PolygonBuffer when shapes are wired up
+            polygon_id: 0, // Use to_instance_with() for polygon registration
         }
     }
 }
@@ -548,10 +553,29 @@ impl Quad {
             ref r => r.to_quaternion(),
         };
 
-        // Build flags
-        let mut flags = 0u32;
+        // Register polygon data if needed
+        let polygon_id = if self.style.shape.needs_polygon_buffer() {
+            if let Some(polygons) = compositor.polygons_mut() {
+                use crate::backend::polygon_buffer::PolygonData;
+                PolygonData::from_shape_with_stroke(&self.style.shape, &self.style.stroke_pattern)
+                    .map(|data| polygons.add(data))
+                    .unwrap_or(0)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+
+        // Build flags: shape_type (bits 0-7), backdrop (bit 8), vertex_count (bits 16-23)
+        let mut flags = self.style.shape.shape_type_id() as u32;
         if self.style.backdrop {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
+        }
+        // Set vertex count for polygon shapes
+        let vertex_count = self.style.shape.vertex_count();
+        if vertex_count > 0 {
+            flags |= (vertex_count as u32) << QuadInstance::FLAG_VERTEX_COUNT_SHIFT;
         }
 
         QuadInstance {
@@ -568,8 +592,8 @@ impl Quad {
             radii: self.style.corner_radii,
             material_id,
             flags,
-            texture_layer: 0,
-            polygon_id: 0, // TODO: integrate with PolygonBuffer when shapes are wired up
+            texture_layer: self.style.texture_layer,
+            polygon_id,
         }
     }
 }
