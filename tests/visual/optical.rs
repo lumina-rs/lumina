@@ -1,0 +1,486 @@
+//! Golden image tests for optical material effects.
+//!
+//! These tests verify the optical material rendering pipeline including:
+//! - Specular highlights with Fresnel rim lighting
+//! - Inset shadows for physical depth
+//! - Material presets (liquid_glass, holographic, machined_metal, etc.)
+
+use crate::common::GradientTestHarness;
+use lumina::api::Color;
+use lumina::backend::buffers::QuadInstance;
+use lumina::Material;
+
+// =============================================================================
+// Specular Highlight Tests
+// =============================================================================
+
+/// Test specular highlights with static lighting
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_specular_static() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Create material with specular highlights
+    let material = Material::new()
+        .specular(0.8, 32.0)
+        .light_position(0.3, 0.3)
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.3, 0.5, 0.7))
+        .material(mat_id)
+        .corner_radii([24.0; 4])];
+
+    let result = harness
+        .render_and_compare("optical/specular_static", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test specular highlights with high intensity (strong reflection)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_specular_high_intensity() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Strong specular with tight highlight
+    let material = Material::new()
+        .specular(1.0, 64.0)
+        .light_position(0.5, 0.2)
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.2, 0.2, 0.25))
+        .material(mat_id)
+        .corner_radii([16.0; 4])];
+
+    let result = harness
+        .render_and_compare("optical/specular_high_intensity", &quads, wgpu::Color::BLACK)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Inset Shadow Tests
+// =============================================================================
+
+/// Test inset shadows (edge darkening)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_inset_shadow() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Inset shadow for recessed appearance
+    let material = Material::new()
+        .inset(0.6, 8.0)
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.9, 0.9, 0.9))
+        .material(mat_id)
+        .corner_radii([12.0; 4])];
+
+    let result = harness
+        .render_and_compare("optical/inset_shadow", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test colored inset shadows
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_inset_colored() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Colored inset for stylized depth
+    let material = Material::new()
+        .inset(0.5, 12.0)
+        .inset_color(Color::from_rgba(0.1, 0.2, 0.4, 0.8))
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.7, 0.75, 0.85))
+        .material(mat_id)
+        .corner_radii([16.0; 4])];
+
+    let result = harness
+        .render_and_compare("optical/inset_colored", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Combined Effects Tests
+// =============================================================================
+
+/// Test combined specular + inset for glass-like appearance
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_specular_and_inset() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Combined for realistic glass panel
+    let material = Material::new()
+        .specular(0.6, 48.0)
+        .light_position(0.4, 0.25)
+        .inset(0.3, 6.0)
+        .build();
+
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(0.85, 0.9, 0.95, 0.9))
+        .material(mat_id)
+        .corner_radii([20.0; 4])];
+
+    let result = harness
+        .render_and_compare(
+            "optical/specular_and_inset",
+            &quads,
+            wgpu::Color {
+                r: 0.1,
+                g: 0.12,
+                b: 0.15,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Material Preset Tests
+// =============================================================================
+
+/// Test liquid_glass preset
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_preset_liquid_glass() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::liquid_glass().build();
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    // Dark semi-transparent fill - this is Apple's actual aesthetic
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(0.1, 0.1, 0.12, 0.7))
+        .material(mat_id)
+        .corner_radii([24.0; 4])];
+
+    let result = harness
+        .render_and_compare(
+            "optical/preset_liquid_glass",
+            &quads,
+            wgpu::Color {
+                r: 0.2,
+                g: 0.25,
+                b: 0.3,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test holographic preset
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_preset_holographic() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::holographic().build();
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(0.2, 0.4, 0.6, 0.7))
+        .material(mat_id)
+        .corner_radii([16.0; 4])];
+
+    let result = harness
+        .render_and_compare(
+            "optical/preset_holographic",
+            &quads,
+            wgpu::Color {
+                r: 0.02,
+                g: 0.03,
+                b: 0.05,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test machined_metal preset
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_preset_machined_metal() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::machined_metal().build();
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.7, 0.72, 0.75))
+        .material(mat_id)
+        .corner_radii([8.0; 4])];
+
+    let result = harness
+        .render_and_compare("optical/preset_machined_metal", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test touch_surface preset
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_preset_touch_surface() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::touch_surface().build();
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgb(0.15, 0.18, 0.22))
+        .material(mat_id)
+        .corner_radii([12.0; 4])];
+
+    let result = harness
+        .render_and_compare(
+            "optical/preset_touch_surface",
+            &quads,
+            wgpu::Color {
+                r: 0.08,
+                g: 0.08,
+                b: 0.1,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test chrome_bar preset
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_preset_chrome_bar() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::chrome_bar().build();
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(0.85, 0.87, 0.9, 0.9))
+        .material(mat_id)
+        .corner_radii([16.0; 4])];
+
+    let result = harness
+        .render_and_compare("optical/preset_chrome_bar", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test energy_field preset
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_preset_energy_field() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::energy_field().build();
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(300.0, 200.0)
+        .color(Color::from_rgba(0.2, 0.6, 0.9, 0.6))
+        .material(mat_id)
+        .corner_radii([20.0; 4])];
+
+    let result = harness
+        .render_and_compare(
+            "optical/preset_energy_field",
+            &quads,
+            wgpu::Color {
+                r: 0.02,
+                g: 0.04,
+                b: 0.08,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Multiple Elements Test
+// =============================================================================
+
+/// Test multiple cards with different optical materials
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_optical_material_gallery() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(600, 400))
+        .expect("Failed to create harness");
+
+    // Create all preset materials
+    let liquid_glass_id = harness.add_custom_material(Material::liquid_glass().build());
+    let machined_metal_id = harness.add_custom_material(Material::machined_metal().build());
+    let touch_surface_id = harness.add_custom_material(Material::touch_surface().build());
+    let chrome_bar_id = harness.add_custom_material(Material::chrome_bar().build());
+    harness.sync().expect("sync failed");
+
+    let quads = [
+        // Top-left: liquid glass (dark translucent fill)
+        QuadInstance::new()
+            .at(20.0, 20.0)
+            .size(260.0, 160.0)
+            .color(Color::from_rgba(0.1, 0.1, 0.12, 0.7))
+            .material(liquid_glass_id)
+            .corner_radii([16.0; 4]),
+        // Top-right: machined metal
+        QuadInstance::new()
+            .at(320.0, 20.0)
+            .size(260.0, 160.0)
+            .color(Color::from_rgb(0.7, 0.72, 0.75))
+            .material(machined_metal_id)
+            .corner_radii([8.0; 4]),
+        // Bottom-left: touch surface
+        QuadInstance::new()
+            .at(20.0, 220.0)
+            .size(260.0, 160.0)
+            .color(Color::from_rgb(0.15, 0.18, 0.22))
+            .material(touch_surface_id)
+            .corner_radii([12.0; 4]),
+        // Bottom-right: chrome bar
+        QuadInstance::new()
+            .at(320.0, 220.0)
+            .size(260.0, 160.0)
+            .color(Color::from_rgba(0.85, 0.87, 0.9, 0.9))
+            .material(chrome_bar_id)
+            .corner_radii([16.0; 4]),
+    ];
+
+    let result = harness
+        .render_and_compare(
+            "optical/material_gallery",
+            &quads,
+            wgpu::Color {
+                r: 0.15,
+                g: 0.18,
+                b: 0.22,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}

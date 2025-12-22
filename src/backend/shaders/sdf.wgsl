@@ -65,6 +65,30 @@ struct QuadMaterial {
     backdrop_noise: f32,
     _pad7a: f32, _pad7b: f32, _pad7c: f32,
     backdrop_tint: vec4<f32>,
+
+    // === Optical Material Effects ===
+
+    // Specular highlights
+    specular_intensity: f32,  // 0.0 = disabled
+    specular_power: f32,      // sharpness (1-64)
+    light_position_x: f32,    // normalized 0-1
+    light_position_y: f32,    // normalized 0-1
+
+    // Displacement/refraction
+    displacement_strength: f32,  // 0.0 = disabled
+    displacement_ior: f32,       // index of refraction (1.0-2.0)
+    _pad_optical_a: f32, _pad_optical_b: f32,
+
+    // Inset shadow (edge darkening)
+    inset_intensity: f32,     // 0.0 = disabled
+    inset_spread: f32,        // pixels from edge
+    _pad_inset_a: f32, _pad_inset_b: f32,
+    inset_color: vec4<f32>,   // shadow color
+
+    // Dynamic lighting
+    lighting_mode: u32,       // 0=static, 1=cursor, 2=animated
+    lighting_strength: f32,   // how much mode affects highlights
+    _pad_lighting_a: f32, _pad_lighting_b: f32,
 }
 
 struct InstanceInput {
@@ -834,13 +858,124 @@ fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<
 }
 
 // ============================================================================
+// Optical Material Effects
+// ============================================================================
+
+// Lighting mode constants (matches Rust LightingMode enum)
+const LIGHTING_STATIC: u32 = 0u;
+const LIGHTING_CURSOR: u32 = 1u;
+const LIGHTING_ANIMATED: u32 = 2u;
+
+// Calculate surface normal from SDF gradient
+// Uses central differences to approximate the gradient at the sample point
+fn calculate_surface_normal(
+    local_pos: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    shape_type: u32,
+    polygon_id: u32,
+    vertex_count: u32
+) -> vec2<f32> {
+    let eps = 0.5;  // Sample offset for gradient calculation
+
+    let dx = calculate_shape_sdf(local_pos + vec2<f32>(eps, 0.0), half_size, radii, shape_type, polygon_id, vertex_count) -
+             calculate_shape_sdf(local_pos - vec2<f32>(eps, 0.0), half_size, radii, shape_type, polygon_id, vertex_count);
+    let dy = calculate_shape_sdf(local_pos + vec2<f32>(0.0, eps), half_size, radii, shape_type, polygon_id, vertex_count) -
+             calculate_shape_sdf(local_pos - vec2<f32>(0.0, eps), half_size, radii, shape_type, polygon_id, vertex_count);
+
+    let grad = vec2<f32>(dx, dy);
+    let len = length(grad);
+    if len < 0.001 {
+        return vec2<f32>(0.0, -1.0);  // Default: pointing up
+    }
+    return grad / len;
+}
+
+// Fresnel-Schlick approximation for rim lighting
+fn fresnel_schlick(cos_theta: f32, f0: f32) -> f32 {
+    return f0 + (1.0 - f0) * pow(1.0 - cos_theta, 5.0);
+}
+
+// Calculate specular highlight intensity
+fn calculate_specular(
+    surface_normal: vec2<f32>,
+    light_pos: vec2<f32>,
+    frag_pos: vec2<f32>,
+    size: vec2<f32>,
+    intensity: f32,
+    power: f32
+) -> f32 {
+    // Normalize fragment position to [0, 1]
+    let norm_pos = (frag_pos / size) + vec2<f32>(0.5);
+
+    // Direction from fragment to light
+    let to_light = light_pos - norm_pos;
+    let light_dist = length(to_light);
+    if light_dist < 0.001 {
+        return intensity;  // At light position
+    }
+    let light_dir = to_light / light_dist;
+
+    // Specular intensity based on alignment with surface normal
+    let ndotl = max(dot(surface_normal, light_dir), 0.0);
+
+    // Apply power for sharpness control
+    let spec = pow(ndotl, power) * intensity;
+
+    // Fresnel factor - stronger at glancing angles (edges)
+    let fresnel = fresnel_schlick(1.0 - ndotl, 0.04);
+
+    return spec + fresnel * intensity * 0.5;
+}
+
+// Get effective light position based on lighting mode
+fn get_effective_light_position(
+    base_light_pos: vec2<f32>,
+    lighting_mode: u32,
+    lighting_strength: f32
+) -> vec2<f32> {
+    if lighting_mode == LIGHTING_STATIC {
+        return base_light_pos;
+    } else if lighting_mode == LIGHTING_CURSOR {
+        // Cursor-relative mode: light follows cursor
+        let norm_cursor = vec2<f32>(
+            push_constants.cursor_x / push_constants.viewport_size.x,
+            push_constants.cursor_y / push_constants.viewport_size.y
+        );
+        return mix(base_light_pos, norm_cursor, lighting_strength);
+    } else {
+        // Animated mode: subtle circular motion
+        let t = push_constants.time * 0.5;
+        let offset = vec2<f32>(cos(t), sin(t)) * 0.1 * lighting_strength;
+        return base_light_pos + offset;
+    }
+}
+
+// Calculate inset shadow based on distance from edge
+fn calculate_inset(
+    dist: f32,
+    spread: f32,
+    intensity: f32,
+    shadow_color: vec4<f32>
+) -> vec4<f32> {
+    // dist is negative inside the shape
+    // We want darkening that fades from edge (dist=0) toward center
+    let edge_factor = 1.0 - smoothstep(-spread, 0.0, dist);
+    let shadow_alpha = edge_factor * intensity * shadow_color.a;
+
+    return vec4<f32>(shadow_color.rgb, shadow_alpha);
+}
+
+// ============================================================================
 // Fragment Shader
 // ============================================================================
 //
 // Effect rendering order:
 // 1. Shadow (if shadow_softness > 0) - rendered behind shape
 // 2. Base color with optional gradient overlay
-// 3. Border (if border_width > 0) - rendered at shape edge
+// 3. Inset shadow (if inset_intensity > 0) - edge darkening
+// 4. Border (if border_width > 0) - rendered at shape edge
+// 5. Specular highlight (if specular_intensity > 0) - top layer
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -942,11 +1077,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         fill_color = blend_over(fill_color, gradient_color);
     }
 
+    // -------------------------------------------------------------------------
+    // 3. Inset Effect (edge darkening for depth)
+    // -------------------------------------------------------------------------
+    if mat.inset_intensity > 0.0 {
+        let inset = calculate_inset(
+            dist,
+            mat.inset_spread,
+            mat.inset_intensity,
+            mat.inset_color
+        );
+        fill_color = blend_over(fill_color, inset);
+    }
+
     // Shape alpha for the main fill
     let shape_alpha = 1.0 - smoothstep(-aa_width, aa_width, dist);
 
     // -------------------------------------------------------------------------
-    // 3. Border
+    // 4. Border
     // -------------------------------------------------------------------------
     var final_color = fill_color;
 
@@ -968,6 +1116,43 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Composite final color over shadow
     result = blend_over(result, final_color);
+
+    // -------------------------------------------------------------------------
+    // 5. Specular Highlight (top layer, rendered on shape surface)
+    // -------------------------------------------------------------------------
+    if mat.specular_intensity > 0.0 {
+        // Calculate surface normal from SDF gradient
+        let surface_normal = calculate_surface_normal(
+            skewed_pos,
+            half_size,
+            radii,
+            in.shape_type,
+            in.polygon_id,
+            in.vertex_count
+        );
+
+        // Get effective light position based on lighting mode
+        let light_pos = get_effective_light_position(
+            vec2<f32>(mat.light_position_x, mat.light_position_y),
+            mat.lighting_mode,
+            mat.lighting_strength
+        );
+
+        // Calculate specular highlight
+        let spec = calculate_specular(
+            surface_normal,
+            light_pos,
+            in.local_pos,
+            in.size,
+            mat.specular_intensity,
+            mat.specular_power
+        );
+
+        // Apply specular as white highlight, masked by shape
+        let spec_alpha = spec * shape_alpha;
+        let spec_color = vec4<f32>(1.0, 1.0, 1.0, spec_alpha);
+        result = blend_over(result, spec_color);
+    }
 
     return result;
 }

@@ -308,6 +308,10 @@ path = "examples/materials/materials_showcase.rs"
 name = "vibrancy_demo"
 path = "examples/materials/vibrancy_demo.rs"
 
+[[example]]
+name = "optical_materials_demo"
+path = "examples/materials/optical_materials_demo.rs"
+
 # --- Layout ---
 [[example]]
 name = "layout_demo"

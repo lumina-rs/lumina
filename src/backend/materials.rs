@@ -44,6 +44,22 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::api::Color;
 
+/// Dynamic lighting mode for optical materials.
+///
+/// Controls how specular highlights respond to cursor position or time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LightingMode {
+    /// Highlights are static, based on `light_position`.
+    #[default]
+    Static = 0,
+    /// Highlights shift based on cursor position relative to element.
+    /// Creates interactive, touch-responsive surfaces.
+    Cursor = 1,
+    /// Highlights animate over time with subtle circular motion.
+    /// Creates living, dynamic surfaces without user interaction.
+    Animated = 2,
+}
+
 /// Error type for material operations.
 #[derive(Debug, thiserror::Error)]
 pub enum MaterialError {
@@ -168,6 +184,50 @@ pub struct QuadMaterial {
     pub _pad7: [f32; 3],
     /// Backdrop tint color [r, g, b, a].
     pub backdrop_tint: [f32; 4],
+
+    // === Optical Material Effects ===
+
+    /// Specular highlight intensity (0.0 = disabled).
+    /// Higher values create brighter highlights. Typical: 0.4-0.8.
+    pub specular_intensity: f32,
+    /// Specular highlight sharpness (higher = tighter highlight).
+    /// 1.0 = diffuse glow, 64.0 = mirror-like. Typical: 8.0-24.0.
+    pub specular_power: f32,
+    /// Light source X position in normalized coords (0-1).
+    /// 0.5 = centered horizontally.
+    pub light_position_x: f32,
+    /// Light source Y position in normalized coords (0-1).
+    /// 0.0 = top, 1.0 = bottom.
+    pub light_position_y: f32,
+
+    /// Displacement strength (0.0 = no UV offset).
+    /// Creates light-bending/refraction effects. Typical: 0.05-0.2.
+    pub displacement_strength: f32,
+    /// Index of refraction approximation (affects displacement amount).
+    /// 1.0 = no refraction, 1.5 = glass, 2.0 = heavy distortion.
+    pub displacement_ior: f32,
+    /// Padding for GPU alignment.
+    pub _pad_optical: [f32; 2],
+
+    /// Inset shadow intensity (0.0 = disabled).
+    /// Creates edge darkening for depth. Typical: 0.2-0.5.
+    pub inset_intensity: f32,
+    /// Inset shadow spread (how far from edge the darkening extends, in pixels).
+    /// Typical: 8.0-32.0.
+    pub inset_spread: f32,
+    /// Padding for GPU alignment (vec4 needs 16-byte alignment).
+    pub _pad_inset: [f32; 2],
+    /// Inset shadow color [r, g, b, a].
+    pub inset_color: [f32; 4],
+
+    /// Dynamic lighting mode:
+    /// 0 = static, 1 = cursor-relative, 2 = time-animated.
+    pub lighting_mode: u32,
+    /// Dynamic lighting strength (how much cursor/time affects highlights).
+    /// 0.0 = no effect, 1.0 = full effect. Typical: 0.2-0.6.
+    pub lighting_strength: f32,
+    /// Padding for GPU alignment.
+    pub _pad_lighting: [f32; 2],
 }
 
 impl Default for QuadMaterial {
@@ -210,6 +270,22 @@ impl QuadMaterial {
         backdrop_noise: 0.0,
         _pad7: [0.0; 3],
         backdrop_tint: [0.0, 0.0, 0.0, 0.0],
+
+        // Optical effects disabled by default
+        specular_intensity: 0.0,
+        specular_power: 8.0, // Reasonable default when enabled
+        light_position_x: 0.5,
+        light_position_y: 0.0, // Top-center light by default
+        displacement_strength: 0.0,
+        displacement_ior: 1.5, // Glass-like when enabled
+        _pad_optical: [0.0; 2],
+        inset_intensity: 0.0,
+        inset_spread: 16.0, // Reasonable default when enabled
+        _pad_inset: [0.0; 2],
+        inset_color: [0.0, 0.0, 0.0, 1.0], // Black shadow
+        lighting_mode: 0, // Static
+        lighting_strength: 0.0,
+        _pad_lighting: [0.0; 2],
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -223,6 +299,9 @@ impl QuadMaterial {
             && self.backdrop_blur_enabled == 0
             && self.skew == [0.0, 0.0]
             && self.distortion == 0.0
+            && self.specular_intensity == 0.0
+            && self.displacement_strength == 0.0
+            && self.inset_intensity == 0.0
     }
 
     /// Computes a hash of the material's content for deduplication.
@@ -267,6 +346,21 @@ impl QuadMaterial {
         for c in &self.backdrop_tint {
             c.to_bits().hash(&mut hasher);
         }
+
+        // Optical effects
+        self.specular_intensity.to_bits().hash(&mut hasher);
+        self.specular_power.to_bits().hash(&mut hasher);
+        self.light_position_x.to_bits().hash(&mut hasher);
+        self.light_position_y.to_bits().hash(&mut hasher);
+        self.displacement_strength.to_bits().hash(&mut hasher);
+        self.displacement_ior.to_bits().hash(&mut hasher);
+        self.inset_intensity.to_bits().hash(&mut hasher);
+        self.inset_spread.to_bits().hash(&mut hasher);
+        for c in &self.inset_color {
+            c.to_bits().hash(&mut hasher);
+        }
+        self.lighting_mode.hash(&mut hasher);
+        self.lighting_strength.to_bits().hash(&mut hasher);
 
         hasher.finish()
     }
@@ -472,6 +566,313 @@ impl Material {
     pub fn distortion(mut self, strength: f32) -> Self {
         self.inner.distortion = strength;
         self
+    }
+
+    // =========================================================================
+    // Optical Material Effects
+    // =========================================================================
+
+    /// Enables specular highlights.
+    ///
+    /// Creates bright edge highlights that simulate light reflecting off
+    /// a curved surface. The highlight position depends on `light_position`
+    /// and optionally responds to cursor movement via `dynamic_lighting`.
+    ///
+    /// # Arguments
+    /// * `intensity` - Highlight brightness (0.0-1.0, typical: 0.4-0.8)
+    /// * `power` - Highlight sharpness (1.0-64.0, typical: 8.0-24.0)
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Sharp metallic highlight
+    /// Material::new().specular(0.7, 24.0)
+    ///
+    /// // Soft diffuse glow
+    /// Material::new().specular(0.4, 4.0)
+    /// ```
+    pub fn specular(mut self, intensity: f32, power: f32) -> Self {
+        self.inner.specular_intensity = intensity;
+        self.inner.specular_power = power;
+        self
+    }
+
+    /// Sets the light source position for specular highlights.
+    ///
+    /// Position is in normalized coordinates where [0.5, 0.0] is top-center
+    /// and [0.0, 0.0] is top-left corner.
+    ///
+    /// # Arguments
+    /// * `x` - Horizontal position (0.0 = left, 1.0 = right)
+    /// * `y` - Vertical position (0.0 = top, 1.0 = bottom)
+    pub fn light_position(mut self, x: f32, y: f32) -> Self {
+        self.inner.light_position_x = x;
+        self.inner.light_position_y = y;
+        self
+    }
+
+    /// Enables displacement effect (UV offset based on surface normal).
+    ///
+    /// Creates the illusion of light bending through or around the surface
+    /// by displacing background texture sampling. Works for glass refraction,
+    /// heat shimmer, force fields, and similar effects.
+    ///
+    /// # Arguments
+    /// * `strength` - Displacement amount (0.0-1.0, typical: 0.05-0.2)
+    /// * `ior` - Index of refraction approximation (1.0-2.0, typical: 1.5)
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Subtle glass refraction
+    /// Material::new().displacement(0.08, 1.45)
+    ///
+    /// // Strong force field distortion
+    /// Material::new().displacement(0.2, 1.8)
+    /// ```
+    pub fn displacement(mut self, strength: f32, ior: f32) -> Self {
+        self.inner.displacement_strength = strength;
+        self.inner.displacement_ior = ior;
+        self
+    }
+
+    /// Enables inset effect (edge darkening for depth).
+    ///
+    /// Creates subtle darkening at edges that gives the surface a sense
+    /// of physical thickness, like it's recessed into the surrounding area.
+    ///
+    /// # Arguments
+    /// * `intensity` - Shadow darkness (0.0-1.0, typical: 0.2-0.5)
+    /// * `spread` - How far shadow extends from edge in pixels (typical: 8.0-32.0)
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Subtle glass depth
+    /// Material::new().inset(0.25, 24.0)
+    ///
+    /// // Deep machined bevel
+    /// Material::new().inset(0.5, 8.0)
+    /// ```
+    pub fn inset(mut self, intensity: f32, spread: f32) -> Self {
+        self.inner.inset_intensity = intensity;
+        self.inner.inset_spread = spread;
+        // Use default black shadow color
+        self.inner.inset_color = [0.0, 0.0, 0.0, 1.0];
+        self
+    }
+
+    /// Sets the inset shadow color (default: black).
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Warm inset for wood panel
+    /// Material::new()
+    ///     .inset(0.3, 16.0)
+    ///     .inset_color(Color::rgb(0.2, 0.1, 0.05))
+    /// ```
+    pub fn inset_color(mut self, color: Color) -> Self {
+        self.inner.inset_color = color.into();
+        self
+    }
+
+    /// Enables dynamic lighting response.
+    ///
+    /// Makes specular highlights shift based on cursor position or time,
+    /// creating interactive, living surfaces.
+    ///
+    /// # Arguments
+    /// * `mode` - Response mode: Static, Cursor, or Animated
+    /// * `strength` - How much the mode affects highlights (0.0-1.0)
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Touch-responsive kiosk button
+    /// Material::new()
+    ///     .specular(0.5, 12.0)
+    ///     .dynamic_lighting(LightingMode::Cursor, 0.5)
+    ///
+    /// // Idle shimmer animation
+    /// Material::new()
+    ///     .specular(0.3, 8.0)
+    ///     .dynamic_lighting(LightingMode::Animated, 0.2)
+    /// ```
+    pub fn dynamic_lighting(mut self, mode: LightingMode, strength: f32) -> Self {
+        self.inner.lighting_mode = mode as u32;
+        self.inner.lighting_strength = strength;
+        self
+    }
+
+    // =========================================================================
+    // Material Presets
+    // =========================================================================
+
+    /// Apple-style liquid glass (macOS Sequoia / iOS 18).
+    ///
+    /// Translucent panel with backdrop blur, subtle dark tint, and thin
+    /// light border. The effect is refined and minimal - no prominent
+    /// specular highlights or distortion.
+    ///
+    /// Best for: Floating panels, sidebars, modal overlays, volume controls
+    ///
+    /// Note: For proper translucency, use with a semi-transparent fill color
+    /// like `Color::new(0.1, 0.1, 0.12, 0.7)`.
+    pub fn liquid_glass() -> Self {
+        use crate::compositor::BackdropConfig;
+        Self::new()
+            .backdrop_blur(
+                BackdropConfig::default()
+                    .blur_radius(40.0)
+                    .vibrancy(1.05)
+                    .brightness(-0.08),
+            )
+            // Very subtle edge darkening for depth
+            .inset(0.15, 20.0)
+            // Thin light border - the signature Apple look
+            .border(1.0, Color::WHITE.with_alpha(0.12))
+    }
+
+    /// Subtle liquid glass for smaller UI elements.
+    ///
+    /// Even more minimal for buttons, chips, and compact controls.
+    pub fn liquid_glass_subtle() -> Self {
+        use crate::compositor::BackdropConfig;
+        Self::new()
+            .backdrop_blur(BackdropConfig::frosted_glass())
+            .inset(0.1, 12.0)
+            .border(0.5, Color::WHITE.with_alpha(0.08))
+    }
+
+    /// Holographic projection effect.
+    ///
+    /// Subtle rim lighting with animated shimmer for sci-fi aesthetics.
+    /// No inset depth (holograms are projected light, not physical).
+    ///
+    /// Best for: Game HUDs, sci-fi interfaces, floating displays
+    pub fn holographic() -> Self {
+        use crate::compositor::BackdropConfig;
+        Self::new()
+            .backdrop_blur(
+                BackdropConfig::default()
+                    .blur_radius(8.0)
+                    .vibrancy(1.2)
+                    .brightness(0.05),
+            )
+            .specular(0.35, 16.0) // Subtle rim, tighter highlight
+            .light_position(0.5, 0.0)
+            .dynamic_lighting(LightingMode::Animated, 0.4)
+            .border(1.0, Color::new(0.4, 0.8, 1.0, 0.4))
+    }
+
+    /// Energy shield / force field effect.
+    ///
+    /// Animated glow with edge emphasis. Perfect for
+    /// damage indicators, shields, and protective barriers.
+    ///
+    /// Best for: Shield indicators, force fields, magic barriers
+    pub fn energy_field() -> Self {
+        Self::new()
+            .specular(0.4, 12.0)
+            .light_position(0.5, 0.5)  // Center light
+            .inset(0.25, 16.0)         // Edge glow via inset
+            .dynamic_lighting(LightingMode::Animated, 0.5)
+            .border(2.0, Color::new(0.3, 0.7, 1.0, 0.5))
+    }
+
+    /// Machined aluminum / brushed metal.
+    ///
+    /// Subtle metallic highlights with beveled edges.
+    /// No backdrop blur (opaque metal).
+    ///
+    /// Best for: Audio knobs, hardware controls, premium buttons
+    pub fn machined_metal() -> Self {
+        Self::new()
+            .specular(0.25, 32.0)      // Subtle, tight metallic highlight
+            .light_position(0.3, 0.1)  // Top-left light (studio lighting)
+            .inset(0.3, 6.0)           // Subtle bevel
+            .dynamic_lighting(LightingMode::Cursor, 0.15)
+    }
+
+    /// Recessed display panel.
+    ///
+    /// VU meters, LCD displays, and status indicators that appear
+    /// sunken behind protective glass.
+    ///
+    /// Best for: Meters, gauges, embedded displays
+    pub fn recessed_display() -> Self {
+        Self::new()
+            .specular(0.15, 24.0)      // Very subtle glass reflection
+            .light_position(0.5, 0.0)
+            .inset(0.4, 12.0)          // Deep recess
+            .inset_color(Color::new(0.0, 0.0, 0.0, 0.6))
+            .border(1.5, Color::new(0.25, 0.25, 0.25, 1.0))
+    }
+
+    /// Touch-responsive surface for kiosks and embedded devices.
+    ///
+    /// Cursor-responsive highlight for tactile-like feedback before
+    /// the user even touches the screen.
+    ///
+    /// Best for: Kiosk buttons, smart appliance controls, touch panels
+    pub fn touch_surface() -> Self {
+        Self::new()
+            .specular(0.2, 20.0)       // Subtle highlight
+            .light_position(0.5, 0.0)
+            .inset(0.15, 10.0)
+            .dynamic_lighting(LightingMode::Cursor, 0.4)
+    }
+
+    /// Pressed/active state for touch surfaces.
+    ///
+    /// Deeper inset and shifted lighting to indicate activation.
+    pub fn touch_surface_pressed() -> Self {
+        Self::new()
+            .specular(0.15, 20.0)
+            .light_position(0.5, 0.2)  // Light moves down
+            .inset(0.25, 12.0)         // Deeper press
+            .dynamic_lighting(LightingMode::Static, 0.0)
+    }
+
+    /// Window title bar with polished chrome look.
+    ///
+    /// Subtle specular across the top edge, minimal depth.
+    ///
+    /// Best for: Window decorations, toolbars, headers
+    pub fn chrome_bar() -> Self {
+        use crate::compositor::BackdropConfig;
+        Self::new()
+            .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
+            .specular(0.2, 28.0)       // Subtle, tight highlight
+            .light_position(0.5, 0.0)
+            .inset(0.08, 3.0)
+    }
+
+    /// Modal dialog with depth separation.
+    ///
+    /// Stronger backdrop blur and inset to visually separate from content.
+    ///
+    /// Best for: Dialogs, alerts, security prompts
+    pub fn modal_panel() -> Self {
+        use crate::compositor::BackdropConfig;
+        Self::new()
+            .backdrop_blur(
+                BackdropConfig::default()
+                    .blur_radius(40.0)
+                    .brightness(-0.1),
+            )
+            .specular(0.15, 24.0)      // Very subtle top highlight
+            .light_position(0.5, 0.0)
+            .inset(0.2, 16.0)
+            .border(1.0, Color::WHITE.with_alpha(0.1))
+    }
+
+    /// Active data indicator with animated response.
+    ///
+    /// For real-time data that should draw attention.
+    ///
+    /// Best for: Live charts, streaming indicators, active connections
+    pub fn live_data() -> Self {
+        Self::new()
+            .specular(0.2, 18.0)       // Subtle animated highlight
+            .light_position(0.5, 0.0)
+            .dynamic_lighting(LightingMode::Animated, 0.25)
     }
 
     /// Converts the builder to the GPU representation.
@@ -887,7 +1288,11 @@ mod tests {
     fn test_quad_material_size_alignment() {
         // Ensure proper GPU alignment (should be multiple of 16 bytes)
         let size = std::mem::size_of::<QuadMaterial>();
+        // Print size for verification (visible in test output with --nocapture)
+        println!("QuadMaterial size: {size} bytes");
         assert_eq!(size % 16, 0, "QuadMaterial size {size} is not 16-byte aligned");
+        // With optical effects: original 224 bytes + 80 bytes = 304 bytes
+        assert_eq!(size, 304, "QuadMaterial size changed unexpectedly");
     }
 
     #[test]
@@ -962,5 +1367,84 @@ mod tests {
         // With the music visualizer's 500+ particles and 60fps, this would be:
         // 500 particles * 60 fps * 60 seconds = 1,800,000 materials in one minute!
         // At 256 bytes per QuadMaterial = 460MB, exceeding the 128MB GPU limit.
+    }
+
+    #[test]
+    fn test_material_builder_specular() {
+        let mat = Material::new()
+            .specular(0.7, 24.0)
+            .light_position(0.3, 0.1)
+            .build();
+
+        assert_eq!(mat.specular_intensity, 0.7);
+        assert_eq!(mat.specular_power, 24.0);
+        assert_eq!(mat.light_position_x, 0.3);
+        assert_eq!(mat.light_position_y, 0.1);
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_builder_inset() {
+        let mat = Material::new()
+            .inset(0.4, 16.0)
+            .inset_color(RED)
+            .build();
+
+        assert_eq!(mat.inset_intensity, 0.4);
+        assert_eq!(mat.inset_spread, 16.0);
+        let expected_color: [f32; 4] = RED.into();
+        assert_eq!(mat.inset_color, expected_color);
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_builder_displacement() {
+        let mat = Material::new()
+            .displacement(0.15, 1.8)
+            .build();
+
+        assert_eq!(mat.displacement_strength, 0.15);
+        assert_eq!(mat.displacement_ior, 1.8);
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_builder_dynamic_lighting() {
+        let mat = Material::new()
+            .specular(0.5, 12.0)
+            .dynamic_lighting(LightingMode::Cursor, 0.5)
+            .build();
+
+        assert_eq!(mat.lighting_mode, LightingMode::Cursor as u32);
+        assert_eq!(mat.lighting_strength, 0.5);
+    }
+
+    #[test]
+    fn test_material_builder_optical_composable() {
+        // All optical effects should be composable with existing effects
+        let mat = Material::new()
+            .backdrop_blur_simple(1.1, Color::WHITE.with_alpha(0.3))
+            .specular(0.6, 12.0)
+            .light_position(0.5, 0.0)
+            .displacement(0.08, 1.45)
+            .inset(0.25, 24.0)
+            .dynamic_lighting(LightingMode::Cursor, 0.3)
+            .border(1.0, Color::WHITE.with_alpha(0.15))
+            .build();
+
+        // Verify all effects are set
+        assert_eq!(mat.backdrop_blur_enabled, 1);
+        assert_eq!(mat.specular_intensity, 0.6);
+        assert_eq!(mat.displacement_strength, 0.08);
+        assert_eq!(mat.inset_intensity, 0.25);
+        assert_eq!(mat.lighting_mode, LightingMode::Cursor as u32);
+        assert_eq!(mat.border_width, 1.0);
+    }
+
+    #[test]
+    fn test_lighting_mode_values() {
+        assert_eq!(LightingMode::Static as u32, 0);
+        assert_eq!(LightingMode::Cursor as u32, 1);
+        assert_eq!(LightingMode::Animated as u32, 2);
     }
 }

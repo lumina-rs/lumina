@@ -68,6 +68,7 @@ use crate::compositor::{
     BackdropRegion, BackdropRequest, Compositor, CompositorBuilder, CompositorError,
     FeedbackConfig, RenderRequest,
 };
+use crate::CursorPosition;
 #[cfg(feature = "text")]
 use crate::compositor::TextBuilder as CompositorTextBuilder;
 
@@ -528,6 +529,7 @@ impl<'window> Renderer<'window> {
             time,
             quads: None,
             backdrop: None,
+            cursor: None,
         })
     }
 
@@ -706,6 +708,7 @@ pub struct Frame<'r, 'window> {
     time: f32,
     quads: Option<&'r [Quad]>,
     backdrop: Option<FrameBackdrop<'r>>,
+    cursor: Option<&'r CursorPosition>,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
@@ -719,6 +722,27 @@ impl<'r, 'window> Frame<'r, 'window> {
     #[inline]
     pub fn quads(mut self, quads: &'r [Quad]) -> Self {
         self.quads = Some(quads);
+        self
+    }
+
+    /// Sets cursor position for cursor-relative lighting effects.
+    ///
+    /// Materials with `dynamic_lighting(LightingMode::Cursor, strength)` will
+    /// shift their specular highlights based on this position.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let cursor = CursorPosition::at(mouse_x, mouse_y);
+    ///
+    /// renderer.frame(wgpu::Color::BLACK, 0.0)?
+    ///     .cursor(&cursor)
+    ///     .quads(&quads)
+    ///     .present()?;
+    /// ```
+    #[inline]
+    pub fn cursor(mut self, cursor: &'r CursorPosition) -> Self {
+        self.cursor = Some(cursor);
         self
     }
 
@@ -793,7 +817,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 damage: None,
                 texture: None,
                 backdrop: backdrop_request,
-                cursor: None,
+                cursor: self.cursor,
             },
         )?;
 

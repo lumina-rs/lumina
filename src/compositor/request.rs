@@ -55,6 +55,12 @@ pub struct AutoBackdropRequest<'a> {
 
     /// Optional texture bind group for textured quads.
     pub texture: Option<&'a wgpu::BindGroup>,
+
+    /// Optional cursor position for cursor-relative lighting effects.
+    ///
+    /// Materials with `dynamic_lighting(LightingMode::Cursor, strength)` will
+    /// shift their specular highlights based on this position.
+    pub cursor: Option<&'a CursorPosition>,
 }
 
 /// Request for a single render pass.

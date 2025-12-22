@@ -27,6 +27,7 @@
 //! - `tests/golden/accessibility/` - Accessibility fallbacks
 //! - `tests/golden/edge_cases/` - Edge case handling
 //! - `tests/golden/shapes/` - Shape primitives (ellipse, triangles, polygons, lines)
+//! - `tests/golden/optical/` - Optical material effects (specular, inset, presets)
 
 mod common;
 
@@ -56,3 +57,6 @@ mod feedback;
 
 #[path = "visual/shapes.rs"]
 mod shapes;
+
+#[path = "visual/optical.rs"]
+mod optical;

@@ -630,6 +630,130 @@ impl BackdropConfig {
         self
     }
 
+    // === Core Field Builder Methods ===
+
+    /// Sets the blur radius.
+    ///
+    /// Interpretation depends on algorithm:
+    /// - Gaussian: sigma value (0.0-50.0)
+    /// - Kawase: iteration count derived from this
+    /// - DualFilter: number of levels derived from this
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default().blur_radius(30.0);
+    /// ```
+    pub fn blur_radius(mut self, radius: f32) -> Self {
+        self.blur_radius = radius;
+        self
+    }
+
+    /// Sets the vibrancy (selective saturation boost).
+    ///
+    /// Unlike simple saturation, vibrancy boosts muted colors more than
+    /// already-saturated ones, preventing oversaturation.
+    /// Range: 0.0-2.0. 1.0 = neutral.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default().vibrancy(1.3);
+    /// ```
+    pub fn vibrancy(mut self, value: f32) -> Self {
+        self.vibrancy = value;
+        self
+    }
+
+    /// Sets the brightness adjustment.
+    ///
+    /// Applied before blur. Range: -1.0 to 1.0. 0.0 = neutral.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default().brightness(-0.1);
+    /// ```
+    pub fn brightness(mut self, value: f32) -> Self {
+        self.brightness = value;
+        self
+    }
+
+    /// Sets the tint color applied after blur.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default()
+    ///     .tint(Color::new(1.0, 1.0, 1.0, 0.7));
+    /// ```
+    pub fn tint(mut self, color: Color) -> Self {
+        self.tint = color;
+        self
+    }
+
+    /// Sets the noise grain intensity for anti-banding.
+    ///
+    /// Range: 0.0-0.15. 0.0 = disabled.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default().noise_intensity(0.03);
+    /// ```
+    pub fn noise_intensity(mut self, intensity: f32) -> Self {
+        self.noise_intensity = intensity;
+        self
+    }
+
+    /// Sets the downsample factor for blur performance.
+    ///
+    /// Lower values improve performance but reduce quality.
+    /// Range: 0.125-1.0. 0.5 = half resolution (default).
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default().downsample_factor(0.25);
+    /// ```
+    pub fn downsample_factor(mut self, factor: f32) -> Self {
+        self.downsample_factor = factor;
+        self
+    }
+
+    /// Sets the blur algorithm.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default()
+    ///     .algorithm(BlurAlgorithm::Gaussian);
+    /// ```
+    pub fn algorithm(mut self, algo: BlurAlgorithm) -> Self {
+        self.algorithm = algo;
+        self
+    }
+
+    /// Sets whether to process blur in linear color space.
+    ///
+    /// When true, prevents dark halos around bright objects.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default().linear_space(false);
+    /// ```
+    pub fn linear_space(mut self, enable: bool) -> Self {
+        self.linear_space = enable;
+        self
+    }
+
+    /// Sets the backdrop layer for stacking order.
+    ///
+    /// Layer 0: blur the scene directly (default).
+    /// Layer 1+: blur the previous layer's composite result.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let config = BackdropConfig::default().layer(1);
+    /// ```
+    pub fn layer(mut self, layer: u32) -> Self {
+        self.layer = layer;
+        self
+    }
+
     /// Returns whether this configuration uses adaptive vibrancy.
     #[inline]
     pub fn uses_adaptive(&self) -> bool {

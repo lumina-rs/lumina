@@ -57,6 +57,11 @@ impl GradientTestHarness {
             .add(Material::new().advanced_gradient(gradient_id).build())
     }
 
+    /// Add an arbitrary material (for optical effects testing, etc.)
+    pub fn add_custom_material(&mut self, material: lumina::QuadMaterial) -> u32 {
+        self.materials.add(material)
+    }
+
     pub fn sync(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.gradients
             .sync(self.context.device(), self.context.queue())?;

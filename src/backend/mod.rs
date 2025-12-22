@@ -49,7 +49,7 @@ pub use textures::{
     CompressedFormat, StreamingTexture, TextureArray, TextureError, TextureInfo, TextureManager,
     TextureOptions, TextureStagingBuffer,
 };
-pub use materials::{Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial};
+pub use materials::{LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial};
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,

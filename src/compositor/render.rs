@@ -42,6 +42,7 @@ impl Compositor {
         damage: Option<&crate::engine::DamageRegion>,
         texture: Option<&wgpu::BindGroup>,
         backdrop: Option<(&[crate::compositor::backdrop::BackdropRegion], &[QuadInstance])>,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
         use crate::compositor::request::{BackdropRequest, RenderRequest};
 
@@ -79,7 +80,7 @@ impl Compositor {
                     regions,
                     foreground: empty_foreground,
                 }),
-                cursor: None,
+                cursor,
             };
             return self.render_with_backdrop_internal(device, queue, request, instances, foreground_instances);
         }
@@ -94,7 +95,7 @@ impl Compositor {
             damage,
             texture,
             backdrop: None,
-            cursor: None,
+            cursor,
         };
         self.render_simple_impl(device, queue, request, instances)
     }
@@ -237,6 +238,7 @@ impl Compositor {
             request.damage,
             request.texture,
             backdrop,
+            None, // InstanceRenderRequest doesn't support cursor yet
         )
     }
 
@@ -355,6 +357,7 @@ impl Compositor {
                 None,
                 request.texture,
                 None,
+                request.cursor,
             );
         }
 
@@ -370,6 +373,7 @@ impl Compositor {
             None,
             request.texture,
             Some((&backdrop_regions, &foreground_quads)),
+            request.cursor,
         )
     }
 
