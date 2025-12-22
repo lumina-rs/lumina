@@ -1232,6 +1232,41 @@ impl Compositor {
         self.resources.as_mut().map(|r| &mut r.materials)
     }
 
+    /// Clears all cached materials, resetting the material buffer.
+    ///
+    /// Use this for applications with many dynamically-animated materials that
+    /// would otherwise accumulate (e.g., particle systems with per-frame shadow
+    /// colors). Most applications don't need this - the material cache uses
+    /// content hashing to deduplicate identical materials automatically.
+    ///
+    /// **Note:** This invalidates all previously returned material IDs. Call this
+    /// at the start of a frame, before creating new materials.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // For visualizers with animated particle effects
+    /// fn render_frame(&mut self) {
+    ///     // Clear at frame start - animated shadows create unique materials
+    ///     compositor.clear_materials();
+    ///
+    ///     // Create particle quads with dynamic shadow colors
+    ///     let quads: Vec<Quad> = particles.iter().map(|p| {
+    ///         Quad::new()
+    ///             .at(p.x, p.y)
+    ///             .size(p.size, p.size)
+    ///             .shadow(p.size * 0.5, p.color.with_alpha(p.alpha), [0.0, 0.0])
+    ///     }).collect();
+    ///
+    ///     compositor.render(...)?;
+    /// }
+    /// ```
+    pub fn clear_materials(&mut self) {
+        if let Some(resources) = self.resources.as_mut() {
+            resources.materials.clear();
+        }
+    }
+
     /// Returns a reference to the gradient buffer.
     ///
     /// Use this to inspect gradients. For adding gradients,

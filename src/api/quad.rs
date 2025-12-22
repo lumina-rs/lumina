@@ -228,6 +228,37 @@ impl Quad {
         self
     }
 
+    /// Sets an advanced gradient by ID.
+    ///
+    /// Use this with gradients registered via `compositor.gradients_mut().add()`.
+    /// Advanced gradients support multi-stop colors, radial/conic types, and
+    /// perceptual color interpolation (Oklab).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Register gradient once at startup
+    /// let sunset_id = compositor.gradients_mut().unwrap().add(
+    ///     Gradient::linear(90.0)
+    ///         .stop(Color::from_hex(0xFF6B6B), 0.0)
+    ///         .stop(Color::from_hex(0xFFE66D), 0.5)
+    ///         .stop(Color::from_hex(0x4ECDC4), 1.0)
+    ///         .oklab()
+    ///         .build()
+    /// );
+    ///
+    /// // Use in quads (gradient_id is stable across frames)
+    /// let quad = Quad::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(200.0, 100.0)
+    ///     .advanced_gradient(sunset_id);
+    /// ```
+    #[inline]
+    pub fn advanced_gradient(mut self, gradient_id: u32) -> Self {
+        self.style = self.style.advanced_gradient(gradient_id);
+        self
+    }
+
     /// Enables backdrop blur effect.
     #[inline]
     pub fn backdrop(mut self, blur: f32) -> Self {
@@ -449,11 +480,17 @@ impl Quad {
 
         // Add gradient if enabled
         if self.style.gradient_enabled {
-            mat = mat.gradient(
-                self.style.gradient_start,
-                self.style.gradient_end,
-                self.style.gradient_angle.to_degrees(),
-            );
+            if self.style.advanced_gradient_id > 0 {
+                // Advanced gradient from gradient buffer
+                mat = mat.advanced_gradient(self.style.advanced_gradient_id);
+            } else {
+                // Simple 2-color gradient
+                mat = mat.gradient(
+                    self.style.gradient_start,
+                    self.style.gradient_end,
+                    self.style.gradient_angle.to_degrees(),
+                );
+            }
         }
 
         mat.build()

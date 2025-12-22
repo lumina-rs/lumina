@@ -660,7 +660,7 @@ struct MaterialGalleryApp {
     scroll_offset: f32,
     scale_factor: f32,
 
-    // Material IDs
+    // Material IDs (pre-registered at startup, remain valid across frames)
     background_material_id: Option<u32>,
     hover_border_material_id: Option<u32>,
     selected_border_material_id: Option<u32>,

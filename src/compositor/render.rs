@@ -138,11 +138,10 @@ impl Compositor {
         queue: &wgpu::Queue,
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
-        // Clear materials before converting quads (materials are recreated each frame)
-        // This prevents unbounded growth when quads have dynamic effects (animated shadows, etc.)
-        if let Some(resources) = self.resources.as_mut() {
-            resources.materials.clear();
-        }
+        // NOTE: We do NOT clear materials here. MaterialCache has proper deduplication
+        // via content hashing - identical materials return the same ID across frames.
+        // Pre-registered materials (e.g., in resumed()) remain valid throughout the
+        // application lifetime.
 
         // Convert Quads to QuadInstances, auto-registering materials
         // This is the key ergonomic improvement - users never have to think about materials
@@ -297,10 +296,8 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
 
-        // Clear materials before converting quads (materials are recreated each frame)
-        if let Some(resources) = self.resources.as_mut() {
-            resources.materials.clear();
-        }
+        // NOTE: We do NOT clear materials here. MaterialCache has proper deduplication
+        // via content hashing - identical materials return the same ID across frames.
 
         // Convert Quads to QuadInstances, auto-registering materials
         let instances = self.convert_quads(request.quads);

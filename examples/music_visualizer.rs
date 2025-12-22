@@ -1000,6 +1000,11 @@ impl VisualizerApp {
             }
         }
 
+        // Clear material cache - this example creates unique materials each frame
+        // due to animated shadow colors on particles. Without clearing, the buffer
+        // would grow indefinitely.
+        self.compositor.as_mut().unwrap().clear_materials();
+
         let (background_quads, blur_regions, foreground_quads) = self.generate_instances(width, height, time);
 
         let gpu = self.gpu.as_ref().unwrap();
