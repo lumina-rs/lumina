@@ -1,19 +1,20 @@
-//! Displacement Effects Demo
+//! Surface Effects Demo
 //!
-//! Showcases Lumina's animated displacement material effects:
+//! Showcases Lumina's animated procedural surface effects:
 //!
-//! - **Static**: Subtle constant refraction (glass, ice)
-//! - **Shimmer**: Vertical wave pattern (heat haze, rising air)
-//! - **Pulse**: Radial expansion from center (force fields, shields)
-//! - **Ripple**: Concentric waves (water surface, impact effects)
+//! - **Static**: Subtle constant refraction pattern (glass, ice)
+//! - **Shimmer**: Iridescent color shift (holographic, oil on water)
+//! - **Pulse**: Radial energy waves (force fields, shields)
+//! - **Ripple**: Concentric caustic patterns (water surface, impacts)
 //!
-//! Each effect creates the illusion of light bending through or around
-//! the material, with chromatic aberration based on the IOR setting.
+//! Surface effects add visual interest through animated color overlays,
+//! not actual optical distortion. They're great for sci-fi UIs, energy
+//! fields, and dynamic materials.
 //!
 //! ## API Usage
 //!
 //! ```ignore
-//! use lumina::{Style, Material, DisplacementMode};
+//! use lumina::{Style, Material, SurfaceEffect};
 //!
 //! // High-level View/Style API with inline materials
 //! View::new()
@@ -21,9 +22,8 @@
 //!         .background(Color::WHITE.with_alpha(0.2))
 //!         .with_material(
 //!             Material::new()
-//!                 .displacement(0.15, 1.5)          // strength, IOR
-//!                 .displacement_mode(DisplacementMode::Pulse)
-//!                 .displacement_speed(1.5)          // animation speed multiplier
+//!                 .surface_effect(SurfaceEffect::Pulse, 0.15) // effect, intensity
+//!                 .surface_effect_speed(1.5)                   // animation speed
 //!         )
 //!     );
 //!
@@ -32,8 +32,7 @@
 //!     .with_style(|s| s.with_material(
 //!         Material::new()
 //!             .specular(0.3, 16.0)
-//!             .displacement(0.1, 1.3)
-//!             .displacement_mode(DisplacementMode::Shimmer)
+//!             .surface_effect(SurfaceEffect::Shimmer, 0.1)
 //!     ));
 //! ```
 //!
@@ -45,7 +44,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::{
-    AlignItems, Color, DisplacementMode, JustifyContent, Material, Renderer, View, ViewTree,
+    AlignItems, Color, JustifyContent, Material, Renderer, SurfaceEffect, View, ViewTree,
 };
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -81,54 +80,54 @@ impl Theme {
 }
 
 // ============================================================================
-// Displacement Effect Configuration
+// Surface Effect Configuration
 // ============================================================================
 
-struct DisplacementEffect {
+struct EffectConfig {
     title: &'static str,
     description: &'static str,
-    mode: DisplacementMode,
-    strength: f32,
-    ior: f32,
+    effect: SurfaceEffect,
+    intensity: f32,
+    chromatic: f32,
     speed: f32,
     color: Color,
 }
 
-fn create_effects() -> Vec<DisplacementEffect> {
+fn create_effects() -> Vec<EffectConfig> {
     vec![
-        DisplacementEffect {
+        EffectConfig {
             title: "Static",
             description: "Constant refraction - glass, ice, crystal",
-            mode: DisplacementMode::Static,
-            strength: 0.12,
-            ior: 1.45,
+            effect: SurfaceEffect::Static,
+            intensity: 0.12,
+            chromatic: 1.45,
             speed: 1.0,
             color: Color::new(0.7, 0.85, 0.95, 0.8),
         },
-        DisplacementEffect {
+        EffectConfig {
             title: "Shimmer",
-            description: "Vertical waves - heat haze, rising air",
-            mode: DisplacementMode::Shimmer,
-            strength: 0.15,
-            ior: 1.3,
+            description: "Iridescent shift - holographic, oil on water",
+            effect: SurfaceEffect::Shimmer,
+            intensity: 0.15,
+            chromatic: 1.3,
             speed: 2.0,
             color: Color::new(1.0, 0.85, 0.6, 0.75),
         },
-        DisplacementEffect {
+        EffectConfig {
             title: "Pulse",
-            description: "Radial expansion - force fields, shields",
-            mode: DisplacementMode::Pulse,
-            strength: 0.18,
-            ior: 1.6,
+            description: "Radial energy - force fields, shields",
+            effect: SurfaceEffect::Pulse,
+            intensity: 0.18,
+            chromatic: 1.6,
             speed: 1.2,
             color: Color::new(0.4, 0.7, 1.0, 0.7),
         },
-        DisplacementEffect {
+        EffectConfig {
             title: "Ripple",
-            description: "Concentric waves - water, impacts",
-            mode: DisplacementMode::Ripple,
-            strength: 0.2,
-            ior: 1.4,
+            description: "Concentric caustics - water, impacts",
+            effect: SurfaceEffect::Ripple,
+            intensity: 0.2,
+            chromatic: 1.4,
             speed: 1.0,
             color: Color::new(0.5, 0.9, 0.8, 0.75),
         },
@@ -139,13 +138,13 @@ fn create_effects() -> Vec<DisplacementEffect> {
 // View Builders
 // ============================================================================
 
-/// Build a single effect card with displacement material
-fn build_effect_card(effect: &DisplacementEffect, theme: &Theme, width: f32) -> View {
-    // Create the displacement material
+/// Build a single effect card with surface effect material
+fn build_effect_card(config: &EffectConfig, theme: &Theme, width: f32) -> View {
+    // Create the surface effect material
     let material = Material::new()
-        .displacement(effect.strength, effect.ior)
-        .displacement_mode(effect.mode)
-        .displacement_speed(effect.speed)
+        .surface_effect(config.effect, config.intensity)
+        .surface_effect_chromatic(config.chromatic)
+        .surface_effect_speed(config.speed)
         .specular(0.25, 16.0)
         .border(1.0, Color::WHITE.with_alpha(0.15));
 
@@ -159,11 +158,11 @@ fn build_effect_card(effect: &DisplacementEffect, theme: &Theme, width: f32) -> 
                 .padding(16.0)
                 .gap(12.0)
         })
-        // Effect panel with displacement
+        // Effect panel with surface effect
         .child(
             View::new().with_style(|s| {
                 s.height(140.0)
-                    .background(effect.color)
+                    .background(config.color)
                     .corner_radius(12.0)
                     .with_material(material)
             }),
@@ -171,14 +170,14 @@ fn build_effect_card(effect: &DisplacementEffect, theme: &Theme, width: f32) -> 
         // Title
         .child(
             View::new()
-                .text(effect.title)
+                .text(config.title)
                 .font_size(18.0)
                 .text_color(theme.text),
         )
         // Description
         .child(
             View::new()
-                .text(effect.description)
+                .text(config.description)
                 .font_size(12.0)
                 .text_color(theme.text_dim),
         )
@@ -186,8 +185,8 @@ fn build_effect_card(effect: &DisplacementEffect, theme: &Theme, width: f32) -> 
         .child(
             View::new()
                 .text(&format!(
-                    "strength: {:.2}  ior: {:.2}  speed: {:.1}x",
-                    effect.strength, effect.ior, effect.speed
+                    "intensity: {:.2}  chromatic: {:.2}  speed: {:.1}x",
+                    config.intensity, config.chromatic, config.speed
                 ))
                 .font_size(11.0)
                 .text_color(theme.accent),
@@ -197,7 +196,7 @@ fn build_effect_card(effect: &DisplacementEffect, theme: &Theme, width: f32) -> 
 /// Build the complete UI layout
 fn build_ui(
     theme: &Theme,
-    effects: &[DisplacementEffect],
+    effects: &[EffectConfig],
     width: f32,
     height: f32,
     paused: bool,
@@ -234,13 +233,13 @@ fn build_ui(
                 .with_style(|s| s.column().align(AlignItems::Center).gap(8.0))
                 .child(
                     View::new()
-                        .text("Displacement Effects")
+                        .text("Surface Effects")
                         .font_size(28.0)
                         .text_color(theme.text),
                 )
                 .child(
                     View::new()
-                        .text("Animated light-bending effects for optical materials")
+                        .text("Animated procedural overlays for dynamic materials")
                         .font_size(14.0)
                         .text_color(theme.text_dim),
                 ),
@@ -268,7 +267,7 @@ fn build_ui(
 struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer<'static>>,
-    effects: Vec<DisplacementEffect>,
+    effects: Vec<EffectConfig>,
     start_time: Instant,
     paused: bool,
     pause_time: f32,
@@ -370,7 +369,7 @@ impl App {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Displacement Effects Demo")
+            .with_title("Lumina - Surface Effects Demo")
             .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
@@ -384,8 +383,8 @@ impl ApplicationHandler for App {
         self.renderer = Some(renderer);
         self.start_time = Instant::now();
 
-        println!("Displacement Effects Demo");
-        println!("========================");
+        println!("Surface Effects Demo");
+        println!("====================");
         println!("Controls:");
         println!("  Space - Pause/Resume animation");
         println!("  Q     - Quit");
@@ -396,8 +395,7 @@ impl ApplicationHandler for App {
         println!("      .with_style(|s| s");
         println!("          .with_material(");
         println!("              Material::new()");
-        println!("                  .displacement(0.15, 1.5)");
-        println!("                  .displacement_mode(DisplacementMode::Pulse)");
+        println!("                  .surface_effect(SurfaceEffect::Pulse, 0.15)");
         println!("          )");
         println!("      );");
     }

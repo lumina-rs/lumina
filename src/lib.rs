@@ -99,7 +99,7 @@ pub use backend::{Frame, HeadlessConfig, HeadlessContext, HeadlessError, Present
 // Backend re-exports - advanced texture types
 pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagingBuffer};
 // Backend re-exports - material system
-pub use backend::{DisplacementMode, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial};
+pub use backend::{LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial, SurfaceEffect};
 // Backend re-exports - polygon buffer
 pub use backend::{PolygonBuffer, PolygonData, PolygonError};
 // Backend re-exports - gradient system

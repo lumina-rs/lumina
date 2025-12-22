@@ -381,8 +381,8 @@ path = "examples/platform/kiosk_demo.rs"
 
 # --- Effects ---
 [[example]]
-name = "displacement_demo"
-path = "examples/effects/displacement_demo.rs"
+name = "surface_effect_demo"
+path = "examples/effects/surface_effect_demo.rs"
 
 # === Feature-gated tests ===
 

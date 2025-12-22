@@ -60,19 +60,27 @@ pub enum LightingMode {
     Animated = 2,
 }
 
-/// Animation mode for displacement effect.
+/// Animated procedural surface effects.
 ///
-/// Controls how the displacement/refraction effect animates over time.
+/// These add visual interest through animated color overlays, not optical distortion.
+/// For true refraction effects (UV displacement), see Phase 2's `DisplacementShape`.
+///
+/// # Effects
+///
+/// - `Static`: Subtle constant refraction pattern (glass, ice look)
+/// - `Shimmer`: Iridescent color shift, like oil on water or holographic foil
+/// - `Pulse`: Radial energy pulse from center outward (sci-fi force fields)
+/// - `Ripple`: Caustic light patterns, like light through water
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DisplacementMode {
-    /// No animation, static refraction (glass, ice).
+pub enum SurfaceEffect {
+    /// Static refraction pattern - subtle glass/ice look.
     #[default]
     Static = 0,
-    /// Vertical wave pattern (heat shimmer, rising air).
+    /// Iridescent color shift, like oil on water or holographic foil.
     Shimmer = 1,
-    /// Radial pulse from center (force fields, shields).
+    /// Radial energy pulse from center outward. Sci-fi force fields.
     Pulse = 2,
-    /// Concentric ripples (water, impact waves).
+    /// Caustic light patterns, like light through water.
     Ripple = 3,
 }
 
@@ -216,18 +224,19 @@ pub struct QuadMaterial {
     /// 0.0 = top, 1.0 = bottom.
     pub light_position_y: f32,
 
-    /// Displacement strength (0.0 = no UV offset).
-    /// Creates light-bending/refraction effects. Typical: 0.05-0.2.
-    pub displacement_strength: f32,
-    /// Index of refraction approximation (affects displacement amount).
-    /// 1.0 = no refraction, 1.5 = glass, 2.0 = heavy distortion.
-    pub displacement_ior: f32,
-    /// Displacement animation mode:
+    /// Surface effect intensity (0.0 = disabled).
+    /// Controls the strength of animated procedural overlays. Typical: 0.1-0.4.
+    pub surface_effect_intensity: f32,
+    /// Chromatic aberration amount for surface effects.
+    /// 1.0 = no color separation, 1.5 = moderate, 2.0 = heavy.
+    /// (Also used as IOR for true displacement in Phase 2.)
+    pub surface_effect_chromatic: f32,
+    /// Surface effect animation mode:
     /// 0 = static, 1 = shimmer, 2 = pulse, 3 = ripple.
-    pub displacement_mode: u32,
-    /// Animation speed multiplier. Default speeds per mode:
-    /// Shimmer=2.0, Pulse=1.5, Ripple=1.0. Higher = faster animation.
-    pub displacement_speed: f32,
+    pub surface_effect: u32,
+    /// Animation speed multiplier for surface effects.
+    /// Default speeds: Shimmer=2.0, Pulse=1.5, Ripple=1.0.
+    pub surface_effect_speed: f32,
 
     /// Inset shadow intensity (0.0 = disabled).
     /// Creates edge darkening for depth. Typical: 0.2-0.5.
@@ -296,10 +305,10 @@ impl QuadMaterial {
         specular_power: 8.0, // Reasonable default when enabled
         light_position_x: 0.5,
         light_position_y: 0.0, // Top-center light by default
-        displacement_strength: 0.0,
-        displacement_ior: 1.5, // Glass-like when enabled
-        displacement_mode: 0,  // Static
-        displacement_speed: 1.0, // Normal speed
+        surface_effect_intensity: 0.0,
+        surface_effect_chromatic: 1.5, // Glass-like when enabled
+        surface_effect: 0,  // Static
+        surface_effect_speed: 1.0, // Normal speed
         inset_intensity: 0.0,
         inset_spread: 16.0, // Reasonable default when enabled
         _pad_inset: [0.0; 2],
@@ -321,7 +330,7 @@ impl QuadMaterial {
             && self.skew == [0.0, 0.0]
             && self.distortion == 0.0
             && self.specular_intensity == 0.0
-            && self.displacement_strength == 0.0
+            && self.surface_effect_intensity == 0.0
             && self.inset_intensity == 0.0
     }
 
@@ -373,10 +382,10 @@ impl QuadMaterial {
         self.specular_power.to_bits().hash(&mut hasher);
         self.light_position_x.to_bits().hash(&mut hasher);
         self.light_position_y.to_bits().hash(&mut hasher);
-        self.displacement_strength.to_bits().hash(&mut hasher);
-        self.displacement_ior.to_bits().hash(&mut hasher);
-        self.displacement_mode.hash(&mut hasher);
-        self.displacement_speed.to_bits().hash(&mut hasher);
+        self.surface_effect_intensity.to_bits().hash(&mut hasher);
+        self.surface_effect_chromatic.to_bits().hash(&mut hasher);
+        self.surface_effect.hash(&mut hasher);
+        self.surface_effect_speed.to_bits().hash(&mut hasher);
         self.inset_intensity.to_bits().hash(&mut hasher);
         self.inset_spread.to_bits().hash(&mut hasher);
         for c in &self.inset_color {
@@ -633,67 +642,64 @@ impl Material {
         self
     }
 
-    /// Enables displacement effect (UV offset based on surface normal).
+    /// Enables an animated procedural surface effect.
     ///
-    /// Creates the illusion of light bending through or around the surface
-    /// by displacing background texture sampling. Works for glass refraction,
-    /// heat shimmer, force fields, and similar effects.
+    /// Surface effects add visual interest through color overlays and patterns,
+    /// not actual optical distortion. They're great for sci-fi UIs, energy fields,
+    /// and dynamic materials.
     ///
     /// # Arguments
-    /// * `strength` - Displacement amount (0.0-1.0, typical: 0.05-0.2)
-    /// * `ior` - Index of refraction approximation (1.0-2.0, typical: 1.5)
+    /// * `effect` - The type of surface effect (Shimmer, Pulse, Ripple, or Static)
+    /// * `intensity` - Effect strength (0.0-1.0, typical: 0.1-0.4)
     ///
     /// # Example
     /// ```ignore
-    /// // Subtle glass refraction
-    /// Material::new().displacement(0.08, 1.45)
+    /// // Holographic shimmer
+    /// Material::new().surface_effect(SurfaceEffect::Shimmer, 0.3)
     ///
-    /// // Strong force field distortion
-    /// Material::new().displacement(0.2, 1.8)
+    /// // Force field pulse
+    /// Material::new().surface_effect(SurfaceEffect::Pulse, 0.4)
+    ///
+    /// // Water ripples
+    /// Material::new().surface_effect(SurfaceEffect::Ripple, 0.25)
     /// ```
-    pub fn displacement(mut self, strength: f32, ior: f32) -> Self {
-        self.inner.displacement_strength = strength;
-        self.inner.displacement_ior = ior;
+    pub fn surface_effect(mut self, effect: SurfaceEffect, intensity: f32) -> Self {
+        self.inner.surface_effect = effect as u32;
+        self.inner.surface_effect_intensity = intensity;
         self
     }
 
-    /// Sets the animation mode for displacement.
+    /// Sets the animation speed for surface effects.
     ///
-    /// Controls how the displacement effect animates over time.
-    /// Use with [`displacement()`](Self::displacement) to enable the base effect.
-    ///
-    /// # Example
-    /// ```ignore
-    /// // Animated heat shimmer
-    /// Material::new()
-    ///     .displacement(0.1, 1.3)
-    ///     .displacement_mode(DisplacementMode::Shimmer)
-    ///
-    /// // Pulsing force field
-    /// Material::new()
-    ///     .displacement(0.2, 1.8)
-    ///     .displacement_mode(DisplacementMode::Pulse)
-    /// ```
-    pub fn displacement_mode(mut self, mode: DisplacementMode) -> Self {
-        self.inner.displacement_mode = mode as u32;
-        self
-    }
-
-    /// Overrides the default animation speed for displacement.
-    ///
-    /// Default speeds per mode: Shimmer=2.0, Pulse=1.5, Ripple=1.0.
+    /// Default speeds per effect: Shimmer=2.0, Pulse=1.5, Ripple=1.0.
     /// Use this to make effects faster or slower.
     ///
     /// # Example
     /// ```ignore
-    /// // Fast heat shimmer
+    /// // Fast shimmer
     /// Material::new()
-    ///     .displacement(0.1, 1.3)
-    ///     .displacement_mode(DisplacementMode::Shimmer)
-    ///     .displacement_speed(3.0)
+    ///     .surface_effect(SurfaceEffect::Shimmer, 0.3)
+    ///     .surface_effect_speed(3.0)
     /// ```
-    pub fn displacement_speed(mut self, speed: f32) -> Self {
-        self.inner.displacement_speed = speed;
+    pub fn surface_effect_speed(mut self, speed: f32) -> Self {
+        self.inner.surface_effect_speed = speed;
+        self
+    }
+
+    /// Sets chromatic aberration amount for surface effects.
+    ///
+    /// Higher values create more color separation in the effect.
+    /// Default: 1.5 (moderate). Range: 1.0-2.0.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Heavy chromatic aberration
+    /// Material::new()
+    ///     .surface_effect(SurfaceEffect::Shimmer, 0.3)
+    ///     .surface_effect_chromatic(1.8)
+    /// ```
+    pub fn surface_effect_chromatic(mut self, chromatic: f32) -> Self {
+        self.inner.surface_effect_chromatic = chromatic;
         self
     }
 
@@ -821,9 +827,9 @@ impl Material {
             .specular(0.35, 16.0) // Subtle rim, tighter highlight
             .light_position(0.5, 0.0)
             .dynamic_lighting(LightingMode::Animated, 0.4)
-            .displacement(0.1, 1.3) // Subtle shimmer effect
-            .displacement_mode(DisplacementMode::Shimmer)
-            .displacement_speed(1.5)
+            .surface_effect(SurfaceEffect::Shimmer, 0.1) // Subtle shimmer effect
+            .surface_effect_chromatic(1.3)
+            .surface_effect_speed(1.5)
             .border(1.0, Color::new(0.4, 0.8, 1.0, 0.4))
     }
 
@@ -839,9 +845,9 @@ impl Material {
             .light_position(0.5, 0.5)  // Center light
             .inset(0.25, 16.0)         // Edge glow via inset
             .dynamic_lighting(LightingMode::Animated, 0.5)
-            .displacement(0.15, 1.5) // Pulsing force field
-            .displacement_mode(DisplacementMode::Pulse)
-            .displacement_speed(1.0)
+            .surface_effect(SurfaceEffect::Pulse, 0.15) // Pulsing force field
+            .surface_effect_chromatic(1.5)
+            .surface_effect_speed(1.0)
             .border(2.0, Color::new(0.3, 0.7, 1.0, 0.5))
     }
 
@@ -1467,13 +1473,15 @@ mod tests {
     }
 
     #[test]
-    fn test_material_builder_displacement() {
+    fn test_material_builder_surface_effect() {
         let mat = Material::new()
-            .displacement(0.15, 1.8)
+            .surface_effect(SurfaceEffect::Shimmer, 0.15)
+            .surface_effect_chromatic(1.8)
             .build();
 
-        assert_eq!(mat.displacement_strength, 0.15);
-        assert_eq!(mat.displacement_ior, 1.8);
+        assert_eq!(mat.surface_effect_intensity, 0.15);
+        assert_eq!(mat.surface_effect_chromatic, 1.8);
+        assert_eq!(mat.surface_effect, SurfaceEffect::Shimmer as u32);
         assert!(!mat.is_empty());
     }
 
@@ -1495,7 +1503,8 @@ mod tests {
             .backdrop_blur_simple(1.1, Color::WHITE.with_alpha(0.3))
             .specular(0.6, 12.0)
             .light_position(0.5, 0.0)
-            .displacement(0.08, 1.45)
+            .surface_effect(SurfaceEffect::Static, 0.08)
+            .surface_effect_chromatic(1.45)
             .inset(0.25, 24.0)
             .dynamic_lighting(LightingMode::Cursor, 0.3)
             .border(1.0, Color::WHITE.with_alpha(0.15))
@@ -1504,7 +1513,7 @@ mod tests {
         // Verify all effects are set
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.specular_intensity, 0.6);
-        assert_eq!(mat.displacement_strength, 0.08);
+        assert_eq!(mat.surface_effect_intensity, 0.08);
         assert_eq!(mat.inset_intensity, 0.25);
         assert_eq!(mat.lighting_mode, LightingMode::Cursor as u32);
         assert_eq!(mat.border_width, 1.0);
@@ -1518,36 +1527,36 @@ mod tests {
     }
 
     #[test]
-    fn test_displacement_mode_values() {
-        assert_eq!(DisplacementMode::Static as u32, 0);
-        assert_eq!(DisplacementMode::Shimmer as u32, 1);
-        assert_eq!(DisplacementMode::Pulse as u32, 2);
-        assert_eq!(DisplacementMode::Ripple as u32, 3);
+    fn test_surface_effect_values() {
+        assert_eq!(SurfaceEffect::Static as u32, 0);
+        assert_eq!(SurfaceEffect::Shimmer as u32, 1);
+        assert_eq!(SurfaceEffect::Pulse as u32, 2);
+        assert_eq!(SurfaceEffect::Ripple as u32, 3);
     }
 
     #[test]
-    fn test_material_builder_displacement_with_mode() {
+    fn test_material_builder_surface_effect_with_speed() {
         let mat = Material::new()
-            .displacement(0.2, 1.8)
-            .displacement_mode(DisplacementMode::Pulse)
-            .displacement_speed(2.5)
+            .surface_effect(SurfaceEffect::Pulse, 0.2)
+            .surface_effect_chromatic(1.8)
+            .surface_effect_speed(2.5)
             .build();
 
-        assert_eq!(mat.displacement_strength, 0.2);
-        assert_eq!(mat.displacement_ior, 1.8);
-        assert_eq!(mat.displacement_mode, DisplacementMode::Pulse as u32);
-        assert_eq!(mat.displacement_speed, 2.5);
+        assert_eq!(mat.surface_effect_intensity, 0.2);
+        assert_eq!(mat.surface_effect_chromatic, 1.8);
+        assert_eq!(mat.surface_effect, SurfaceEffect::Pulse as u32);
+        assert_eq!(mat.surface_effect_speed, 2.5);
         assert!(!mat.is_empty());
     }
 
     #[test]
-    fn test_displacement_mode_default() {
+    fn test_surface_effect_defaults() {
         // Default should be Static with speed 1.0
         let mat = Material::new()
-            .displacement(0.1, 1.5)
+            .surface_effect(SurfaceEffect::Static, 0.1)
             .build();
 
-        assert_eq!(mat.displacement_mode, DisplacementMode::Static as u32);
-        assert_eq!(mat.displacement_speed, 1.0);
+        assert_eq!(mat.surface_effect, SurfaceEffect::Static as u32);
+        assert_eq!(mat.surface_effect_speed, 1.0);
     }
 }

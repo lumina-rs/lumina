@@ -74,11 +74,11 @@ struct QuadMaterial {
     light_position_x: f32,    // normalized 0-1
     light_position_y: f32,    // normalized 0-1
 
-    // Displacement/refraction
-    displacement_strength: f32,  // 0.0 = disabled
-    displacement_ior: f32,       // index of refraction (1.0-2.0)
-    displacement_mode: u32,      // 0=static, 1=shimmer, 2=pulse, 3=ripple
-    displacement_speed: f32,     // animation speed multiplier
+    // Surface effects (animated procedural overlays)
+    surface_effect_intensity: f32,  // 0.0 = disabled
+    surface_effect_chromatic: f32,  // chromatic aberration (1.0-2.0)
+    surface_effect: u32,            // 0=static, 1=shimmer, 2=pulse, 3=ripple
+    surface_effect_speed: f32,      // animation speed multiplier
 
     // Inset shadow (edge darkening)
     inset_intensity: f32,     // 0.0 = disabled
@@ -967,76 +967,75 @@ fn calculate_inset(
     return vec4<f32>(shadow_color.rgb, shadow_alpha);
 }
 
-// Displacement mode constants
-const DISPLACEMENT_STATIC: u32 = 0u;
-const DISPLACEMENT_SHIMMER: u32 = 1u;
-const DISPLACEMENT_PULSE: u32 = 2u;
-const DISPLACEMENT_RIPPLE: u32 = 3u;
+// Surface effect mode constants
+const SURFACE_EFFECT_STATIC: u32 = 0u;
+const SURFACE_EFFECT_SHIMMER: u32 = 1u;
+const SURFACE_EFFECT_PULSE: u32 = 2u;
+const SURFACE_EFFECT_RIPPLE: u32 = 3u;
 
-// Calculate animated displacement effect based on mode
-// Returns a distortion offset that can be added to UV or position
-fn calculate_displacement_animation(
+// Calculate animated surface effect distortion based on mode
+// Returns a distortion offset used for the color overlay pattern
+fn calculate_surface_effect_animation(
     local_pos: vec2<f32>,
     size: vec2<f32>,
     mode: u32,
     speed: f32,
-    strength: f32
+    intensity: f32
 ) -> vec2<f32> {
     let time = push_constants.time * speed;
     let norm_pos = local_pos / size; // Normalize to [-0.5, 0.5]
 
-    if mode == DISPLACEMENT_STATIC {
+    if mode == SURFACE_EFFECT_STATIC {
         // Static refraction - subtle constant distortion based on position
-        return vec2<f32>(norm_pos.y, norm_pos.x) * strength * 0.5;
-    } else if mode == DISPLACEMENT_SHIMMER {
+        return vec2<f32>(norm_pos.y, norm_pos.x) * intensity * 0.5;
+    } else if mode == SURFACE_EFFECT_SHIMMER {
         // Vertical wave pattern (heat shimmer, rising air)
         let wave = sin(norm_pos.y * 10.0 + time * 2.0) * cos(norm_pos.x * 5.0 + time * 0.5);
-        return vec2<f32>(wave * strength, 0.0);
-    } else if mode == DISPLACEMENT_PULSE {
+        return vec2<f32>(wave * intensity, 0.0);
+    } else if mode == SURFACE_EFFECT_PULSE {
         // Radial pulse from center (force fields, shields)
         let dist_from_center = length(norm_pos) * 2.0; // 0 at center, 1 at edges
         let pulse = sin(dist_from_center * 8.0 - time * 1.5) * 0.5 + 0.5;
         let radial_dir = normalize(norm_pos + vec2<f32>(0.001));
-        return radial_dir * pulse * strength;
+        return radial_dir * pulse * intensity;
     } else {
-        // DISPLACEMENT_RIPPLE: Concentric ripples (water, impact waves)
+        // SURFACE_EFFECT_RIPPLE: Concentric ripples (water, impact waves)
         let dist_from_center = length(norm_pos) * 2.0;
         let ripple = sin(dist_from_center * 12.0 - time * 1.0);
         let radial_dir = normalize(norm_pos + vec2<f32>(0.001));
-        return radial_dir * ripple * strength;
+        return radial_dir * ripple * intensity;
     }
 }
 
-// Calculate displacement color overlay effect
-// Creates visual distortion patterns based on displacement mode
-fn calculate_displacement_overlay(
+// Calculate surface effect color overlay
+// Creates animated procedural patterns for visual interest
+fn calculate_surface_effect(
     local_pos: vec2<f32>,
     size: vec2<f32>,
     mode: u32,
     speed: f32,
-    strength: f32,
-    ior: f32
+    intensity: f32,
+    chromatic_amount: f32
 ) -> vec4<f32> {
-    if strength <= 0.0 {
+    if intensity <= 0.0 {
         return vec4<f32>(0.0);
     }
 
     let time = push_constants.time * speed;
     let norm_pos = local_pos / size + vec2<f32>(0.5); // Normalize to [0, 1]
 
-    // Calculate the displacement animation
-    let displacement = calculate_displacement_animation(local_pos, size, mode, speed, strength);
+    // Calculate the animation distortion (for internal use)
+    let _anim = calculate_surface_effect_animation(local_pos, size, mode, speed, intensity);
 
-    // IOR affects how much the "refraction" bends light
-    // Higher IOR = more color separation (chromatic aberration effect)
-    let chromatic = (ior - 1.0) * 0.5; // 0 at ior=1, 0.5 at ior=2
+    // Chromatic aberration: higher values = more color separation
+    let chromatic = (chromatic_amount - 1.0) * 0.5; // 0 at 1.0, 0.5 at 2.0
 
-    // Base intensity scaled by strength for visibility
-    let base_alpha = strength * 0.6;
+    // Base intensity scaled for visibility
+    let base_alpha = intensity * 0.6;
 
     var overlay = vec4<f32>(0.0);
 
-    if mode == DISPLACEMENT_STATIC {
+    if mode == SURFACE_EFFECT_STATIC {
         // Static: subtle constant refraction pattern - glass/ice look
         // Creates subtle color fringing at edges based on position
         let edge_dist = min(
@@ -1050,8 +1049,8 @@ fn calculate_displacement_overlay(
             1.0 - chromatic * 0.3
         );
         overlay = vec4<f32>(refract_color, edge_factor * base_alpha * 0.5);
-    } else if mode == DISPLACEMENT_SHIMMER {
-        // Shimmer: vertical heat wave pattern
+    } else if mode == SURFACE_EFFECT_SHIMMER {
+        // Shimmer: iridescent color shift like oil on water
         let wave = sin(norm_pos.y * 15.0 + time * 2.0) * cos(norm_pos.x * 8.0 + time * 0.7);
         let wave_intensity = (wave * 0.5 + 0.5);
         let hue_shift = sin(time * 0.5 + norm_pos.y * 3.14) * 0.5 + 0.5;
@@ -1061,8 +1060,8 @@ fn calculate_displacement_overlay(
             1.0 - hue_shift * chromatic * 0.4,
             wave_intensity * base_alpha
         );
-    } else if mode == DISPLACEMENT_PULSE {
-        // Pulse: radial energy waves from center
+    } else if mode == SURFACE_EFFECT_PULSE {
+        // Pulse: radial energy waves from center (force fields)
         let dist_from_center = length(norm_pos - vec2<f32>(0.5)) * 2.0;
         let pulse = sin(dist_from_center * 10.0 - time * 2.0) * 0.5 + 0.5;
         let glow = pulse * (1.0 - dist_from_center * 0.5);
@@ -1073,7 +1072,7 @@ fn calculate_displacement_overlay(
             glow * base_alpha
         );
     } else {
-        // DISPLACEMENT_RIPPLE: Concentric water ripples
+        // SURFACE_EFFECT_RIPPLE: Concentric water ripples with caustics
         let dist_from_center = length(norm_pos - vec2<f32>(0.5)) * 2.0;
         let ripple = sin(dist_from_center * 15.0 - time * 1.5);
         let ripple_intensity = abs(ripple) * (1.0 - dist_from_center * 0.3);
@@ -1279,21 +1278,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // -------------------------------------------------------------------------
-    // 6. Displacement Effect (animated distortion overlay)
+    // 6. Surface Effect (animated procedural overlay)
     // -------------------------------------------------------------------------
-    if mat.displacement_strength > 0.0 {
-        let disp_overlay = calculate_displacement_overlay(
+    if mat.surface_effect_intensity > 0.0 {
+        let effect_overlay = calculate_surface_effect(
             skewed_pos,
             in.size,
-            mat.displacement_mode,
-            mat.displacement_speed,
-            mat.displacement_strength,
-            mat.displacement_ior
+            mat.surface_effect,
+            mat.surface_effect_speed,
+            mat.surface_effect_intensity,
+            mat.surface_effect_chromatic
         );
 
-        // Apply displacement overlay, masked by shape
-        let disp_masked = vec4<f32>(disp_overlay.rgb, disp_overlay.a * shape_alpha);
-        result = blend_over(result, disp_masked);
+        // Apply surface effect overlay, masked by shape
+        let effect_masked = vec4<f32>(effect_overlay.rgb, effect_overlay.a * shape_alpha);
+        result = blend_over(result, effect_masked);
     }
 
     return result;

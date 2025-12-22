@@ -421,21 +421,21 @@ fn golden_preset_energy_field() {
 // =============================================================================
 
 // =============================================================================
-// Displacement Tests
+// Surface Effect Tests
 // =============================================================================
 
-/// Test static displacement (constant refraction, no animation)
+/// Test static surface effect (constant refraction pattern, no animation)
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_displacement_static() {
+fn golden_surface_effect_static() {
     let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    use lumina::DisplacementMode;
+    use lumina::SurfaceEffect;
 
     let material = Material::new()
-        .displacement(0.15, 1.5)
-        .displacement_mode(DisplacementMode::Static)
+        .surface_effect(SurfaceEffect::Static, 0.15)
+        .surface_effect_chromatic(1.5)
         .specular(0.2, 16.0)
         .build();
 
@@ -451,7 +451,7 @@ fn golden_displacement_static() {
 
     let result = harness
         .render_and_compare_at_time(
-            "optical/displacement_static",
+            "optical/surface_effect_static",
             &quads,
             wgpu::Color {
                 r: 0.05,
@@ -470,19 +470,19 @@ fn golden_displacement_static() {
     );
 }
 
-/// Test shimmer displacement (vertical waves, heat haze effect)
+/// Test shimmer surface effect (iridescent waves, holographic effect)
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_displacement_shimmer() {
+fn golden_surface_effect_shimmer() {
     let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    use lumina::DisplacementMode;
+    use lumina::SurfaceEffect;
 
     let material = Material::new()
-        .displacement(0.2, 1.3)
-        .displacement_mode(DisplacementMode::Shimmer)
-        .displacement_speed(2.0)
+        .surface_effect(SurfaceEffect::Shimmer, 0.2)
+        .surface_effect_chromatic(1.3)
+        .surface_effect_speed(2.0)
         .specular(0.15, 12.0)
         .build();
 
@@ -498,7 +498,7 @@ fn golden_displacement_shimmer() {
 
     let result = harness
         .render_and_compare_at_time(
-            "optical/displacement_shimmer",
+            "optical/surface_effect_shimmer",
             &quads,
             wgpu::Color {
                 r: 0.05,
@@ -517,19 +517,19 @@ fn golden_displacement_shimmer() {
     );
 }
 
-/// Test pulse displacement (radial expansion, force field effect)
+/// Test pulse surface effect (radial energy waves, force field effect)
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_displacement_pulse() {
+fn golden_surface_effect_pulse() {
     let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    use lumina::DisplacementMode;
+    use lumina::SurfaceEffect;
 
     let material = Material::new()
-        .displacement(0.25, 1.6)
-        .displacement_mode(DisplacementMode::Pulse)
-        .displacement_speed(1.5)
+        .surface_effect(SurfaceEffect::Pulse, 0.25)
+        .surface_effect_chromatic(1.6)
+        .surface_effect_speed(1.5)
         .specular(0.3, 12.0)
         .build();
 
@@ -545,7 +545,7 @@ fn golden_displacement_pulse() {
 
     let result = harness
         .render_and_compare_at_time(
-            "optical/displacement_pulse",
+            "optical/surface_effect_pulse",
             &quads,
             wgpu::Color {
                 r: 0.02,
@@ -564,19 +564,19 @@ fn golden_displacement_pulse() {
     );
 }
 
-/// Test ripple displacement (concentric waves, water effect)
+/// Test ripple surface effect (concentric waves, water caustics)
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_displacement_ripple() {
+fn golden_surface_effect_ripple() {
     let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    use lumina::DisplacementMode;
+    use lumina::SurfaceEffect;
 
     let material = Material::new()
-        .displacement(0.3, 1.4)
-        .displacement_mode(DisplacementMode::Ripple)
-        .displacement_speed(1.0)
+        .surface_effect(SurfaceEffect::Ripple, 0.3)
+        .surface_effect_chromatic(1.4)
+        .surface_effect_speed(1.0)
         .specular(0.2, 16.0)
         .build();
 
@@ -592,7 +592,7 @@ fn golden_displacement_ripple() {
 
     let result = harness
         .render_and_compare_at_time(
-            "optical/displacement_ripple",
+            "optical/surface_effect_ripple",
             &quads,
             wgpu::Color {
                 r: 0.02,
@@ -611,43 +611,43 @@ fn golden_displacement_ripple() {
     );
 }
 
-/// Test all four displacement modes in a gallery layout
+/// Test all four surface effect modes in a gallery layout
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_displacement_gallery() {
+fn golden_surface_effect_gallery() {
     let mut harness = pollster::block_on(GradientTestHarness::new(600, 400))
         .expect("Failed to create harness");
 
-    use lumina::DisplacementMode;
+    use lumina::SurfaceEffect;
 
     // Static (top-left) - glass refraction
     let static_mat = Material::new()
-        .displacement(0.12, 1.45)
-        .displacement_mode(DisplacementMode::Static)
+        .surface_effect(SurfaceEffect::Static, 0.12)
+        .surface_effect_chromatic(1.45)
         .specular(0.2, 16.0)
         .build();
 
-    // Shimmer (top-right) - heat haze
+    // Shimmer (top-right) - holographic
     let shimmer_mat = Material::new()
-        .displacement(0.15, 1.3)
-        .displacement_mode(DisplacementMode::Shimmer)
-        .displacement_speed(2.0)
+        .surface_effect(SurfaceEffect::Shimmer, 0.15)
+        .surface_effect_chromatic(1.3)
+        .surface_effect_speed(2.0)
         .specular(0.15, 12.0)
         .build();
 
     // Pulse (bottom-left) - force field
     let pulse_mat = Material::new()
-        .displacement(0.18, 1.6)
-        .displacement_mode(DisplacementMode::Pulse)
-        .displacement_speed(1.5)
+        .surface_effect(SurfaceEffect::Pulse, 0.18)
+        .surface_effect_chromatic(1.6)
+        .surface_effect_speed(1.5)
         .specular(0.25, 12.0)
         .build();
 
     // Ripple (bottom-right) - water surface
     let ripple_mat = Material::new()
-        .displacement(0.2, 1.4)
-        .displacement_mode(DisplacementMode::Ripple)
-        .displacement_speed(1.0)
+        .surface_effect(SurfaceEffect::Ripple, 0.2)
+        .surface_effect_chromatic(1.4)
+        .surface_effect_speed(1.0)
         .specular(0.2, 16.0)
         .build();
 
@@ -690,7 +690,7 @@ fn golden_displacement_gallery() {
 
     let result = harness
         .render_and_compare_at_time(
-            "optical/displacement_gallery",
+            "optical/surface_effect_gallery",
             &quads,
             wgpu::Color {
                 r: 0.06,

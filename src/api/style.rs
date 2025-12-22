@@ -1134,7 +1134,7 @@ impl Style {
     /// # Example
     ///
     /// ```ignore
-    /// use lumina::{Style, Material, DisplacementMode, Color};
+    /// use lumina::{Style, Material, SurfaceEffect, Color};
     ///
     /// // Glass panel with shimmer effect
     /// Style::new()
@@ -1142,8 +1142,7 @@ impl Style {
     ///     .corner_radius(12.0)
     ///     .with_material(
     ///         Material::new()
-    ///             .displacement(0.1, 1.45)
-    ///             .displacement_mode(DisplacementMode::Shimmer)
+    ///             .surface_effect(SurfaceEffect::Shimmer, 0.1)
     ///             .specular(0.4, 16.0)
     ///     );
     ///
