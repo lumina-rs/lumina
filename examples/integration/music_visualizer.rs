@@ -1,12 +1,18 @@
 //! Music Visualizer Demo - Flowing Winamp-style Visualization
 //!
-//! A layered, flowing visualizer inspired by classic Winamp/iTunes aesthetics:
+//! A layered, flowing visualizer inspired by classic Winamp/iTunes aesthetics,
+//! showcasing Lumina's shape primitives and visual effects:
 //!
 //! - **Multiple depth layers** - Parallax effect with far/mid/near particles
 //! - **Flowing motion** - Particles drift across the entire screen
 //! - **Backdrop blur** - Frosted glass panels that blur the scene behind
-//! - **Geometric overlays** - Pulsing rings and radial lines
+//! - **Geometric overlays** - Pulsing rings, rotating hexagons, diamond accents
 //! - **Trail effects** - Particles leave fading ribbons
+//! - **Shape primitives** - Stars, diamonds, hexagons, and triangles
+//! - **Burst particles** - Bass-triggered explosions of rotating shapes
+//! - **Central star** - Animated star that pulses with bass
+//! - **Triangle indicators** - Directional markers showing audio flow
+//! - **Feedback effects** - Tunnel, trails, psychedelic, ripple modes
 //!
 //! Controls:
 //!   Up/Down    - Adjust complexity (particle count)
@@ -16,6 +22,7 @@
 //!   T          - Toggle trails
 //!   G          - Toggle geometric overlay
 //!   B          - Toggle blur panels
+//!   F          - Cycle feedback mode (Off/Tunnel/Trails/Psychedelic/Ripple)
 //!   Q/Escape   - Quit
 
 use std::collections::VecDeque;
@@ -27,7 +34,7 @@ use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, FeedbackConfig, RenderRequest};
 use lumina::engine::Engine;
 use lumina::math::spring_step;
-use lumina::{Quad, Rotation3D};
+use lumina::{Quad, Rotation3D, Shape, Style, TriangleDirection, CLASSIC_STAR_RATIO};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -354,6 +361,81 @@ impl OrbitalParticle {
     }
 }
 
+/// Shape variant for particles with different geometric shapes
+#[derive(Clone, Copy)]
+enum ParticleShape {
+    Circle,
+    Star,
+    Diamond,
+    Hexagon,
+}
+
+/// Burst particle - spawns on bass hits with star/diamond shapes
+struct BurstParticle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    size: f32,
+    alpha: f32,
+    rotation: f32,
+    rotation_speed: f32,
+    hue_offset: f32,
+    shape: ParticleShape,
+    life: f32,      // 0.0 to 1.0, fades over time
+    max_life: f32,
+}
+
+impl BurstParticle {
+    fn new(cx: f32, cy: f32, index: usize, bass_intensity: f32) -> Self {
+        let i = index as u32;
+        let angle = hash_float2(i, 200) * std::f32::consts::TAU;
+        let speed = 100.0 + bass_intensity * 200.0 + hash_float2(i, 201) * 150.0;
+        let shape = match index % 4 {
+            0 => ParticleShape::Star,
+            1 => ParticleShape::Diamond,
+            2 => ParticleShape::Hexagon,
+            _ => ParticleShape::Circle,
+        };
+
+        Self {
+            x: cx,
+            y: cy,
+            vx: angle.cos() * speed,
+            vy: angle.sin() * speed,
+            size: 15.0 + hash_float2(i, 202) * 20.0,
+            alpha: 0.9,
+            rotation: hash_float2(i, 203) * 360.0,
+            rotation_speed: (hash_float2(i, 204) - 0.5) * 180.0,
+            hue_offset: hash_float2(i, 205),
+            shape,
+            life: 1.0,
+            max_life: 1.5 + hash_float2(i, 206) * 0.5, // 1.5-2 seconds
+        }
+    }
+
+    fn update(&mut self, dt: f32) {
+        // Move
+        self.x += self.vx * dt;
+        self.y += self.vy * dt;
+
+        // Slow down
+        self.vx *= 0.98;
+        self.vy *= 0.98;
+
+        // Rotate
+        self.rotation += self.rotation_speed * dt;
+
+        // Fade out
+        self.life -= dt / self.max_life;
+        self.alpha = self.life.max(0.0);
+    }
+
+    fn is_alive(&self) -> bool {
+        self.life > 0.0
+    }
+}
+
 impl WanderingParticle {
     fn new(index: usize, width: f32, height: f32) -> Self {
         let i = index as u32;
@@ -615,6 +697,9 @@ struct VisualizerApp {
     mid_particles: Vec<OrbitalParticle>,
     near_particles: Vec<OrbitalParticle>,
     wanderers: Vec<WanderingParticle>,
+    burst_particles: Vec<BurstParticle>,
+    burst_index: usize,
+    last_bass_peak: f32,  // Track bass for burst spawning
 
     // Settings
     color_theme: ColorTheme,
@@ -647,6 +732,9 @@ impl VisualizerApp {
             mid_particles: Vec::new(),
             near_particles: Vec::new(),
             wanderers: Vec::new(),
+            burst_particles: Vec::new(),
+            burst_index: 0,
+            last_bass_peak: 0.0,
             color_theme: ColorTheme::Nebula,
             complexity_level: 2, // Medium
             enable_trails: true,
@@ -707,6 +795,27 @@ impl VisualizerApp {
         for w in &mut self.wanderers {
             w.update(dt, time, width, height, &self.audio, self.enable_trails);
         }
+
+        // Update burst particles
+        for b in &mut self.burst_particles {
+            b.update(dt);
+        }
+        self.burst_particles.retain(|b| b.is_alive());
+
+        // Spawn burst particles on bass peaks
+        let bass = self.audio.bass();
+        let bass_threshold = 0.7;
+        if bass > bass_threshold && self.last_bass_peak < bass_threshold {
+            // Bass just crossed the threshold - spawn burst!
+            let cx = width / 2.0;
+            let cy = height / 2.0;
+            let burst_count = (3 + (bass * 5.0) as usize).min(8);
+            for _ in 0..burst_count {
+                self.burst_particles.push(BurstParticle::new(cx, cy, self.burst_index, bass));
+                self.burst_index = self.burst_index.wrapping_add(1);
+            }
+        }
+        self.last_bass_peak = bass;
     }
 
     fn generate_instances(&self, width: f32, height: f32, time: f32) -> (Vec<Quad>, Vec<BackdropRegion>, Vec<Quad>) {
@@ -810,7 +919,7 @@ impl VisualizerApp {
 
             for (px, py, pw, ph) in panel_positions {
                 blur_regions.push(
-                    BackdropRegion::new(px, py, pw, ph, blur_config.clone())
+                    BackdropRegion::new(px, py, pw, ph, blur_config)
                         .with_corner_radius(20.0)
                 );
 
@@ -829,6 +938,7 @@ impl VisualizerApp {
 
         // === Geometric overlay (center) ===
         if self.enable_geometry {
+            // Outer rings (circles)
             for i in 0..RING_COUNT {
                 let ring_progress = i as f32 / RING_COUNT as f32;
                 let base_radius = 60.0 + ring_progress * (cx.min(cy) - 80.0);
@@ -843,8 +953,83 @@ impl VisualizerApp {
                         .size(radius * 2.0, radius * 2.0)
                         .color(Color::TRANSPARENT)
                         .corner_radius(radius)
-                        .border(thickness, ring_color)
-,
+                        .border(thickness, ring_color),
+                );
+            }
+
+            // Rotating hexagons at different radii
+            let hex_count = 3;
+            for i in 0..hex_count {
+                let hex_radius = 80.0 + i as f32 * 60.0 + self.audio.mids() * 30.0;
+                let hex_size = 25.0 + i as f32 * 10.0;
+                let hex_rotation = time * (20.0 - i as f32 * 5.0) * if i % 2 == 0 { 1.0 } else { -1.0 };
+                let hex_color = self.color_theme.ring_color(energy, i);
+
+                foreground_quads.push(
+                    Quad::new()
+                        .at(cx - hex_size / 2.0, cy - hex_radius - hex_size / 2.0)
+                        .size(hex_size, hex_size)
+                        .with_style(
+                            Style::new()
+                                .shape(Shape::hexagon())
+                                .background(hex_color.with_alpha(0.3 + energy * 0.3))
+                                .border(1.5, hex_color.with_alpha(0.6))
+                                .rotate_degrees(hex_rotation)
+                                .transform_origin(0.5, (hex_radius + hex_size / 2.0) / hex_size),
+                        ),
+                );
+            }
+
+            // Diamond accents at cardinal directions
+            let diamond_radius = 100.0 + self.audio.highs() * 50.0;
+            let diamond_size = 20.0 + energy * 10.0;
+            let diamond_offsets = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]; // N, E, S, W
+            for (i, (dx, dy)) in diamond_offsets.iter().enumerate() {
+                let diamond_x = cx + dx * diamond_radius - diamond_size / 2.0;
+                let diamond_y = cy + dy * diamond_radius - diamond_size / 2.0;
+                let diamond_color = self.color_theme.ring_color(energy, i);
+
+                foreground_quads.push(
+                    Quad::new()
+                        .at(diamond_x, diamond_y)
+                        .size(diamond_size, diamond_size)
+                        .with_style(
+                            Style::new()
+                                .shape(Shape::diamond())
+                                .background(diamond_color.with_alpha(0.4 + self.audio.highs() * 0.4))
+                                .shadow(6.0, diamond_color.with_alpha(0.3), [0.0, 0.0]),
+                        ),
+                );
+            }
+
+            // Triangle indicators pointing inward (audio flow visualization)
+            let tri_count = 8;
+            let tri_radius = 140.0 + self.audio.bass() * 40.0;
+            let tri_size = 12.0 + self.audio.mids() * 8.0;
+            for i in 0..tri_count {
+                let angle = (i as f32 / tri_count as f32) * std::f32::consts::TAU + time * 0.2;
+                let tri_x = cx + angle.cos() * tri_radius;
+                let tri_y = cy + angle.sin() * tri_radius;
+                let tri_color = self.color_theme.particle_color(time, energy, i as f32 * 0.1, (i % 3) as u8, ParticleLayer::Mid);
+
+                // Determine triangle direction (pointing toward center)
+                let dir = match ((angle + std::f32::consts::FRAC_PI_4).rem_euclid(std::f32::consts::TAU) / std::f32::consts::FRAC_PI_2) as u32 {
+                    0 => TriangleDirection::Left,   // Right side, point left
+                    1 => TriangleDirection::Up,     // Bottom side, point up
+                    2 => TriangleDirection::Right,  // Left side, point right
+                    _ => TriangleDirection::Down,   // Top side, point down
+                };
+
+                foreground_quads.push(
+                    Quad::new()
+                        .at(tri_x - tri_size / 2.0, tri_y - tri_size / 2.0)
+                        .size(tri_size, tri_size)
+                        .with_style(
+                            Style::new()
+                                .shape(Shape::triangle(dir))
+                                .background(tri_color.with_alpha(0.5 + energy * 0.4))
+                                .shadow(4.0, tri_color.with_alpha(0.3), [0.0, 0.0]),
+                        ),
                 );
             }
 
@@ -878,9 +1063,63 @@ impl VisualizerApp {
                 .size(glow_size * 2.0, glow_size * 2.0)
                 .color(glow_color.with_alpha(0.08 + energy * 0.06))
                 .corner_radius(glow_size)
-                .shadow(glow_size * 0.5, glow_color.with_alpha(0.05), [0.0, 0.0])
-,
+                .shadow(glow_size * 0.5, glow_color.with_alpha(0.05), [0.0, 0.0]),
         );
+
+        // === Central animated star (pulses with bass) ===
+        let star_size = 40.0 + self.audio.bass() * 60.0;
+        let star_rotation = time * 30.0; // Slow rotation
+        let star_color = self.color_theme.particle_color(time, energy, 0.0, 0, ParticleLayer::Near);
+        foreground_quads.push(
+            Quad::new()
+                .at(cx - star_size / 2.0, cy - star_size / 2.0)
+                .size(star_size, star_size)
+                .with_style(
+                    Style::new()
+                        .shape(Shape::star(5, CLASSIC_STAR_RATIO))
+                        .background(star_color.with_alpha(0.7 + energy * 0.3))
+                        .shadow(star_size * 0.4, star_color.with_alpha(0.4), [0.0, 0.0])
+                        .rotate_degrees(star_rotation)
+                        .transform_origin(0.5, 0.5),
+                ),
+        );
+
+        // === Burst particles (stars, diamonds, hexagons) ===
+        for b in &self.burst_particles {
+            let color = self.color_theme.particle_color(time, energy, b.hue_offset, 0, ParticleLayer::Near);
+
+            let style = match b.shape {
+                ParticleShape::Star => Style::new()
+                    .shape(Shape::star(5, 0.4))
+                    .background(color.with_alpha(b.alpha))
+                    .shadow(b.size * 0.3, color.with_alpha(b.alpha * 0.4), [0.0, 0.0])
+                    .rotate_degrees(b.rotation)
+                    .transform_origin(0.5, 0.5),
+                ParticleShape::Diamond => Style::new()
+                    .shape(Shape::diamond())
+                    .background(color.with_alpha(b.alpha))
+                    .shadow(b.size * 0.3, color.with_alpha(b.alpha * 0.4), [0.0, 0.0])
+                    .rotate_degrees(b.rotation)
+                    .transform_origin(0.5, 0.5),
+                ParticleShape::Hexagon => Style::new()
+                    .shape(Shape::hexagon())
+                    .background(color.with_alpha(b.alpha))
+                    .shadow(b.size * 0.3, color.with_alpha(b.alpha * 0.4), [0.0, 0.0])
+                    .rotate_degrees(b.rotation)
+                    .transform_origin(0.5, 0.5),
+                ParticleShape::Circle => Style::new()
+                    .shape(Shape::Ellipse)
+                    .background(color.with_alpha(b.alpha))
+                    .shadow(b.size * 0.3, color.with_alpha(b.alpha * 0.4), [0.0, 0.0]),
+            };
+
+            foreground_quads.push(
+                Quad::new()
+                    .at(b.x - b.size / 2.0, b.y - b.size / 2.0)
+                    .size(b.size, b.size)
+                    .with_style(style),
+            );
+        }
 
         // === Mid particles with trails ===
         for p in &self.mid_particles {
