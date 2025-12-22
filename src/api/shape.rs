@@ -427,11 +427,13 @@ pub enum Shape {
     /// Points are normalized coordinates where (0,0) is **top-left** and
     /// (1,1) is **bottom-right**, matching other shapes.
     ///
-    /// ## Line Width
+    /// ## Line Thickness
     ///
-    /// The line width is determined by the element's **height** dimension.
-    /// This allows natural sizing: `size(100.0, 2.0)` creates a 100px line
-    /// that is 2px thick.
+    /// Line thickness is specified in **logical pixels** via the `thickness` field.
+    /// This decouples thickness from element bounds, allowing thin diagonal lines
+    /// and consistent thickness regardless of orientation.
+    ///
+    /// Default thickness is 1.0 logical pixel, matching SVG/Canvas conventions.
     ///
     /// ## Cap Styles
     ///
@@ -445,6 +447,8 @@ pub enum Shape {
         end: (f32, f32),
         /// Cap style at endpoints.
         cap: CapStyle,
+        /// Line thickness in logical pixels. Default: 1.0.
+        thickness: f32,
     },
 
     /// Arbitrary polygon with up to MAX_POLYGON_VERTICES vertices.
@@ -487,15 +491,16 @@ impl Shape {
 
     /// Horizontal line spanning the element width.
     ///
-    /// The line is centered vertically. Use with element height to control thickness.
+    /// The line is centered vertically. Default thickness is 1.0 logical pixel.
+    /// Use `.thickness()` to adjust.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // 1px separator
+    /// // 2px separator
     /// Style::new()
-    ///     .shape(Shape::line_horizontal())
-    ///     .size(200.0, 1.0)
+    ///     .shape(Shape::line_horizontal().thickness(2.0))
+    ///     .size(200.0, 20.0)  // Element bounds, not line thickness
     ///     .background(Color::GRAY);
     /// ```
     #[inline]
@@ -504,42 +509,53 @@ impl Shape {
             start: (0.0, 0.5),
             end: (1.0, 0.5),
             cap: CapStyle::Round,
+            thickness: 1.0,
         }
     }
 
     /// Vertical line spanning the element height.
     ///
-    /// The line is centered horizontally. Use with element width to control thickness.
+    /// The line is centered horizontally. Default thickness is 1.0 logical pixel.
+    /// Use `.thickness()` to adjust.
     #[inline]
     pub const fn line_vertical() -> Self {
         Self::Line {
             start: (0.5, 0.0),
             end: (0.5, 1.0),
             cap: CapStyle::Round,
+            thickness: 1.0,
         }
     }
 
     /// Diagonal line from top-left to bottom-right.
+    ///
+    /// Default thickness is 1.0 logical pixel. Use `.thickness()` to adjust.
     #[inline]
     pub const fn line_diagonal_down() -> Self {
         Self::Line {
             start: (0.0, 0.0),
             end: (1.0, 1.0),
             cap: CapStyle::Round,
+            thickness: 1.0,
         }
     }
 
     /// Diagonal line from bottom-left to top-right.
+    ///
+    /// Default thickness is 1.0 logical pixel. Use `.thickness()` to adjust.
     #[inline]
     pub const fn line_diagonal_up() -> Self {
         Self::Line {
             start: (0.0, 1.0),
             end: (1.0, 0.0),
             cap: CapStyle::Round,
+            thickness: 1.0,
         }
     }
 
     /// Custom line segment with specified endpoints and cap style.
+    ///
+    /// Default thickness is 1.0 logical pixel. Use `.thickness()` to adjust.
     ///
     /// # Arguments
     ///
@@ -550,15 +566,56 @@ impl Shape {
     /// # Example
     ///
     /// ```ignore
-    /// // Arrow-like connector pointing to bottom-right
+    /// // 4px diagonal connector
     /// Style::new()
-    ///     .shape(Shape::line((0.1, 0.1), (0.9, 0.9), CapStyle::Flat))
-    ///     .size(50.0, 2.0)
+    ///     .shape(Shape::line((0.1, 0.1), (0.9, 0.9), CapStyle::Flat).thickness(4.0))
+    ///     .size(100.0, 100.0)  // Element bounds, not line thickness
     ///     .background(Color::BLUE);
     /// ```
     #[inline]
     pub const fn line(start: (f32, f32), end: (f32, f32), cap: CapStyle) -> Self {
-        Self::Line { start, end, cap }
+        Self::Line {
+            start,
+            end,
+            cap,
+            thickness: 1.0,
+        }
+    }
+
+    /// Sets the line thickness in logical pixels.
+    ///
+    /// This decouples line thickness from element bounds, enabling thin diagonal
+    /// lines and consistent thickness for all orientations.
+    ///
+    /// # Arguments
+    ///
+    /// * `thickness` - Line thickness in logical pixels (default: 1.0)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Thin diagonal line (impossible with the old element-height approach)
+    /// Style::new()
+    ///     .shape(Shape::line_diagonal_down().thickness(2.0))
+    ///     .size(100.0, 100.0);  // 45° angle, 2px thick
+    /// ```
+    #[inline]
+    pub const fn thickness(self, thickness: f32) -> Self {
+        match self {
+            Self::Line {
+                start,
+                end,
+                cap,
+                thickness: _,
+            } => Self::Line {
+                start,
+                end,
+                cap,
+                thickness,
+            },
+            // For non-line shapes, thickness has no effect - return unchanged
+            other => other,
+        }
     }
 
     // ========================================================================
@@ -1609,15 +1666,41 @@ mod tests {
     #[test]
     fn test_custom_line() {
         let line = Shape::line((0.1, 0.2), (0.9, 0.8), CapStyle::Flat);
-        if let Shape::Line { start, end, cap } = line {
+        if let Shape::Line {
+            start,
+            end,
+            cap,
+            thickness,
+        } = line
+        {
             assert!((start.0 - 0.1).abs() < 0.001);
             assert!((start.1 - 0.2).abs() < 0.001);
             assert!((end.0 - 0.9).abs() < 0.001);
             assert!((end.1 - 0.8).abs() < 0.001);
             assert_eq!(cap, CapStyle::Flat);
+            assert!((thickness - 1.0).abs() < 0.001); // Default thickness
         } else {
             panic!("Expected Line variant");
         }
+    }
+
+    #[test]
+    fn test_line_thickness() {
+        // Default thickness is 1.0
+        let line = Shape::line_horizontal();
+        if let Shape::Line { thickness, .. } = line {
+            assert!((thickness - 1.0).abs() < 0.001);
+        }
+
+        // Builder sets custom thickness
+        let thick_line = Shape::line_diagonal_down().thickness(4.0);
+        if let Shape::Line { thickness, .. } = thick_line {
+            assert!((thickness - 4.0).abs() < 0.001);
+        }
+
+        // thickness() on non-line shape returns unchanged
+        let rect = Shape::RoundedRect.thickness(10.0);
+        assert_eq!(rect, Shape::RoundedRect);
     }
 
     #[test]

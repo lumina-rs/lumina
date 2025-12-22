@@ -161,6 +161,7 @@ var<storage, read> gradients: array<GradientDefinition>;
 // For Polygon shapes: stores up to 12 vertices and per-vertex corner radii
 // For Line shapes: verts_01 = [start.x, start.y, end.x, end.y]
 //                  verts_23 = [cap_style, dash, gap, offset]
+//                  verts_45 = [thickness, 0, 0, 0]  (thickness in logical pixels)
 struct PolygonData {
     // Vertices 0-11 as 6 vec4s (pairs of x,y coords)
     verts_01: vec4<f32>,  // [v0.x, v0.y, v1.x, v1.y]
@@ -573,8 +574,8 @@ fn calculate_shape_sdf(
             let end = vec2<f32>(poly.verts_01.z, poly.verts_01.w) * size - half_size;
             // Cap style from verts_23.x
             let cap_style = i32(poly.verts_23.x);
-            // Line width is element height
-            let half_width = half_size.y;
+            // Line thickness from verts_45.x (in logical pixels)
+            let half_width = poly.verts_45.x * 0.5;
 
             var d = sd_line(p, start, end, half_width, cap_style);
 

@@ -46,7 +46,7 @@ pub enum PolygonError {
 /// GPU-side polygon data for SDF rendering.
 ///
 /// Stores vertex positions and per-vertex corner radii for arbitrary polygons.
-/// Also used to store line segment data (endpoints, cap style, dash pattern).
+/// Also used to store line segment data (endpoints, cap style, dash pattern, thickness).
 ///
 /// # Layout (144 bytes)
 ///
@@ -54,6 +54,13 @@ pub enum PolygonError {
 /// Bytes  0-95:  12 vertices as 6 vec4s (x0,y0,x1,y1, x2,y2,x3,y3, ...)
 /// Bytes 96-143: 12 corner radii as 3 vec4s
 /// ```
+///
+/// ## Line Shape Layout
+///
+/// For lines, the data is reinterpreted:
+/// - `verts_01`: `[start.x, start.y, end.x, end.y]` - endpoints
+/// - `verts_23`: `[cap_style, dash, gap, offset]` - stroke parameters
+/// - `verts_45`: `[thickness, 0, 0, 0]` - line thickness in logical pixels
 ///
 /// # WGSL Alignment
 ///
@@ -119,7 +126,12 @@ impl PolygonData {
         match shape {
             Shape::RoundedRect | Shape::Ellipse => None,
 
-            Shape::Line { start, end, cap } => {
+            Shape::Line {
+                start,
+                end,
+                cap,
+                thickness,
+            } => {
                 let cap_value = match cap {
                     CapStyle::Round => 0.0,
                     CapStyle::Square => 1.0,
@@ -128,7 +140,7 @@ impl PolygonData {
                 Some(Self {
                     verts_01: [start.0, start.1, end.0, end.1],
                     verts_23: [cap_value, 0.0, 0.0, 0.0], // cap, dash, gap, offset
-                    verts_45: [0.0; 4],
+                    verts_45: [*thickness, 0.0, 0.0, 0.0], // thickness in logical pixels
                     verts_67: [0.0; 4],
                     verts_89: [0.0; 4],
                     verts_ab: [0.0; 4],
@@ -448,6 +460,20 @@ mod tests {
         assert!((data.verts_01[2] - 0.9).abs() < 0.001);
         assert!((data.verts_01[3] - 0.8).abs() < 0.001);
         assert!((data.verts_23[0] - 0.0).abs() < 0.001); // Round cap = 0
+        assert!((data.verts_45[0] - 1.0).abs() < 0.001); // Default thickness = 1.0
+    }
+
+    #[test]
+    fn test_from_shape_line_thickness() {
+        // Custom thickness via builder
+        let shape = Shape::line_diagonal_down().thickness(4.0);
+        let data = PolygonData::from_shape(&shape).unwrap();
+        assert!((data.verts_45[0] - 4.0).abs() < 0.001);
+
+        // Thick horizontal line
+        let thick = Shape::line_horizontal().thickness(8.0);
+        let data = PolygonData::from_shape(&thick).unwrap();
+        assert!((data.verts_45[0] - 8.0).abs() < 0.001);
     }
 
     #[test]

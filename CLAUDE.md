@@ -99,7 +99,7 @@ All shapes use Signed Distance Fields (SDFs) with a single unit quad instanced f
 
 **Polygon Buffer:** Complex shapes (polygons, lines) store vertex data in a GPU storage buffer indexed by `polygon_id`. Use `Shape::triangle()`, `Shape::hexagon()`, `Shape::star()`, etc. to create shapes, then register with `compositor.polygons_mut().add_shape(&shape)`.
 
-**Line Thickness:** For `Shape::Line`, thickness is controlled by the element's height (`half_size.y` in shader). A 200x4 quad renders a 4px thick line.
+**Line Thickness:** For `Shape::Line`, thickness is specified in logical pixels via `.thickness()`. Element bounds define the "canvas" for the line, not the thickness. Example: `Shape::line_diagonal_down().thickness(4.0)` creates a 4px thick diagonal line regardless of element size.
 
 ### GPU Constraints
 

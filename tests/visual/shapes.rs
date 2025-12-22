@@ -183,19 +183,26 @@ fn golden_shape_stars() {
 }
 
 /// Test rendering line shapes (horizontal, vertical, diagonal)
+///
+/// Line thickness is now specified via `.thickness()` in logical pixels,
+/// decoupled from element bounds. This enables thin diagonal lines that
+/// were previously impossible when thickness was tied to element height.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_lines() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
-    // Line thickness is controlled by element HEIGHT (half_size.y in shader)
-    // For diagonals, balance angle visibility vs thickness (height controls both)
+    // Thickness specified via .thickness() - element size is just the "canvas"
     let shapes = [
-        (Shape::line_horizontal(), 50.0, 30.0, 200.0, 4.0, Color::from_rgb(0.5, 0.5, 0.6)),   // 4px thick horizontal
-        (Shape::line_vertical(), 300.0, 30.0, 4.0, 150.0, Color::from_rgb(0.4, 0.7, 0.4)),    // 4px thick vertical
-        (Shape::line_diagonal_down(), 50.0, 120.0, 120.0, 60.0, Color::from_rgb(0.7, 0.4, 0.5)), // ~27° diagonal, 60px thick
-        (Shape::line_diagonal_up(), 200.0, 120.0, 120.0, 60.0, Color::from_rgb(0.5, 0.4, 0.7)),  // ~27° diagonal, 60px thick
+        // 4px thick horizontal line
+        (Shape::line_horizontal().thickness(4.0), 50.0, 30.0, 200.0, 20.0, Color::from_rgb(0.5, 0.5, 0.6)),
+        // 4px thick vertical line
+        (Shape::line_vertical().thickness(4.0), 300.0, 30.0, 20.0, 150.0, Color::from_rgb(0.4, 0.7, 0.4)),
+        // 4px thick diagonal - now possible! (was impossible when thickness = element height)
+        (Shape::line_diagonal_down().thickness(4.0), 50.0, 100.0, 120.0, 120.0, Color::from_rgb(0.7, 0.4, 0.5)),
+        // 4px thick diagonal up
+        (Shape::line_diagonal_up().thickness(4.0), 200.0, 100.0, 120.0, 120.0, Color::from_rgb(0.5, 0.4, 0.7)),
     ];
 
     let mut quads = Vec::new();
@@ -426,8 +433,8 @@ fn golden_shape_mixed() {
         );
     }
 
-    // Line separator
-    let line_shape = Shape::line_horizontal();
+    // Line separator - using explicit thickness (2px line)
+    let line_shape = Shape::line_horizontal().thickness(2.0);
     let line_id = harness
         .compositor_mut()
         .polygons_mut()
@@ -436,7 +443,7 @@ fn golden_shape_mixed() {
     quads.push(
         QuadInstance::new()
             .at(40.0, 130.0)
-            .size(520.0, 2.0)
+            .size(520.0, 10.0)  // Height is now just the canvas, not the line thickness
             .color(Color::from_rgb(0.3, 0.3, 0.35))
             .with_shape_type(3)
             .with_polygon(line_id)
