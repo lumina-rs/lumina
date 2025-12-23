@@ -31,6 +31,7 @@
 //! let text = tree.generate_positioned_text();
 //! ```
 
+mod animation;
 mod focus;
 pub(crate) mod style_convert;
 pub(crate) mod taffy_layout;
@@ -40,6 +41,7 @@ mod types;
 mod view_tree;
 
 // Re-export public types
+pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use taffy_layout::Layout;
 pub use text_measurer::TextMeasurer;

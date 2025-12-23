@@ -4,7 +4,7 @@
 //! the Taffy layout engine, providing methods to compute layout, handle
 //! events, and generate render instances.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use glam::Vec2;
@@ -13,8 +13,9 @@ use taffy::prelude::*;
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 use crate::api::shortcuts::Key;
 use crate::api::text_content::{TextAlign, TextValign};
-use crate::api::{Overflow, Quad, View, ViewId};
+use crate::api::{InteractionState, Overflow, Quad, Style, View, ViewId};
 
+use super::animation::ViewAnimationState;
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive};
@@ -57,6 +58,16 @@ pub struct ViewTree {
     pointer_down_time: Instant,
     /// View that has captured all pointer events (for drag operations)
     captured_view: Option<ViewId>,
+    /// Views currently in pressed state (pointer down)
+    pressed_views: HashSet<ViewId>,
+    /// Views currently selected (e.g., in a list)
+    selected_views: HashSet<ViewId>,
+    /// Views currently disabled (non-interactive)
+    disabled_views: HashSet<ViewId>,
+
+    // === Animation State ===
+    /// Animation state for views with interactive styles
+    animation_states: HashMap<ViewId, ViewAnimationState>,
 
     // === Double-click Tracking ===
     /// When the last click occurred
@@ -97,6 +108,11 @@ impl ViewTree {
             pointer_down_view: None,
             pointer_down_time: now,
             captured_view: None,
+            pressed_views: HashSet::new(),
+            selected_views: HashSet::new(),
+            disabled_views: HashSet::new(),
+            // Animation state
+            animation_states: HashMap::new(),
             // Double-click tracking
             last_click_time: now,
             last_click_pos: (0.0, 0.0),
@@ -873,6 +889,9 @@ impl ViewTree {
         self.pointer_down_view = Some(view_id);
         self.pointer_down_time = Instant::now();
 
+        // Track pressed state for interactive styles
+        self.pressed_views.insert(view_id);
+
         self.set_focus(Some(view_id));
         self.focus_visible = false;
 
@@ -884,6 +903,11 @@ impl ViewTree {
 
     fn handle_pointer_up(&mut self, view_id: ViewId, mut event: PointerEvent) -> bool {
         let was_captured = self.captured_view.is_some();
+
+        // Clear pressed state for the view that was pressed
+        if let Some(down_view) = self.pointer_down_view {
+            self.pressed_views.remove(&down_view);
+        }
 
         if self.pointer_down_view == Some(view_id) {
             event.click_count = self.compute_click_count(event.x, event.y);
@@ -1169,6 +1193,276 @@ impl ViewTree {
     /// Sets the maximum distance for multi-click detection.
     pub fn set_double_click_distance(&mut self, distance: f32) {
         self.double_click_distance = distance;
+    }
+
+    // ==========================================================================
+    // Selection & Disabled State Management
+    // ==========================================================================
+
+    /// Sets the selected state for a view.
+    ///
+    /// Selected state is typically used for list items, toggle buttons, or
+    /// other elements that can be in a "chosen" state.
+    pub fn set_selected(&mut self, view_id: ViewId, selected: bool) {
+        if selected {
+            self.selected_views.insert(view_id);
+        } else {
+            self.selected_views.remove(&view_id);
+        }
+    }
+
+    /// Clears all selections.
+    pub fn clear_selection(&mut self) {
+        self.selected_views.clear();
+    }
+
+    /// Returns whether a view is selected.
+    pub fn is_selected(&self, view_id: ViewId) -> bool {
+        self.selected_views.contains(&view_id)
+    }
+
+    /// Returns an iterator over all selected view IDs.
+    pub fn selected_views(&self) -> impl Iterator<Item = &ViewId> {
+        self.selected_views.iter()
+    }
+
+    /// Sets the disabled state for a view.
+    ///
+    /// Disabled views do not respond to hover/focus/pressed states visually,
+    /// though the disabled style override is applied.
+    pub fn set_disabled(&mut self, view_id: ViewId, disabled: bool) {
+        if disabled {
+            self.disabled_views.insert(view_id);
+        } else {
+            self.disabled_views.remove(&view_id);
+        }
+    }
+
+    /// Returns whether a view is disabled.
+    pub fn is_disabled(&self, view_id: ViewId) -> bool {
+        self.disabled_views.contains(&view_id)
+    }
+
+    /// Returns whether a view is currently pressed.
+    pub fn is_pressed(&self, view_id: ViewId) -> bool {
+        self.pressed_views.contains(&view_id)
+    }
+
+    // ==========================================================================
+    // Animation State Management
+    // ==========================================================================
+
+    /// Updates all style animations.
+    ///
+    /// Call this from your simulation loop (e.g., at 240Hz or your tick rate).
+    /// This updates animation states and spring physics for smooth transitions.
+    ///
+    /// # Returns
+    ///
+    /// `true` if any animations are still in progress, `false` if all are at rest.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // In your simulation loop
+    /// while engine.consume_tick() {
+    ///     let dt = engine.tick_rate().as_secs_f32();
+    ///     view_tree.update_animations(dt);
+    /// }
+    /// ```
+    pub fn update_animations(&mut self, dt: f32) -> bool {
+        let mut any_animating = false;
+
+        // First, ensure animation states exist for all interactive views
+        self.init_animation_states_if_needed();
+
+        // Collect state info to avoid borrow conflicts
+        let state_info: Vec<_> = self.animation_states.keys().copied().collect();
+
+        for view_id in state_info {
+            let is_hovered = self.hovered_view == Some(view_id);
+            let is_focused = self.focused_view == Some(view_id);
+            let is_pressed = self.pressed_views.contains(&view_id);
+            let is_selected = self.selected_views.contains(&view_id);
+            let is_disabled = self.disabled_views.contains(&view_id);
+
+            if let Some(anim_state) = self.animation_states.get_mut(&view_id) {
+                // Disabled suppresses hover/focus/pressed visuals (but not selected)
+                anim_state.set_targets(
+                    is_hovered && !is_disabled,
+                    is_focused && !is_disabled,
+                    is_selected,
+                    is_pressed && !is_disabled,
+                    is_disabled,
+                );
+
+                if anim_state.update(dt) {
+                    any_animating = true;
+                }
+            }
+        }
+
+        any_animating
+    }
+
+    /// Ensures animation states exist for all views with interactive styles.
+    fn init_animation_states_if_needed(&mut self) {
+        // Collect interactive view data first to avoid borrow conflicts
+        let mut pending: Vec<(ViewId, [crate::api::Transition; 5])> = Vec::new();
+        Self::collect_interactive_views(&self.root, &mut pending);
+
+        // Now create animation states for any views not already tracked
+        for (view_id, transitions) in pending {
+            self.animation_states.entry(view_id).or_insert_with(|| {
+                ViewAnimationState::new(
+                    transitions[0], // hover
+                    transitions[1], // focused
+                    transitions[2], // selected
+                    transitions[3], // pressed
+                    transitions[4], // disabled
+                )
+            });
+        }
+    }
+
+    /// Collects interactive view data without mutating self.
+    fn collect_interactive_views(view: &View, pending: &mut Vec<(ViewId, [crate::api::Transition; 5])>) {
+        if let Some(interactive) = &view.interactive {
+            pending.push((
+                view.id(),
+                [
+                    interactive.transition_for_state(InteractionState::Hover),
+                    interactive.transition_for_state(InteractionState::Focused),
+                    interactive.transition_for_state(InteractionState::Selected),
+                    interactive.transition_for_state(InteractionState::Pressed),
+                    interactive.transition_for_state(InteractionState::Disabled),
+                ],
+            ));
+        }
+
+        for child in &view.children {
+            Self::collect_interactive_views(child, pending);
+        }
+    }
+
+    /// Returns whether any animations are currently in progress.
+    pub fn has_active_animations(&self) -> bool {
+        self.animation_states.values().any(|s| s.is_animating())
+    }
+
+    // ==========================================================================
+    // Animated Quad Generation
+    // ==========================================================================
+
+    /// Generates Quads with animated styles applied.
+    ///
+    /// This is the animation-aware version of [`generate_quads`]. It applies
+    /// style interpolation based on current animation state for hover, focus,
+    /// selected, pressed, and disabled states.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Update animations at your tick rate
+    /// view_tree.update_animations(dt);
+    ///
+    /// // Generate quads with animated styles
+    /// let quads = view_tree.generate_animated_quads();
+    /// compositor.render(&device, &queue, RenderRequest {
+    ///     quads: &quads,
+    ///     ..Default::default()
+    /// })?;
+    /// ```
+    pub fn generate_animated_quads(&self) -> Vec<Quad> {
+        let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
+        if self.root_node.is_some() {
+            self.generate_animated_quads_recursive(&self.root, 0.0, 0.0, &mut quads_with_z);
+        }
+        // Sort by z_index using stable sort to maintain tree order for equal z values
+        quads_with_z.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        // Strip z_index and return just the quads
+        quads_with_z.into_iter().map(|(_, quad)| quad).collect()
+    }
+
+    /// Recursively generates animated quads for a view and its children.
+    fn generate_animated_quads_recursive(
+        &self,
+        view: &View,
+        parent_x: f32,
+        parent_y: f32,
+        quads: &mut Vec<(f32, Quad)>,
+    ) {
+        let Some(&node) = self.view_to_node.get(&view.id()) else {
+            return;
+        };
+
+        let Ok(layout) = self.layout.get_layout(node) else {
+            return;
+        };
+        let x = parent_x + layout.location.x;
+        let y = parent_y + layout.location.y;
+        let width = layout.size.width;
+        let height = layout.size.height;
+
+        // Compute effective style with animations applied
+        let effective_style = self.compute_effective_style(view);
+
+        // Only generate a quad if the view has visible content
+        if effective_style.background.a > 0.0
+            || effective_style.material_id > 0
+            || effective_style.inline_material.is_some()
+        {
+            quads.push((
+                effective_style.z_index,
+                Quad {
+                    position: [x, y, effective_style.z_index],
+                    size: [width, height],
+                    style: effective_style,
+                },
+            ));
+        }
+
+        // Recurse into children
+        for child in &view.children {
+            self.generate_animated_quads_recursive(child, x, y, quads);
+        }
+    }
+
+    /// Computes the effective style for a view with animations applied.
+    ///
+    /// This applies style overrides in precedence order:
+    /// selected → hover → focused → pressed → disabled
+    ///
+    /// Each override is interpolated by its animation progress (0.0 to 1.0).
+    fn compute_effective_style(&self, view: &View) -> Style {
+        let mut style = view.style.clone();
+
+        // If view has interactive styles, apply them
+        if let Some(interactive) = &view.interactive {
+            if let Some(anim_state) = self.animation_states.get(&view.id()) {
+                // Apply in precedence order (later overrides earlier)
+                // The order matches CSS specificity: more specific states win
+                if let Some(selected) = &interactive.selected {
+                    style = style.apply_override(selected, anim_state.selected.position());
+                }
+                if let Some(hover) = &interactive.hover {
+                    style = style.apply_override(hover, anim_state.hover.position());
+                }
+                if let Some(focused) = &interactive.focused {
+                    style = style.apply_override(focused, anim_state.focused.position());
+                }
+                if let Some(pressed) = &interactive.pressed {
+                    style = style.apply_override(pressed, anim_state.pressed.position());
+                }
+                if let Some(disabled) = &interactive.disabled {
+                    style = style.apply_override(disabled, anim_state.disabled.position());
+                }
+            }
+        }
+
+        style
     }
 }
 

@@ -152,7 +152,7 @@ pub use engine::{
 };
 
 // Layout re-exports (always available)
-pub use layout::{ClippedQuadGroup, FocusState, Layout, LayoutError, PositionedText, Rect, TextMeasurer, ViewTree};
+pub use layout::{ClippedQuadGroup, FocusState, Layout, LayoutError, PositionedText, Rect, TextMeasurer, ViewAnimationState, ViewTree};
 
 // Math re-exports (always available)
 pub use math::{distance_scale, world_to_screen};
