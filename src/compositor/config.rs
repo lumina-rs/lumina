@@ -395,6 +395,19 @@ pub struct BackdropConfig {
     ///
     /// Default: 1.5
     pub displacement_ior: f32,
+
+    /// Corner smoothing for squircle geometry (Liquid Glass).
+    ///
+    /// Controls how much to blend from standard rounded corners to
+    /// superellipse (squircle) corners:
+    /// - 0.0 = standard rounded rect (circular arcs)
+    /// - 0.6 = squircle (Apple-style continuous curvature)
+    /// - 1.0 = superellipse (more rectangular, softer corners)
+    ///
+    /// This affects the SDF mask used for clipping backdrop effects.
+    ///
+    /// Default: 0.0
+    pub corner_smoothing: f32,
 }
 
 impl Default for BackdropConfig {
@@ -417,6 +430,7 @@ impl Default for BackdropConfig {
             displacement_shape: 0,
             displacement_strength: 0.0,
             displacement_ior: 1.5,
+            corner_smoothing: 0.0,
         }
     }
 }
@@ -968,6 +982,7 @@ impl BackdropConfig {
             displacement_shape: material.displacement_shape,
             displacement_strength: material.displacement_strength,
             displacement_ior: material.displacement_ior,
+            corner_smoothing: material.corner_smoothing,
             ..Default::default()
         }
     }

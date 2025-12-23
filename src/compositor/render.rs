@@ -1005,7 +1005,7 @@ impl Compositor {
 
             let (rx, ry, rw, rh) = region.bounds();
 
-            // Scale original rect to physical pixels for scissor
+            // Scale original rect to physical pixels for SDF clip masking
             let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
             let physical_rect = [
                 physical_rect_f[0] as u32,
@@ -1014,9 +1014,36 @@ impl Compositor {
                 physical_rect_f[3].ceil() as u32,
             ];
 
+            // Calculate scissor rect - expanded when displacement is enabled
+            // The scissor rect allows pixels to be rendered; the SDF mask clips to rounded corners
+            let scissor_rect = if config.displacement_strength > 0.001 {
+                // Calculate displacement padding in pixels (same formula as ExpandedRect)
+                let max_uv_displacement = config.displacement_strength
+                    * config.displacement_ior.max(1.0);
+                let region_size = rw.max(rh);
+                let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
+                let padding = displacement_padding * scale;
+
+                // Expand scissor rect by displacement padding, clamped to viewport
+                let sx = (physical_rect_f[0] - padding).max(0.0);
+                let sy = (physical_rect_f[1] - padding).max(0.0);
+                let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(width as f32);
+                let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(height as f32);
+                [sx as u32, sy as u32, (sr - sx).ceil() as u32, (sb - sy).ceil() as u32]
+            } else {
+                physical_rect
+            };
+
             // Calculate adjusted source_rect that compensates for scissor position
+            // Use the expanded scissor rect for proper UV mapping
+            let scissor_rect_f = [
+                scissor_rect[0] as f32,
+                scissor_rect[1] as f32,
+                scissor_rect[2] as f32,
+                scissor_rect[3] as f32,
+            ];
             let adjusted_source_rect = expanded
-                .adjusted_source_rect_for_scissor(physical_rect_f, (width as f32, height as f32));
+                .adjusted_source_rect_for_scissor(scissor_rect_f, (width as f32, height as f32));
 
             // Scale corner radii to physical pixels
             let physical_corner_radii = [
@@ -1026,7 +1053,12 @@ impl Compositor {
                 region.corner_radii[3] * scale,
             ];
 
-            (config, physical_rect, adjusted_source_rect, physical_corner_radii)
+            // Get composite UV scale for displacement calculations
+            // This is the size of the original region relative to the expanded blur texture
+            let composite_uv = expanded.composite_uv_rect();
+            let composite_uv_scale = [composite_uv[2], composite_uv[3], 0.0, 0.0];
+
+            (config, physical_rect, scissor_rect, adjusted_source_rect, physical_corner_radii, composite_uv_scale)
         }).collect();
 
         // Prepare all region uniforms upfront to avoid race condition
@@ -1036,7 +1068,7 @@ impl Compositor {
             if let Some(ref material_pipeline) = resources.material_pipeline {
                 use crate::backend::pipelines::MaterialUniforms;
 
-                let uniforms: Vec<_> = region_data.iter().map(|(config, physical_rect, adjusted_source_rect, physical_corner_radii)| {
+                let uniforms: Vec<_> = region_data.iter().map(|(config, physical_rect, _scissor_rect, adjusted_source_rect, physical_corner_radii, composite_uv_scale)| {
                     let mut uniform = MaterialUniforms::from_config(
                         config.tint.into(),
                         config.vibrancy,
@@ -1055,6 +1087,8 @@ impl Compositor {
                         physical_rect[3] as f32,
                     ];
                     uniform.corner_radii = *physical_corner_radii;
+                    // Add corner smoothing for squircle SDF mask (Liquid Glass)
+                    uniform.corner_smoothing = [config.corner_smoothing, 0.0, 0.0, 0.0];
                     // Add displacement parameters for Liquid Glass lens effect
                     // w = raw time for animated effects (Ripple, HeatHaze, Swirl)
                     uniform.displacement = [
@@ -1063,6 +1097,8 @@ impl Compositor {
                         config.displacement_ior,
                         time, // raw time for animated displacement effects
                     ];
+                    // Add composite UV scale for correct displacement mapping
+                    uniform.composite_uv_scale = *composite_uv_scale;
                     uniform
                 }).collect();
 
@@ -1078,7 +1114,8 @@ impl Compositor {
 
         // Now composite each region using the pre-prepared uniforms
         for (i, _region) in backdrop.regions.iter().enumerate() {
-            let (config, physical_rect, adjusted_source_rect, physical_corner_radii) = region_data[i];
+            // scissor_rect is expanded for displacement; physical_rect is the original for SDF masking
+            let (config, _physical_rect, scissor_rect, adjusted_source_rect, physical_corner_radii, _composite_uv_scale) = region_data[i];
 
             // Check if this region uses adaptive vibrancy
             if let Some(ref adaptive_config) = config.adaptive {
@@ -1093,7 +1130,7 @@ impl Compositor {
                     config,
                     adaptive_config,
                     adjusted_source_rect,
-                    physical_rect,
+                    scissor_rect,
                     physical_corner_radii,
                     time,
                 )?;
@@ -1108,7 +1145,7 @@ impl Compositor {
                     blur_results_in_a[i],
                     config,
                     adjusted_source_rect,
-                    physical_rect,
+                    scissor_rect,
                     physical_corner_radii,
                     time,
                 )?;

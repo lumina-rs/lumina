@@ -81,12 +81,21 @@ pub struct MaterialUniforms {
     /// Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left].
     /// Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
+    /// Corner smoothing for squircle geometry (Liquid Glass):
+    /// x: corner_smoothing (0.0=standard rounded rect, 0.6=squircle, 1.0=superellipse)
+    /// y, z, w: reserved/padding
+    pub corner_smoothing: [f32; 4],
     /// UV Displacement (Liquid Glass lens effect):
     /// x: displacement_shape (0=none, 1=convex_lens, 2=concave_lens, 3=ripple, 4=heat_haze, 5=swirl)
     /// y: displacement_strength (0.0-1.0)
     /// z: displacement_ior (1.0-3.0, also used as frequency/scale for animated effects)
     /// w: raw time for animated displacement effects
     pub displacement: [f32; 4],
+    /// Composite UV scale for displacement calculations:
+    /// x, y: UV scale (original region size / expanded region size in blur texture)
+    /// z, w: reserved/padding
+    /// This maps local (0-1) displacement offsets to blur texture UV offsets.
+    pub composite_uv_scale: [f32; 4],
 }
 
 impl Default for MaterialUniforms {
@@ -99,7 +108,9 @@ impl Default for MaterialUniforms {
             _padding: [0.0, 0.0],
             clip_rect: [0.0, 0.0, 0.0, 0.0], // Disabled by default
             corner_radii: [0.0; 4],
-            displacement: [0.0, 0.0, 1.5, 0.0], // shape=none, strength=0, ior=1.5 (glass default), reserved=0
+            corner_smoothing: [0.0; 4], // 0.0 = standard rounded rect
+            displacement: [0.0, 0.0, 1.5, 0.0], // shape=none, strength=0, ior=1.5 (glass default), time=0
+            composite_uv_scale: [1.0, 1.0, 0.0, 0.0], // Default to 1:1 (no blur padding)
         }
     }
 }
@@ -146,7 +157,9 @@ impl MaterialUniforms {
             _padding: [0.0, 0.0],
             clip_rect: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [0.0; 4],
+            corner_smoothing: [0.0; 4], // 0.0 = standard rounded rect
             displacement: [0.0, 0.0, 1.5, 0.0], // Disabled by default
+            composite_uv_scale: [1.0, 1.0, 0.0, 0.0], // Default to 1:1
         }
     }
 
@@ -1446,9 +1459,9 @@ mod tests {
 
     #[test]
     fn material_uniforms_size() {
-        // Verify uniform struct is 112 bytes (28 x f32)
-        // tint(4) + source_rect(4) + material(4) + screen_offset(2) + padding(2) + clip_rect(4) + corner_radii(4) + displacement(4)
-        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 112);
+        // Verify uniform struct is 144 bytes (36 x f32)
+        // tint(4) + source_rect(4) + material(4) + screen_offset(2) + padding(2) + clip_rect(4) + corner_radii(4) + corner_smoothing(4) + displacement(4) + composite_uv_scale(4)
+        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 144);
     }
 
     #[test]

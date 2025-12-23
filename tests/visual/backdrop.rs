@@ -903,3 +903,146 @@ fn golden_preset_liquid_glass() {
         result.diff_percentage()
     );
 }
+
+/// Debug test for displacement edge clipping issues.
+/// Uses the exact same code path as the optical_materials_demo:
+/// - Material::liquid_glass() with corner_smoothing (squircle)
+/// - Auto-backdrop detection via render_with_auto_backdrop
+/// - Colored circles at edges to show clipping artifacts
+#[test]
+#[ignore = "requires GPU backend"]
+fn debug_displacement_edge_clipping() {
+    use lumina::{Material, Quad};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(500, 400))
+        .expect("Failed to create harness");
+
+    // Register liquid_glass material (has corner_smoothing=0.6 and backdrop blur)
+    let liquid_glass = Material::liquid_glass().build();
+    let material_id = harness
+        .compositor_mut()
+        .materials_mut()
+        .expect("compositor initialized")
+        .get_or_insert(liquid_glass);
+
+    // Glass panel dimensions (matching demo proportions)
+    let glass_x = 50.0;
+    let glass_y = 50.0;
+    let glass_w = 400.0;
+    let glass_h = 300.0;
+    let glass_right = glass_x + glass_w;
+    let glass_bottom = glass_y + glass_h;
+    let glass_center_x = glass_x + glass_w / 2.0;
+    let glass_center_y = glass_y + glass_h / 2.0;
+
+    let mut quads = Vec::new();
+
+    // === BACKGROUND CIRCLES (rendered BEFORE glass, will be blurred through it) ===
+    let circle_radius = 60.0;
+
+    // Left edge - cyan circle
+    quads.push(
+        Quad::new()
+            .at(glass_x - circle_radius, glass_center_y - circle_radius)
+            .size(circle_radius * 2.0, circle_radius * 2.0)
+            .color(Color::from_rgba(0.2, 0.8, 0.9, 0.9))
+            .corner_radius(circle_radius),
+    );
+
+    // Right edge - purple circle
+    quads.push(
+        Quad::new()
+            .at(glass_right - circle_radius, glass_center_y - circle_radius)
+            .size(circle_radius * 2.0, circle_radius * 2.0)
+            .color(Color::from_rgba(0.7, 0.3, 0.9, 0.9))
+            .corner_radius(circle_radius),
+    );
+
+    // Top edge - green circle
+    quads.push(
+        Quad::new()
+            .at(glass_center_x - circle_radius, glass_y - circle_radius)
+            .size(circle_radius * 2.0, circle_radius * 2.0)
+            .color(Color::from_rgba(0.3, 0.8, 0.4, 0.9))
+            .corner_radius(circle_radius),
+    );
+
+    // Bottom edge - yellow circle
+    quads.push(
+        Quad::new()
+            .at(glass_center_x - circle_radius, glass_bottom - circle_radius)
+            .size(circle_radius * 2.0, circle_radius * 2.0)
+            .color(Color::from_rgba(0.9, 0.85, 0.2, 0.9))
+            .corner_radius(circle_radius),
+    );
+
+    // Corner circles - smaller
+    let corner_radius = 45.0;
+
+    // Top-left corner - red
+    quads.push(
+        Quad::new()
+            .at(glass_x - corner_radius * 0.3, glass_y - corner_radius * 0.3)
+            .size(corner_radius * 2.0, corner_radius * 2.0)
+            .color(Color::from_rgba(0.9, 0.3, 0.3, 0.9))
+            .corner_radius(corner_radius),
+    );
+
+    // Top-right corner - blue
+    quads.push(
+        Quad::new()
+            .at(glass_right - corner_radius * 1.7, glass_y - corner_radius * 0.3)
+            .size(corner_radius * 2.0, corner_radius * 2.0)
+            .color(Color::from_rgba(0.3, 0.4, 0.9, 0.9))
+            .corner_radius(corner_radius),
+    );
+
+    // Bottom-left corner - orange
+    quads.push(
+        Quad::new()
+            .at(glass_x - corner_radius * 0.3, glass_bottom - corner_radius * 1.7)
+            .size(corner_radius * 2.0, corner_radius * 2.0)
+            .color(Color::from_rgba(0.95, 0.6, 0.2, 0.9))
+            .corner_radius(corner_radius),
+    );
+
+    // Bottom-right corner - pink
+    quads.push(
+        Quad::new()
+            .at(glass_right - corner_radius * 1.7, glass_bottom - corner_radius * 1.7)
+            .size(corner_radius * 2.0, corner_radius * 2.0)
+            .color(Color::from_rgba(0.95, 0.4, 0.7, 0.9))
+            .corner_radius(corner_radius),
+    );
+
+    // === GLASS PANEL (has liquid_glass material with backdrop blur) ===
+    // This is the foreground element that triggers auto-backdrop detection
+    quads.push(
+        Quad::new()
+            .at(glass_x, glass_y)
+            .size(glass_w, glass_h)
+            .color(Color::from_rgba(0.1, 0.1, 0.12, 0.7))
+            .corner_radius(32.0)
+            .material(material_id),
+    );
+
+    let result = harness
+        .render_auto_backdrop_and_compare(
+            "backdrop/liquid_glass_demo_replica",
+            &quads,
+            wgpu::Color {
+                r: 0.05,
+                g: 0.08,
+                b: 0.15,
+                a: 1.0,
+            },
+            0.0, // time
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}

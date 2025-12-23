@@ -320,6 +320,63 @@ impl CompositorTestHarness {
         self.compare_golden(name, &pixels)
     }
 
+    /// Renders using auto-backdrop detection (like the Renderer API).
+    ///
+    /// This method uses `render_with_auto_backdrop` which automatically detects
+    /// materials with backdrop blur enabled and partitions quads into background
+    /// and foreground. This is the same code path used by `Renderer::frame().quads()`.
+    ///
+    /// # Arguments
+    /// * `quads` - All quads to render (will be partitioned by material)
+    /// * `clear_color` - Background clear color
+    /// * `time` - Animation time for animated effects
+    pub fn render_auto_backdrop(
+        &mut self,
+        quads: &[crate::Quad],
+        clear_color: wgpu::Color,
+        time: f32,
+    ) -> Result<Vec<u8>, CompositorHarnessError> {
+        use crate::compositor::AutoBackdropRequest;
+
+        let device = self.ctx.device();
+        let queue = self.ctx.queue();
+        let render_target = self.ctx.render_target();
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Compositor Auto-Backdrop Test Encoder"),
+        });
+
+        self.compositor.render_with_auto_backdrop(
+            device,
+            queue,
+            AutoBackdropRequest {
+                encoder: &mut encoder,
+                output: &render_target.view,
+                quads,
+                clear_color,
+                time,
+                texture: None,
+                cursor: None,
+            },
+        )?;
+
+        queue.submit(std::iter::once(encoder.finish()));
+
+        Ok(self.read_pixels())
+    }
+
+    /// Renders with auto-backdrop, compares to golden, and returns the comparison result.
+    pub fn render_auto_backdrop_and_compare(
+        &mut self,
+        name: &str,
+        quads: &[crate::Quad],
+        clear_color: wgpu::Color,
+        time: f32,
+    ) -> Result<ComparisonResult, CompositorHarnessError> {
+        let pixels = self.render_auto_backdrop(quads, clear_color, time)?;
+        self.compare_golden(name, &pixels)
+    }
+
     /// Enables feedback effects on the compositor.
     ///
     /// The compositor must be built with feedback support (use `new_with_feedback()`).

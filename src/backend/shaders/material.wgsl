@@ -28,12 +28,21 @@ struct MaterialUniforms {
     clip_rect: vec4<f32>,
     // Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left]
     corner_radii: vec4<f32>,
+    // Corner smoothing for squircle geometry (Liquid Glass)
+    // x: corner_smoothing (0.0=standard rounded rect, 0.6=squircle, 1.0=superellipse)
+    // y, z, w: reserved/padding
+    corner_smoothing: vec4<f32>,
     // UV Displacement (Liquid Glass lens effect)
     // x: displacement_shape (0=none, 1=convex_lens, 2=concave_lens, 3=ripple, 4=heat_haze, 5=swirl)
     // y: displacement_strength (0.0-1.0)
     // z: displacement_ior (1.0-3.0, also used as frequency/scale for animated effects)
     // w: raw time for animated displacement effects (Ripple, HeatHaze, Swirl)
     displacement: vec4<f32>,
+    // Composite UV scale for displacement calculations
+    // x, y: UV scale (original region size / expanded region size in blur texture)
+    // z, w: reserved/padding
+    // This maps local (0-1) displacement offsets to blur texture UV offsets.
+    composite_uv_scale: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -422,6 +431,37 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
 }
 
+// Signed distance function for rounded rectangle with corner smoothing (squircle)
+// p: point relative to rectangle center
+// b: half-size of rectangle (width/2, height/2)
+// r: corner radii [top-left, top-right, bottom-right, bottom-left]
+// smoothing: 0.0 = standard rounded rect, 0.6 = squircle, 1.0 = superellipse
+fn sd_rounded_box_smooth(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, smoothing: f32) -> f32 {
+    // If no smoothing, use standard rounded box
+    if smoothing <= 0.0 {
+        return sd_rounded_box(p, b, r);
+    }
+
+    // Get standard rounded box distance
+    let standard = sd_rounded_box(p, b, r);
+
+    // Calculate superellipse-based distance for smoothing
+    // The exponent n controls the curve: n=2 is circle, higher n approaches rectangle
+    // We interpolate between rounded rect (n≈2) and more rectangular (n≈6)
+    let n = 2.0 + (1.0 - smoothing) * 4.0;
+
+    // Normalize position relative to box size
+    let np = abs(p) / max(b, vec2<f32>(0.001));
+
+    // Superellipse implicit equation: (x/a)^n + (y/b)^n = 1
+    // Distance approximation based on superellipse
+    let se = pow(pow(np.x, n) + pow(np.y, n), 1.0 / n) - 1.0;
+    let se_dist = se * min(b.x, b.y);
+
+    // Blend between standard rounded rect and superellipse based on smoothing
+    return mix(standard, se_dist, smoothing);
+}
+
 // Calculate alpha for SDF-based masking with anti-aliasing
 fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     // Check if masking is enabled (clip_rect has non-zero size)
@@ -441,9 +481,10 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
     let p = frag_pos - clip_center;
 
-    // Calculate SDF
+    // Calculate SDF with corner smoothing (squircle support)
     let half_size = clip_size * 0.5;
-    let dist = sd_rounded_box(p, half_size, uniforms.corner_radii);
+    let corner_smoothing = uniforms.corner_smoothing.x;
+    let dist = sd_rounded_box_smooth(p, half_size, uniforms.corner_radii, corner_smoothing);
 
     // Anti-aliased edge (1 pixel transition)
     return 1.0 - smoothstep(-1.0, 1.0, dist);
@@ -640,9 +681,10 @@ fn apply_border_blend(frag_pos: vec2<f32>, border_blend: f32) -> f32 {
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
     let p = frag_pos - clip_center;
 
-    // Calculate SDF
+    // Calculate SDF with corner smoothing (squircle support)
     let half_size = clip_size * 0.5;
-    let dist = sd_rounded_box(p, half_size, uniforms.corner_radii);
+    let corner_smoothing = uniforms.corner_smoothing.x;
+    let dist = sd_rounded_box_smooth(p, half_size, uniforms.corner_radii, corner_smoothing);
 
     // Interpolate feather width: 2.0px at border_blend=0, 0.5px at border_blend=1
     let feather = mix(2.0, 0.5, border_blend);
@@ -697,9 +739,10 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // Calculate displacement offset and apply to the sampling UV
     let local_offset = displaced_local - local_uv;
 
-    // Scale the offset from local space to source_rect space
-    let source_size = uniforms.source_rect.zw;
-    let uv_offset = local_offset * source_size;
+    // Scale the offset from local space (0-1 within clip_rect) to blur texture UV space
+    // composite_uv_scale.xy = original region size / expanded region size in blur texture
+    let composite_scale = uniforms.composite_uv_scale.xy;
+    let uv_offset = local_offset * composite_scale;
 
     // Apply offset to sampling UV
     let displaced_uv = in.uv + uv_offset;

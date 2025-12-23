@@ -131,20 +131,26 @@ impl PipelineSet {
 
     /// Creates the STANDARD preset (runtime version).
     ///
-    /// Core + glass effects - blur and compositing.
+    /// Core + glass effects - blur, materials, and compositing.
     /// Use case: Web dashboards, desktop apps with frosted glass.
     /// This is the DEFAULT for `Compositor::new()`.
     pub fn standard() -> Self {
         Self {
-            pipelines: [Pipeline::Sdf, Pipeline::Text, Pipeline::Kawase, Pipeline::Blit]
-                .into_iter()
-                .collect(),
+            pipelines: [
+                Pipeline::Sdf,
+                Pipeline::Text,
+                Pipeline::Kawase,
+                Pipeline::Material,
+                Pipeline::Blit,
+            ]
+            .into_iter()
+            .collect(),
         }
     }
 
     /// Creates the RICH preset (runtime version).
     ///
-    /// Standard + rich visuals - materials, styled text.
+    /// Standard + styled text for outlines/shadows.
     /// Use case: Game HUD with rich aesthetics.
     pub fn rich() -> Self {
         Self {
@@ -339,8 +345,9 @@ mod tests {
         assert!(set.contains(Pipeline::Sdf));
         assert!(set.contains(Pipeline::Text));
         assert!(set.contains(Pipeline::Kawase));
+        assert!(set.contains(Pipeline::Material));
         assert!(set.contains(Pipeline::Blit));
-        assert_eq!(set.len(), 4);
+        assert_eq!(set.len(), 5);
     }
 
     #[test]
