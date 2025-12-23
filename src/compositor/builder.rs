@@ -17,7 +17,7 @@
 //!     .size(width, height)
 //!     .scale(scale)
 //!     .skip_prewarm()
-//!     .build(&device, &queue, format)?;
+//!     .build(device.clone(), queue.clone(), format)?;
 //!
 //! // Later, during loading screen
 //! compositor.prewarm_pipelines(PipelineSet::RICH)?;
@@ -27,7 +27,7 @@
 //!     .size(800, 480)
 //!     .scale(1.0)
 //!     .prewarm(PipelineSet::MINIMAL)
-//!     .build(&device, &queue, format)?;
+//!     .build(device.clone(), queue.clone(), format)?;
 //! ```
 
 use crate::backend::pipelines::PipelineSet;
@@ -52,7 +52,7 @@ use crate::compositor::{Compositor, CompositorError};
 ///     .size(1920, 1080)
 ///     .scale(2.0)  // HiDPI
 ///     .prewarm(PipelineSet::RICH)
-///     .build(&device, &queue, format)?;
+///     .build(device.clone(), queue.clone(), format)?;
 /// ```
 #[derive(Debug, Clone)]
 pub struct CompositorBuilder {
@@ -157,7 +157,7 @@ impl CompositorBuilder {
     ///     .size(width, height)
     ///     .scale(scale)
     ///     .skip_prewarm()
-    ///     .build(&device, &queue, format)?;
+    ///     .build(device.clone(), queue.clone(), format)?;
     ///
     /// // Later, during loading screen
     /// compositor.prewarm_pipelines(PipelineSet::RICH)?;
@@ -191,7 +191,7 @@ impl CompositorBuilder {
     /// let compositor = Compositor::builder()
     ///     .size(width, height)
     ///     .buffer_capacity(100_000)
-    ///     .build(&device, &queue, format)?;
+    ///     .build(device.clone(), queue.clone(), format)?;
     /// ```
     #[must_use]
     pub fn buffer_capacity(mut self, capacity: usize) -> Self {
@@ -226,7 +226,7 @@ impl CompositorBuilder {
     /// let compositor = Compositor::builder()
     ///     .size(width, height)
     ///     .max_backdrop_regions(16)
-    ///     .build(&device, &queue, format)?;
+    ///     .build(device.clone(), queue.clone(), format)?;
     /// ```
     #[must_use]
     pub fn max_backdrop_regions(mut self, max_regions: usize) -> Self {
@@ -252,7 +252,7 @@ impl CompositorBuilder {
     ///     .size(width, height)
     ///     .scale(scale)
     ///     .with_text()  // Enable high-level text API
-    ///     .build(&device, &queue, format)?;
+    ///     .build(device.clone(), queue.clone(), format)?;
     ///
     /// // Now you can queue text
     /// compositor.text("Hello, World!")
@@ -290,7 +290,7 @@ impl CompositorBuilder {
     ///     .size(width, height)
     ///     .with_text()
     ///     .glyph_atlas_size(2048)
-    ///     .build(&device, &queue, format)?;
+    ///     .build(device.clone(), queue.clone(), format)?;
     /// ```
     #[must_use]
     pub fn glyph_atlas_size(mut self, size: u32) -> Self {
@@ -316,7 +316,7 @@ impl CompositorBuilder {
     /// let compositor = Compositor::builder()
     ///     .size(width, height)
     ///     .with_feedback()  // Enable feedback pipeline + textures
-    ///     .build(&device, &queue, format)?;
+    ///     .build(device.clone(), queue.clone(), format)?;
     ///
     /// // Enable feedback with tunnel effect
     /// compositor.enable_feedback(FeedbackConfig::tunnel());
@@ -338,12 +338,13 @@ impl CompositorBuilder {
     /// Builds the compositor with the configured settings.
     ///
     /// This compiles the specified pipelines (unless [`skip_prewarm()`](Self::skip_prewarm)
-    /// was called) and initializes all GPU resources.
+    /// was called) and initializes all GPU resources. The device and queue are stored
+    /// internally for features like text rendering that need them later.
     ///
     /// # Arguments
     ///
-    /// - `device`: WGPU device for GPU resource creation
-    /// - `queue`: WGPU queue for initial buffer uploads
+    /// - `device`: WGPU device for GPU resource creation (stored for later use)
+    /// - `queue`: WGPU queue for initial buffer uploads (stored for later use)
     /// - `surface_format`: Texture format for render targets (from surface capabilities)
     ///
     /// # Errors
@@ -352,8 +353,8 @@ impl CompositorBuilder {
     /// fails to compile (usually indicates a GPU driver issue).
     pub fn build(
         self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: std::sync::Arc<wgpu::Device>,
+        queue: std::sync::Arc<wgpu::Queue>,
         surface_format: wgpu::TextureFormat,
     ) -> Result<Compositor, CompositorError> {
         Compositor::new_with_options(

@@ -31,7 +31,7 @@ pub struct QueuedText {
     pub font_size: f32,
     /// Line height in logical pixels.
     pub line_height: f32,
-    /// Text color.
+    /// Text color (used when style is None).
     pub color: Color,
     /// Maximum width for text wrapping (None = no wrapping).
     pub max_width: Option<f32>,
@@ -46,6 +46,11 @@ pub struct QueuedText {
     /// When false (default), text uses raster rendering which is more memory-efficient
     /// but requires caching each unique size.
     pub scalable: bool,
+    /// Optional text style with effects (shadow, outline, transform).
+    ///
+    /// When set, enables styled text rendering with drop shadows, outlines,
+    /// and transforms. When None, uses simple color-only rendering.
+    pub style: Option<crate::text::TextStyle>,
 }
 
 /// Default buffer capacity for quad instances
@@ -91,6 +96,10 @@ pub struct CompositorState {
     /// Reusable buffer for scaled text instances (avoids per-frame allocations)
     #[cfg(feature = "text")]
     pub scaled_text_buffer: Vec<TextInstance>,
+
+    /// Reusable buffer for scaled styled text instances (shadow/outline effects)
+    #[cfg(feature = "text")]
+    pub scaled_styled_text_buffer: Vec<crate::backend::buffers::StyledTextInstance>,
 
     /// Stored device reference (for game engine integration)
     pub stored_device: Option<Arc<wgpu::Device>>,
@@ -141,6 +150,8 @@ impl CompositorState {
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             #[cfg(feature = "text")]
             scaled_text_buffer: Vec::with_capacity(256),
+            #[cfg(feature = "text")]
+            scaled_styled_text_buffer: Vec::with_capacity(256),
             stored_device: None,
             stored_queue: None,
             occlusion_tracker: None,

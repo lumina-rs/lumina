@@ -5,9 +5,8 @@
 
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::gradients::GradientBuffer;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-use lumina::backend::materials::{Material, MaterialBuffer};
+use lumina::backend::materials::Material;
 use lumina::testing::{ComparisonResult, GoldenTest};
 
 /// Helper to save pixels as PNG for visual inspection.
@@ -25,8 +24,6 @@ pub fn save_png(path: &str, pixels: &[u8], width: u32, height: u32) {
 /// Use this when tests need to render with gradients or custom materials.
 pub struct GradientTestHarness {
     pub context: HeadlessContext,
-    pub materials: MaterialBuffer,
-    pub gradients: GradientBuffer,
     pub golden: GoldenTest,
 }
 
@@ -34,39 +31,43 @@ impl GradientTestHarness {
     pub async fn new(width: u32, height: u32) -> Result<Self, Box<dyn std::error::Error>> {
         let config = HeadlessConfig::new(width, height);
         let context = HeadlessContext::new(config).await?;
-        let materials = MaterialBuffer::new(context.device())?;
-        let gradients = GradientBuffer::new(context.device())?;
         let golden = GoldenTest::new("tests/golden")
             .with_tolerance(2)
             .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
 
-        Ok(Self {
-            context,
-            materials,
-            gradients,
-            golden,
-        })
+        Ok(Self { context, golden })
     }
 
     pub fn add_gradient(&mut self, gradient: lumina::GradientDefinition) -> u32 {
-        self.gradients.add(gradient)
+        self.context
+            .compositor_mut()
+            .gradients_mut()
+            .expect("compositor initialized")
+            .add(gradient)
     }
 
     pub fn add_material(&mut self, gradient_id: u32) -> u32 {
-        self.materials
-            .add(Material::new().advanced_gradient(gradient_id).build())
+        self.context
+            .compositor_mut()
+            .materials_mut()
+            .expect("compositor initialized")
+            .get_or_insert(Material::new().advanced_gradient(gradient_id).build())
     }
 
     /// Add an arbitrary material (for optical effects testing, etc.)
     pub fn add_custom_material(&mut self, material: lumina::QuadMaterial) -> u32 {
-        self.materials.add(material)
+        self.context
+            .compositor_mut()
+            .materials_mut()
+            .expect("compositor initialized")
+            .get_or_insert(material)
     }
 
+    /// Syncs materials and gradients to GPU.
+    ///
+    /// Note: This is now a no-op since the compositor handles syncing
+    /// automatically during render(). Kept for backward compatibility.
     pub fn sync(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        self.gradients
-            .sync(self.context.device(), self.context.queue())?;
-        self.materials
-            .sync(self.context.device(), self.context.queue())?;
         Ok(())
     }
 
@@ -76,12 +77,7 @@ impl GradientTestHarness {
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
     ) -> Result<ComparisonResult, Box<dyn std::error::Error>> {
-        self.context.render_with_materials_and_gradients(
-            instances,
-            &self.materials,
-            &self.gradients,
-            clear_color,
-        );
+        self.context.render(instances, clear_color);
         let pixels = self.context.read_pixels();
         let (width, height) = self.context.dimensions();
         let result = self.golden.compare(name, &pixels, width, height)?;
@@ -96,13 +92,7 @@ impl GradientTestHarness {
         clear_color: wgpu::Color,
         time: f32,
     ) -> Result<ComparisonResult, Box<dyn std::error::Error>> {
-        self.context.render_with_materials_and_gradients_at_time(
-            instances,
-            &self.materials,
-            &self.gradients,
-            clear_color,
-            time,
-        );
+        self.context.render_at_time(instances, clear_color, time);
         let pixels = self.context.read_pixels();
         let (width, height) = self.context.dimensions();
         let result = self.golden.compare(name, &pixels, width, height)?;

@@ -13,6 +13,8 @@ use crate::api::Color;
 use crate::backend::buffers::QuadInstance;
 #[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
+#[cfg(feature = "text")]
+use crate::backend::buffers::StyledTextInstance;
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
 use crate::backend::materials::MaterialCache;
@@ -100,9 +102,11 @@ impl Compositor {
     /// # Example
     ///
     /// ```ignore
+    /// let device = Arc::new(device);
+    /// let queue = Arc::new(queue);
     /// let compositor = Compositor::new(
-    ///     &device,
-    ///     &queue,
+    ///     device,
+    ///     queue,
     ///     size.width,
     ///     size.height,
     ///     surface_config.format,
@@ -115,8 +119,8 @@ impl Compositor {
     /// Returns [`CompositorError::PipelineCompilationFailed`] if pipeline
     /// compilation fails.
     pub fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
         width: u32,
         height: u32,
         surface_format: wgpu::TextureFormat,
@@ -186,8 +190,8 @@ impl Compositor {
     /// This is the implementation used by [`CompositorBuilder::build`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_with_options(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
         width: u32,
         height: u32,
         surface_format: wgpu::TextureFormat,
@@ -201,6 +205,8 @@ impl Compositor {
     ) -> Result<Self, CompositorError> {
         let mut state = CompositorState::with_capacity(width, height, scale_factor, buffer_capacity);
         state.surface_format = Some(surface_format);
+        state.stored_device = Some(device.clone());
+        state.stored_queue = Some(queue.clone());
         // Store configured max_backdrop_regions for lazy pool initialization
         if let Some(regions) = max_backdrop_regions {
             state.set_max_backdrop_regions(regions);
@@ -209,18 +215,18 @@ impl Compositor {
         // Build resources if prewarm set is provided
         let resources = if let Some(set) = prewarm_set {
             // Required pipelines - SDF and Blit are always needed
-            let sdf_pipeline = SdfPipeline::new(device, queue, surface_format);
-            let blit_pipeline = BlitPipeline::new(device, surface_format);
+            let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
+            let blit_pipeline = BlitPipeline::new(&device, surface_format);
 
             // Separate instance buffers for each render stage
             // This prevents buffer overwrites between passes (see InstanceBuffer docs)
-            let background_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_background");
-            let foreground_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_foreground");
-            let solid_region_buffer = InstanceBuffer::new(device, state.solid_region_capacity, "lumina_solid_regions");
+            let background_buffer = InstanceBuffer::new(&device, buffer_capacity, "lumina_background");
+            let foreground_buffer = InstanceBuffer::new(&device, buffer_capacity, "lumina_foreground");
+            let solid_region_buffer = InstanceBuffer::new(&device, state.solid_region_capacity, "lumina_solid_regions");
 
             // Render targets for backdrop blur
             let render_targets = RenderTargetManager::new(
-                device,
+                &device,
                 width,
                 height,
                 surface_format,
@@ -229,44 +235,52 @@ impl Compositor {
 
             // Optional pipelines based on prewarm set
             let blur_pipeline = if set.contains(Pipeline::Blur) {
-                Some(BlurPipeline::new(device, surface_format))
+                Some(BlurPipeline::new(&device, surface_format))
             } else {
                 None
             };
 
             let kawase_pipeline = if set.contains(Pipeline::Kawase) {
-                Some(KawasePipeline::new(device, surface_format))
+                Some(KawasePipeline::new(&device, surface_format))
             } else {
                 None
             };
 
             let dual_filter_pipeline = if set.contains(Pipeline::DualFilter) {
-                Some(DualFilterPipeline::new(device, surface_format))
+                Some(DualFilterPipeline::new(&device, surface_format))
             } else {
                 None
             };
 
             let material_pipeline = if set.contains(Pipeline::Material) {
                 let regions = max_backdrop_regions.unwrap_or(DEFAULT_MAX_REGIONS);
-                Some(MaterialPipeline::new(device, queue, surface_format, regions))
+                Some(MaterialPipeline::new(&device, &queue, surface_format, regions))
             } else {
                 None
             };
 
             let text_pipeline = if set.contains(Pipeline::Text) {
-                Some(TextPipeline::new(device, queue, surface_format))
+                Some(TextPipeline::new(&device, &queue, surface_format))
             } else {
                 None
             };
 
+            // Create styled text pipeline when text is enabled (for shadow/outline effects)
+            #[cfg(feature = "text")]
+            let styled_text_pipeline = if enable_text || set.contains(Pipeline::StyledText) {
+                Some(StyledTextPipeline::new(&device, &queue, surface_format))
+            } else {
+                None
+            };
+            #[cfg(not(feature = "text"))]
             let styled_text_pipeline = if set.contains(Pipeline::StyledText) {
-                Some(StyledTextPipeline::new(device, queue, surface_format))
+                Some(StyledTextPipeline::new(&device, &queue, surface_format))
             } else {
                 None
             };
 
             let vibrant_text_pipeline = if set.contains(Pipeline::VibrantText) {
-                Some(VibrantTextPipeline::new(device, surface_format))
+                Some(VibrantTextPipeline::new(&device, surface_format))
             } else {
                 None
             };
@@ -274,16 +288,16 @@ impl Compositor {
             // Pre-create region blur pool if max_backdrop_regions was specified
             let region_blur_pool = max_backdrop_regions.map(|max_regions| {
                 let (blur_w, blur_h) = render_targets.blur_size();
-                RegionBlurPool::new(device, max_regions, blur_w, blur_h, surface_format)
+                RegionBlurPool::new(&device, max_regions, blur_w, blur_h, surface_format)
             });
 
             // High-level text resources (if enabled and text feature available)
             #[cfg(feature = "text")]
-            let (text_renderer, glyph_atlas, text_instance_buffer) = if enable_text {
+            let (text_renderer, glyph_atlas, text_instance_buffer, styled_text_instance_buffer) = if enable_text {
                 let mut tr = TextRenderer::new();
                 tr.set_scale_factor(scale_factor);
 
-                let atlas = GlyphAtlas::new(device, glyph_atlas_size);
+                let atlas = GlyphAtlas::new(&device, glyph_atlas_size);
 
                 // Create text instance buffer (same capacity as quad buffer)
                 let text_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -293,16 +307,24 @@ impl Compositor {
                     mapped_at_creation: false,
                 });
 
-                (Some(tr), Some(atlas), Some(text_buffer))
+                // Create styled text instance buffer (StyledTextInstance is 208 bytes)
+                let styled_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Lumina Styled Text Instance Buffer"),
+                    size: (buffer_capacity * std::mem::size_of::<StyledTextInstance>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+
+                (Some(tr), Some(atlas), Some(text_buffer), Some(styled_buffer))
             } else {
-                (None, None, None)
+                (None, None, None, None)
             };
 
             // SDF text resources (when feature enabled and text is enabled)
             #[cfg(feature = "text-sdf")]
             let (sdf_text_pipeline, sdf_atlas, sdf_generator, sdf_text_instance_buffer) = if enable_text {
-                let sdf_text_pipeline = SdfTextPipeline::new(device, queue, surface_format);
-                let sdf_atlas = SdfAtlas::new(device, SdfAtlas::DEFAULT_SIZE);
+                let sdf_text_pipeline = SdfTextPipeline::new(&device, &queue, surface_format);
+                let sdf_atlas = SdfAtlas::new(&device, SdfAtlas::DEFAULT_SIZE);
                 let sdf_generator = SdfGenerator::new();
                 // Create SDF text instance buffer (SdfTextInstance is 160 bytes vs TextInstance's 80)
                 let sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -319,7 +341,7 @@ impl Compositor {
             // Feedback resources (trails, tunnels, warp effects)
             let (feedback_pipeline, feedback_texture_a, feedback_texture_b, feedback_view_a, feedback_view_b) =
                 if enable_feedback || set.contains(Pipeline::Feedback) {
-                    let feedback_pipeline = FeedbackPipeline::new(device, surface_format);
+                    let feedback_pipeline = FeedbackPipeline::new(&device, surface_format);
 
                     // Create two feedback textures for ping-pong rendering
                     let texture_desc = wgpu::TextureDescriptor {
@@ -359,20 +381,20 @@ impl Compositor {
                 };
 
             // Material cache for shared visual properties
-            let materials = MaterialCache::new(device)
+            let materials = MaterialCache::new(&device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
             // Gradient buffer for advanced multi-stop gradients
-            let gradients = crate::backend::gradients::GradientBuffer::new(device)
+            let gradients = crate::backend::gradients::GradientBuffer::new(&device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
             // Polygon buffer for shape primitives
-            let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
+            let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
             // Create combined materials + gradients + polygons bind group
             let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
-                device,
+                &device,
                 materials.gpu_buffer(),
                 gradients.gpu_buffer(),
                 polygons.gpu_buffer(),
@@ -403,6 +425,8 @@ impl Compositor {
                 glyph_atlas,
                 #[cfg(feature = "text")]
                 text_instance_buffer,
+                #[cfg(feature = "text")]
+                styled_text_instance_buffer,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline,
                 #[cfg(feature = "text-sdf")]
@@ -513,6 +537,8 @@ impl Compositor {
                 glyph_atlas: None,
                 #[cfg(feature = "text")]
                 text_instance_buffer: None,
+                #[cfg(feature = "text")]
+                styled_text_instance_buffer: None,
                 // SDF text not enabled via prewarm_pipelines
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline: None,
@@ -769,6 +795,8 @@ impl Compositor {
             glyph_atlas: None,
             #[cfg(feature = "text")]
             text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            styled_text_instance_buffer: None,
             // SDF text not enabled via from_device
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1002,6 +1030,8 @@ impl Compositor {
             glyph_atlas: None,
             #[cfg(feature = "text")]
             text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            styled_text_instance_buffer: None,
             // SDF text not enabled via initialize
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1496,6 +1526,15 @@ impl Compositor {
             render_pass.draw(0..6, 0..count as u32);
         }
 
+        // Drop render_pass before using encoder again
+        drop(render_pass);
+
+        // Render queued text (high-level text API)
+        // Clone Arcs to avoid borrow conflict with self
+        let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+        self.render_queued_text(&device, &queue, encoder, target)?;
+
         Ok(())
     }
 
@@ -1625,6 +1664,15 @@ impl Compositor {
             render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
             render_pass.draw(0..6, 0..count as u32);
         }
+
+        // Drop render_pass before using encoder again
+        drop(render_pass);
+
+        // Render queued text (high-level text API)
+        // Clone Arcs to avoid borrow conflict with self
+        let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+        self.render_queued_text(&device, &queue, encoder, target)?;
 
         Ok(())
     }
@@ -1766,6 +1814,7 @@ impl Compositor {
                 color: Color::new(item.color[0], item.color[1], item.color[2], item.color[3]),
                 max_width: Some(item.width),
                 scalable: false,
+                style: None,
             });
         }
     }

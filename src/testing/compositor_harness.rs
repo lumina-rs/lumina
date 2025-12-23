@@ -120,7 +120,7 @@ impl CompositorTestHarness {
             .scale(1.0) // Tests use scale factor 1.0 for predictable results
             .prewarm(PipelineSet::rich())
             .max_backdrop_regions(16)
-            .build(ctx.device(), ctx.queue(), format)?;
+            .build(ctx.device_arc(), ctx.queue_arc(), format)?;
 
         let golden = GoldenTest::new(golden_dir)
             .with_tolerance(2)
@@ -533,7 +533,7 @@ impl CompositorTestHarness {
             .prewarm(PipelineSet::rich())
             .max_backdrop_regions(16)
             .with_feedback()
-            .build(ctx.device(), ctx.queue(), format)?;
+            .build(ctx.device_arc(), ctx.queue_arc(), format)?;
 
         let golden = GoldenTest::new("tests/golden")
             .with_tolerance(2)

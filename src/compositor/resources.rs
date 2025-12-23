@@ -269,6 +269,11 @@ pub struct CompositorResources {
     #[cfg(feature = "text")]
     pub text_instance_buffer: Option<wgpu::Buffer>,
 
+    /// Instance buffer for styled text rendering (shadow/outline effects)
+    /// StyledTextInstance is 208 bytes vs TextInstance's 80 bytes.
+    #[cfg(feature = "text")]
+    pub styled_text_instance_buffer: Option<wgpu::Buffer>,
+
     // === SDF text resources (feature: text-sdf) ===
     // These are initialized when CompositorBuilder::with_text() is used AND text-sdf feature is enabled.
 

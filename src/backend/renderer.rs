@@ -195,12 +195,12 @@ impl PresentationMode {
 /// # }
 /// ```
 pub struct Renderer<'window> {
-    // GPU ownership
+    // GPU ownership (Arc for sharing with Compositor)
     #[allow(dead_code)]
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: std::sync::Arc<wgpu::Device>,
+    queue: std::sync::Arc<wgpu::Queue>,
     surface: wgpu::Surface<'window>,
     surface_config: wgpu::SurfaceConfiguration,
     surface_caps: wgpu::SurfaceCapabilities,
@@ -308,6 +308,10 @@ impl<'window> Renderer<'window> {
             })
             .await?;
 
+        // Wrap in Arc for sharing with Compositor (needed for text rendering, etc.)
+        let device = std::sync::Arc::new(device);
+        let queue = std::sync::Arc::new(queue);
+
         // Configure the surface
         let surface_caps = surface.get_capabilities(&adapter);
         let surface_format = surface_caps
@@ -347,7 +351,7 @@ impl<'window> Renderer<'window> {
             builder = builder.with_feedback();
         }
 
-        let compositor = builder.build(&device, &queue, surface_format)?;
+        let compositor = builder.build(device.clone(), queue.clone(), surface_format)?;
 
         Ok(Self {
             instance,

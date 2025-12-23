@@ -1600,7 +1600,7 @@ impl Compositor {
     ///
     /// Requires the `text` feature. When disabled, this is a no-op.
     #[cfg(feature = "text")]
-    fn render_queued_text(
+    pub(crate) fn render_queued_text(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1654,7 +1654,10 @@ impl Compositor {
         Ok(())
     }
 
-    /// Renders raster (non-SDF) text using the standard TextPipeline.
+    /// Renders raster (non-SDF) text using TextPipeline and StyledTextPipeline.
+    ///
+    /// Text with style effects (shadow, outline) uses StyledTextPipeline.
+    /// Plain text uses the standard TextPipeline.
     ///
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
@@ -1669,7 +1672,37 @@ impl Compositor {
         height: u32,
         scale: f32,
     ) -> Result<(), CompositorError> {
-        // Prepare text instances
+        // Separate plain text from styled text
+        let (plain_items, styled_items): (Vec<_>, Vec<_>) = text_items
+            .iter()
+            .partition(|t| t.style.is_none());
+
+        // Render plain text with TextPipeline
+        if !plain_items.is_empty() {
+            self.render_plain_text(device, queue, encoder, output, &plain_items, width, height, scale)?;
+        }
+
+        // Render styled text with StyledTextPipeline
+        if !styled_items.is_empty() {
+            self.render_styled_text(device, queue, encoder, output, &styled_items, width, height, scale)?;
+        }
+
+        Ok(())
+    }
+
+    /// Renders plain text (no style effects) using TextPipeline.
+    #[cfg(feature = "text")]
+    fn render_plain_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        text_items: &[&crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
         self.state.scaled_text_buffer.clear();
 
         for text in text_items {
@@ -1677,7 +1710,6 @@ impl Compositor {
             let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
             let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
-            // Create buffer for this text
             let buffer = if let Some(max_width) = text.max_width {
                 text_renderer.create_buffer_with_width(
                     &text.content,
@@ -1693,7 +1725,6 @@ impl Compositor {
                 )
             };
 
-            // Prepare instances - these are in logical coordinates
             let instances = text_renderer.prepare_buffer(
                 &buffer,
                 glyph_atlas,
@@ -1702,7 +1733,6 @@ impl Compositor {
                 text.color.into(),
             );
 
-            // Scale to physical coordinates and accumulate
             if (scale - 1.0).abs() >= 0.001 {
                 self.state.scaled_text_buffer.extend(instances.iter().map(|i| i.scaled(scale)));
             } else {
@@ -1710,54 +1740,46 @@ impl Compositor {
             }
         }
 
-        // Early exit if no text instances were generated
         if self.state.scaled_text_buffer.is_empty() {
             return Ok(());
         }
 
-        // Get resources for rendering
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let text_pipeline = resources.text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
         let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
         let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
 
-        // Update text uniforms
         let text_uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
         text_pipeline.update_uniforms(queue, &text_uniforms);
 
-        // Check buffer capacity and clamp if needed
         let buffer_capacity = self.state.buffer_capacity;
         let instance_count = self.state.scaled_text_buffer.len().min(buffer_capacity);
 
         if self.state.scaled_text_buffer.len() > buffer_capacity {
             log::warn!(
-                "[lumina::compositor] Text instance buffer overflow: {} instances but only {} capacity. \
-                Some text may not render. Use CompositorBuilder::buffer_capacity() to increase.",
+                "[lumina::compositor] Text instance buffer overflow: {} instances but only {} capacity.",
                 self.state.scaled_text_buffer.len(),
                 buffer_capacity
             );
         }
 
-        // Upload instances to GPU buffer
         queue.write_buffer(
             text_instance_buffer,
             0,
             bytemuck::cast_slice(&self.state.scaled_text_buffer[..instance_count]),
         );
 
-        // Get or create atlas bind group
         let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
             device,
             glyph_atlas.texture_view(),
         );
         let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
 
-        // Render pass for text (blend on top of existing content)
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Raster Text Pass"),
+            label: Some("Lumina Plain Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: output,
                 resolve_target: None,
@@ -1782,10 +1804,128 @@ impl Compositor {
         Ok(())
     }
 
+    /// Renders styled text (shadow, outline effects) using StyledTextPipeline.
+    #[cfg(feature = "text")]
+    fn render_styled_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        text_items: &[&crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        self.state.scaled_styled_text_buffer.clear();
+
+        for text in text_items {
+            let style = text.style.expect("styled text must have style");
+
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+
+            let buffer = if let Some(max_width) = text.max_width {
+                text_renderer.create_buffer_with_width(
+                    &text.content,
+                    text.font_size,
+                    text.line_height,
+                    max_width,
+                )
+            } else {
+                text_renderer.create_buffer(
+                    &text.content,
+                    text.font_size,
+                    text.line_height,
+                )
+            };
+
+            let instances = text_renderer.prepare_buffer_styled(
+                &buffer,
+                glyph_atlas,
+                queue,
+                text.position,
+                style,
+            );
+
+            if (scale - 1.0).abs() >= 0.001 {
+                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| i.scaled(scale)));
+            } else {
+                self.state.scaled_styled_text_buffer.extend(instances);
+            }
+        }
+
+        if self.state.scaled_styled_text_buffer.is_empty() {
+            return Ok(());
+        }
+
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let styled_pipeline = resources.styled_text_pipeline.as_ref()
+            .ok_or(CompositorError::RenderFailed("StyledTextPipeline not initialized".to_string()))?;
+        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        let styled_instance_buffer = resources.styled_text_instance_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let text_uniforms = TextUniforms {
+            viewport_size: [width as f32, height as f32],
+            _padding: [0.0, 0.0],
+        };
+        styled_pipeline.update_uniforms(queue, &text_uniforms);
+
+        let buffer_capacity = self.state.buffer_capacity;
+        let instance_count = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
+
+        if self.state.scaled_styled_text_buffer.len() > buffer_capacity {
+            log::warn!(
+                "[lumina::compositor] Styled text instance buffer overflow: {} instances but only {} capacity.",
+                self.state.scaled_styled_text_buffer.len(),
+                buffer_capacity
+            );
+        }
+
+        queue.write_buffer(
+            styled_instance_buffer,
+            0,
+            bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..instance_count]),
+        );
+
+        let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(
+            device,
+            glyph_atlas.texture_view(),
+        );
+        let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Styled Text Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(styled_pipeline.pipeline());
+        render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+        render_pass.draw(0..6, 0..instance_count as u32);
+
+        Ok(())
+    }
+
     /// No-op version of render_queued_text when text feature is disabled.
     #[cfg(not(feature = "text"))]
     #[allow(unused_variables)]
-    fn render_queued_text(
+    pub(crate) fn render_queued_text(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,

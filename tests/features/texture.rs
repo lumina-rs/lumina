@@ -27,7 +27,7 @@ fn load_rgba_returns_valid_id() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
 
     let pixels = vec![255u8; 64 * 64 * 4];
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 64, 64, &pixels, None);
@@ -44,7 +44,7 @@ fn load_rgba_increments_ids() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
     let pixels = vec![255u8; 16 * 16 * 4];
 
     let id1 = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
@@ -64,7 +64,7 @@ fn load_png_invalid_data_returns_error() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
 
     let bad_data = b"not a png";
     let result = textures.load_png(ctx.device(), ctx.queue(), layout, bad_data, None);
@@ -80,7 +80,7 @@ fn create_procedural_texture() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
 
     let id = textures.create_procedural(
         ctx.device(),
@@ -106,7 +106,7 @@ fn dimensions_returns_correct_size() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
     let pixels = vec![0u8; 128 * 64 * 4];
 
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 128, 64, &pixels, None);
@@ -135,7 +135,7 @@ fn bind_group_returns_valid_group() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
     let pixels = vec![0u8; 16 * 16 * 4];
 
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
@@ -165,7 +165,7 @@ fn update_valid_texture() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
 
     let initial = vec![0u8; 32 * 32 * 4];
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 32, 32, &initial, None);
@@ -199,7 +199,7 @@ fn update_wrong_size_returns_error() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
 
     let initial = vec![0u8; 32 * 32 * 4];
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 32, 32, &initial, None);
@@ -220,7 +220,7 @@ fn remove_valid_texture() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
 
     let pixels = vec![0u8; 16 * 16 * 4];
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
@@ -255,7 +255,7 @@ fn load_with_mipmaps() {
         .expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout();
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
 
     let pixels = vec![255u8; 256 * 256 * 4];
     let id = textures.load_rgba_with_options(

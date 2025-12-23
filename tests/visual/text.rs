@@ -1,59 +1,27 @@
-//! Golden image tests for text rendering.
+//! Golden image tests for styled text rendering.
 //!
-//! These tests verify text rendering including:
+//! These tests verify text styling effects:
 //! - Drop shadows (hard and blurred)
-//! - Outlines
-//! - Transforms
-//! - Scalable SDF text
-//!
-//! Note: Some tests require the `text-sdf` feature.
+//! - Outlines/strokes
+//! - Italic skew
+//! - Combined effects
 
-use lumina::backend::headless::HeadlessTextRenderer;
-use lumina::testing::{ComparisonResult, GoldenTest};
-use lumina::text::TextStyle;
+use lumina::api::Color;
+use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+use lumina::testing::GoldenTest;
 
-/// Test configuration
 const TEST_WIDTH: u32 = 400;
-const TEST_HEIGHT: u32 = 150;
+const TEST_HEIGHT: u32 = 200;
 const GOLDEN_DIR: &str = "tests/golden/styled_text";
 
-/// Check if we should update golden images
 fn should_update_golden() -> bool {
     std::env::var("UPDATE_GOLDEN").is_ok()
 }
 
-/// Save a golden image or compare against existing one
-fn compare_or_update(
-    name: &str,
-    pixels: &[u8],
-    width: u32,
-    height: u32,
-) -> Result<ComparisonResult, String> {
-    let golden = if should_update_golden() {
-        GoldenTest::new(GOLDEN_DIR)
-            .with_tolerance(2)
-            .with_create_if_missing(true)
-    } else {
-        GoldenTest::new(GOLDEN_DIR).with_tolerance(2)
-    };
-
-    golden.compare(name, pixels, width, height).map_err(|e| {
-        format!(
-            "{}\nHint: Run with UPDATE_GOLDEN=1 to create initial golden images",
-            e
-        )
-    })
-}
-
-/// Helper to save actual image for debugging
-fn save_actual(name: &str, pixels: &[u8], width: u32, height: u32) {
-    let path = format!("{}/{}_actual.png", GOLDEN_DIR, name);
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Some(img) = image::RgbaImage::from_raw(width, height, pixels.to_vec()) {
-        let _ = img.save(&path);
-    }
+fn create_golden_test() -> GoldenTest {
+    GoldenTest::new(GOLDEN_DIR)
+        .with_tolerance(2)
+        .with_create_if_missing(should_update_golden())
 }
 
 // =============================================================================
@@ -61,100 +29,118 @@ fn save_actual(name: &str, pixels: &[u8], width: u32, height: u32) {
 // =============================================================================
 
 #[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn golden_text_drop_shadow_hard() {
-    let mut renderer = pollster::block_on(HeadlessTextRenderer::new(TEST_WIDTH, TEST_HEIGHT))
-        .expect("Failed to create HeadlessTextRenderer");
+#[ignore = "requires GPU backend"]
+fn golden_text_hard_shadow() {
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
 
-    // Clear to light gray background
-    renderer.clear([0.9, 0.9, 0.9, 1.0]);
+    // Queue text with hard drop shadow
+    ctx.compositor_mut()
+        .text("Hard Shadow")
+        .at(50.0, 80.0)
+        .size(48.0)
+        .color(Color::WHITE)
+        .shadow([0.0, 0.0, 0.0, 0.8], [4.0, 4.0])
+        .queue();
 
-    // Render text with hard drop shadow
-    let style = TextStyle::new()
-        .fill([1.0, 1.0, 1.0, 1.0]) // White text
-        .shadow([0.0, 0.0, 0.0, 0.7], [4.0, 4.0]); // Black shadow, offset right/down
+    // Render
+    ctx.render(&[], wgpu::Color {
+        r: 0.2,
+        g: 0.3,
+        b: 0.4,
+        a: 1.0,
+    });
 
-    renderer.render_styled_text("Drop Shadow", 32.0, [50.0, 60.0], style);
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
 
-    let pixels = renderer.read_pixels();
-    let (width, height) = renderer.dimensions();
+    let golden = create_golden_test();
+    let result = golden.compare("hard_shadow", &pixels, width, height)
+        .expect("Golden comparison failed");
 
-    save_actual("drop_shadow_hard", &pixels, width, height);
-
-    let result = compare_or_update("drop_shadow_hard", &pixels, width, height);
-    match result {
-        Ok(r) => assert!(
-            r.matches,
-            "Drop shadow (hard) mismatch: {:.2}% pixels differ",
-            r.diff_percentage()
-        ),
-        Err(_) if should_update_golden() => println!("Created golden: drop_shadow_hard.png"),
-        Err(e) => panic!("{e}"),
-    }
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
 }
 
 #[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn golden_text_drop_shadow_blur() {
-    let mut renderer = pollster::block_on(HeadlessTextRenderer::new(TEST_WIDTH, TEST_HEIGHT))
-        .expect("Failed to create HeadlessTextRenderer");
+#[ignore = "requires GPU backend"]
+fn golden_text_blurred_shadow() {
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
 
-    renderer.clear([0.9, 0.9, 0.9, 1.0]);
+    // Queue text with blurred drop shadow
+    ctx.compositor_mut()
+        .text("Soft Shadow")
+        .at(50.0, 80.0)
+        .size(48.0)
+        .color(Color::WHITE)
+        .shadow_blur([0.0, 0.0, 0.0, 0.6], [3.0, 3.0], 4.0)
+        .queue();
 
-    // Render text with blurred drop shadow
-    let style = TextStyle::new()
-        .fill([0.2, 0.2, 0.3, 1.0]) // Dark text
-        .shadow_blur([0.0, 0.0, 0.0, 0.5], [3.0, 3.0], 4.0); // Soft shadow
+    ctx.render(&[], wgpu::Color {
+        r: 0.2,
+        g: 0.3,
+        b: 0.4,
+        a: 1.0,
+    });
 
-    renderer.render_styled_text("Soft Shadow", 32.0, [50.0, 60.0], style);
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
 
-    let pixels = renderer.read_pixels();
-    let (width, height) = renderer.dimensions();
+    let golden = create_golden_test();
+    let result = golden.compare("blurred_shadow", &pixels, width, height)
+        .expect("Golden comparison failed");
 
-    save_actual("drop_shadow_blur", &pixels, width, height);
-
-    let result = compare_or_update("drop_shadow_blur", &pixels, width, height);
-    match result {
-        Ok(r) => assert!(
-            r.matches,
-            "Drop shadow (blur) mismatch: {:.2}% pixels differ",
-            r.diff_percentage()
-        ),
-        Err(_) if should_update_golden() => println!("Created golden: drop_shadow_blur.png"),
-        Err(e) => panic!("{e}"),
-    }
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
 }
 
 #[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn golden_text_drop_shadow_colored() {
-    let mut renderer = pollster::block_on(HeadlessTextRenderer::new(TEST_WIDTH, TEST_HEIGHT))
-        .expect("Failed to create HeadlessTextRenderer");
+#[ignore = "requires GPU backend"]
+fn golden_text_colored_shadow() {
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
 
-    renderer.clear([0.1, 0.1, 0.15, 1.0]); // Dark background
+    // Queue text with colored shadow
+    ctx.compositor_mut()
+        .text("Color Shadow")
+        .at(50.0, 80.0)
+        .size(48.0)
+        .color(Color::WHITE)
+        .shadow([0.8, 0.2, 0.1, 0.7], [4.0, 4.0])
+        .queue();
 
-    // Render text with colored shadow (glow effect)
-    let style = TextStyle::new()
-        .fill([1.0, 1.0, 1.0, 1.0]) // White text
-        .shadow_blur([0.4, 0.6, 1.0, 0.8], [2.0, 2.0], 6.0); // Blue glow
+    ctx.render(&[], wgpu::Color {
+        r: 0.1,
+        g: 0.1,
+        b: 0.15,
+        a: 1.0,
+    });
 
-    renderer.render_styled_text("Neon Glow", 32.0, [50.0, 60.0], style);
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
 
-    let pixels = renderer.read_pixels();
-    let (width, height) = renderer.dimensions();
+    let golden = create_golden_test();
+    let result = golden.compare("colored_shadow", &pixels, width, height)
+        .expect("Golden comparison failed");
 
-    save_actual("drop_shadow_colored", &pixels, width, height);
-
-    let result = compare_or_update("drop_shadow_colored", &pixels, width, height);
-    match result {
-        Ok(r) => assert!(
-            r.matches,
-            "Drop shadow (colored) mismatch: {:.2}% pixels differ",
-            r.diff_percentage()
-        ),
-        Err(_) if should_update_golden() => println!("Created golden: drop_shadow_colored.png"),
-        Err(e) => panic!("{e}"),
-    }
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
 }
 
 // =============================================================================
@@ -162,102 +148,216 @@ fn golden_text_drop_shadow_colored() {
 // =============================================================================
 
 #[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn golden_text_outline_thin() {
-    let mut renderer = pollster::block_on(HeadlessTextRenderer::new(TEST_WIDTH, TEST_HEIGHT))
-        .expect("Failed to create HeadlessTextRenderer");
+#[ignore = "requires GPU backend"]
+fn golden_text_thin_outline() {
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
 
-    renderer.clear([0.3, 0.3, 0.35, 1.0]); // Medium gray background
+    // Queue text with thin outline
+    ctx.compositor_mut()
+        .text("Thin Outline")
+        .at(50.0, 80.0)
+        .size(48.0)
+        .color(Color::WHITE)
+        .outline([0.0, 0.0, 0.0, 1.0], 1.0)
+        .queue();
 
-    // Render text with thin outline
-    let style = TextStyle::new()
-        .fill([1.0, 1.0, 1.0, 1.0]) // White fill
-        .outline([0.0, 0.0, 0.0, 1.0], 1.0); // Black outline, 1px
+    ctx.render(&[], wgpu::Color {
+        r: 0.6,
+        g: 0.6,
+        b: 0.7,
+        a: 1.0,
+    });
 
-    renderer.render_styled_text("Thin Outline", 32.0, [50.0, 60.0], style);
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
 
-    let pixels = renderer.read_pixels();
-    let (width, height) = renderer.dimensions();
+    let golden = create_golden_test();
+    let result = golden.compare("thin_outline", &pixels, width, height)
+        .expect("Golden comparison failed");
 
-    save_actual("outline_thin", &pixels, width, height);
-
-    let result = compare_or_update("outline_thin", &pixels, width, height);
-    match result {
-        Ok(r) => assert!(
-            r.matches,
-            "Outline (thin) mismatch: {:.2}% pixels differ",
-            r.diff_percentage()
-        ),
-        Err(_) if should_update_golden() => println!("Created golden: outline_thin.png"),
-        Err(e) => panic!("{e}"),
-    }
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
 }
 
 #[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn golden_text_outline_thick() {
-    let mut renderer = pollster::block_on(HeadlessTextRenderer::new(TEST_WIDTH, TEST_HEIGHT))
-        .expect("Failed to create HeadlessTextRenderer");
+#[ignore = "requires GPU backend"]
+fn golden_text_thick_outline() {
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
 
-    renderer.clear([0.95, 0.95, 0.95, 1.0]); // Light background
+    // Queue text with thick outline
+    ctx.compositor_mut()
+        .text("Bold Outline")
+        .at(50.0, 80.0)
+        .size(48.0)
+        .color(Color::from_rgb(1.0, 0.9, 0.0))
+        .outline([0.0, 0.0, 0.0, 1.0], 3.0)
+        .queue();
 
-    // Render text with thick outline
-    let style = TextStyle::new()
-        .fill([0.2, 0.4, 0.8, 1.0]) // Blue fill
-        .outline([0.1, 0.1, 0.15, 1.0], 3.0); // Dark outline, 3px
+    ctx.render(&[], wgpu::Color {
+        r: 0.2,
+        g: 0.2,
+        b: 0.25,
+        a: 1.0,
+    });
 
-    renderer.render_styled_text("Thick Outline", 36.0, [40.0, 70.0], style);
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
 
-    let pixels = renderer.read_pixels();
-    let (width, height) = renderer.dimensions();
+    let golden = create_golden_test();
+    let result = golden.compare("thick_outline", &pixels, width, height)
+        .expect("Golden comparison failed");
 
-    save_actual("outline_thick", &pixels, width, height);
-
-    let result = compare_or_update("outline_thick", &pixels, width, height);
-    match result {
-        Ok(r) => assert!(
-            r.matches,
-            "Outline (thick) mismatch: {:.2}% pixels differ",
-            r.diff_percentage()
-        ),
-        Err(_) if should_update_golden() => println!("Created golden: outline_thick.png"),
-        Err(e) => panic!("{e}"),
-    }
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
 }
 
 // =============================================================================
-// Combined Effect Tests
+// Combined Effects Tests
 // =============================================================================
 
 #[test]
-#[ignore = "requires GPU backend - run with --ignored"]
+#[ignore = "requires GPU backend"]
 fn golden_text_shadow_and_outline() {
-    let mut renderer = pollster::block_on(HeadlessTextRenderer::new(TEST_WIDTH, TEST_HEIGHT))
-        .expect("Failed to create HeadlessTextRenderer");
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
 
-    renderer.clear([0.5, 0.5, 0.55, 1.0]); // Medium gray
+    // Queue text with both shadow and outline
+    ctx.compositor_mut()
+        .text("Combined")
+        .at(50.0, 80.0)
+        .size(48.0)
+        .color(Color::WHITE)
+        .shadow([0.0, 0.0, 0.0, 0.6], [3.0, 3.0])
+        .outline([0.2, 0.2, 0.3, 1.0], 2.0)
+        .queue();
 
-    // Render text with both shadow and outline
-    let style = TextStyle::new()
-        .fill([1.0, 0.9, 0.3, 1.0]) // Yellow fill
-        .outline([0.1, 0.1, 0.1, 1.0], 2.0) // Dark outline
-        .shadow_blur([0.0, 0.0, 0.0, 0.6], [4.0, 4.0], 4.0); // Soft shadow
+    ctx.render(&[], wgpu::Color {
+        r: 0.4,
+        g: 0.5,
+        b: 0.6,
+        a: 1.0,
+    });
 
-    renderer.render_styled_text("Both Effects", 32.0, [50.0, 60.0], style);
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
 
-    let pixels = renderer.read_pixels();
-    let (width, height) = renderer.dimensions();
+    let golden = create_golden_test();
+    let result = golden.compare("shadow_and_outline", &pixels, width, height)
+        .expect("Golden comparison failed");
 
-    save_actual("shadow_and_outline", &pixels, width, height);
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
+}
 
-    let result = compare_or_update("shadow_and_outline", &pixels, width, height);
-    match result {
-        Ok(r) => assert!(
-            r.matches,
-            "Shadow + Outline mismatch: {:.2}% pixels differ",
-            r.diff_percentage()
-        ),
-        Err(_) if should_update_golden() => println!("Created golden: shadow_and_outline.png"),
-        Err(e) => panic!("{e}"),
-    }
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_text_italic() {
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    // Queue italic text
+    ctx.compositor_mut()
+        .text("Italic Style")
+        .at(50.0, 80.0)
+        .size(48.0)
+        .color(Color::WHITE)
+        .italic(-0.2)
+        .queue();
+
+    ctx.render(&[], wgpu::Color {
+        r: 0.15,
+        g: 0.15,
+        b: 0.2,
+        a: 1.0,
+    });
+
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
+
+    let golden = create_golden_test();
+    let result = golden.compare("italic", &pixels, width, height)
+        .expect("Golden comparison failed");
+
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Mixed Plain and Styled Text
+// =============================================================================
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_text_mixed_styles() {
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    // Queue plain text (no style)
+    ctx.compositor_mut()
+        .text("Plain")
+        .at(20.0, 50.0)
+        .size(32.0)
+        .color(Color::WHITE)
+        .queue();
+
+    // Queue styled text (with shadow)
+    ctx.compositor_mut()
+        .text("Styled")
+        .at(20.0, 100.0)
+        .size(32.0)
+        .color(Color::from_rgb(1.0, 0.8, 0.2))
+        .shadow([0.0, 0.0, 0.0, 0.7], [2.0, 2.0])
+        .queue();
+
+    // Queue another plain text
+    ctx.compositor_mut()
+        .text("More Plain")
+        .at(20.0, 150.0)
+        .size(32.0)
+        .color(Color::from_rgb(0.8, 0.9, 1.0))
+        .queue();
+
+    ctx.render(&[], wgpu::Color {
+        r: 0.2,
+        g: 0.25,
+        b: 0.3,
+        a: 1.0,
+    });
+
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
+
+    let golden = create_golden_test();
+    let result = golden.compare("mixed_styles", &pixels, width, height)
+        .expect("Golden comparison failed");
+
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
 }

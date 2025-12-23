@@ -12,12 +12,22 @@
 //!     .color(Color::WHITE)
 //!     .queue();
 //!
+//! // With styled effects (shadow, outline)
+//! compositor.text("Styled Text")
+//!     .at(10.0, 50.0)
+//!     .size(32.0)
+//!     .color(Color::WHITE)
+//!     .shadow([0.0, 0.0, 0.0, 0.7], [4.0, 4.0])
+//!     .outline([0.0, 0.0, 0.0, 1.0], 1.5)
+//!     .queue();
+//!
 //! compositor.render(...)?;  // Text is rendered automatically
 //! ```
 
 use crate::api::Color;
 use crate::compositor::state::QueuedText;
 use crate::compositor::Compositor;
+use crate::text::TextStyle;
 
 /// Builder for configuring text to be queued for rendering.
 ///
@@ -44,6 +54,7 @@ pub struct TextBuilder<'c> {
     color: Color,
     max_width: Option<f32>,
     scalable: bool,
+    style: Option<TextStyle>,
 }
 
 impl<'c> TextBuilder<'c> {
@@ -60,6 +71,7 @@ impl<'c> TextBuilder<'c> {
             color: Color::WHITE,
             max_width: None,
             scalable: false,
+            style: None,
         }
     }
 
@@ -155,6 +167,116 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    // =========================================================================
+    // Style Methods (shadow, outline, transform)
+    // =========================================================================
+
+    /// Adds a hard drop shadow to the text.
+    ///
+    /// # Arguments
+    /// * `color` - Shadow color as [r, g, b, a]
+    /// * `offset` - Shadow displacement [x, y] in pixels
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// compositor.text("Shadow")
+    ///     .at(50.0, 50.0)
+    ///     .size(32.0)
+    ///     .shadow([0.0, 0.0, 0.0, 0.7], [4.0, 4.0])
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn shadow(mut self, color: [f32; 4], offset: [f32; 2]) -> Self {
+        let base = self.make_base_style();
+        let style = self.style.get_or_insert(base);
+        style.shadow_color = color;
+        style.shadow_offset = offset;
+        style.shadow_blur = 0.0;
+        self
+    }
+
+    /// Adds a blurred drop shadow to the text.
+    ///
+    /// # Arguments
+    /// * `color` - Shadow color as [r, g, b, a]
+    /// * `offset` - Shadow displacement [x, y] in pixels
+    /// * `blur` - Shadow blur radius in pixels
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// compositor.text("Soft Shadow")
+    ///     .at(50.0, 50.0)
+    ///     .size(32.0)
+    ///     .shadow_blur([0.0, 0.0, 0.0, 0.5], [3.0, 3.0], 4.0)
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn shadow_blur(mut self, color: [f32; 4], offset: [f32; 2], blur: f32) -> Self {
+        let base = self.make_base_style();
+        let style = self.style.get_or_insert(base);
+        style.shadow_color = color;
+        style.shadow_offset = offset;
+        style.shadow_blur = blur;
+        self
+    }
+
+    /// Adds an outline/stroke to the text.
+    ///
+    /// # Arguments
+    /// * `color` - Outline color as [r, g, b, a]
+    /// * `width` - Outline thickness in pixels
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// compositor.text("Outlined")
+    ///     .at(50.0, 50.0)
+    ///     .size(32.0)
+    ///     .outline([0.0, 0.0, 0.0, 1.0], 2.0)
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn outline(mut self, color: [f32; 4], width: f32) -> Self {
+        let base = self.make_base_style();
+        let style = self.style.get_or_insert(base);
+        style.outline_color = color;
+        style.outline_width = width;
+        self
+    }
+
+    /// Applies italic skew to the text.
+    ///
+    /// # Arguments
+    /// * `skew` - Skew factor (negative values lean right, typical italic is -0.2)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// compositor.text("Italic")
+    ///     .at(50.0, 50.0)
+    ///     .size(32.0)
+    ///     .italic(-0.2)
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn italic(mut self, skew: f32) -> Self {
+        let base = self.make_base_style();
+        let style = self.style.get_or_insert(base);
+        style.transform.skew = skew;
+        self
+    }
+
+    /// Creates a base TextStyle from current color.
+    fn make_base_style(&self) -> TextStyle {
+        TextStyle::new().fill(self.color.into())
+    }
+
     /// Queues this text for rendering.
     ///
     /// The text will be rendered when [`Compositor::render()`] is called.
@@ -163,7 +285,11 @@ impl<'c> TextBuilder<'c> {
     /// If high-level text support is not enabled (via [`CompositorBuilder::with_text()`]),
     /// the text is silently ignored during rendering. Use [`Compositor::has_text_support()`]
     /// to check if text support is available.
-    pub fn queue(self) {
+    pub fn queue(mut self) {
+        // If style exists, sync fill color with the color field
+        if let Some(ref mut style) = self.style {
+            style.fill = self.color.into();
+        }
         self.compositor.state.queued_text.push(QueuedText {
             content: self.content,
             position: self.position,
@@ -172,6 +298,7 @@ impl<'c> TextBuilder<'c> {
             color: self.color,
             max_width: self.max_width,
             scalable: self.scalable,
+            style: self.style,
         });
     }
 }

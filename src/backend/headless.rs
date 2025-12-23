@@ -41,6 +41,8 @@ pub struct HeadlessConfig {
     pub force_software: bool,
     /// Texture format (default: Rgba8UnormSrgb)
     pub format: wgpu::TextureFormat,
+    /// Enable high-level text API
+    pub with_text: bool,
 }
 
 impl Default for HeadlessConfig {
@@ -50,6 +52,7 @@ impl Default for HeadlessConfig {
             height: 600,
             force_software: false,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            with_text: false,
         }
     }
 }
@@ -73,6 +76,17 @@ impl HeadlessConfig {
     /// Sets the texture format.
     pub fn format(mut self, format: wgpu::TextureFormat) -> Self {
         self.format = format;
+        self
+    }
+
+    /// Enables the high-level text API.
+    ///
+    /// When enabled, you can use `ctx.compositor_mut().text("Hello").at(x, y).queue()`
+    /// and text will be rendered automatically.
+    ///
+    /// Requires the `text` feature.
+    pub fn with_text(mut self) -> Self {
+        self.with_text = true;
         self
     }
 }
@@ -121,8 +135,8 @@ pub enum HeadlessError {
 /// let pixels = ctx.read_pixels();
 /// ```
 pub struct HeadlessContext {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: std::sync::Arc<wgpu::Device>,
+    queue: std::sync::Arc<wgpu::Queue>,
     compositor: Compositor,
     render_target: RenderTarget,
     width: u32,
@@ -190,6 +204,10 @@ impl HeadlessContext {
             })
             .await?;
 
+        // Wrap in Arc for shared ownership (compositor needs them for text rendering)
+        let device = std::sync::Arc::new(device);
+        let queue = std::sync::Arc::new(queue);
+
         // Create render target for readback
         let render_target = RenderTarget::new(
             &device,
@@ -200,9 +218,14 @@ impl HeadlessContext {
         );
 
         // Create compositor - this handles all rendering
-        let compositor = CompositorBuilder::new()
-            .size(config.width, config.height)
-            .build(&device, &queue, config.format)?;
+        let mut builder = CompositorBuilder::new()
+            .size(config.width, config.height);
+
+        if config.with_text {
+            builder = builder.with_text();
+        }
+
+        let compositor = builder.build(device.clone(), queue.clone(), config.format)?;
 
         Ok(Self {
             device,
@@ -310,10 +333,22 @@ impl HeadlessContext {
         &self.device
     }
 
+    /// Returns the device as an Arc for sharing.
+    #[inline]
+    pub fn device_arc(&self) -> std::sync::Arc<wgpu::Device> {
+        self.device.clone()
+    }
+
     /// Returns a reference to the queue.
     #[inline]
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// Returns the queue as an Arc for sharing.
+    #[inline]
+    pub fn queue_arc(&self) -> std::sync::Arc<wgpu::Queue> {
+        self.queue.clone()
     }
 
     /// Returns the render target dimensions.
@@ -332,6 +367,14 @@ impl HeadlessContext {
     #[inline]
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
+    }
+
+    /// Returns the texture bind group layout for creating texture bind groups.
+    ///
+    /// Use this when loading textures via [`TextureManager`](crate::TextureManager).
+    #[inline]
+    pub fn texture_bind_group_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.compositor.texture_bind_group_layout()
     }
 
     /// Clears the render target to a solid color.
