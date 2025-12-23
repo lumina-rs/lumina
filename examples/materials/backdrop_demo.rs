@@ -643,7 +643,7 @@ impl ApplicationHandler for BackdropApp {
                     // Single-pass rendering (no backdrop blur)
                     let all_instances: Vec<_> = background
                         .into_iter()
-                        .chain(foreground.into_iter())
+                        .chain(foreground)
                         .collect();
                     compositor
                         .render(
@@ -676,7 +676,7 @@ impl ApplicationHandler for BackdropApp {
                 self.frame_count += 1;
 
                 // Print stats every 120 frames
-                if self.frame_count % 120 == 0 {
+                if self.frame_count.is_multiple_of(120) {
                     let backdrop_enabled = compositor.backdrop_enabled();
                     println!(
                         "FPS: {:.1} | Backdrop blur: {}",

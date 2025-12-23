@@ -520,7 +520,7 @@ impl Compositor {
         );
 
         // Get feedback configuration
-        let feedback_config = self.state.feedback_config.clone()
+        let feedback_config = self.state.feedback_config
             .ok_or(CompositorError::RenderFailed("Feedback not enabled".to_string()))?;
         let needs_clear = self.state.feedback_needs_clear;
         let current_buffer = self.state.feedback_buffer_index;

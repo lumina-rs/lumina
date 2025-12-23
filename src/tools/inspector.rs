@@ -526,22 +526,11 @@ impl Inspector {
             return None;
         }
 
-        Some(QuadInstance {
-            position: [x, y],
-            size: [width, height],
-            color: self.config.help_panel_color.into(),
-            radii: [8.0, 8.0, 8.0, 8.0],
-            border_shadow_sizes: [1.0, 8.0], // [border_width, shadow_softness]
-            border_color: [1.0, 1.0, 1.0, 0.3].into(),
-            shadow_color: [0.0, 0.0, 0.0, 0.5].into(),
-            shadow_offset: [2.0, 2.0],
-            transform_style: [0.0; 4],
-            texture_params: [0.0; 4],
-            gradient_start: [0.0; 4].into(),
-            gradient_end: [0.0; 4].into(),
-            gradient_params: [0.0; 4],
-            transform_origin: [0.5, 0.5],
-        })
+        Some(
+            QuadInstance::at_size(x, y, width, height)
+                .color(self.config.help_panel_color)
+                .corner_radii([8.0, 8.0, 8.0, 8.0]),
+        )
     }
 
     /// Generates a quad for the "Inspector" badge.
@@ -560,22 +549,11 @@ impl Inspector {
         let width = 90.0;
         let height = 24.0;
 
-        Some(QuadInstance {
-            position: [x, y],
-            size: [width, height],
-            color: self.config.badge_color.into(),
-            radii: [4.0, 4.0, 4.0, 4.0],
-            border_shadow_sizes: [0.0, 4.0], // [border_width, shadow_softness]
-            border_color: [0.0; 4].into(),
-            shadow_color: [0.0, 0.0, 0.0, 0.4].into(),
-            shadow_offset: [1.0, 1.0],
-            transform_style: [0.0; 4],
-            texture_params: [0.0; 4],
-            gradient_start: [0.0; 4].into(),
-            gradient_end: [0.0; 4].into(),
-            gradient_params: [0.0; 4],
-            transform_origin: [0.5, 0.5],
-        })
+        Some(
+            QuadInstance::at_size(x, y, width, height)
+                .color(self.config.badge_color)
+                .corner_radii([4.0, 4.0, 4.0, 4.0]),
+        )
     }
 
     /// Returns the position and size for the badge.
@@ -602,22 +580,7 @@ impl Inspector {
     }
 
     fn fill_quad(&self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> QuadInstance {
-        QuadInstance {
-            position: [x, y],
-            size: [w, h],
-            color: color.into(),
-            radii: [0.0; 4],
-            border_shadow_sizes: [0.0, 0.0], // [border_width, shadow_softness]
-            border_color: [0.0; 4].into(),
-            shadow_color: [0.0; 4].into(),
-            shadow_offset: [0.0; 2],
-            transform_style: [0.0; 4],
-            texture_params: [0.0; 4],
-            gradient_start: [0.0; 4].into(),
-            gradient_end: [0.0; 4].into(),
-            gradient_params: [0.0; 4],
-            transform_origin: [0.5, 0.5],
-        }
+        QuadInstance::at_size(x, y, w, h).color(color)
     }
 
     fn outline_quad(
@@ -627,24 +590,11 @@ impl Inspector {
         w: f32,
         h: f32,
         fill: [f32; 4],
-        border: [f32; 4],
+        _border: [f32; 4],
     ) -> QuadInstance {
-        QuadInstance {
-            position: [x, y],
-            size: [w, h],
-            color: fill.into(),
-            radii: [0.0; 4],
-            border_shadow_sizes: [self.config.border_width, 0.0], // [border_width, shadow_softness]
-            border_color: border.into(),
-            shadow_color: [0.0; 4].into(),
-            shadow_offset: [0.0; 2],
-            transform_style: [0.0; 4],
-            texture_params: [0.0; 4],
-            gradient_start: [0.0; 4].into(),
-            gradient_end: [0.0; 4].into(),
-            gradient_params: [0.0; 4],
-            transform_origin: [0.5, 0.5],
-        }
+        // Note: Border rendering now requires materials. For the debug inspector,
+        // we just use a filled quad. The fill color's alpha provides visibility.
+        QuadInstance::at_size(x, y, w, h).color(fill)
     }
 }
 
@@ -1050,7 +1000,7 @@ mod tests {
         let quad = inspector.render_badge(10.0, 10.0);
         assert!(quad.is_some());
         let quad = quad.unwrap();
-        assert_eq!(quad.position, [10.0, 10.0]);
+        assert_eq!(quad.position, [10.0, 10.0, 0.0]);
     }
 
     #[test]
@@ -1067,7 +1017,7 @@ mod tests {
         let quad = inspector.render_help_panel(10.0, 500.0, 180.0, 180.0);
         assert!(quad.is_some());
         let quad = quad.unwrap();
-        assert_eq!(quad.position, [10.0, 500.0]);
+        assert_eq!(quad.position, [10.0, 500.0, 0.0]);
         assert_eq!(quad.size, [180.0, 180.0]);
     }
 

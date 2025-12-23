@@ -468,22 +468,19 @@ impl ApplicationHandler for App {
                     self.update_hover();
 
                     // Click to focus
-                    if state == ElementState::Pressed {
-                        if let (Some(tree), Some(button_ids)) =
+                    if state == ElementState::Pressed
+                        && let (Some(tree), Some(button_ids)) =
                             (&mut self.view_tree, &self.button_ids)
                         {
                             // Use interactive_view_at to find the button even when clicking on text
                             if let Some(id) =
                                 tree.interactive_view_at(self.mouse_pos.0, self.mouse_pos.1)
-                            {
-                                if let Some(idx) = button_ids.iter().position(|&bid| bid == id) {
+                                && let Some(idx) = button_ids.iter().position(|&bid| bid == id) {
                                     self.focus_index = Some(idx);
                                     tree.set_focus(Some(id));
                                     tree.set_focus_visible(false); // Mouse focus doesn't show ring
                                 }
-                            }
                         }
-                    }
                 }
             }
 

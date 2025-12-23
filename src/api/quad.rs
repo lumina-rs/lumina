@@ -741,7 +741,7 @@ mod tests {
     #[test]
     fn test_quad_rotation_3d() {
         let rotation = Rotation3D::euler(0.5, 0.3, 0.1);
-        let quad = Quad::new().rotation_3d(rotation.clone());
+        let quad = Quad::new().rotation_3d(rotation);
         assert!(matches!(quad.style.rotation_3d, Rotation3D::Euler { .. }));
     }
 

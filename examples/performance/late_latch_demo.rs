@@ -180,7 +180,7 @@ impl LateLatchApp {
         instances.push(
             Quad::new()
                 .at(0.0, 0.0)
-                .size(width as f32, height as f32)
+                .size(width, height)
                 .gradient(
                     Color::new(0.1, 0.1, 0.18, 1.0),   // Dark blue-gray
                     Color::new(0.09, 0.13, 0.24, 1.0), // Slightly lighter
@@ -264,7 +264,7 @@ impl LateLatchApp {
         );
 
         // Instructions panel at bottom
-        let inst_y = height as f32 - 90.0;
+        let inst_y = height - 90.0;
         let inst_w = 360.0;
         let inst_h = 70.0;
 

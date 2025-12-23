@@ -365,14 +365,14 @@ mod tests {
 
         // Should have at least 1 tick after 20ms at 60Hz (16.67ms/tick)
         assert!(ticks >= 1);
-        assert!(alpha >= 0.0 && alpha <= 1.0);
+        assert!((0.0..=1.0).contains(&alpha));
     }
 
     #[test]
     fn test_engine_interpolation_alpha() {
         let engine = Engine::new(240);
         let alpha = engine.interpolation_alpha();
-        assert!(alpha >= 0.0 && alpha <= 1.0);
+        assert!((0.0..=1.0).contains(&alpha));
     }
 
     #[test]

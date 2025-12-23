@@ -862,11 +862,10 @@ impl Compositor {
 
         // Propagate to TextRenderer for consistent HiDPI text rendering
         #[cfg(feature = "text")]
-        if let Some(ref mut resources) = self.resources {
-            if let Some(ref mut text_renderer) = resources.text_renderer {
+        if let Some(ref mut resources) = self.resources
+            && let Some(ref mut text_renderer) = resources.text_renderer {
                 text_renderer.set_scale_factor(clamped);
             }
-        }
     }
 
     /// Returns the current display scale factor.

@@ -184,7 +184,7 @@ fn build_effect_card(config: &EffectConfig, theme: &Theme, width: f32) -> View {
         // Parameters
         .child(
             View::new()
-                .text(&format!(
+                .text(format!(
                     "intensity: {:.2}  chromatic: {:.2}  speed: {:.1}x",
                     config.intensity, config.chromatic, config.speed
                 ))
@@ -254,7 +254,7 @@ fn build_ui(
         // Footer
         .child(
             View::new()
-                .text(&format!("Space: Pause/Play ({})  |  Q: Quit", status))
+                .text(format!("Space: Pause/Play ({})  |  Q: Quit", status))
                 .font_size(12.0)
                 .text_color(theme.text_dim),
         )

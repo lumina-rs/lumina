@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn text_transform_clone() {
         let t = TextTransform::scaled(2.0, 3.0);
-        let cloned = t.clone();
+        let cloned = t;
         assert_eq!(cloned.scale, t.scale);
     }
 }

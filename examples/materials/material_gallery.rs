@@ -207,11 +207,10 @@ impl MaterialDef {
         }
 
         // Add border if specified
-        if let Some((width, color)) = self.border {
-            if color.a > 0.0 {
+        if let Some((width, color)) = self.border
+            && color.a > 0.0 {
                 mat = mat.border(width, color);
             }
-        }
 
         // Add shadow if specified
         if let Some((softness, color, ox, oy)) = self.shadow {
@@ -984,11 +983,10 @@ impl ApplicationHandler for MaterialGalleryApp {
                             }
                         }
                         PhysicalKey::Code(KeyCode::ArrowLeft) => {
-                            if let Some(i) = self.selected_index {
-                                if i > 0 {
+                            if let Some(i) = self.selected_index
+                                && i > 0 {
                                     self.select_material(i - 1);
                                 }
-                            }
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
                             let next = self.selected_index.map(|i| i + GRID_COLS).unwrap_or(0);
@@ -997,11 +995,10 @@ impl ApplicationHandler for MaterialGalleryApp {
                             }
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            if let Some(i) = self.selected_index {
-                                if i >= GRID_COLS {
+                            if let Some(i) = self.selected_index
+                                && i >= GRID_COLS {
                                     self.select_material(i - GRID_COLS);
                                 }
-                            }
                         }
                         _ => {}
                     }
@@ -1017,11 +1014,10 @@ impl ApplicationHandler for MaterialGalleryApp {
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
-                if state == ElementState::Pressed && button == MouseButton::Left {
-                    if let Some(idx) = self.hovered_index {
+                if state == ElementState::Pressed && button == MouseButton::Left
+                    && let Some(idx) = self.hovered_index {
                         self.select_material(idx);
                     }
-                }
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1029,7 +1025,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => -y * 40.0,
                     winit::event::MouseScrollDelta::PixelDelta(pos) => -pos.y as f32,
                 };
-                let rows = (self.materials.len() + GRID_COLS - 1) / GRID_COLS;
+                let rows = self.materials.len().div_ceil(GRID_COLS);
                 let max_scroll = (rows as f32 * (CARD_HEIGHT + CARD_SPACING) + GRID_MARGIN_Y * 2.0
                     - WINDOW_HEIGHT as f32)
                     .max(0.0);
@@ -1182,7 +1178,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                 self.frame_times.push_back(frame_time);
                 self.frame_count += 1;
 
-                if self.frame_count % 300 == 0 {
+                if self.frame_count.is_multiple_of(300) {
                     println!("FPS: {:.1}", self.avg_fps());
                 }
 

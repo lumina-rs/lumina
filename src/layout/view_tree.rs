@@ -1680,8 +1680,8 @@ impl ViewTree {
         let mut style = view.style.clone();
 
         // If view has interactive styles, apply them
-        if let Some(interactive) = &view.interactive {
-            if let Some(anim_state) = self.animation_states.get(&view.id()) {
+        if let Some(interactive) = &view.interactive
+            && let Some(anim_state) = self.animation_states.get(&view.id()) {
                 // Apply in precedence order (later overrides earlier)
                 // The order matches CSS specificity: more specific states win
                 if let Some(selected) = &interactive.selected {
@@ -1700,7 +1700,6 @@ impl ViewTree {
                     style = style.apply_override(disabled, anim_state.disabled.position());
                 }
             }
-        }
 
         style
     }

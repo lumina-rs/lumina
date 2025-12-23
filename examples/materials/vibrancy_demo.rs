@@ -708,7 +708,7 @@ impl ApplicationHandler for VibrancyApp {
                 } else {
                     // Single-pass rendering (no backdrop blur)
                     let all_instances: Vec<_> =
-                        background.into_iter().chain(foreground.into_iter()).collect();
+                        background.into_iter().chain(foreground).collect();
                     compositor
                         .render(
                             &gpu.device,
@@ -740,7 +740,7 @@ impl ApplicationHandler for VibrancyApp {
                 self.frame_count += 1;
 
                 // Print stats every 180 frames (~3 seconds at 60fps)
-                if self.frame_count % 180 == 0 {
+                if self.frame_count.is_multiple_of(180) {
                     let algo = match self.blur_algorithm {
                         BlurAlgorithm::Gaussian => "Gaussian",
                         BlurAlgorithm::Kawase => "Kawase",

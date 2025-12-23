@@ -108,9 +108,6 @@ pub use backend::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
     GradientType, MAX_GRADIENT_STOPS,
 };
-#[cfg(feature = "text")]
-pub use backend::HeadlessTextRenderer;
-
 // Platform trait re-exports (requires platform-trait feature)
 #[cfg(feature = "platform-trait")]
 pub use backend::{PlatformBackend, PlatformError, PlatformEvent, PlatformKey, PlatformModifiers};

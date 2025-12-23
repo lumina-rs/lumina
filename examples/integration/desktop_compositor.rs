@@ -204,12 +204,11 @@ impl DesktopState {
             .at((width - dock_width) / 2.0, height - dock_height - 10.0);
 
         // Update fullscreen window if active
-        if self.fullscreen {
-            if let Some(window) = self.windows.get_mut(1) {
+        if self.fullscreen
+            && let Some(window) = self.windows.get_mut(1) {
                 window.bounds = Rect::new(0.0, 0.0, width, height);
                 window.quad = window.quad.clone().at(0.0, 0.0).size(width, height);
             }
-        }
     }
 }
 
@@ -369,11 +368,10 @@ impl App {
         // First pass: Register opaque regions (front-to-back)
         if desktop.culling_enabled {
             for layer in &layers_to_render {
-                if layer.opaque {
-                    if let Some(tracker) = gpu.compositor.occlusion_tracker_mut() {
+                if layer.opaque
+                    && let Some(tracker) = gpu.compositor.occlusion_tracker_mut() {
                         tracker.add_opaque(OpaqueRegion::from_rect(layer.bounds, layer.z_index));
                     }
-                }
             }
         }
 

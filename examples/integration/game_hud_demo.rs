@@ -697,7 +697,7 @@ impl ApplicationHandler for GameHudApp {
                 self.frame_count += 1;
 
                 // Print stats every 180 frames
-                if self.frame_count % 180 == 0 {
+                if self.frame_count.is_multiple_of(180) {
                     println!(
                         "FPS: {:.1} | {} | {} | Temporal: {:.2}",
                         self.avg_fps(),

@@ -157,8 +157,8 @@ impl PolygonData {
             } => {
                 Some(Self {
                     verts_01: [
-                        vertices.get(0).map_or(0.0, |v| v.0),
-                        vertices.get(0).map_or(0.0, |v| v.1),
+                        vertices.first().map_or(0.0, |v| v.0),
+                        vertices.first().map_or(0.0, |v| v.1),
                         vertices.get(1).map_or(0.0, |v| v.0),
                         vertices.get(1).map_or(0.0, |v| v.1),
                     ],
@@ -193,7 +193,7 @@ impl PolygonData {
                         vertices.get(11).map_or(0.0, |v| v.1),
                     ],
                     radii_0: [
-                        radii.get(0).copied().unwrap_or(0.0),
+                        radii.first().copied().unwrap_or(0.0),
                         radii.get(1).copied().unwrap_or(0.0),
                         radii.get(2).copied().unwrap_or(0.0),
                         radii.get(3).copied().unwrap_or(0.0),

@@ -5,8 +5,10 @@
 /// These shader-based distortions are applied to the feedback texture
 /// before compositing, creating classic visual effects.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Default)]
 pub enum WarpMode {
     /// No distortion - feedback is applied without spatial transformation.
+    #[default]
     None,
 
     /// Radial fisheye/barrel distortion.
@@ -45,11 +47,6 @@ pub enum WarpMode {
     },
 }
 
-impl Default for WarpMode {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 /// Configuration for render-to-texture feedback effects.
 ///
@@ -473,7 +470,7 @@ mod tests {
     #[test]
     fn feedback_config_clone() {
         let original = FeedbackConfig::psychedelic();
-        let cloned = original.clone();
+        let cloned = original;
         assert_eq!(original, cloned);
     }
 

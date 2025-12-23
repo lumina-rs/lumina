@@ -38,8 +38,6 @@ pub mod web;
 
 pub use cursors::{CursorPosition, LateUniforms};
 pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
-#[cfg(feature = "text")]
-pub use headless::HeadlessTextRenderer;
 pub use readback::{ReadbackError, TextureReadback};
 pub use render_targets::{
     DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager, TexturePool,

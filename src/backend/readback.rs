@@ -154,13 +154,13 @@ mod tests {
         // 100 pixels * 4 bytes = 400 bytes, needs padding to 512 (256 aligned)
         let width = 100u32;
         let bytes_per_row = width * 4;
-        let padded = (bytes_per_row + align - 1) / align * align;
+        let padded = bytes_per_row.div_ceil(align) * align;
         assert_eq!(padded, 512);
 
         // 256 pixels * 4 bytes = 1024 bytes, already aligned
         let width = 256u32;
         let bytes_per_row = width * 4;
-        let padded = (bytes_per_row + align - 1) / align * align;
+        let padded = bytes_per_row.div_ceil(align) * align;
         assert_eq!(padded, 1024);
     }
 }

@@ -786,11 +786,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed() {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
-                            event_loop.exit();
-                        }
-                        _ => {}
+                    if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
+                        event_loop.exit();
                     }
                 }
             }

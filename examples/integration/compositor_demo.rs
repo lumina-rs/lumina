@@ -595,14 +595,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 WindowEvent::CloseRequested => event_loop.exit(),
 
                 WindowEvent::Resized(size) => {
-                    if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                        if size.width > 0 && size.height > 0 {
+                    if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor)
+                        && size.width > 0 && size.height > 0 {
                             gpu.surface_config.width = size.width;
                             gpu.surface_config.height = size.height;
                             gpu.surface.configure(&gpu.device, &gpu.surface_config);
                             compositor.resize(&gpu.device, size.width, size.height);
                         }
-                    }
                 }
 
                 WindowEvent::CursorMoved { position, .. } => {

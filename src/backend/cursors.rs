@@ -298,8 +298,8 @@ mod tests {
             for _ in 0..1000 {
                 let (x, y) = cursor_reader.read();
                 // Values should be within the range we're writing
-                assert!(x >= 0.0 && x <= 999.0, "x out of range: {}", x);
-                assert!(y >= 0.0 && y <= 1998.0, "y out of range: {}", y);
+                assert!((0.0..=999.0).contains(&x), "x out of range: {}", x);
+                assert!((0.0..=1998.0).contains(&y), "y out of range: {}", y);
                 reads += 1;
             }
             reads

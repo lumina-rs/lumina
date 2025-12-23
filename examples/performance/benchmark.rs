@@ -146,7 +146,7 @@ fn create_benchmark_instances(
 
     // Grid layout with animation
     let cols = (count as f32).sqrt().ceil() as usize;
-    let rows = (count + cols - 1) / cols;
+    let rows = count.div_ceil(cols);
 
     let padding = 4.0;
     let quad_width = (width - padding * 2.0) / cols as f32 - padding;
@@ -406,7 +406,7 @@ impl BenchmarkApp {
         self.frame_count += 1;
 
         // Print stats every 120 frames
-        if self.frame_count % 120 == 0 {
+        if self.frame_count.is_multiple_of(120) {
             println!(
                 "FPS: {:.1} | Frame: {:.2}ms (min: {:.2}ms, max: {:.2}ms) | Quads: {} | Shape: {}",
                 self.avg_fps(),

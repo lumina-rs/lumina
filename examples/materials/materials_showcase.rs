@@ -556,7 +556,7 @@ impl ApplicationHandler for MaterialsApp {
                 self.frame_times.push_back(frame_time);
                 self.frame_count += 1;
 
-                if self.frame_count % 120 == 0 {
+                if self.frame_count.is_multiple_of(120) {
                     println!(
                         "FPS: {:.1} | {} | {} | Radius: {:.0}",
                         self.avg_fps(),

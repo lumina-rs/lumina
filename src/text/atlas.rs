@@ -440,7 +440,7 @@ mod tests {
             v1: 0.4,
         };
         let copied = uv;
-        let cloned = uv.clone();
+        let cloned = uv;
         assert_eq!(copied.u0, uv.u0);
         assert_eq!(cloned.u0, uv.u0);
     }
@@ -472,7 +472,7 @@ mod tests {
             height: 40,
         };
         let copied = location;
-        let cloned = location.clone();
+        let cloned = location;
         assert_eq!(copied.x, location.x);
         assert_eq!(cloned.x, location.x);
     }

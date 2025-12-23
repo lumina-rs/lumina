@@ -359,9 +359,9 @@ impl App {
             y += 40.0;
 
             // Color cycling text
-            let r = ((time * 2.0).sin() * 0.5 + 0.5) as f32;
-            let g = ((time * 2.0 + 2.0).sin() * 0.5 + 0.5) as f32;
-            let b = ((time * 2.0 + 4.0).sin() * 0.5 + 0.5) as f32;
+            let r = ((time * 2.0).sin() * 0.5 + 0.5);
+            let g = ((time * 2.0 + 2.0).sin() * 0.5 + 0.5);
+            let b = ((time * 2.0 + 4.0).sin() * 0.5 + 0.5);
             compositor
                 .text("Rainbow colors!")
                 .at(right_x, y)
@@ -531,16 +531,14 @@ impl ApplicationHandler for App {
                 if let Some(ref mut gpu) = self.gpu {
                     gpu.resize(size.width, size.height);
                 }
-                if let Some(ref mut c) = self.compositor_with_text {
-                    if let Some(ref gpu) = self.gpu {
+                if let Some(ref mut c) = self.compositor_with_text
+                    && let Some(ref gpu) = self.gpu {
                         c.resize(&gpu.device, size.width, size.height);
                     }
-                }
-                if let Some(ref mut c) = self.compositor_without_text {
-                    if let Some(ref gpu) = self.gpu {
+                if let Some(ref mut c) = self.compositor_without_text
+                    && let Some(ref gpu) = self.gpu {
                         c.resize(&gpu.device, size.width, size.height);
                     }
-                }
             }
             WindowEvent::RedrawRequested => {
                 match self.render() {

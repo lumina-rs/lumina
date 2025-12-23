@@ -9,11 +9,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::Quad;
-use lumina::backend::buffers::QuadInstance;
-use lumina::backend::pipelines::{SdfPipeline, SdfPushConstants};
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::{AlignItems, Color, JustifyContent, View, ViewTree};
+use lumina::{AlignItems, Color, Compositor, CompositorBuilder, JustifyContent, RenderRequest, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -26,8 +23,6 @@ struct GpuState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    sdf_pipeline: SdfPipeline,
-    instance_buffer: wgpu::Buffer,
 }
 
 impl GpuState {
@@ -79,22 +74,11 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Instance Buffer"),
-            size: (1024 * std::mem::size_of::<Quad>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Self {
             device,
             queue,
             surface,
             surface_config,
-            sdf_pipeline,
-            instance_buffer,
         })
     }
 
@@ -251,6 +235,7 @@ fn create_ui() -> View {
 struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
+    compositor: Option<Compositor>,
     view_tree: Option<ViewTree>,
     start_time: Instant,
 }
@@ -260,6 +245,7 @@ impl App {
         Self {
             window: None,
             gpu: None,
+            compositor: None,
             view_tree: None,
             start_time: Instant::now(),
         }
@@ -269,78 +255,55 @@ impl App {
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
+        let Some(ref mut compositor) = self.compositor else {
+            return Ok(());
+        };
         let Some(ref mut view_tree) = self.view_tree else {
             return Ok(());
         };
 
         let (width, height) = gpu.size();
-        let time = self.start_time.elapsed().as_secs_f32();
 
         // Compute layout for current window size
         view_tree.compute_layout(width as f32, height as f32)
             .expect("layout computation failed");
 
-        // Generate quads from the view tree and convert to GPU instances
+        // Generate quads from the view tree
         let quads = view_tree.generate_quads();
-        let instances: Vec<QuadInstance> = quads.iter().map(|q| q.to_instance()).collect();
-
-        // Prepare push constants
-        let push_constants = SdfPushConstants::without_cursor(
-            [width as f32, height as f32],
-            time,
-        );
-
-        // Upload instance data
-        if !instances.is_empty() {
-            gpu.queue
-                .write_buffer(&gpu.instance_buffer, 0, bytemuck::cast_slice(&instances));
-        }
 
         // Get surface texture
         let output = gpu.surface.get_current_texture()?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Create command encoder
+        // Render using compositor
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Render Encoder"),
+            label: Some("Layout Demo Encoder"),
         });
 
-        // Render pass
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Layout Demo Render Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.05,
-                            g: 0.05,
-                            b: 0.08,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
+        compositor.render(
+            &gpu.device,
+            &gpu.queue,
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &quads,
+                clear_color: wgpu::Color {
+                    r: 0.05,
+                    g: 0.05,
+                    b: 0.08,
+                    a: 1.0,
+                },
+                time: self.start_time.elapsed().as_secs_f32(),
+                damage: None,
+                texture: None,
+                backdrop: None,
+                cursor: None,
+            },
+        ).map_err(RenderError::Compositor)?;
 
-            if !instances.is_empty() {
-                render_pass.set_pipeline(gpu.sdf_pipeline.pipeline());
-                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                render_pass.set_bind_group(0, gpu.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                render_pass.set_bind_group(1, gpu.sdf_pipeline.default_materials_gradients_bind_group(), &[]);
-                render_pass.set_vertex_buffer(0, gpu.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, gpu.instance_buffer.slice(..));
-                render_pass.draw(0..6, 0..instances.len() as u32);
-            }
-        }
-
-        // Submit and present
         gpu.queue.submit(std::iter::once(encoder.finish()));
+
+        // Present
         output.present();
 
         Ok(())
@@ -359,11 +322,18 @@ impl ApplicationHandler for App {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
+        // Create compositor for rendering
+        let compositor = CompositorBuilder::new()
+            .size(size.width, size.height)
+            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .expect("Failed to create compositor");
+
         // Create the view tree with our UI
         let view_tree = ViewTree::new(create_ui()).expect("failed to create view tree");
 
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.compositor = Some(compositor);
         self.view_tree = Some(view_tree);
         self.start_time = Instant::now();
 
@@ -379,18 +349,15 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
-                            event_loop.exit();
-                        }
-                        _ => {}
+                if event.state.is_pressed()
+                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
+                        event_loop.exit();
                     }
-                }
             }
             WindowEvent::Resized(size) => {
-                if let Some(ref mut gpu) = self.gpu {
+                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
+                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {

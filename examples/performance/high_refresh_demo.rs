@@ -187,9 +187,15 @@ impl HighRefreshApp {
         }
     }
 
-    fn init_balls(&mut self, width: f32, height: f32) {
-        self.balls.clear();
-        self.interpolated_state.clear();
+    fn init_balls(
+        balls: &mut Vec<Ball>,
+        interpolated_state: &mut InterpolatedState,
+        width: f32,
+        height: f32,
+        compositor: &mut Compositor,
+    ) {
+        balls.clear();
+        interpolated_state.clear();
 
         for i in 0..BALL_COUNT {
             let angle = (i as f32 / BALL_COUNT as f32) * std::f32::consts::TAU;
@@ -218,10 +224,10 @@ impl HighRefreshApp {
                 .corner_radii([ball.radius, ball.radius, ball.radius, ball.radius])
                 .border(2.0, Color::new(1.0, 1.0, 1.0, 0.3))
                 .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.4), [3.0, 4.0])
-                .to_instance();
+                .to_instance(compositor);
 
-            self.interpolated_state.push(base_instance, initial_state);
-            self.balls.push(ball);
+            interpolated_state.push(base_instance, initial_state);
+            balls.push(ball);
         }
     }
 
@@ -340,27 +346,6 @@ impl HighRefreshApp {
         // Compute damage region before we use it for visualization
         let damage = self.damage_tracker.compute_scissor_region();
 
-        // Add damage visualization if enabled
-        if self.show_damage && !self.damage_tracker.needs_full_redraw() {
-            all_instances.push(
-                Quad::new()
-                    .at(damage.x as f32, damage.y as f32)
-                    .size(damage.width as f32, damage.height as f32)
-                    .color(Color::new(1.0, 0.0, 0.0, 0.1))
-                    .to_instance()
-            );
-        }
-
-        // Add HUD background panel
-        all_instances.push(
-            Quad::new()
-                .at(10.0, 10.0)
-                .size(320.0, 140.0)
-                .color(Color::new(0.0, 0.0, 0.0, 0.7))
-                .corner_radius(8.0)
-                .to_instance()
-        );
-
         // Capture values for text before borrowing compositor mutably
         let fps_text = format!("FPS: {:.1}  Frame: {:.2}ms", self.cached_fps, self.cached_frame_time);
         let tps_text = format!("Physics: {}Hz ({} ticks/s)", self.engine.tick_rate_hz(), self.cached_tps);
@@ -387,9 +372,30 @@ impl HighRefreshApp {
             Color::new(0.6, 0.6, 0.6, 1.0) // Gray when off
         };
 
-        // Now get mutable access to gpu and compositor for rendering
+        // Get gpu and compositor references for rendering
         let gpu = self.gpu.as_ref().unwrap();
         let compositor = self.compositor.as_mut().unwrap();
+
+        // Add damage visualization if enabled
+        if self.show_damage && !self.damage_tracker.needs_full_redraw() {
+            all_instances.push(
+                Quad::new()
+                    .at(damage.x as f32, damage.y as f32)
+                    .size(damage.width as f32, damage.height as f32)
+                    .color(Color::new(1.0, 0.0, 0.0, 0.1))
+                    .to_instance(compositor)
+            );
+        }
+
+        // Add HUD background panel
+        all_instances.push(
+            Quad::new()
+                .at(10.0, 10.0)
+                .size(320.0, 140.0)
+                .color(Color::new(0.0, 0.0, 0.0, 0.7))
+                .corner_radius(8.0)
+                .to_instance(compositor)
+        );
 
         // Queue HUD text using high-level API
         let text_x = 20.0;
@@ -507,7 +513,7 @@ impl ApplicationHandler for HighRefreshApp {
         println!("Controls shown on screen. Press Q or Escape to quit.");
 
         // Create compositor with high-level text API enabled
-        let compositor = CompositorBuilder::new()
+        let mut compositor = CompositorBuilder::new()
             .size(size.width, size.height)
             .scale(scale_factor)
             .with_text()
@@ -516,9 +522,9 @@ impl ApplicationHandler for HighRefreshApp {
 
         // Use logical size for layout
         let (lw, lh) = compositor.logical_size();
-        self.compositor = Some(compositor);
         self.damage_tracker.resize(size.width, size.height);
-        self.init_balls(lw, lh);
+        Self::init_balls(&mut self.balls, &mut self.interpolated_state, lw, lh, &mut compositor);
+        self.compositor = Some(compositor);
 
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -565,7 +571,7 @@ impl ApplicationHandler for HighRefreshApp {
                     self.damage_tracker.resize(size.width, size.height);
                     // Use logical size for layout
                     let (lw, lh) = compositor.logical_size();
-                    self.init_balls(lw, lh);
+                    Self::init_balls(&mut self.balls, &mut self.interpolated_state, lw, lh, compositor);
                 }
             }
             WindowEvent::RedrawRequested => {

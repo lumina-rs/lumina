@@ -213,7 +213,7 @@ impl App {
         ));
 
         // Spectrogram texture (256 wide, 128 tall)
-        let spec_pixels = vec![20u8, 20, 30, 255].repeat(256 * 128);
+        let spec_pixels = [20u8, 20, 30, 255].repeat(256 * 128);
         self.spectrogram = Some(textures.load_rgba(
             &gpu.device,
             &gpu.queue,
