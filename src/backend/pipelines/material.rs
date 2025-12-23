@@ -91,10 +91,10 @@ pub struct MaterialUniforms {
     /// z: displacement_ior (1.0-3.0, also used as frequency/scale for animated effects)
     /// w: raw time for animated displacement effects
     pub displacement: [f32; 4],
-    /// Composite UV scale for displacement calculations:
-    /// x, y: UV scale (original region size / expanded region size in blur texture)
-    /// z, w: reserved/padding
-    /// This maps local (0-1) displacement offsets to blur texture UV offsets.
+    /// Composite UV rect for displacement calculations:
+    /// x, y: UV offset (where original region starts in blur texture)
+    /// z, w: UV scale (original region size / expanded region size)
+    /// This maps local (0-1) coordinates to blur texture UV: uv = offset + local * scale
     pub composite_uv_scale: [f32; 4],
 }
 
@@ -110,7 +110,7 @@ impl Default for MaterialUniforms {
             corner_radii: [0.0; 4],
             corner_smoothing: [0.0; 4], // 0.0 = standard rounded rect
             displacement: [0.0, 0.0, 1.5, 0.0], // shape=none, strength=0, ior=1.5 (glass default), time=0
-            composite_uv_scale: [1.0, 1.0, 0.0, 0.0], // Default to 1:1 (no blur padding)
+            composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
         }
     }
 }

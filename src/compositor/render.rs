@@ -1053,10 +1053,12 @@ impl Compositor {
                 region.corner_radii[3] * scale,
             ];
 
-            // Get composite UV scale for displacement calculations
-            // This is the size of the original region relative to the expanded blur texture
+            // Get composite UV rect for displacement calculations
+            // This maps local (0-1) coordinates to blur texture UV coordinates
+            // xy = offset (where original region starts in blur texture)
+            // zw = scale (size of original region / expanded region)
             let composite_uv = expanded.composite_uv_rect();
-            let composite_uv_scale = [composite_uv[2], composite_uv[3], 0.0, 0.0];
+            let composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
 
             (config, physical_rect, scissor_rect, adjusted_source_rect, physical_corner_radii, composite_uv_scale)
         }).collect();

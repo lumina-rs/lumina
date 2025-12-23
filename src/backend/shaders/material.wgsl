@@ -38,11 +38,11 @@ struct MaterialUniforms {
     // z: displacement_ior (1.0-3.0, also used as frequency/scale for animated effects)
     // w: raw time for animated displacement effects (Ripple, HeatHaze, Swirl)
     displacement: vec4<f32>,
-    // Composite UV scale for displacement calculations
-    // x, y: UV scale (original region size / expanded region size in blur texture)
-    // z, w: reserved/padding
-    // This maps local (0-1) displacement offsets to blur texture UV offsets.
-    composite_uv_scale: vec4<f32>,
+    // Composite UV rect for displacement calculations
+    // x, y: UV offset (where original region starts in blur texture)
+    // z, w: UV scale (original region size / expanded region size)
+    // This maps local (0-1) coordinates directly to blur texture UV coordinates.
+    composite_uv_rect: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -736,16 +736,13 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     let time = uniforms.displacement.w;
     let displaced_local = apply_displacement(local_uv, displacement_shape, displacement_strength, displacement_ior, time);
 
-    // Calculate displacement offset and apply to the sampling UV
-    let local_offset = displaced_local - local_uv;
-
-    // Scale the offset from local space (0-1 within clip_rect) to blur texture UV space
-    // composite_uv_scale.xy = original region size / expanded region size in blur texture
-    let composite_scale = uniforms.composite_uv_scale.xy;
-    let uv_offset = local_offset * composite_scale;
-
-    // Apply offset to sampling UV
-    let displaced_uv = in.uv + uv_offset;
+    // Compute displaced UV directly from displaced local coordinates
+    // composite_uv_rect: xy = offset (where original region starts in blur texture)
+    //                    zw = scale (original region size / expanded region size)
+    // Maps local (0-1) coordinates to blur texture UV: uv = offset + local * scale
+    let composite_offset = uniforms.composite_uv_rect.xy;
+    let composite_scale = uniforms.composite_uv_rect.zw;
+    let displaced_uv = composite_offset + displaced_local * composite_scale;
 
     // Sample source texture with displaced UV
     var color = textureSample(source_texture, source_sampler, displaced_uv);
