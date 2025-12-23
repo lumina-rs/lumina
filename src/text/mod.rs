@@ -42,6 +42,7 @@
 
 mod atlas;
 mod renderer;
+mod selection;
 mod style;
 mod transform;
 
@@ -53,7 +54,12 @@ mod sdf_generator;
 
 // Re-exports
 pub use atlas::{GlyphAtlas, GlyphLocation, GlyphUv};
-pub use renderer::TextRenderer;
+pub use renderer::{CursorAffinity, TextCursor, TextRenderer, TextSelection};
+pub use selection::{
+    expand_selection, find_line_boundaries, find_paragraph_boundaries, find_word_boundaries,
+    grapheme_at, line_end, line_start, next_grapheme, next_word, prev_grapheme, prev_word,
+    SelectionGranularity,
+};
 pub use style::TextStyle;
 pub use transform::TextTransform;
 

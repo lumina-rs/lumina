@@ -90,6 +90,337 @@ impl TextOutline {
     }
 }
 
+// =============================================================================
+// Rich Text Support
+// =============================================================================
+
+/// Font weight for rich text spans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontWeight {
+    /// Thin weight (100).
+    Thin,
+    /// Extra-light weight (200).
+    ExtraLight,
+    /// Light weight (300).
+    Light,
+    /// Normal/Regular weight (400).
+    #[default]
+    Normal,
+    /// Medium weight (500).
+    Medium,
+    /// Semi-bold weight (600).
+    SemiBold,
+    /// Bold weight (700).
+    Bold,
+    /// Extra-bold weight (800).
+    ExtraBold,
+    /// Black/Heavy weight (900).
+    Black,
+}
+
+impl FontWeight {
+    /// Returns the numeric weight value (100-900).
+    pub fn to_value(self) -> u16 {
+        match self {
+            Self::Thin => 100,
+            Self::ExtraLight => 200,
+            Self::Light => 300,
+            Self::Normal => 400,
+            Self::Medium => 500,
+            Self::SemiBold => 600,
+            Self::Bold => 700,
+            Self::ExtraBold => 800,
+            Self::Black => 900,
+        }
+    }
+}
+
+/// Font style (normal or italic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontStyle {
+    /// Normal upright text.
+    #[default]
+    Normal,
+    /// Italic text.
+    Italic,
+    /// Oblique text (slanted but not true italic).
+    Oblique,
+}
+
+/// Style overrides for a text span within rich text.
+///
+/// All fields are optional - `None` means inherit from the parent TextContent.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SpanStyle {
+    /// Override font size (in logical pixels).
+    pub font_size: Option<f32>,
+    /// Override text color.
+    pub color: Option<Color>,
+    /// Override font weight (bold, light, etc.).
+    pub weight: Option<FontWeight>,
+    /// Override font style (italic, oblique).
+    pub style: Option<FontStyle>,
+    /// Override font family name.
+    pub font_family: Option<String>,
+    /// Underline decoration.
+    pub underline: bool,
+    /// Strikethrough decoration.
+    pub strikethrough: bool,
+}
+
+impl SpanStyle {
+    /// Creates a new empty span style (inherits everything).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the font size.
+    #[inline]
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.font_size = Some(size);
+        self
+    }
+
+    /// Sets the text color.
+    #[inline]
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// Sets the font weight.
+    #[inline]
+    pub fn weight(mut self, weight: FontWeight) -> Self {
+        self.weight = Some(weight);
+        self
+    }
+
+    /// Sets bold weight.
+    #[inline]
+    pub fn bold(self) -> Self {
+        self.weight(FontWeight::Bold)
+    }
+
+    /// Sets the font style.
+    #[inline]
+    pub fn style(mut self, style: FontStyle) -> Self {
+        self.style = Some(style);
+        self
+    }
+
+    /// Sets italic style.
+    #[inline]
+    pub fn italic(self) -> Self {
+        self.style(FontStyle::Italic)
+    }
+
+    /// Sets the font family.
+    #[inline]
+    pub fn font_family(mut self, family: impl Into<String>) -> Self {
+        self.font_family = Some(family.into());
+        self
+    }
+
+    /// Enables underline decoration.
+    #[inline]
+    pub fn underline(mut self) -> Self {
+        self.underline = true;
+        self
+    }
+
+    /// Enables strikethrough decoration.
+    #[inline]
+    pub fn strikethrough(mut self) -> Self {
+        self.strikethrough = true;
+        self
+    }
+
+    /// Returns true if any style property is set.
+    pub fn has_overrides(&self) -> bool {
+        self.font_size.is_some()
+            || self.color.is_some()
+            || self.weight.is_some()
+            || self.style.is_some()
+            || self.font_family.is_some()
+            || self.underline
+            || self.strikethrough
+    }
+}
+
+/// A span of text with optional style overrides.
+///
+/// # Example
+///
+/// ```ignore
+/// let span = TextSpan::new("bold text").style(SpanStyle::new().bold());
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextSpan {
+    /// The text content of this span.
+    pub text: String,
+    /// Style overrides for this span (None = inherit from parent).
+    pub span_style: Option<SpanStyle>,
+}
+
+impl TextSpan {
+    /// Creates a new text span with no style overrides.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            span_style: None,
+        }
+    }
+
+    /// Sets the style for this span.
+    #[inline]
+    pub fn style(mut self, style: SpanStyle) -> Self {
+        self.span_style = Some(style);
+        self
+    }
+
+    /// Creates a bold span.
+    pub fn bold(text: impl Into<String>) -> Self {
+        Self::new(text).style(SpanStyle::new().bold())
+    }
+
+    /// Creates an italic span.
+    pub fn italic(text: impl Into<String>) -> Self {
+        Self::new(text).style(SpanStyle::new().italic())
+    }
+
+    /// Creates a colored span.
+    pub fn colored(text: impl Into<String>, color: Color) -> Self {
+        Self::new(text).style(SpanStyle::new().color(color))
+    }
+}
+
+/// Rich text content composed of multiple styled spans.
+///
+/// # Example
+///
+/// ```ignore
+/// let rich = RichText::new()
+///     .push("Hello, ")
+///     .push(TextSpan::bold("world"))
+///     .push("!");
+/// ```
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RichText {
+    /// The spans that make up this rich text.
+    pub spans: Vec<TextSpan>,
+}
+
+impl RichText {
+    /// Creates a new empty rich text.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a span to the rich text.
+    pub fn push(mut self, span: impl Into<TextSpan>) -> Self {
+        self.spans.push(span.into());
+        self
+    }
+
+    /// Adds a plain text span.
+    pub fn text(self, text: impl Into<String>) -> Self {
+        self.push(TextSpan::new(text))
+    }
+
+    /// Adds a bold text span.
+    pub fn bold(self, text: impl Into<String>) -> Self {
+        self.push(TextSpan::bold(text))
+    }
+
+    /// Adds an italic text span.
+    pub fn italic(self, text: impl Into<String>) -> Self {
+        self.push(TextSpan::italic(text))
+    }
+
+    /// Adds a colored text span.
+    pub fn colored(self, text: impl Into<String>, color: Color) -> Self {
+        self.push(TextSpan::colored(text, color))
+    }
+
+    /// Returns true if the rich text has no content.
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty() || self.spans.iter().all(|s| s.text.is_empty())
+    }
+
+    /// Returns the total text content without styling.
+    pub fn plain_text(&self) -> String {
+        self.spans.iter().map(|s| s.text.as_str()).collect()
+    }
+}
+
+impl From<&str> for TextSpan {
+    fn from(s: &str) -> Self {
+        TextSpan::new(s)
+    }
+}
+
+impl From<String> for TextSpan {
+    fn from(s: String) -> Self {
+        TextSpan::new(s)
+    }
+}
+
+/// The body of text content - either plain or rich.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextBody {
+    /// Plain text without inline styling.
+    Plain(String),
+    /// Rich text with multiple styled spans.
+    Rich(RichText),
+}
+
+impl TextBody {
+    /// Returns the plain text content (stripping any styling).
+    pub fn plain_text(&self) -> String {
+        match self {
+            Self::Plain(s) => s.clone(),
+            Self::Rich(r) => r.plain_text(),
+        }
+    }
+
+    /// Returns true if the text body is empty.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Plain(s) => s.is_empty(),
+            Self::Rich(r) => r.is_empty(),
+        }
+    }
+
+    /// Returns true if this is rich text.
+    pub fn is_rich(&self) -> bool {
+        matches!(self, Self::Rich(_))
+    }
+}
+
+impl Default for TextBody {
+    fn default() -> Self {
+        Self::Plain(String::new())
+    }
+}
+
+impl From<&str> for TextBody {
+    fn from(s: &str) -> Self {
+        Self::Plain(s.to_string())
+    }
+}
+
+impl From<String> for TextBody {
+    fn from(s: String) -> Self {
+        Self::Plain(s)
+    }
+}
+
+impl From<RichText> for TextBody {
+    fn from(r: RichText) -> Self {
+        Self::Rich(r)
+    }
+}
+
 /// Default line height ratio (multiplied by font size).
 pub const DEFAULT_LINE_HEIGHT_RATIO: f32 = 1.2;
 
@@ -123,8 +454,16 @@ pub enum TextOverflow {
     /// Text is clipped at View bounds with no visual indicator.
     #[default]
     Clip,
-    /// Text is truncated with "..." when it overflows.
+    /// Text is truncated with "..." at the end when it overflows.
     Ellipsis,
+    /// Text is truncated with "..." in the middle, preserving both start and end.
+    ///
+    /// This is useful for file paths and other content where both the beginning
+    /// (directory) and end (filename) are important.
+    ///
+    /// # Example
+    /// `/Users/you/Documents/ImportantFile.txt` → `/Users/.../ImportantFile.txt`
+    MiddleEllipsis,
     /// Text wraps to multiple lines.
     Wrap {
         /// Maximum number of lines. `None` means unlimited.
@@ -573,5 +912,180 @@ mod tests {
         assert_eq!(content.align, TextAlign::Center);
         assert!(content.shadow.is_some());
         assert!(content.outline.is_some());
+    }
+
+    // === Font Weight Tests ===
+
+    #[test]
+    fn font_weight_values() {
+        assert_eq!(FontWeight::Thin.to_value(), 100);
+        assert_eq!(FontWeight::Normal.to_value(), 400);
+        assert_eq!(FontWeight::Bold.to_value(), 700);
+        assert_eq!(FontWeight::Black.to_value(), 900);
+    }
+
+    #[test]
+    fn font_weight_default() {
+        assert_eq!(FontWeight::default(), FontWeight::Normal);
+    }
+
+    // === Font Style Tests ===
+
+    #[test]
+    fn font_style_default() {
+        assert_eq!(FontStyle::default(), FontStyle::Normal);
+    }
+
+    // === SpanStyle Tests ===
+
+    #[test]
+    fn span_style_default() {
+        let style = SpanStyle::default();
+        assert!(style.font_size.is_none());
+        assert!(style.color.is_none());
+        assert!(style.weight.is_none());
+        assert!(style.style.is_none());
+        assert!(!style.has_overrides());
+    }
+
+    #[test]
+    fn span_style_bold() {
+        let style = SpanStyle::new().bold();
+        assert_eq!(style.weight, Some(FontWeight::Bold));
+        assert!(style.has_overrides());
+    }
+
+    #[test]
+    fn span_style_italic() {
+        let style = SpanStyle::new().italic();
+        assert_eq!(style.style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn span_style_builder_chain() {
+        let style = SpanStyle::new()
+            .font_size(18.0)
+            .color(Color::RED)
+            .bold()
+            .underline();
+
+        assert_eq!(style.font_size, Some(18.0));
+        assert_eq!(style.color, Some(Color::RED));
+        assert_eq!(style.weight, Some(FontWeight::Bold));
+        assert!(style.underline);
+    }
+
+    // === TextSpan Tests ===
+
+    #[test]
+    fn text_span_new() {
+        let span = TextSpan::new("Hello");
+        assert_eq!(span.text, "Hello");
+        assert!(span.span_style.is_none());
+    }
+
+    #[test]
+    fn text_span_bold() {
+        let span = TextSpan::bold("World");
+        assert_eq!(span.text, "World");
+        assert!(span.span_style.is_some());
+        assert_eq!(span.span_style.as_ref().unwrap().weight, Some(FontWeight::Bold));
+    }
+
+    #[test]
+    fn text_span_italic() {
+        let span = TextSpan::italic("Text");
+        assert_eq!(span.span_style.as_ref().unwrap().style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn text_span_colored() {
+        let span = TextSpan::colored("Red", Color::RED);
+        assert_eq!(span.span_style.as_ref().unwrap().color, Some(Color::RED));
+    }
+
+    // === RichText Tests ===
+
+    #[test]
+    fn rich_text_new() {
+        let rt = RichText::new();
+        assert!(rt.is_empty());
+        assert!(rt.spans.is_empty());
+    }
+
+    #[test]
+    fn rich_text_builder() {
+        let rt = RichText::new()
+            .text("Hello, ")
+            .bold("world")
+            .text("!");
+
+        assert_eq!(rt.spans.len(), 3);
+        assert_eq!(rt.plain_text(), "Hello, world!");
+    }
+
+    #[test]
+    fn rich_text_is_empty() {
+        assert!(RichText::new().is_empty());
+        assert!(!RichText::new().text("Hi").is_empty());
+        // Empty spans should also count as empty
+        assert!(RichText::new().push(TextSpan::new("")).is_empty());
+    }
+
+    #[test]
+    fn rich_text_plain_text() {
+        let rt = RichText::new()
+            .italic("Hello")
+            .text(" ")
+            .bold("World");
+
+        assert_eq!(rt.plain_text(), "Hello World");
+    }
+
+    // === TextBody Tests ===
+
+    #[test]
+    fn text_body_plain() {
+        let body = TextBody::Plain("Hello".to_string());
+        assert_eq!(body.plain_text(), "Hello");
+        assert!(!body.is_rich());
+        assert!(!body.is_empty());
+    }
+
+    #[test]
+    fn text_body_rich() {
+        let rt = RichText::new().text("Hello");
+        let body = TextBody::Rich(rt);
+        assert_eq!(body.plain_text(), "Hello");
+        assert!(body.is_rich());
+    }
+
+    #[test]
+    fn text_body_from_str() {
+        let body: TextBody = "Hello".into();
+        assert!(matches!(body, TextBody::Plain(_)));
+        assert_eq!(body.plain_text(), "Hello");
+    }
+
+    #[test]
+    fn text_body_from_rich() {
+        let rt = RichText::new().bold("Bold");
+        let body: TextBody = rt.into();
+        assert!(body.is_rich());
+    }
+
+    #[test]
+    fn text_body_default() {
+        let body = TextBody::default();
+        assert!(body.is_empty());
+        assert!(!body.is_rich());
+    }
+
+    // === MiddleEllipsis Tests ===
+
+    #[test]
+    fn text_overflow_middle_ellipsis() {
+        let overflow = TextOverflow::MiddleEllipsis;
+        assert!(matches!(overflow, TextOverflow::MiddleEllipsis));
     }
 }

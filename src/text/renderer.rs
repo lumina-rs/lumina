@@ -1,6 +1,111 @@
 //! Text rendering context with cosmic-text integration.
 
+use std::ops::Range;
+
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
+
+/// Cursor affinity indicates which side of a grapheme boundary the cursor prefers.
+///
+/// This is important at line wraps where a cursor position could visually appear
+/// at the end of one line or the beginning of the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorAffinity {
+    /// Cursor prefers the position before/upstream of the grapheme.
+    Before,
+    /// Cursor prefers the position after/downstream of the grapheme.
+    #[default]
+    After,
+}
+
+/// A cursor position within text content.
+///
+/// Represents a position in the text buffer with enough information
+/// to both edit text and render a visual caret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextCursor {
+    /// Byte index in the source text string.
+    pub index: usize,
+    /// Line index (0-based).
+    pub line: usize,
+    /// Cursor affinity for ambiguous positions (e.g., at line wrap).
+    pub affinity: CursorAffinity,
+}
+
+impl TextCursor {
+    /// Creates a new cursor at the given byte index.
+    pub fn new(index: usize) -> Self {
+        Self {
+            index,
+            line: 0,
+            affinity: CursorAffinity::After,
+        }
+    }
+
+    /// Creates a cursor with full positioning information.
+    pub fn with_line(index: usize, line: usize, affinity: CursorAffinity) -> Self {
+        Self { index, line, affinity }
+    }
+}
+
+/// A text selection represented as a range of byte indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextSelection {
+    /// The anchor point (where selection started).
+    pub anchor: usize,
+    /// The active point (where cursor currently is).
+    pub active: usize,
+}
+
+impl TextSelection {
+    /// Creates a new selection (or cursor if anchor == active).
+    pub fn new(anchor: usize, active: usize) -> Self {
+        Self { anchor, active }
+    }
+
+    /// Creates a collapsed selection (cursor with no selection).
+    pub fn cursor(index: usize) -> Self {
+        Self { anchor: index, active: index }
+    }
+
+    /// Returns true if this is a collapsed cursor (no selection).
+    pub fn is_cursor(&self) -> bool {
+        self.anchor == self.active
+    }
+
+    /// Returns true if there is an active selection.
+    pub fn is_selection(&self) -> bool {
+        self.anchor != self.active
+    }
+
+    /// Returns the selection as an ordered range (start..end).
+    pub fn range(&self) -> Range<usize> {
+        if self.anchor <= self.active {
+            self.anchor..self.active
+        } else {
+            self.active..self.anchor
+        }
+    }
+
+    /// Returns the start of the selection (minimum of anchor/active).
+    pub fn start(&self) -> usize {
+        self.anchor.min(self.active)
+    }
+
+    /// Returns the end of the selection (maximum of anchor/active).
+    pub fn end(&self) -> usize {
+        self.anchor.max(self.active)
+    }
+
+    /// Returns the length of the selection.
+    pub fn len(&self) -> usize {
+        self.end() - self.start()
+    }
+
+    /// Returns true if the selection is empty (no characters selected).
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.active
+    }
+}
 
 use crate::backend::buffers::{StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
@@ -113,6 +218,53 @@ impl TextRenderer {
         buffer
     }
 
+    /// Creates a text buffer with rich text (multiple styled spans).
+    ///
+    /// Each span can have different font weight, style, size, and color.
+    /// This enables mixed formatting like "Hello, **world**!" within a single
+    /// text block.
+    ///
+    /// # Arguments
+    /// * `spans` - Iterator of (text, attrs) pairs
+    /// * `font_size` - Base font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    ///
+    /// # Example
+    /// ```ignore
+    /// use cosmic_text::{Attrs, Weight, Style};
+    ///
+    /// let spans = vec![
+    ///     ("Hello, ", Attrs::new()),
+    ///     ("world", Attrs::new().weight(Weight::BOLD)),
+    ///     ("!", Attrs::new()),
+    /// ];
+    /// let buffer = text_renderer.create_buffer_rich(&spans, 16.0, 20.0);
+    /// ```
+    pub fn create_buffer_rich<'a, I>(
+        &mut self,
+        spans: I,
+        font_size: f32,
+        line_height: f32,
+    ) -> Buffer
+    where
+        I: IntoIterator<Item = (&'a str, Attrs<'a>)>,
+    {
+        let scale = self.scale_factor;
+        let metrics = Metrics::new(font_size * scale, line_height * scale);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+
+        // set_rich_text takes: font_system, iter, default_attrs, shaping, alignment
+        buffer.set_rich_text(
+            &mut self.font_system,
+            spans,
+            &Attrs::new(),
+            Shaping::Advanced,
+            None,
+        );
+
+        buffer
+    }
+
     /// Creates a text buffer with specified width for wrapping.
     ///
     /// All dimensions are in **logical pixels**.
@@ -145,6 +297,118 @@ impl TextRenderer {
         );
 
         buffer
+    }
+
+    /// Creates a text buffer with middle truncation for long text.
+    ///
+    /// If the text exceeds `max_width`, it will be truncated with "..." in the
+    /// middle, preserving both the start and end of the text. This is especially
+    /// useful for file paths where both directory and filename are important.
+    ///
+    /// All dimensions are in **logical pixels**.
+    ///
+    /// # Arguments
+    /// * `text` - The text content to render
+    /// * `font_size` - Font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    /// * `max_width` - Maximum width in logical pixels
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Long path will be truncated to fit
+    /// let buffer = text_renderer.create_buffer_with_middle_truncation(
+    ///     "/Users/you/Documents/Project/ImportantFile.txt",
+    ///     14.0, 16.8, 200.0,
+    /// );
+    /// // Might render as: "/Users/.../ImportantFile.txt"
+    /// ```
+    pub fn create_buffer_with_middle_truncation(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+    ) -> (Buffer, String) {
+        const ELLIPSIS: &str = "…";
+
+        // First, measure the full text
+        let full_buffer = self.create_buffer(text, font_size, line_height);
+        let (full_width, _) = self.measure(&full_buffer);
+
+        // If it fits, return as-is
+        if full_width <= max_width {
+            return (full_buffer, text.to_string());
+        }
+
+        // Measure the ellipsis
+        let ellipsis_buffer = self.create_buffer(ELLIPSIS, font_size, line_height);
+        let (ellipsis_width, _) = self.measure(&ellipsis_buffer);
+
+        // Available width for actual text (head + tail)
+        let available_width = max_width - ellipsis_width;
+        if available_width <= 0.0 {
+            // Not enough space even for ellipsis, just return ellipsis
+            let buffer = self.create_buffer(ELLIPSIS, font_size, line_height);
+            return (buffer, ELLIPSIS.to_string());
+        }
+
+        // Split available space: slightly favor the tail (filename)
+        // 40% head, 60% tail is a good heuristic for file paths
+        let head_target = available_width * 0.4;
+        let tail_target = available_width * 0.6;
+
+        // Find head: add characters from start until we exceed head_target
+        let mut head_end = 0;
+        let mut head_width = 0.0;
+        for (i, c) in text.char_indices() {
+            let test_head = &text[..i + c.len_utf8()];
+            let buffer = self.create_buffer(test_head, font_size, line_height);
+            let (w, _) = self.measure(&buffer);
+            if w > head_target && head_end > 0 {
+                break;
+            }
+            head_width = w;
+            head_end = i + c.len_utf8();
+        }
+
+        // Find tail: add characters from end until we exceed tail_target
+        let mut tail_start = text.len();
+        let mut tail_width = 0.0;
+        for (i, _c) in text.char_indices().rev() {
+            let test_tail = &text[i..];
+            let buffer = self.create_buffer(test_tail, font_size, line_height);
+            let (w, _) = self.measure(&buffer);
+            if w > tail_target && tail_start < text.len() {
+                break;
+            }
+            tail_width = w;
+            tail_start = i;
+        }
+
+        // Ensure head and tail don't overlap
+        if head_end >= tail_start {
+            // If they overlap, just use tail (prioritize filename)
+            let truncated = format!("{}{}", ELLIPSIS, &text[tail_start..]);
+            let buffer = self.create_buffer(&truncated, font_size, line_height);
+            return (buffer, truncated);
+        }
+
+        // Final adjustment: if combined width still exceeds, trim more
+        let combined = head_width + ellipsis_width + tail_width;
+        if combined > max_width {
+            // Trim from head preferentially
+            let excess = combined - max_width;
+            let chars_to_trim = (excess / (head_width / head_end.max(1) as f32)).ceil() as usize;
+            head_end = head_end.saturating_sub(chars_to_trim);
+            // Ensure we're at a char boundary
+            while head_end > 0 && !text.is_char_boundary(head_end) {
+                head_end -= 1;
+            }
+        }
+
+        let truncated = format!("{}{}{}", &text[..head_end], ELLIPSIS, &text[tail_start..]);
+        let buffer = self.create_buffer(&truncated, font_size, line_height);
+        (buffer, truncated)
     }
 
     /// Prepares text for rendering by rasterizing glyphs and uploading to the atlas.
@@ -640,6 +904,210 @@ impl TextRenderer {
 
         // Convert from physical to logical
         (width * inv_scale, height * inv_scale)
+    }
+
+    // =========================================================================
+    // Hit Testing & Cursor Positioning
+    // =========================================================================
+
+    /// Maps a screen position to a text cursor location.
+    ///
+    /// Given a position in **logical pixels** relative to the text origin,
+    /// returns the cursor position within the text buffer. This is the foundation
+    /// for click-to-position cursor placement.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `x` - X position relative to text origin, in logical pixels
+    /// * `y` - Y position relative to text origin, in logical pixels
+    ///
+    /// # Returns
+    /// A [`TextCursor`] containing the byte index, line, and affinity,
+    /// or `None` if the position is outside all text content.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // On mouse click at (local_x, local_y) relative to text origin
+    /// if let Some(cursor) = text_renderer.hit_test(&buffer, local_x, local_y) {
+    ///     text_state.cursor_index = cursor.index;
+    /// }
+    /// ```
+    pub fn hit_test(&self, buffer: &Buffer, x: f32, y: f32) -> Option<TextCursor> {
+        let scale = self.scale_factor;
+
+        // Convert logical to physical for cosmic_text
+        let phys_x = x * scale;
+        let phys_y = y * scale;
+
+        // cosmic_text::Buffer::hit returns a Cursor with line/index/affinity
+        let hit = buffer.hit(phys_x, phys_y)?;
+
+        // cosmic_text already gives us the cursor position, convert to our type
+        let affinity = match hit.affinity {
+            cosmic_text::Affinity::Before => CursorAffinity::Before,
+            cosmic_text::Affinity::After => CursorAffinity::After,
+        };
+
+        Some(TextCursor {
+            index: hit.index,
+            line: hit.line,
+            affinity,
+        })
+    }
+
+    /// Gets the visual position of a cursor for caret rendering.
+    ///
+    /// Given a byte index in the text, returns the position and height
+    /// for drawing a blinking caret in **logical pixels**.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `index` - Byte index in the source text
+    ///
+    /// # Returns
+    /// `(x, y, height)` in logical pixels for drawing the caret,
+    /// or `None` if the index is invalid.
+    ///
+    /// # Example
+    /// ```ignore
+    /// if let Some((x, y, height)) = text_renderer.get_cursor_pos(&buffer, cursor_index) {
+    ///     draw_caret(text_origin_x + x, text_origin_y + y, height);
+    /// }
+    /// ```
+    pub fn get_cursor_pos(&self, buffer: &Buffer, index: usize) -> Option<(f32, f32, f32)> {
+        let inv_scale = 1.0 / self.scale_factor;
+
+        for (line_idx, run) in buffer.layout_runs().enumerate() {
+            // Check if cursor is at the start of this line
+            if run.glyphs.is_empty() {
+                // Empty line - cursor at line start
+                if index == 0 || line_idx == 0 {
+                    let x = 0.0;
+                    let y = run.line_top * inv_scale;
+                    let height = run.line_height * inv_scale;
+                    return Some((x, y, height));
+                }
+                continue;
+            }
+
+            for glyph in run.glyphs.iter() {
+                // Cursor before this glyph
+                if index == glyph.start {
+                    let x = glyph.x * inv_scale;
+                    let y = run.line_top * inv_scale;
+                    let height = run.line_height * inv_scale;
+                    return Some((x, y, height));
+                }
+
+                // Cursor after this glyph (at end of glyph)
+                if index == glyph.end {
+                    let x = (glyph.x + glyph.w) * inv_scale;
+                    let y = run.line_top * inv_scale;
+                    let height = run.line_height * inv_scale;
+                    return Some((x, y, height));
+                }
+            }
+
+            // Check if cursor is at end of this run
+            if let Some(last_glyph) = run.glyphs.last() {
+                if index > last_glyph.start && index <= last_glyph.end {
+                    let x = (last_glyph.x + last_glyph.w) * inv_scale;
+                    let y = run.line_top * inv_scale;
+                    let height = run.line_height * inv_scale;
+                    return Some((x, y, height));
+                }
+            }
+        }
+
+        // Fallback: cursor at end of text
+        if let Some(run) = buffer.layout_runs().last() {
+            if let Some(last_glyph) = run.glyphs.last() {
+                let x = (last_glyph.x + last_glyph.w) * inv_scale;
+                let y = run.line_top * inv_scale;
+                let height = run.line_height * inv_scale;
+                return Some((x, y, height));
+            }
+            // Empty last run
+            let y = run.line_top * inv_scale;
+            let height = run.line_height * inv_scale;
+            return Some((0.0, y, height));
+        }
+
+        None
+    }
+
+    /// Gets the visual bounds of a text selection for highlight rendering.
+    ///
+    /// Given a selection range (start, end) as byte indices, returns a list
+    /// of rectangles covering the selected text. Multiple rectangles are
+    /// returned when the selection spans multiple lines.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `start` - Start byte index of selection
+    /// * `end` - End byte index of selection
+    ///
+    /// # Returns
+    /// A vector of `(x, y, width, height)` rectangles in logical pixels.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let rects = text_renderer.get_selection_rects(&buffer, selection.start, selection.end);
+    /// for (x, y, w, h) in rects {
+    ///     draw_selection_highlight(text_origin_x + x, text_origin_y + y, w, h);
+    /// }
+    /// ```
+    pub fn get_selection_rects(
+        &self,
+        buffer: &Buffer,
+        start: usize,
+        end: usize,
+    ) -> Vec<(f32, f32, f32, f32)> {
+        let mut rects = Vec::new();
+        let inv_scale = 1.0 / self.scale_factor;
+
+        let (sel_start, sel_end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+
+        for run in buffer.layout_runs() {
+            // Track the selection region on this line
+            let mut line_start_x: Option<f32> = None;
+            let mut line_end_x: f32 = 0.0;
+
+            for glyph in run.glyphs.iter() {
+                // Check if this glyph overlaps the selection
+                let glyph_in_selection =
+                    glyph.start < sel_end && glyph.end > sel_start;
+
+                if glyph_in_selection {
+                    if line_start_x.is_none() {
+                        // Partial glyph at start?
+                        if glyph.start >= sel_start {
+                            line_start_x = Some(glyph.x);
+                        } else {
+                            // Selection starts mid-glyph (approximate)
+                            line_start_x = Some(glyph.x);
+                        }
+                    }
+                    line_end_x = glyph.x + glyph.w;
+                }
+            }
+
+            // If we found selected text on this line, add a rect
+            if let Some(start_x) = line_start_x {
+                rects.push((
+                    start_x * inv_scale,
+                    run.line_top * inv_scale,
+                    (line_end_x - start_x) * inv_scale,
+                    run.line_height * inv_scale,
+                ));
+            }
+        }
+
+        rects
     }
 
     /// Returns a mutable reference to the font system.

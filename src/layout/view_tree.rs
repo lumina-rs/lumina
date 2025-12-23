@@ -527,12 +527,12 @@ impl ViewTree {
                 TextValign::Bottom => content_y + content_height - text_height,
             };
 
-            // For Clip/Ellipsis modes, use measured text_width to prevent unwanted wrapping.
+            // For Clip/Ellipsis/MiddleEllipsis modes, use measured text_width to prevent unwanted wrapping.
             // Text will be clipped at view bounds via clip_bounds.
             // For Wrap mode, clamp to content_width so text wraps at the content boundary.
             let effective_width = match tc.overflow {
                 TextOverflow::Wrap { .. } => text_width.min(content_width),
-                TextOverflow::Clip | TextOverflow::Ellipsis => text_width,
+                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => text_width,
             };
 
             text_items.push(PositionedText {
