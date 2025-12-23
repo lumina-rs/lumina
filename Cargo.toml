@@ -392,6 +392,10 @@ path = "examples/effects/surface_effect_demo.rs"
 name = "displacement_demo"
 path = "examples/effects/displacement_demo.rs"
 
+[[example]]
+name = "squircle_button_demo"
+path = "examples/effects/squircle_button_demo.rs"
+
 # === Feature-gated tests ===
 
 [[test]]
