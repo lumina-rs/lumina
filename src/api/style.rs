@@ -228,6 +228,256 @@ pub enum Position {
     Absolute,
 }
 
+/// Partial style that only overrides specific properties.
+///
+/// Used for hover/focus/selected/pressed/disabled states where you only want
+/// to change specific properties, not replace the entire style. Properties
+/// set to `None` are not changed; properties set to `Some(value)` override
+/// the base style.
+///
+/// # Examples
+///
+/// ```ignore
+/// use lumina::{StyleOverride, Color};
+///
+/// // Hover effect: lighten background and add outline
+/// let hover = StyleOverride::new()
+///     .background(Color::from_hex(0x60A5FA))
+///     .outline(2.0, Color::from_hex(0x93C5FD));
+///
+/// // Pressed effect: darken and scale down slightly
+/// let pressed = StyleOverride::new()
+///     .background(Color::from_hex(0x2563EB))
+///     .scale(0.98);
+///
+/// // Disabled effect: reduce opacity
+/// let disabled = StyleOverride::new()
+///     .opacity(0.5);
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct StyleOverride {
+    // === Visual Properties ===
+
+    /// Background color override.
+    pub background: Option<Color>,
+    /// Border width override in pixels.
+    pub border_width: Option<f32>,
+    /// Border color override.
+    pub border_color: Option<Color>,
+    /// Shadow blur radius override.
+    pub shadow_softness: Option<f32>,
+    /// Shadow color override.
+    pub shadow_color: Option<Color>,
+    /// Shadow offset override [x, y].
+    pub shadow_offset: Option<[f32; 2]>,
+    /// Corner radii override [top-left, top-right, bottom-right, bottom-left].
+    pub corner_radii: Option<[f32; 4]>,
+
+    // === Transform Properties ===
+
+    /// 3D scale override [x, y, z].
+    pub scale_3d: Option<[f32; 3]>,
+    /// 2D rotation override in radians.
+    pub rotation: Option<f32>,
+
+    // === Opacity ===
+
+    /// Opacity multiplier (0.0 = transparent, 1.0 = opaque).
+    /// Applied to the background color's alpha.
+    pub opacity: Option<f32>,
+
+    // === Outline (Focus Ring) Properties ===
+
+    /// Outline width in pixels (for focus rings).
+    pub outline_width: Option<f32>,
+    /// Outline color.
+    pub outline_color: Option<Color>,
+    /// Gap between element border and outline.
+    pub outline_offset: Option<f32>,
+}
+
+impl StyleOverride {
+    /// Creates a new empty style override.
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            background: None,
+            border_width: None,
+            border_color: None,
+            shadow_softness: None,
+            shadow_color: None,
+            shadow_offset: None,
+            corner_radii: None,
+            scale_3d: None,
+            rotation: None,
+            opacity: None,
+            outline_width: None,
+            outline_color: None,
+            outline_offset: None,
+        }
+    }
+
+    /// Sets the background color override.
+    #[inline]
+    pub const fn background(mut self, color: Color) -> Self {
+        self.background = Some(color);
+        self
+    }
+
+    /// Sets the border override.
+    #[inline]
+    pub const fn border(mut self, width: f32, color: Color) -> Self {
+        self.border_width = Some(width);
+        self.border_color = Some(color);
+        self
+    }
+
+    /// Sets the border width override.
+    #[inline]
+    pub const fn border_width(mut self, width: f32) -> Self {
+        self.border_width = Some(width);
+        self
+    }
+
+    /// Sets the border color override.
+    #[inline]
+    pub const fn border_color(mut self, color: Color) -> Self {
+        self.border_color = Some(color);
+        self
+    }
+
+    /// Sets the shadow override.
+    #[inline]
+    pub const fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
+        self.shadow_softness = Some(softness);
+        self.shadow_color = Some(color);
+        self.shadow_offset = Some(offset);
+        self
+    }
+
+    /// Sets the shadow softness override.
+    #[inline]
+    pub const fn shadow_softness(mut self, softness: f32) -> Self {
+        self.shadow_softness = Some(softness);
+        self
+    }
+
+    /// Sets the shadow color override.
+    #[inline]
+    pub const fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
+        self
+    }
+
+    /// Sets the shadow offset override.
+    #[inline]
+    pub const fn shadow_offset(mut self, offset: [f32; 2]) -> Self {
+        self.shadow_offset = Some(offset);
+        self
+    }
+
+    /// Sets the corner radii override.
+    #[inline]
+    pub const fn corner_radii(mut self, radii: [f32; 4]) -> Self {
+        self.corner_radii = Some(radii);
+        self
+    }
+
+    /// Sets uniform corner radius override.
+    #[inline]
+    pub const fn corner_radius(mut self, radius: f32) -> Self {
+        self.corner_radii = Some([radius; 4]);
+        self
+    }
+
+    /// Sets uniform 3D scale override.
+    #[inline]
+    pub const fn scale(mut self, scale: f32) -> Self {
+        self.scale_3d = Some([scale, scale, scale]);
+        self
+    }
+
+    /// Sets 3D scale override.
+    #[inline]
+    pub const fn scale_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.scale_3d = Some([x, y, z]);
+        self
+    }
+
+    /// Sets rotation override in radians.
+    #[inline]
+    pub const fn rotation(mut self, radians: f32) -> Self {
+        self.rotation = Some(radians);
+        self
+    }
+
+    /// Sets rotation override in degrees.
+    #[inline]
+    pub fn rotation_degrees(mut self, degrees: f32) -> Self {
+        self.rotation = Some(degrees * std::f32::consts::PI / 180.0);
+        self
+    }
+
+    /// Sets opacity override.
+    ///
+    /// This multiplies with the background color's alpha. A value of 0.5
+    /// makes the element 50% transparent.
+    #[inline]
+    pub const fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = Some(opacity);
+        self
+    }
+
+    /// Sets the outline (focus ring) properties.
+    ///
+    /// Outlines render outside the element bounds, similar to CSS `outline`.
+    #[inline]
+    pub const fn outline(mut self, width: f32, color: Color) -> Self {
+        self.outline_width = Some(width);
+        self.outline_color = Some(color);
+        self
+    }
+
+    /// Sets the outline width override.
+    #[inline]
+    pub const fn outline_width(mut self, width: f32) -> Self {
+        self.outline_width = Some(width);
+        self
+    }
+
+    /// Sets the outline color override.
+    #[inline]
+    pub const fn outline_color(mut self, color: Color) -> Self {
+        self.outline_color = Some(color);
+        self
+    }
+
+    /// Sets the gap between element border and outline.
+    #[inline]
+    pub const fn outline_offset(mut self, offset: f32) -> Self {
+        self.outline_offset = Some(offset);
+        self
+    }
+
+    /// Returns whether any property is set.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.background.is_none()
+            && self.border_width.is_none()
+            && self.border_color.is_none()
+            && self.shadow_softness.is_none()
+            && self.shadow_color.is_none()
+            && self.shadow_offset.is_none()
+            && self.corner_radii.is_none()
+            && self.scale_3d.is_none()
+            && self.rotation.is_none()
+            && self.opacity.is_none()
+            && self.outline_width.is_none()
+            && self.outline_color.is_none()
+            && self.outline_offset.is_none()
+    }
+}
+
 /// Style properties for a view.
 ///
 /// Uses a builder pattern for ergonomic styling:
@@ -471,6 +721,16 @@ pub struct Style {
     /// The application event loop should call `window.set_cursor()` based on
     /// the hovered view's cursor style.
     pub cursor: CursorStyle,
+
+    // === Outline Properties (Focus Rings) ===
+
+    /// Outline width in pixels (for focus rings).
+    /// Outlines render outside the element bounds, similar to CSS `outline`.
+    pub outline_width: f32,
+    /// Outline color.
+    pub outline_color: Color,
+    /// Gap between element border and outline.
+    pub outline_offset: f32,
 }
 
 impl Style {
@@ -539,6 +799,10 @@ impl Style {
             distortion: 0.0,
             // Interaction defaults
             cursor: CursorStyle::Default,
+            // Outline defaults
+            outline_width: 0.0,
+            outline_color: Color::TRANSPARENT,
+            outline_offset: 2.0, // 2px gap by default
         }
     }
 
@@ -1372,6 +1636,157 @@ impl Style {
         self.cursor = cursor;
         self
     }
+
+    // === Outline Builders ===
+
+    /// Sets the outline (focus ring) properties.
+    ///
+    /// Outlines render outside the element bounds, similar to CSS `outline`.
+    /// Unlike borders, outlines don't affect layout and are commonly used
+    /// for focus indicators.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Focus ring for accessibility
+    /// Style::new()
+    ///     .outline(2.0, Color::from_hex(0x3B82F6));
+    ///
+    /// // Thick outline with custom offset
+    /// Style::new()
+    ///     .outline(3.0, Color::WHITE)
+    ///     .outline_offset(4.0);
+    /// ```
+    #[inline]
+    pub const fn outline(mut self, width: f32, color: Color) -> Self {
+        self.outline_width = width;
+        self.outline_color = color;
+        self
+    }
+
+    /// Sets the outline width.
+    #[inline]
+    pub const fn outline_width(mut self, width: f32) -> Self {
+        self.outline_width = width;
+        self
+    }
+
+    /// Sets the outline color.
+    #[inline]
+    pub const fn outline_color(mut self, color: Color) -> Self {
+        self.outline_color = color;
+        self
+    }
+
+    /// Sets the gap between element border and outline.
+    ///
+    /// A positive value creates space between the element and its outline.
+    /// Default is 2.0 pixels.
+    #[inline]
+    pub const fn outline_offset(mut self, offset: f32) -> Self {
+        self.outline_offset = offset;
+        self
+    }
+
+    // === Style Override Application ===
+
+    /// Applies a [`StyleOverride`] with interpolation.
+    ///
+    /// This is the core method for animated state transitions. It blends
+    /// between the base style and the override based on the interpolation
+    /// factor `t`.
+    ///
+    /// # Arguments
+    ///
+    /// * `override_style` - The style override to apply
+    /// * `t` - Interpolation factor (0.0 = base style, 1.0 = fully applied override)
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let base = Style::new().background(Color::BLUE);
+    /// let hover = StyleOverride::new().background(Color::from_hex(0x60A5FA));
+    ///
+    /// // At t=0.0, returns base style unchanged
+    /// let style_0 = base.apply_override(&hover, 0.0);
+    ///
+    /// // At t=0.5, returns 50% blend
+    /// let style_half = base.apply_override(&hover, 0.5);
+    ///
+    /// // At t=1.0, returns fully overridden style
+    /// let style_1 = base.apply_override(&hover, 1.0);
+    /// ```
+    pub fn apply_override(&self, override_style: &StyleOverride, t: f32) -> Style {
+        let mut result = self.clone();
+
+        // Visual properties
+        if let Some(bg) = override_style.background {
+            result.background = result.background.lerp(bg, t);
+        }
+        if let Some(bw) = override_style.border_width {
+            result.border_width = lerp_f32(result.border_width, bw, t);
+        }
+        if let Some(bc) = override_style.border_color {
+            result.border_color = result.border_color.lerp(bc, t);
+        }
+        if let Some(ss) = override_style.shadow_softness {
+            result.shadow_softness = lerp_f32(result.shadow_softness, ss, t);
+        }
+        if let Some(sc) = override_style.shadow_color {
+            result.shadow_color = result.shadow_color.lerp(sc, t);
+        }
+        if let Some(so) = override_style.shadow_offset {
+            result.shadow_offset = lerp_array(result.shadow_offset, so, t);
+        }
+        if let Some(cr) = override_style.corner_radii {
+            result.corner_radii = lerp_array(result.corner_radii, cr, t);
+        }
+
+        // Transform properties
+        if let Some(s3d) = override_style.scale_3d {
+            result.scale_3d = lerp_array(result.scale_3d, s3d, t);
+        }
+        if let Some(rot) = override_style.rotation {
+            result.rotation = lerp_f32(result.rotation, rot, t);
+        }
+
+        // Opacity (applied to background alpha)
+        if let Some(opacity) = override_style.opacity {
+            let target_alpha = result.background.a * opacity;
+            result.background.a = lerp_f32(result.background.a, target_alpha, t);
+        }
+
+        // Outline properties
+        if let Some(ow) = override_style.outline_width {
+            result.outline_width = lerp_f32(result.outline_width, ow, t);
+        }
+        if let Some(oc) = override_style.outline_color {
+            result.outline_color = result.outline_color.lerp(oc, t);
+        }
+        if let Some(oo) = override_style.outline_offset {
+            result.outline_offset = lerp_f32(result.outline_offset, oo, t);
+        }
+
+        result
+    }
+}
+
+// === Interpolation Helpers ===
+
+/// Linear interpolation between two f32 values.
+#[inline]
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Linear interpolation between two fixed-size arrays.
+#[inline]
+fn lerp_array<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
+    let mut result = a;
+    for i in 0..N {
+        result[i] = lerp_f32(a[i], b[i], t);
+    }
+    result
 }
 
 #[cfg(test)]

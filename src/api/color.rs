@@ -75,6 +75,38 @@ impl Color {
     pub const fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
     }
+
+    /// Linear interpolation between two colors.
+    ///
+    /// Interpolates each RGBA component independently.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - The target color to interpolate towards
+    /// * `t` - Interpolation factor (0.0 = self, 1.0 = other)
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use lumina::Color;
+    ///
+    /// let red = Color::RED;
+    /// let blue = Color::BLUE;
+    ///
+    /// // Halfway between red and blue
+    /// let purple = red.lerp(blue, 0.5);
+    /// assert!((purple.r - 0.5).abs() < 0.001);
+    /// assert!((purple.b - 0.5).abs() < 0.001);
+    /// ```
+    #[inline]
+    pub fn lerp(self, other: Color, t: f32) -> Color {
+        Color {
+            r: self.r + (other.r - self.r) * t,
+            g: self.g + (other.g - self.g) * t,
+            b: self.b + (other.b - self.b) * t,
+            a: self.a + (other.a - self.a) * t,
+        }
+    }
 }
 
 impl Default for Color {

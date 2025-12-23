@@ -27,6 +27,7 @@ mod state;
 mod style;
 pub mod text_content;
 pub mod text_decoration;
+mod transition;
 mod view;
 
 pub use color::Color;
@@ -47,8 +48,9 @@ pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
 pub use style::{
     AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, Style,
-    TextureId,
+    StyleOverride, TextureId,
 };
+pub use transition::Transition;
 pub use text_content::{
     TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
 };

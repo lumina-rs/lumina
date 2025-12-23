@@ -71,7 +71,7 @@ pub use api::{
     DisplayConfig, DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection,
     JustifyContent, Key, KeyEvent, Modifier, Modifiers, Overflow, PointerEvent, PointerEventKind,
     PointerType, Position, Rotation3D, ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId,
-    Style, TextureId, View, ViewId,
+    Style, StyleOverride, TextureId, Transition, View, ViewId,
     // Quad (direct GPU rendering with fluent API)
     Quad,
     // Shape primitives
