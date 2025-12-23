@@ -552,3 +552,51 @@ fn view_tree_get_computed_margin() {
     assert_eq!(m[2], 5.0);
     assert_eq!(m[3], 5.0);
 }
+
+// === generate_render_data Tests ===
+// These test the method used by Frame::view_tree
+
+#[test]
+fn view_tree_generate_render_data_returns_quads_and_text() {
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0).background(Color::WHITE));
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let (quads, text) = tree.generate_render_data();
+
+    // Should have one quad for the background
+    assert_eq!(quads.len(), 1);
+    // No text configured, so text should be empty
+    assert!(text.is_empty());
+}
+
+#[test]
+fn view_tree_generate_render_data_empty_for_transparent() {
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0));
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let (quads, text) = tree.generate_render_data();
+
+    // No background = no quads
+    assert!(quads.is_empty());
+    assert!(text.is_empty());
+}
+
+#[test]
+fn view_tree_generate_render_data_multiple_quads() {
+    let root = View::new()
+        .style(Style::new().width(200.0).height(200.0).background(Color::WHITE))
+        .child(View::new().style(Style::new().width(50.0).height(50.0).background(Color::RED)))
+        .child(View::new().style(Style::new().width(50.0).height(50.0).background(Color::BLUE)));
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let (quads, _text) = tree.generate_render_data();
+
+    // Should have three quads: root + two children
+    assert_eq!(quads.len(), 3);
+}

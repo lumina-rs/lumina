@@ -178,6 +178,13 @@ pub enum LayoutError {
     /// Layout computation failed.
     #[error("Layout computation failed: {0}")]
     ComputationFailed(String),
+
+    /// Text measurer not available.
+    ///
+    /// This occurs when calling layout methods that require text measurement
+    /// but the compositor was not initialized with text support.
+    #[error("Text measurer not available - ensure compositor has text support enabled")]
+    TextMeasurerNotAvailable,
 }
 
 #[cfg(test)]
@@ -324,5 +331,20 @@ mod tests {
         let rect = Rect::new(0.0, 0.0, 50.0, 25.0);
         let (x, y, w, h) = rect.to_physical(2.0);
         assert_eq!((x, y, w, h), (0, 0, 100, 50));
+    }
+
+    #[test]
+    fn layout_error_text_measurer_not_available_display() {
+        let error = LayoutError::TextMeasurerNotAvailable;
+        let message = error.to_string();
+        assert!(message.contains("Text measurer not available"));
+        assert!(message.contains("text support"));
+    }
+
+    #[test]
+    fn layout_error_text_measurer_not_available_debug() {
+        let error = LayoutError::TextMeasurerNotAvailable;
+        let debug = format!("{:?}", error);
+        assert!(debug.contains("TextMeasurerNotAvailable"));
     }
 }

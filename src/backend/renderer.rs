@@ -547,6 +547,8 @@ impl<'window> Renderer<'window> {
             time,
             quads: None,
             cursor: None,
+            #[cfg(feature = "text")]
+            view_tree_quads: None,
         })
     }
 
@@ -587,6 +589,33 @@ impl<'window> Renderer<'window> {
     #[cfg(feature = "text")]
     pub fn clear_text_queue(&mut self) {
         self.compositor.clear_text_queue()
+    }
+
+    /// Computes layout for a ViewTree using the internal text measurer.
+    ///
+    /// This is a convenience method that calls `tree.compute_layout_with_text()`
+    /// using the Renderer's internal TextRenderer for measurement.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// renderer.layout_view_tree(&mut tree, window_width, window_height)?;
+    /// renderer.frame(clear, time)?.view_tree(&tree).present()?;
+    /// ```
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn layout_view_tree(
+        &mut self,
+        tree: &mut crate::layout::ViewTree,
+        width: f32,
+        height: f32,
+    ) -> Result<(), crate::layout::LayoutError> {
+        let text_renderer = self
+            .compositor
+            .text_renderer_mut()
+            .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
+        tree.compute_layout_with_text(width, height, text_renderer)
     }
 
     // ========================================================================
@@ -719,6 +748,9 @@ pub struct Frame<'r, 'window> {
     time: f32,
     quads: Option<&'r [Quad]>,
     cursor: Option<&'r CursorPosition>,
+    /// Owned quads from ViewTree (feature-gated to avoid allocation when not used)
+    #[cfg(feature = "text")]
+    view_tree_quads: Option<Vec<Quad>>,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
@@ -756,6 +788,35 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
+    /// Renders a ViewTree, including both quads and positioned text.
+    ///
+    /// This extracts quads and text from the tree, queues the text for rendering,
+    /// and stores the quads for the render pass. Equivalent to:
+    ///
+    /// ```ignore
+    /// compositor.queue_positioned_text(&tree.generate_positioned_text());
+    /// frame.quads(&tree.generate_quads())
+    /// ```
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// renderer.layout_view_tree(&mut tree, w, h)?;
+    /// renderer.frame(clear, time)?
+    ///     .view_tree(&tree)
+    ///     .present()?;
+    /// ```
+    ///
+    /// Requires the `text` feature.
+    #[must_use]
+    #[cfg(feature = "text")]
+    pub fn view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+        let (quads, text) = tree.generate_render_data();
+        self.renderer.compositor.queue_positioned_text(&text);
+        self.view_tree_quads = Some(quads);
+        self
+    }
+
     /// Executes all draw commands and presents the frame.
     ///
     /// Automatically detects quads with backdrop blur materials and renders them
@@ -774,6 +835,16 @@ impl<'r, 'window> Frame<'r, 'window> {
                 label: Some("Renderer Frame Encoder"),
             });
 
+        // Get effective quads (prefer view_tree_quads if set)
+        #[cfg(feature = "text")]
+        let quads = if let Some(ref vt_quads) = self.view_tree_quads {
+            vt_quads.as_slice()
+        } else {
+            self.quads.unwrap_or(&[])
+        };
+        #[cfg(not(feature = "text"))]
+        let quads = self.quads.unwrap_or(&[]);
+
         // Use auto-backdrop rendering which automatically detects materials
         // with backdrop blur and handles them correctly
         self.renderer.compositor.render_with_auto_backdrop(
@@ -782,7 +853,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             AutoBackdropRequest {
                 encoder: &mut encoder,
                 output: &self.view,
-                quads: self.quads.unwrap_or(&[]),
+                quads,
                 clear_color: self.clear_color,
                 time: self.time,
                 texture: None,
