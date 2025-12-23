@@ -273,8 +273,32 @@ impl ViewTree {
         let width = layout.size.width;
         let height = layout.size.height;
 
-        // Only generate a quad if the view has visible content
         let style = &view.style;
+
+        // Generate outline quad FIRST (renders behind the main element)
+        if style.outline_width > 0.0 && style.outline_color.a > 0.0 {
+            let total_offset = style.outline_offset + style.outline_width / 2.0;
+            let outline_radii = [
+                (style.corner_radii[0] + total_offset).max(0.0),
+                (style.corner_radii[1] + total_offset).max(0.0),
+                (style.corner_radii[2] + total_offset).max(0.0),
+                (style.corner_radii[3] + total_offset).max(0.0),
+            ];
+            let outline_z = style.z_index - 0.001;
+
+            quads.push((
+                outline_z,
+                Quad {
+                    position: [x - total_offset, y - total_offset, outline_z],
+                    size: [width + total_offset * 2.0, height + total_offset * 2.0],
+                    style: Style::new()
+                        .border(style.outline_width, style.outline_color)
+                        .corner_radii(outline_radii),
+                },
+            ));
+        }
+
+        // Only generate a quad if the view has visible content
         if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
             quads.push((
                 style.z_index,
@@ -1408,6 +1432,35 @@ impl ViewTree {
 
         // Compute effective style with animations applied
         let effective_style = self.compute_effective_style(view);
+
+        // Generate outline quad FIRST (renders behind the main element)
+        // Outlines are used for focus rings and render outside the element bounds
+        if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
+            // Total offset from element edge to outline center
+            let total_offset = effective_style.outline_offset + effective_style.outline_width / 2.0;
+
+            // Expand corner radii to maintain consistent gap around corners
+            let outline_radii = [
+                (effective_style.corner_radii[0] + total_offset).max(0.0),
+                (effective_style.corner_radii[1] + total_offset).max(0.0),
+                (effective_style.corner_radii[2] + total_offset).max(0.0),
+                (effective_style.corner_radii[3] + total_offset).max(0.0),
+            ];
+
+            // Outline z-index is slightly behind the main element
+            let outline_z = effective_style.z_index - 0.001;
+
+            quads.push((
+                outline_z,
+                Quad {
+                    position: [x - total_offset, y - total_offset, outline_z],
+                    size: [width + total_offset * 2.0, height + total_offset * 2.0],
+                    style: Style::new()
+                        .border(effective_style.outline_width, effective_style.outline_color)
+                        .corner_radii(outline_radii),
+                },
+            ));
+        }
 
         // Only generate a quad if the view has visible content
         if effective_style.background.a > 0.0

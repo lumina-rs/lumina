@@ -600,3 +600,163 @@ fn view_tree_generate_render_data_multiple_quads() {
     // Should have three quads: root + two children
     assert_eq!(quads.len(), 3);
 }
+
+// === Outline / Focus Ring Tests ===
+
+#[test]
+fn view_tree_generate_quads_with_outline() {
+    // View with outline (focus ring) should generate 2 quads:
+    // 1. Outline quad (border only, behind)
+    // 2. Main element quad
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::WHITE)
+                .outline(2.0, Color::BLUE),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let quads = tree.generate_quads();
+    assert_eq!(quads.len(), 2, "should have outline + main quad");
+
+    // First quad should be the outline (lower z-index)
+    let outline_quad = &quads[0];
+    assert!(
+        outline_quad.position[2] < quads[1].position[2],
+        "outline should be behind main element"
+    );
+
+    // Outline should be larger than main element (expanded by offset + width/2)
+    let default_offset = 2.0; // Style::new() defaults outline_offset to 2.0
+    let width = 2.0;
+    let expansion = default_offset + width / 2.0;
+    assert_eq!(
+        outline_quad.size[0],
+        100.0 + expansion * 2.0,
+        "outline width should be expanded"
+    );
+    assert_eq!(
+        outline_quad.size[1],
+        100.0 + expansion * 2.0,
+        "outline height should be expanded"
+    );
+
+    // Outline quad should have border but transparent background
+    assert_eq!(outline_quad.style.background.a, 0.0);
+    assert!(outline_quad.style.border_width > 0.0);
+    assert_eq!(outline_quad.style.border_color, Color::BLUE);
+}
+
+#[test]
+fn view_tree_generate_quads_no_outline_when_transparent() {
+    // Outline with transparent color should not generate extra quad
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::WHITE)
+                .outline(2.0, Color::TRANSPARENT),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let quads = tree.generate_quads();
+    assert_eq!(quads.len(), 1, "transparent outline should not add quad");
+}
+
+#[test]
+fn view_tree_generate_quads_no_outline_when_zero_width() {
+    // Zero-width outline should not generate extra quad
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::WHITE)
+                .outline(0.0, Color::BLUE),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let quads = tree.generate_quads();
+    assert_eq!(quads.len(), 1, "zero-width outline should not add quad");
+}
+
+#[test]
+fn view_tree_outline_respects_corner_radii() {
+    // Outline corner radii should be expanded to maintain consistent gap
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::WHITE)
+                .corner_radius(8.0)
+                .outline(2.0, Color::BLUE)
+                .outline_offset(4.0),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let quads = tree.generate_quads();
+    assert_eq!(quads.len(), 2);
+
+    let outline_quad = &quads[0];
+    // Outline radii should be expanded by total_offset (4.0 + 2.0/2.0 = 5.0)
+    let expected_radius = 8.0 + 5.0;
+    assert_eq!(outline_quad.style.corner_radii[0], expected_radius);
+    assert_eq!(outline_quad.style.corner_radii[1], expected_radius);
+    assert_eq!(outline_quad.style.corner_radii[2], expected_radius);
+    assert_eq!(outline_quad.style.corner_radii[3], expected_radius);
+}
+
+#[test]
+fn view_tree_animated_quads_with_outline() {
+    use crate::api::{StyleOverride, Transition};
+
+    // View with focus style that adds outline
+    let root = View::new()
+        .with_style(|s| s.width(100.0).height(100.0).background(Color::WHITE))
+        .focused_style(StyleOverride::new().outline(2.0, Color::BLUE))
+        .transition(Transition::SNAPPY);
+
+    let root_id = root.id();
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Not focused - no outline
+    let quads = tree.generate_animated_quads();
+    assert_eq!(quads.len(), 1, "unfocused view should have no outline");
+
+    // Set focus and tick animation
+    tree.set_focus(Some(root_id));
+    tree.set_focus_visible(true);
+
+    // Run animation to completion
+    for _ in 0..100 {
+        tree.update_animations(1.0 / 60.0);
+    }
+
+    let quads = tree.generate_animated_quads();
+    assert_eq!(quads.len(), 2, "focused view should have outline quad");
+}
+
+#[test]
+fn view_tree_outline_only_view() {
+    // View with only outline, no background - should still generate outline quad
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0).outline(2.0, Color::BLUE));
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let quads = tree.generate_quads();
+    assert_eq!(quads.len(), 1, "outline-only view should generate 1 quad");
+
+    // Should be the outline quad
+    assert!(quads[0].style.border_width > 0.0);
+    assert_eq!(quads[0].style.background.a, 0.0);
+}

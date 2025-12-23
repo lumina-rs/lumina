@@ -305,6 +305,42 @@ impl Engine {
     pub fn late_uniforms(&self) -> LateUniforms {
         LateUniforms::from_cursor(&self.cursor)
     }
+
+    // ========================================================================
+    // ViewTree Animation Integration
+    // ========================================================================
+
+    /// Updates ViewTree animations using the engine's tick rate.
+    ///
+    /// This is a convenience method that calls [`ViewTree::update_animations`]
+    /// with the correct delta time based on the engine's configured tick rate.
+    ///
+    /// # Returns
+    ///
+    /// `true` if any animations are still in progress, `false` if all are at rest.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Engine, ViewTree};
+    ///
+    /// let mut engine = Engine::new(240);
+    /// let mut view_tree = ViewTree::new(root_view)?;
+    ///
+    /// // In your simulation loop
+    /// engine.update_timing();
+    /// while engine.consume_tick() {
+    ///     engine.tick_view_tree_animations(&mut view_tree);
+    /// }
+    ///
+    /// // Then render with animated styles
+    /// let quads = view_tree.generate_animated_quads();
+    /// ```
+    #[inline]
+    pub fn tick_view_tree_animations(&self, view_tree: &mut crate::layout::ViewTree) -> bool {
+        let dt = self.tick_rate.as_secs_f32();
+        view_tree.update_animations(dt)
+    }
 }
 
 #[cfg(test)]
@@ -400,5 +436,78 @@ mod tests {
 
         assert_eq!(x, 100.0);
         assert_eq!(y, 200.0);
+    }
+
+    #[test]
+    fn test_tick_view_tree_animations_no_interactive_views() {
+        use crate::api::View;
+        use crate::layout::ViewTree;
+
+        let engine = Engine::new(240);
+        let view = View::new();
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
+
+        // No interactive views, should return false (no animations)
+        let animating = engine.tick_view_tree_animations(&mut tree);
+        assert!(!animating);
+    }
+
+    #[test]
+    fn test_tick_view_tree_animations_with_interactive_view() {
+        use crate::api::{Color, StyleOverride, Transition, View};
+        use crate::layout::ViewTree;
+
+        let engine = Engine::new(240);
+
+        // Create a view with interactive styles
+        let view = View::new()
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = Color::from_rgba(0.2, 0.4, 0.8, 1.0);
+                s
+            })
+            .hover_style(StyleOverride::new().background(Color::from_rgba(0.3, 0.5, 0.9, 1.0)))
+            .transition(Transition::SNAPPY);
+
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
+
+        // Initial tick - no state changes yet, should return false
+        let animating = engine.tick_view_tree_animations(&mut tree);
+        assert!(!animating);
+    }
+
+    #[test]
+    fn test_tick_view_tree_animations_uses_tick_rate() {
+        use crate::api::{Color, StyleOverride, Transition, View};
+        use crate::layout::ViewTree;
+
+        // Create engines with different tick rates
+        let engine_60hz = Engine::new(60);
+        let engine_240hz = Engine::new(240);
+
+        // Verify tick rates are correct
+        assert!((engine_60hz.tick_rate().as_secs_f32() - 1.0 / 60.0).abs() < 0.0001);
+        assert!((engine_240hz.tick_rate().as_secs_f32() - 1.0 / 240.0).abs() < 0.0001);
+
+        // Create identical views
+        let create_view = || {
+            View::new()
+                .with_style(|mut s| {
+                    s.width = 100.0.into();
+                    s.height = 100.0.into();
+                    s.background = Color::from_rgba(0.2, 0.4, 0.8, 1.0);
+                    s
+                })
+                .hover_style(StyleOverride::new().background(Color::from_rgba(0.3, 0.5, 0.9, 1.0)))
+                .transition(Transition::SMOOTH)
+        };
+
+        let mut tree_60 = ViewTree::new(create_view()).expect("failed to create view tree");
+        let mut tree_240 = ViewTree::new(create_view()).expect("failed to create view tree");
+
+        // Both should work without error
+        engine_60hz.tick_view_tree_animations(&mut tree_60);
+        engine_240hz.tick_view_tree_animations(&mut tree_240);
     }
 }
