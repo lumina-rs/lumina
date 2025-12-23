@@ -2,7 +2,11 @@
 //!
 //! Separated from style.rs to keep the main module under 1500 lines.
 
-use super::*;
+use crate::api::style::{
+    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, Style,
+    StyleOverride, TextureId,
+};
+use crate::api::Color;
 
 // === TextureId Tests ===
 
