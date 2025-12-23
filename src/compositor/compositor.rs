@@ -1804,8 +1804,32 @@ impl Compositor {
     #[cfg(feature = "text")]
     pub fn queue_positioned_text(&mut self, text_items: &[PositionedText]) {
         use crate::compositor::state::QueuedText;
+        use crate::text::TextStyle;
 
         for item in text_items {
+            // Build TextStyle if shadow or outline is present
+            let style = if item.shadow.is_some() || item.outline.is_some() {
+                let mut ts = TextStyle::new().fill(item.color);
+
+                if let Some(shadow) = &item.shadow {
+                    let shadow_color = [shadow.color.r, shadow.color.g, shadow.color.b, shadow.color.a];
+                    if shadow.blur > 0.0 {
+                        ts = ts.shadow_blur(shadow_color, shadow.offset, shadow.blur);
+                    } else {
+                        ts = ts.shadow(shadow_color, shadow.offset);
+                    }
+                }
+
+                if let Some(outline) = &item.outline {
+                    let outline_color = [outline.color.r, outline.color.g, outline.color.b, outline.color.a];
+                    ts = ts.outline(outline_color, outline.width);
+                }
+
+                Some(ts)
+            } else {
+                None
+            };
+
             self.state.queued_text.push(QueuedText {
                 content: item.text.clone(),
                 position: [item.x, item.y],
@@ -1814,7 +1838,7 @@ impl Compositor {
                 color: Color::new(item.color[0], item.color[1], item.color[2], item.color[3]),
                 max_width: Some(item.width),
                 scalable: false,
-                style: None,
+                style,
             });
         }
     }

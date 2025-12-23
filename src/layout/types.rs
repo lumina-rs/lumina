@@ -8,7 +8,7 @@
 
 use taffy::NodeId;
 
-use crate::api::text_content::TextOverflow;
+use crate::api::text_content::{TextOutline, TextOverflow, TextShadow};
 use crate::api::{Quad, ViewId};
 
 /// A group of quads that share the same clip rect.
@@ -162,6 +162,10 @@ pub struct PositionedText {
     pub overflow: TextOverflow,
     /// Clip bounds [x, y, width, height] for rendering, if applicable
     pub clip_bounds: Option<[f32; 4]>,
+    /// Optional drop shadow effect
+    pub shadow: Option<TextShadow>,
+    /// Optional outline/stroke effect
+    pub outline: Option<TextOutline>,
 }
 
 /// Errors that can occur during layout operations.

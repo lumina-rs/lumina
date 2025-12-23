@@ -317,7 +317,8 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                     View::new()
                         .text("Squircle Button")
                         .font_size(22.0)
-                        .text_color(Color::WHITE),
+                        .text_color(Color::WHITE)
+                        .text_shadow(Color::BLACK.with_alpha(0.5), [2.0, 2.0]),
                 )
                 .child(
                     View::new()

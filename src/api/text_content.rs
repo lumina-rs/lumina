@@ -21,6 +21,75 @@ use crate::api::Color;
 /// Default font size in logical pixels.
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 
+/// Text shadow configuration.
+///
+/// Defines a drop shadow effect for text, with color, offset, and optional blur.
+///
+/// # Example
+///
+/// ```ignore
+/// // Hard shadow
+/// let shadow = TextShadow::new(Color::BLACK.with_alpha(0.6), [2.0, 2.0]);
+///
+/// // Soft shadow with blur
+/// let soft = TextShadow::new(Color::BLACK.with_alpha(0.4), [3.0, 3.0]).blur(4.0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextShadow {
+    /// Shadow color (typically semi-transparent black).
+    pub color: Color,
+    /// Shadow offset [x, y] in logical pixels.
+    pub offset: [f32; 2],
+    /// Shadow blur radius in logical pixels (0.0 = hard shadow).
+    pub blur: f32,
+}
+
+impl TextShadow {
+    /// Creates a new text shadow with the given color and offset.
+    ///
+    /// Blur defaults to 0.0 (hard shadow).
+    #[inline]
+    pub fn new(color: Color, offset: [f32; 2]) -> Self {
+        Self {
+            color,
+            offset,
+            blur: 0.0,
+        }
+    }
+
+    /// Sets the blur radius for a soft shadow effect.
+    #[inline]
+    pub fn blur(mut self, blur: f32) -> Self {
+        self.blur = blur;
+        self
+    }
+}
+
+/// Text outline/stroke configuration.
+///
+/// Defines an outline effect around text characters.
+///
+/// # Example
+///
+/// ```ignore
+/// let outline = TextOutline::new(Color::BLACK, 1.5);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextOutline {
+    /// Outline color.
+    pub color: Color,
+    /// Outline width in logical pixels.
+    pub width: f32,
+}
+
+impl TextOutline {
+    /// Creates a new text outline with the given color and width.
+    #[inline]
+    pub fn new(color: Color, width: f32) -> Self {
+        Self { color, width }
+    }
+}
+
 /// Default line height ratio (multiplied by font size).
 pub const DEFAULT_LINE_HEIGHT_RATIO: f32 = 1.2;
 
@@ -95,6 +164,10 @@ pub struct TextContent {
     pub valign: TextValign,
     /// Overflow behavior when text exceeds bounds.
     pub overflow: TextOverflow,
+    /// Optional drop shadow effect.
+    pub shadow: Option<TextShadow>,
+    /// Optional outline/stroke effect.
+    pub outline: Option<TextOutline>,
 }
 
 impl Default for TextContent {
@@ -107,6 +180,8 @@ impl Default for TextContent {
             align: TextAlign::default(),
             valign: TextValign::default(),
             overflow: TextOverflow::default(),
+            shadow: None,
+            outline: None,
         }
     }
 }
@@ -194,6 +269,72 @@ impl TextContent {
     #[inline]
     pub fn wrap(self, max_lines: Option<u32>) -> Self {
         self.overflow(TextOverflow::Wrap { max_lines })
+    }
+
+    /// Adds a hard drop shadow to the text.
+    ///
+    /// # Arguments
+    ///
+    /// * `color` - Shadow color (typically semi-transparent black)
+    /// * `offset` - Shadow displacement [x, y] in pixels
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let content = TextContent::new("Shadowed")
+    ///     .shadow(Color::BLACK.with_alpha(0.6), [2.0, 2.0]);
+    /// ```
+    #[inline]
+    pub fn shadow(mut self, color: Color, offset: [f32; 2]) -> Self {
+        self.shadow = Some(TextShadow::new(color, offset));
+        self
+    }
+
+    /// Adds a blurred drop shadow to the text.
+    ///
+    /// # Arguments
+    ///
+    /// * `color` - Shadow color (typically semi-transparent black)
+    /// * `offset` - Shadow displacement [x, y] in pixels
+    /// * `blur` - Shadow blur radius in pixels
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let content = TextContent::new("Soft Shadow")
+    ///     .shadow_blur(Color::BLACK.with_alpha(0.4), [3.0, 3.0], 4.0);
+    /// ```
+    #[inline]
+    pub fn shadow_blur(mut self, color: Color, offset: [f32; 2], blur: f32) -> Self {
+        self.shadow = Some(TextShadow::new(color, offset).blur(blur));
+        self
+    }
+
+    /// Adds an outline/stroke to the text.
+    ///
+    /// # Arguments
+    ///
+    /// * `color` - Outline color
+    /// * `width` - Outline thickness in pixels
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let content = TextContent::new("Outlined")
+    ///     .outline(Color::BLACK, 1.5);
+    /// ```
+    #[inline]
+    pub fn outline(mut self, color: Color, width: f32) -> Self {
+        self.outline = Some(TextOutline::new(color, width));
+        self
+    }
+
+    /// Returns true if this text content has any styling effects.
+    ///
+    /// Returns true if shadow or outline are set.
+    #[inline]
+    pub fn has_effects(&self) -> bool {
+        self.shadow.is_some() || self.outline.is_some()
     }
 
     /// Returns true if the text content is empty.
@@ -313,5 +454,124 @@ mod tests {
     #[test]
     fn text_overflow_default() {
         assert_eq!(TextOverflow::default(), TextOverflow::Clip);
+    }
+
+    // === TextShadow Tests ===
+
+    #[test]
+    fn text_shadow_new() {
+        let shadow = TextShadow::new(Color::BLACK, [2.0, 3.0]);
+        assert_eq!(shadow.color, Color::BLACK);
+        assert_eq!(shadow.offset, [2.0, 3.0]);
+        assert_eq!(shadow.blur, 0.0);
+    }
+
+    #[test]
+    fn text_shadow_with_blur() {
+        let shadow = TextShadow::new(Color::BLACK, [2.0, 2.0]).blur(4.0);
+        assert_eq!(shadow.offset, [2.0, 2.0]);
+        assert!((shadow.blur - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_shadow_custom_color() {
+        let color = Color::from_rgba(0.0, 0.0, 0.0, 0.5);
+        let shadow = TextShadow::new(color, [1.0, 1.0]);
+        assert_eq!(shadow.color.a, 0.5);
+    }
+
+    // === TextOutline Tests ===
+
+    #[test]
+    fn text_outline_new() {
+        let outline = TextOutline::new(Color::BLACK, 1.5);
+        assert_eq!(outline.color, Color::BLACK);
+        assert!((outline.width - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_outline_custom_color() {
+        let outline = TextOutline::new(Color::WHITE, 2.0);
+        assert_eq!(outline.color, Color::WHITE);
+        assert!((outline.width - 2.0).abs() < 0.001);
+    }
+
+    // === TextContent Shadow/Outline Tests ===
+
+    #[test]
+    fn text_content_shadow() {
+        let content = TextContent::new("Test")
+            .shadow(Color::BLACK, [2.0, 2.0]);
+
+        assert!(content.shadow.is_some());
+        let shadow = content.shadow.unwrap();
+        assert_eq!(shadow.offset, [2.0, 2.0]);
+        assert_eq!(shadow.blur, 0.0);
+    }
+
+    #[test]
+    fn text_content_shadow_blur() {
+        let content = TextContent::new("Test")
+            .shadow_blur(Color::BLACK, [3.0, 3.0], 4.0);
+
+        assert!(content.shadow.is_some());
+        let shadow = content.shadow.unwrap();
+        assert_eq!(shadow.offset, [3.0, 3.0]);
+        assert!((shadow.blur - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_content_outline() {
+        let content = TextContent::new("Test")
+            .outline(Color::BLACK, 1.5);
+
+        assert!(content.outline.is_some());
+        let outline = content.outline.unwrap();
+        assert_eq!(outline.color, Color::BLACK);
+        assert!((outline.width - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_content_has_effects() {
+        let plain = TextContent::new("Test");
+        assert!(!plain.has_effects());
+
+        let with_shadow = TextContent::new("Test")
+            .shadow(Color::BLACK, [2.0, 2.0]);
+        assert!(with_shadow.has_effects());
+
+        let with_outline = TextContent::new("Test")
+            .outline(Color::BLACK, 1.0);
+        assert!(with_outline.has_effects());
+
+        let with_both = TextContent::new("Test")
+            .shadow(Color::BLACK, [2.0, 2.0])
+            .outline(Color::WHITE, 1.0);
+        assert!(with_both.has_effects());
+    }
+
+    #[test]
+    fn text_content_default_no_effects() {
+        let content = TextContent::default();
+        assert!(content.shadow.is_none());
+        assert!(content.outline.is_none());
+        assert!(!content.has_effects());
+    }
+
+    #[test]
+    fn text_content_full_builder_chain() {
+        let content = TextContent::new("Styled Text")
+            .font_size(24.0)
+            .color(Color::WHITE)
+            .centered()
+            .shadow(Color::BLACK.with_alpha(0.6), [2.0, 2.0])
+            .outline(Color::BLACK, 1.0);
+
+        assert_eq!(content.text, "Styled Text");
+        assert_eq!(content.font_size, 24.0);
+        assert_eq!(content.color, Color::WHITE);
+        assert_eq!(content.align, TextAlign::Center);
+        assert!(content.shadow.is_some());
+        assert!(content.outline.is_some());
     }
 }

@@ -4,7 +4,7 @@
 use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
 use crate::api::ime::ImeEvent;
-use crate::api::text_content::{TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
+use crate::api::text_content::{TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::transition::Transition;
 use crate::api::style::StyleOverride;
 use crate::api::{Color, Style, TextureId};
@@ -513,6 +513,62 @@ impl View {
     #[inline]
     pub fn text_content(&self) -> Option<&TextContent> {
         self.text_content.as_ref()
+    }
+
+    // === Text Styling Methods ===
+
+    /// Adds a hard drop shadow to the text.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Shadowed Text")
+    ///     .text_shadow(Color::BLACK.with_alpha(0.6), [2.0, 2.0])
+    /// ```
+    #[inline]
+    pub fn text_shadow(mut self, color: Color, offset: [f32; 2]) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.shadow = Some(TextShadow::new(color, offset));
+        self
+    }
+
+    /// Adds a blurred drop shadow to the text.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Soft Shadow")
+    ///     .text_blur_shadow(Color::BLACK.with_alpha(0.4), [3.0, 3.0], 4.0)
+    /// ```
+    #[inline]
+    pub fn text_blur_shadow(mut self, color: Color, offset: [f32; 2], blur: f32) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.shadow = Some(TextShadow::new(color, offset).blur(blur));
+        self
+    }
+
+    /// Adds an outline/stroke to the text.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Outlined Text")
+    ///     .text_outline(Color::BLACK, 1.5)
+    /// ```
+    #[inline]
+    pub fn text_outline(mut self, color: Color, width: f32) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.outline = Some(TextOutline::new(color, width));
+        self
     }
 
     // === Accessibility Methods (requires `a11y` feature) ===
@@ -1762,6 +1818,82 @@ mod tests {
         states.insert(InteractionState::Pressed);
         states.insert(InteractionState::Disabled);
         assert_eq!(states.len(), 5);
+    }
+
+    // === Text Styling Tests ===
+
+    #[test]
+    fn view_text_shadow_sets_shadow() {
+        let view = View::new()
+            .text("Test")
+            .text_shadow(Color::BLACK, [2.0, 2.0]);
+
+        let tc = view.text_content().expect("should have text content");
+        assert!(tc.shadow.is_some());
+        let shadow = tc.shadow.unwrap();
+        assert_eq!(shadow.color, Color::BLACK);
+        assert_eq!(shadow.offset, [2.0, 2.0]);
+        assert_eq!(shadow.blur, 0.0);
+    }
+
+    #[test]
+    fn view_text_shadow_creates_text_content_if_missing() {
+        let view = View::new().text_shadow(Color::BLACK, [1.0, 1.0]);
+        assert!(view.text_content().is_some());
+        assert!(view.text_content().unwrap().shadow.is_some());
+    }
+
+    #[test]
+    fn view_text_blur_shadow_sets_blurred_shadow() {
+        let view = View::new()
+            .text("Test")
+            .text_blur_shadow(Color::BLACK.with_alpha(0.5), [3.0, 3.0], 4.0);
+
+        let tc = view.text_content().expect("should have text content");
+        assert!(tc.shadow.is_some());
+        let shadow = tc.shadow.unwrap();
+        assert_eq!(shadow.offset, [3.0, 3.0]);
+        assert!((shadow.blur - 4.0).abs() < 0.001);
+        assert!((shadow.color.a - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn view_text_outline_sets_outline() {
+        let view = View::new()
+            .text("Test")
+            .text_outline(Color::BLACK, 1.5);
+
+        let tc = view.text_content().expect("should have text content");
+        assert!(tc.outline.is_some());
+        let outline = tc.outline.unwrap();
+        assert_eq!(outline.color, Color::BLACK);
+        assert!((outline.width - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn view_text_outline_creates_text_content_if_missing() {
+        let view = View::new().text_outline(Color::WHITE, 2.0);
+        assert!(view.text_content().is_some());
+        assert!(view.text_content().unwrap().outline.is_some());
+    }
+
+    #[test]
+    fn view_text_styling_full_chain() {
+        let view = View::new()
+            .text("Styled Button")
+            .font_size(22.0)
+            .text_color(Color::WHITE)
+            .text_centered()
+            .text_shadow(Color::BLACK.with_alpha(0.6), [2.0, 2.0])
+            .text_outline(Color::BLACK, 1.0);
+
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.text, "Styled Button");
+        assert!((tc.font_size - 22.0).abs() < 0.001);
+        assert_eq!(tc.color, Color::WHITE);
+        assert_eq!(tc.align, TextAlign::Center);
+        assert!(tc.shadow.is_some());
+        assert!(tc.outline.is_some());
     }
 
     // === Accessibility Tests (feature-gated) ===

@@ -539,6 +539,8 @@ impl ViewTree {
                 color: [tc.color.r, tc.color.g, tc.color.b, tc.color.a],
                 overflow: tc.overflow,
                 clip_bounds: Some([content_x, content_y, content_width, content_height]),
+                shadow: tc.shadow,
+                outline: tc.outline,
             });
         }
 

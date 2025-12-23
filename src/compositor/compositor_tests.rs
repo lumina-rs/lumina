@@ -419,6 +419,8 @@ fn compositor_queue_positioned_text() {
             color: [1.0, 0.5, 0.25, 1.0],
             overflow: TextOverflow::Clip,
             clip_bounds: None,
+            shadow: None,
+            outline: None,
         },
         PositionedText {
             view_id: view2.id(),
@@ -432,6 +434,8 @@ fn compositor_queue_positioned_text() {
             color: [0.0, 1.0, 0.0, 0.8],
             overflow: TextOverflow::Ellipsis,
             clip_bounds: None,
+            shadow: None,
+            outline: None,
         },
     ];
 
@@ -500,6 +504,8 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         color: [1.0; 4],
         overflow: TextOverflow::Clip,
         clip_bounds: None,
+        shadow: None,
+        outline: None,
     }];
 
     compositor.queue_positioned_text(&positioned_text);
