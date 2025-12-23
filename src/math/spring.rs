@@ -263,6 +263,15 @@ impl Spring1D {
     /// # Returns
     /// `true` if the spring is still animating, `false` if at rest
     pub fn update(&mut self, dt: f32) -> bool {
+        // For very high stiffness (like Transition::INSTANT), snap directly to avoid
+        // numerical instability in the spring simulation. Semi-implicit Euler becomes
+        // unstable when stiffness * dt^2 > 1.
+        if self.stiffness > 5000.0 {
+            self.current = self.target;
+            self.velocity = 0.0;
+            return false;
+        }
+
         let (new_position, new_velocity) = spring_step(
             self.current,
             self.velocity,

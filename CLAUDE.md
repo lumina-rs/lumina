@@ -547,7 +547,26 @@ When you notice a smell:
 
 #### Known Technical Debt
 
-*None currently tracked.*
+1. **`width_percent`/`height_percent` API is counterintuitive** - `width_percent(1.0)` sets `Dimension::Percent(1.0)` which means 1%, not 100%. Most graphics APIs use `1.0` to mean 100%. Should either:
+   - Change to use 0.0-1.0 range where 1.0 = 100%
+   - Rename to `width_percent_raw` and add `width_fraction(0.0..=1.0)`
+   - Document clearly that the parameter is the actual percentage (1.0 = 1%, 100.0 = 100%)
+
+2. **Root views require explicit pixel sizes** - Percentage-based sizing doesn't work for root views since there's no parent context. Users must use `Dimension::Px(width)` for root. Consider adding `Style::fill()` or similar that means "fill available space" and works correctly for roots.
+
+3. **Hit testing doesn't bubble to parents** - When a child view (e.g., text label inside button) is clicked, hit testing returns the child, not the interactive parent. This breaks hover/pressed states for composite widgets. Need either:
+   - `pointer_events: none` style property (like CSS)
+   - Or automatic bubbling to find nearest interactive ancestor
+
+4. **`Quad::to_instance()` vs `to_instance_with()` silent failure trap** - Having both `to_instance()` (no compositor) and `to_instance_with(compositor)` methods means users can easily use the wrong one. When `to_instance()` is used on quads with material effects (borders, shadows, gradients), the effects silently don't render - no error, just missing visuals. Consider:
+   - Deprecating `to_instance()` and requiring compositor for all conversions
+   - Or making `to_instance()` panic/warn when `has_effects()` is true
+   - Or renaming to `to_instance_without_materials()` to make the limitation obvious
+
+5. **ViewTree → Rendering flow is disconnected** - `ViewTree::generate_quads()` returns `Vec<Quad>`, but there's no obvious path to render them with material support. Users must know to call `to_instance_with(compositor)` on each quad. The natural flow `tree.generate_quads().iter().map(|q| q.into()).collect()` silently breaks material effects. Consider:
+   - Adding `ViewTree::generate_instances(&mut compositor)` that returns `Vec<QuadInstance>` directly
+   - Or `Compositor::render_quads(&[Quad])` that handles conversion internally
+   - Or documenting this prominently in ViewTree
 
 ### No Workarounds for Architectural Issues
 

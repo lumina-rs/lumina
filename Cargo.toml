@@ -330,6 +330,10 @@ path = "examples/state/state_demo.rs"
 name = "state_ui_demo"
 path = "examples/state/state_ui_demo.rs"
 
+[[example]]
+name = "interactive_states_demo"
+path = "examples/state/interactive_states_demo.rs"
+
 # --- Performance ---
 [[example]]
 name = "benchmark"

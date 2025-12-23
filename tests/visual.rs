@@ -28,6 +28,7 @@
 //! - `tests/golden/edge_cases/` - Edge case handling
 //! - `tests/golden/shapes/` - Shape primitives (ellipse, triangles, polygons, lines)
 //! - `tests/golden/optical/` - Optical material effects (specular, inset, presets)
+//! - `tests/golden/interactive/` - Interactive states (hover, focus, pressed, etc.)
 
 mod common;
 
@@ -60,3 +61,6 @@ mod shapes;
 
 #[path = "visual/optical.rs"]
 mod optical;
+
+#[path = "visual/interactive_states.rs"]
+mod interactive_states;

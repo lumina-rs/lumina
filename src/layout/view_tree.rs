@@ -276,6 +276,8 @@ impl ViewTree {
         let style = &view.style;
 
         // Generate outline quad FIRST (renders behind the main element)
+        // Uses SDF border rendering for efficient stroke-only rendering.
+        // Requires material registration via Quad::to_instance_with(compositor).
         if style.outline_width > 0.0 && style.outline_color.a > 0.0 {
             let total_offset = style.outline_offset + style.outline_width / 2.0;
             let outline_radii = [
@@ -284,7 +286,10 @@ impl ViewTree {
                 (style.corner_radii[2] + total_offset).max(0.0),
                 (style.corner_radii[3] + total_offset).max(0.0),
             ];
-            let outline_z = style.z_index - 0.001;
+            // Outline renders slightly in front to avoid being covered by parent backgrounds.
+            // Since the outline is physically outside the element bounds (due to offset),
+            // it will still appear as a ring around the element, not on top of it.
+            let outline_z = style.z_index + 0.001;
 
             quads.push((
                 outline_z,
@@ -547,6 +552,15 @@ impl ViewTree {
         (self.generate_quads(), self.generate_positioned_text())
     }
 
+    /// Convenience method to generate animated quads and positioned text.
+    ///
+    /// Like [`generate_render_data`](Self::generate_render_data), but applies
+    /// interactive style transitions (hover, focus, pressed, etc.) to the quads.
+    /// Use this when your UI has interactive elements with style overrides.
+    pub fn generate_animated_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
+        (self.generate_animated_quads(), self.generate_positioned_text())
+    }
+
     // ==========================================================================
     // Hit Testing & Bounds Queries
     // ==========================================================================
@@ -567,6 +581,66 @@ impl ViewTree {
     /// Checks if a point is over any UI element.
     pub fn is_point_over_ui(&self, pos: Vec2) -> bool {
         self.node_at_pos(pos).is_some()
+    }
+
+    /// Finds the nearest interactive ancestor of a view (including itself).
+    ///
+    /// This is useful for hit testing composite widgets like buttons with text labels.
+    /// When a click lands on the text, this finds the parent button that has
+    /// `hover_style()`, `pressed_style()`, etc.
+    ///
+    /// Returns the view itself if it has interactive styles, otherwise walks up the
+    /// tree to find the nearest ancestor with interactive styles.
+    pub fn find_interactive_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
+        self.find_interactive_ancestor_recursive(&self.root, view_id)
+    }
+
+    fn find_interactive_ancestor_recursive(&self, view: &View, target: ViewId) -> Option<ViewId> {
+        // Check if this view is the target or contains it
+        if view.id() == target {
+            // Found the target - return it if interactive, otherwise None
+            return if view.interactive.is_some() {
+                Some(target)
+            } else {
+                None
+            };
+        }
+
+        // Check children
+        for child in &view.children {
+            if let Some(found) = self.find_interactive_ancestor_recursive(child, target) {
+                return Some(found);
+            }
+            // If target was found in this subtree but wasn't interactive,
+            // check if current view is interactive
+            if self.view_contains_recursive(child, target) {
+                return if view.interactive.is_some() {
+                    Some(view.id())
+                } else {
+                    None
+                };
+            }
+        }
+
+        None
+    }
+
+    fn view_contains_recursive(&self, view: &View, target: ViewId) -> bool {
+        if view.id() == target {
+            return true;
+        }
+        view.children.iter().any(|c| self.view_contains_recursive(c, target))
+    }
+
+    /// Hit tests and returns the nearest interactive view at the given position.
+    ///
+    /// Unlike [`node_at`](Self::node_at) which returns the deepest view,
+    /// this returns the nearest interactive ancestor, making it suitable for
+    /// determining which button/control was clicked even when clicking on
+    /// child elements like text labels.
+    pub fn interactive_view_at(&self, x: f32, y: f32) -> Option<ViewId> {
+        let hit = self.node_at(x, y)?;
+        self.find_interactive_ancestor(hit)
     }
 
     fn node_at_recursive(
@@ -1171,6 +1245,21 @@ impl ViewTree {
         self.hovered_view
     }
 
+    /// Sets the currently hovered view.
+    ///
+    /// Call this when the mouse moves over a view. Use [`node_at`](Self::node_at)
+    /// to determine which view is at a given position.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let hovered = view_tree.node_at(mouse_x, mouse_y);
+    /// view_tree.set_hovered(hovered);
+    /// ```
+    pub fn set_hovered(&mut self, view_id: Option<ViewId>) {
+        self.hovered_view = view_id;
+    }
+
     /// Returns the cursor style for the currently hovered view.
     ///
     /// If no view is hovered, returns the default cursor style.
@@ -1272,6 +1361,40 @@ impl ViewTree {
         self.pressed_views.contains(&view_id)
     }
 
+    /// Sets the pressed state for a view.
+    ///
+    /// Pressed state is typically set on mouse down and cleared on mouse up.
+    /// This triggers the pressed style override with smooth transitions.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// match event {
+    ///     MouseInput { state: Pressed, .. } => {
+    ///         if let Some(id) = view_tree.node_at(x, y) {
+    ///             view_tree.set_pressed(id, true);
+    ///         }
+    ///     }
+    ///     MouseInput { state: Released, .. } => {
+    ///         // Clear all pressed states
+    ///         view_tree.clear_pressed();
+    ///     }
+    ///     // ...
+    /// }
+    /// ```
+    pub fn set_pressed(&mut self, view_id: ViewId, pressed: bool) {
+        if pressed {
+            self.pressed_views.insert(view_id);
+        } else {
+            self.pressed_views.remove(&view_id);
+        }
+    }
+
+    /// Clears all pressed states.
+    pub fn clear_pressed(&mut self) {
+        self.pressed_views.clear();
+    }
+
     // ==========================================================================
     // Animation State Management
     // ==========================================================================
@@ -1305,7 +1428,8 @@ impl ViewTree {
 
         for view_id in state_info {
             let is_hovered = self.hovered_view == Some(view_id);
-            let is_focused = self.focused_view == Some(view_id);
+            // Focus style only applies when focus_visible is true (keyboard navigation)
+            let is_focused = self.focused_view == Some(view_id) && self.focus_visible;
             let is_pressed = self.pressed_views.contains(&view_id);
             let is_selected = self.selected_views.contains(&view_id);
             let is_disabled = self.disabled_views.contains(&view_id);
@@ -1434,7 +1558,9 @@ impl ViewTree {
         let effective_style = self.compute_effective_style(view);
 
         // Generate outline quad FIRST (renders behind the main element)
-        // Outlines are used for focus rings and render outside the element bounds
+        // Outlines are used for focus rings and render outside the element bounds.
+        // Uses SDF border rendering for efficient stroke-only rendering.
+        // Requires material registration via Quad::to_instance_with(compositor).
         if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
             // Total offset from element edge to outline center
             let total_offset = effective_style.outline_offset + effective_style.outline_width / 2.0;
@@ -1447,8 +1573,10 @@ impl ViewTree {
                 (effective_style.corner_radii[3] + total_offset).max(0.0),
             ];
 
-            // Outline z-index is slightly behind the main element
-            let outline_z = effective_style.z_index - 0.001;
+            // Outline renders slightly in front to avoid being covered by parent backgrounds.
+            // Since the outline is physically outside the element bounds (due to offset),
+            // it will still appear as a ring around the element, not on top of it.
+            let outline_z = effective_style.z_index + 0.001;
 
             quads.push((
                 outline_z,

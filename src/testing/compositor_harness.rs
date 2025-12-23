@@ -307,6 +307,46 @@ impl CompositorTestHarness {
         self.compare_golden(name, &pixels)
     }
 
+    /// Renders high-level Quads with automatic material registration.
+    ///
+    /// This method converts `Quad`s to `QuadInstance`s using `to_instance_with()`,
+    /// which properly registers materials for effects like borders, shadows, and gradients.
+    /// Use this when rendering quads from ViewTree or other sources that use the
+    /// high-level Style API.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let quads = tree.generate_animated_quads();
+    /// let pixels = harness.render_quads(&quads, wgpu::Color::WHITE)?;
+    /// ```
+    pub fn render_quads(
+        &mut self,
+        quads: &[crate::api::Quad],
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, CompositorHarnessError> {
+        // Convert Quads to QuadInstances with material registration
+        let instances: Vec<QuadInstance> = quads
+            .iter()
+            .map(|q| q.to_instance_with(&mut self.compositor))
+            .collect();
+
+        self.render_simple(&instances, clear_color)
+    }
+
+    /// Renders high-level Quads and compares to golden.
+    ///
+    /// Convenience method that combines render_quads with golden comparison.
+    /// Use this for testing ViewTree output or other high-level Quad sources.
+    pub fn render_quads_and_compare(
+        &mut self,
+        name: &str,
+        quads: &[crate::api::Quad],
+        clear_color: wgpu::Color,
+    ) -> Result<ComparisonResult, CompositorHarnessError> {
+        let pixels = self.render_quads(quads, clear_color)?;
+        self.compare_golden(name, &pixels)
+    }
+
     /// Renders with backdrop, compares to golden, and returns the comparison result.
     pub fn render_backdrop_and_compare(
         &mut self,

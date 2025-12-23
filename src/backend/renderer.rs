@@ -817,6 +817,34 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
+    /// Renders a ViewTree with animated interactive styles.
+    ///
+    /// Like [`view_tree`](Self::view_tree), but applies interactive style
+    /// transitions (hover, focus, pressed, selected, disabled) to elements.
+    /// Use this when your ViewTree contains interactive elements with
+    /// `hover_style()`, `focused_style()`, etc.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // In your render loop, after updating animations:
+    /// engine.tick_view_tree_animations(&mut view_tree);
+    ///
+    /// renderer.frame(clear_color, time)?
+    ///     .animated_view_tree(&view_tree)
+    ///     .present()?;
+    /// ```
+    ///
+    /// Requires the `text` feature.
+    #[must_use]
+    #[cfg(feature = "text")]
+    pub fn animated_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+        let (quads, text) = tree.generate_animated_render_data();
+        self.renderer.compositor.queue_positioned_text(&text);
+        self.view_tree_quads = Some(quads);
+        self
+    }
+
     /// Executes all draw commands and presents the frame.
     ///
     /// Automatically detects quads with backdrop blur materials and renders them
