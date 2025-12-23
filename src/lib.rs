@@ -69,9 +69,10 @@ pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 pub use api::{
     batch, effect, memo, AlignItems, BlendMode, Color, Computed, CursorStyle, Dimension,
     DisplayConfig, DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection,
-    JustifyContent, Key, KeyEvent, Modifier, Modifiers, Overflow, PointerEvent, PointerEventKind,
-    PointerType, Position, Rotation3D, ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId,
-    Style, StyleOverride, TextureId, Transition, View, ViewId,
+    InteractionState, InteractiveStyles, JustifyContent, Key, KeyEvent, Modifier, Modifiers,
+    Overflow, PointerEvent, PointerEventKind, PointerType, Position, Rotation3D, ScrollEvent,
+    Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId, Transition,
+    View, ViewId,
     // Quad (direct GPU rendering with fluent API)
     Quad,
     // Shape primitives

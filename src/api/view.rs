@@ -5,7 +5,100 @@ use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
 use crate::api::ime::ImeEvent;
 use crate::api::text_content::{TextAlign, TextContent, TextOverflow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
+use crate::api::transition::Transition;
+use crate::api::style::StyleOverride;
 use crate::api::{Color, Style, TextureId};
+
+/// Interaction states for views.
+///
+/// These states are used to determine which style overrides to apply
+/// during rendering. Multiple states can be active simultaneously
+/// (e.g., a view can be both focused and hovered).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InteractionState {
+    /// Mouse cursor is over the view.
+    Hover,
+    /// View has keyboard focus.
+    Focused,
+    /// View is selected (e.g., in a list).
+    Selected,
+    /// View is being pressed (pointer down).
+    Pressed,
+    /// View is disabled and non-interactive.
+    Disabled,
+}
+
+/// State-based style overrides for interactive views.
+///
+/// This struct holds style overrides for different interaction states
+/// (hover, focus, selected, pressed, disabled) and the transitions
+/// that should be used when animating between states.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::{View, StyleOverride, Transition, Color};
+///
+/// View::new()
+///     .hover_style(StyleOverride::new()
+///         .background(Color::from_hex(0x60A5FA)))
+///     .pressed_style(StyleOverride::new()
+///         .background(Color::from_hex(0x2563EB)))
+///     .transition(Transition::SNAPPY)
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct InteractiveStyles {
+    /// Style override when mouse is hovering.
+    pub hover: Option<StyleOverride>,
+    /// Style override when view has focus.
+    pub focused: Option<StyleOverride>,
+    /// Style override when view is selected.
+    pub selected: Option<StyleOverride>,
+    /// Style override when view is pressed.
+    pub pressed: Option<StyleOverride>,
+    /// Style override when view is disabled.
+    pub disabled: Option<StyleOverride>,
+
+    /// Default transition for all state changes.
+    pub transition: Transition,
+
+    /// Override transition for hover state (None = use default).
+    pub hover_transition: Option<Transition>,
+    /// Override transition for focus state (None = use default).
+    pub focused_transition: Option<Transition>,
+    /// Override transition for selected state (None = use default).
+    pub selected_transition: Option<Transition>,
+    /// Override transition for pressed state (None = use default).
+    pub pressed_transition: Option<Transition>,
+    /// Override transition for disabled state (None = use default).
+    pub disabled_transition: Option<Transition>,
+}
+
+impl InteractiveStyles {
+    /// Gets the transition for a specific state, falling back to default.
+    #[inline]
+    pub fn transition_for_state(&self, state: InteractionState) -> Transition {
+        match state {
+            InteractionState::Hover => self.hover_transition.unwrap_or(self.transition),
+            InteractionState::Focused => self.focused_transition.unwrap_or(self.transition),
+            InteractionState::Selected => self.selected_transition.unwrap_or(self.transition),
+            InteractionState::Pressed => self.pressed_transition.unwrap_or(self.transition),
+            InteractionState::Disabled => self.disabled_transition.unwrap_or(self.transition),
+        }
+    }
+
+    /// Returns the style override for a specific state, if any.
+    #[inline]
+    pub fn style_for_state(&self, state: InteractionState) -> Option<&StyleOverride> {
+        match state {
+            InteractionState::Hover => self.hover.as_ref(),
+            InteractionState::Focused => self.focused.as_ref(),
+            InteractionState::Selected => self.selected.as_ref(),
+            InteractionState::Pressed => self.pressed.as_ref(),
+            InteractionState::Disabled => self.disabled.as_ref(),
+        }
+    }
+}
 
 /// Type alias for pointer event handlers.
 pub type PointerHandler = Box<dyn Fn(&PointerEvent) -> EventResult>;
@@ -152,6 +245,12 @@ pub struct View {
     pub(crate) a11y: AccessibilityAttrs,
     /// Optional event handlers (None for most views to save memory)
     pub(crate) handlers: Option<Box<EventHandlers>>,
+    /// Interactive state styles (None for non-interactive views to save memory)
+    ///
+    /// NOTE: The actual interaction state (hovered, focused, pressed, selected, disabled)
+    /// is NOT stored here. ViewTree owns all interaction state for consistency and to
+    /// allow runtime mutation without tree rebuild.
+    pub(crate) interactive: Option<Box<InteractiveStyles>>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -170,6 +269,7 @@ impl View {
             #[cfg(feature = "a11y")]
             a11y: AccessibilityAttrs::default(),
             handlers: None,
+            interactive: None,
         }
     }
 
@@ -819,6 +919,178 @@ impl View {
     fn ensure_handlers(&mut self) -> &mut EventHandlers {
         self.handlers.get_or_insert_with(Box::default)
     }
+
+    // === Interactive Styles ===
+
+    /// Sets the style to apply when the view is hovered.
+    ///
+    /// The hover style is interpolated based on the current animation progress.
+    /// ViewTree tracks hover state automatically based on pointer position.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .style(Style::new().background(Color::from_hex(0x3B82F6)))
+    ///     .hover_style(StyleOverride::new()
+    ///         .background(Color::from_hex(0x60A5FA)))
+    ///     .transition(Transition::SNAPPY)
+    /// ```
+    #[inline]
+    pub fn hover_style(mut self, style: StyleOverride) -> Self {
+        self.ensure_interactive().hover = Some(style);
+        self
+    }
+
+    /// Sets the style to apply when the view has focus.
+    ///
+    /// Focus styles typically include an outline (focus ring) for accessibility.
+    /// ViewTree tracks focus state.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .focused_style(StyleOverride::new()
+    ///         .outline(2.0, Color::from_hex(0x93C5FD)))
+    /// ```
+    #[inline]
+    pub fn focused_style(mut self, style: StyleOverride) -> Self {
+        self.ensure_interactive().focused = Some(style);
+        self
+    }
+
+    /// Sets the style to apply when the view is selected.
+    ///
+    /// Selection state is managed via `ViewTree::set_selected()`.
+    /// Common for list items, toggles, and other selectable elements.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .selected_style(StyleOverride::new()
+    ///         .background(Color::from_hex(0xDBEAFE)))
+    /// ```
+    #[inline]
+    pub fn selected_style(mut self, style: StyleOverride) -> Self {
+        self.ensure_interactive().selected = Some(style);
+        self
+    }
+
+    /// Sets the style to apply when the view is being pressed.
+    ///
+    /// Pressed state is tracked automatically from pointer down to pointer up.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .pressed_style(StyleOverride::new()
+    ///         .background(Color::from_hex(0x2563EB))
+    ///         .scale(0.98))
+    ///     .pressed_transition(Transition::INSTANT)  // Immediate feedback
+    /// ```
+    #[inline]
+    pub fn pressed_style(mut self, style: StyleOverride) -> Self {
+        self.ensure_interactive().pressed = Some(style);
+        self
+    }
+
+    /// Sets the style to apply when the view is disabled.
+    ///
+    /// Disabled state is managed via `ViewTree::set_disabled()`.
+    /// When disabled, hover/focus/pressed visuals are suppressed.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .disabled_style(StyleOverride::new()
+    ///         .opacity(0.5))
+    /// ```
+    #[inline]
+    pub fn disabled_style(mut self, style: StyleOverride) -> Self {
+        self.ensure_interactive().disabled = Some(style);
+        self
+    }
+
+    // === Transitions ===
+
+    /// Sets the default transition for all state changes.
+    ///
+    /// This transition is used for any state that doesn't have a specific
+    /// override set via the per-state transition methods.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .hover_style(hover_override)
+    ///     .pressed_style(pressed_override)
+    ///     .transition(Transition::SNAPPY)  // Both states use SNAPPY
+    /// ```
+    #[inline]
+    pub fn transition(mut self, transition: Transition) -> Self {
+        self.ensure_interactive().transition = transition;
+        self
+    }
+
+    /// Sets the transition for hover state (overrides default).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .hover_style(hover_override)
+    ///     .hover_transition(Transition::SMOOTH)  // Slow hover fade
+    ///     .pressed_style(pressed_override)
+    ///     .pressed_transition(Transition::INSTANT)  // Immediate press
+    /// ```
+    #[inline]
+    pub fn hover_transition(mut self, transition: Transition) -> Self {
+        self.ensure_interactive().hover_transition = Some(transition);
+        self
+    }
+
+    /// Sets the transition for focus state (overrides default).
+    #[inline]
+    pub fn focus_transition(mut self, transition: Transition) -> Self {
+        self.ensure_interactive().focused_transition = Some(transition);
+        self
+    }
+
+    /// Sets the transition for selected state (overrides default).
+    #[inline]
+    pub fn selected_transition(mut self, transition: Transition) -> Self {
+        self.ensure_interactive().selected_transition = Some(transition);
+        self
+    }
+
+    /// Sets the transition for pressed state (overrides default).
+    #[inline]
+    pub fn pressed_transition(mut self, transition: Transition) -> Self {
+        self.ensure_interactive().pressed_transition = Some(transition);
+        self
+    }
+
+    /// Sets the transition for disabled state (overrides default).
+    #[inline]
+    pub fn disabled_transition(mut self, transition: Transition) -> Self {
+        self.ensure_interactive().disabled_transition = Some(transition);
+        self
+    }
+
+    /// Returns a reference to the interactive styles, if any.
+    #[inline]
+    pub fn interactive_styles(&self) -> Option<&InteractiveStyles> {
+        self.interactive.as_deref()
+    }
+
+    /// Ensures the interactive styles struct exists and returns a mutable reference.
+    fn ensure_interactive(&mut self) -> &mut InteractiveStyles {
+        self.interactive.get_or_insert_with(Box::default)
+    }
 }
 
 impl Default for View {
@@ -1296,6 +1568,200 @@ mod tests {
         assert_eq!(view.children.len(), 2);
         assert!(view.text_content().is_some());
         assert!(view.handlers().is_some());
+    }
+
+    // === Interactive Styles Tests ===
+
+    #[test]
+    fn view_new_has_no_interactive_styles() {
+        let view = View::new();
+        assert!(view.interactive_styles().is_none());
+    }
+
+    #[test]
+    fn view_hover_style_sets_hover() {
+        let hover = StyleOverride::new().background(Color::from_hex(0x60A5FA));
+        let view = View::new().hover_style(hover);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert!(interactive.hover.is_some());
+    }
+
+    #[test]
+    fn view_focused_style_sets_focused() {
+        let focused = StyleOverride::new().outline(2.0, Color::from_hex(0x93C5FD));
+        let view = View::new().focused_style(focused);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert!(interactive.focused.is_some());
+    }
+
+    #[test]
+    fn view_selected_style_sets_selected() {
+        let selected = StyleOverride::new().background(Color::from_hex(0xDBEAFE));
+        let view = View::new().selected_style(selected);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert!(interactive.selected.is_some());
+    }
+
+    #[test]
+    fn view_pressed_style_sets_pressed() {
+        let pressed = StyleOverride::new().background(Color::from_hex(0x2563EB));
+        let view = View::new().pressed_style(pressed);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert!(interactive.pressed.is_some());
+    }
+
+    #[test]
+    fn view_disabled_style_sets_disabled() {
+        let disabled = StyleOverride::new().opacity(0.5);
+        let view = View::new().disabled_style(disabled);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert!(interactive.disabled.is_some());
+    }
+
+    #[test]
+    fn view_transition_sets_default_transition() {
+        let view = View::new().transition(Transition::SNAPPY);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert_eq!(interactive.transition, Transition::SNAPPY);
+    }
+
+    #[test]
+    fn view_hover_transition_sets_override() {
+        let view = View::new()
+            .transition(Transition::SMOOTH)
+            .hover_transition(Transition::INSTANT);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert_eq!(interactive.transition, Transition::SMOOTH);
+        assert_eq!(interactive.hover_transition, Some(Transition::INSTANT));
+    }
+
+    #[test]
+    fn view_focus_transition_sets_override() {
+        let view = View::new().focus_transition(Transition::BOUNCY);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert_eq!(interactive.focused_transition, Some(Transition::BOUNCY));
+    }
+
+    #[test]
+    fn view_selected_transition_sets_override() {
+        let view = View::new().selected_transition(Transition::GENTLE);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert_eq!(interactive.selected_transition, Some(Transition::GENTLE));
+    }
+
+    #[test]
+    fn view_pressed_transition_sets_override() {
+        let view = View::new().pressed_transition(Transition::INSTANT);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert_eq!(interactive.pressed_transition, Some(Transition::INSTANT));
+    }
+
+    #[test]
+    fn view_disabled_transition_sets_override() {
+        let view = View::new().disabled_transition(Transition::INSTANT);
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert_eq!(interactive.disabled_transition, Some(Transition::INSTANT));
+    }
+
+    #[test]
+    fn view_interactive_builder_chain() {
+        let view = View::new()
+            .style(Style::new().background(Color::from_hex(0x3B82F6)))
+            .hover_style(StyleOverride::new().background(Color::from_hex(0x60A5FA)))
+            .focused_style(StyleOverride::new().outline(2.0, Color::from_hex(0x93C5FD)))
+            .pressed_style(StyleOverride::new().background(Color::from_hex(0x2563EB)))
+            .disabled_style(StyleOverride::new().opacity(0.5))
+            .transition(Transition::SNAPPY)
+            .hover_transition(Transition::SMOOTH)
+            .pressed_transition(Transition::INSTANT)
+            .on_click(|_| EventResult::Consume);
+
+        let interactive = view.interactive_styles().expect("should have interactive styles");
+        assert!(interactive.hover.is_some());
+        assert!(interactive.focused.is_some());
+        assert!(interactive.pressed.is_some());
+        assert!(interactive.disabled.is_some());
+        assert_eq!(interactive.transition, Transition::SNAPPY);
+        assert_eq!(interactive.hover_transition, Some(Transition::SMOOTH));
+        assert_eq!(interactive.pressed_transition, Some(Transition::INSTANT));
+        assert!(view.handlers().is_some());
+    }
+
+    // === InteractiveStyles Tests ===
+
+    #[test]
+    fn interactive_styles_default() {
+        let styles = InteractiveStyles::default();
+        assert!(styles.hover.is_none());
+        assert!(styles.focused.is_none());
+        assert!(styles.selected.is_none());
+        assert!(styles.pressed.is_none());
+        assert!(styles.disabled.is_none());
+        assert_eq!(styles.transition, Transition::default());
+        assert!(styles.hover_transition.is_none());
+        assert!(styles.focused_transition.is_none());
+        assert!(styles.selected_transition.is_none());
+        assert!(styles.pressed_transition.is_none());
+        assert!(styles.disabled_transition.is_none());
+    }
+
+    #[test]
+    fn interactive_styles_transition_for_state_uses_override() {
+        let mut styles = InteractiveStyles::default();
+        styles.transition = Transition::SMOOTH;
+        styles.hover_transition = Some(Transition::SNAPPY);
+
+        assert_eq!(styles.transition_for_state(InteractionState::Hover), Transition::SNAPPY);
+        assert_eq!(styles.transition_for_state(InteractionState::Focused), Transition::SMOOTH);
+    }
+
+    #[test]
+    fn interactive_styles_transition_for_state_falls_back() {
+        let mut styles = InteractiveStyles::default();
+        styles.transition = Transition::BOUNCY;
+
+        assert_eq!(styles.transition_for_state(InteractionState::Hover), Transition::BOUNCY);
+        assert_eq!(styles.transition_for_state(InteractionState::Focused), Transition::BOUNCY);
+        assert_eq!(styles.transition_for_state(InteractionState::Selected), Transition::BOUNCY);
+        assert_eq!(styles.transition_for_state(InteractionState::Pressed), Transition::BOUNCY);
+        assert_eq!(styles.transition_for_state(InteractionState::Disabled), Transition::BOUNCY);
+    }
+
+    #[test]
+    fn interactive_styles_style_for_state() {
+        let mut styles = InteractiveStyles::default();
+        let hover = StyleOverride::new().background(Color::RED);
+        styles.hover = Some(hover);
+
+        assert!(styles.style_for_state(InteractionState::Hover).is_some());
+        assert!(styles.style_for_state(InteractionState::Focused).is_none());
+    }
+
+    // === InteractionState Tests ===
+
+    #[test]
+    fn interaction_state_debug() {
+        let state = InteractionState::Hover;
+        let debug_str = format!("{:?}", state);
+        assert!(debug_str.contains("Hover"));
+    }
+
+    #[test]
+    fn interaction_state_equality() {
+        assert_eq!(InteractionState::Hover, InteractionState::Hover);
+        assert_ne!(InteractionState::Hover, InteractionState::Focused);
+    }
+
+    #[test]
+    fn interaction_state_hash() {
+        use std::collections::HashSet;
+        let mut states = HashSet::new();
+        states.insert(InteractionState::Hover);
+        states.insert(InteractionState::Focused);
+        states.insert(InteractionState::Selected);
+        states.insert(InteractionState::Pressed);
+        states.insert(InteractionState::Disabled);
+        assert_eq!(states.len(), 5);
     }
 
     // === Accessibility Tests (feature-gated) ===
