@@ -168,6 +168,38 @@ pub struct PositionedText {
     pub outline: Option<TextOutline>,
 }
 
+impl PositionedText {
+    /// Returns a new PositionedText with an offset applied to its position.
+    ///
+    /// This is useful when rendering a sub-tree at a specific location,
+    /// where the sub-tree's positions are relative to its own origin.
+    ///
+    /// # Arguments
+    /// * `offset_x` - X offset to add to the position
+    /// * `offset_y` - Y offset to add to the position
+    ///
+    /// # Example
+    /// ```ignore
+    /// let sub_tree_text = sub_tree.generate_positioned_text();
+    /// let offset_text: Vec<_> = sub_tree_text
+    ///     .iter()
+    ///     .map(|t| t.with_offset(100.0, 200.0))
+    ///     .collect();
+    /// compositor.queue_positioned_text(&offset_text);
+    /// ```
+    pub fn with_offset(&self, offset_x: f32, offset_y: f32) -> Self {
+        let mut result = self.clone();
+        result.x += offset_x;
+        result.y += offset_y;
+        // Also offset clip bounds if present
+        if let Some(ref mut clip) = result.clip_bounds {
+            clip[0] += offset_x;
+            clip[1] += offset_y;
+        }
+        result
+    }
+}
+
 /// Errors that can occur during layout operations.
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {

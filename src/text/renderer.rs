@@ -940,16 +940,26 @@ impl TextRenderer {
         let phys_y = y * scale;
 
         // cosmic_text::Buffer::hit returns a Cursor with line/index/affinity
+        // NOTE: hit.index is line-relative, we need to convert to absolute
         let hit = buffer.hit(phys_x, phys_y)?;
 
-        // cosmic_text already gives us the cursor position, convert to our type
+        // Calculate absolute byte offset by summing lengths of previous lines
+        let mut absolute_offset = 0usize;
+        for (i, line) in buffer.lines.iter().enumerate() {
+            if i == hit.line {
+                break;
+            }
+            absolute_offset += line.text().len() + 1; // +1 for newline
+        }
+        let absolute_index = absolute_offset + hit.index;
+
         let affinity = match hit.affinity {
             cosmic_text::Affinity::Before => CursorAffinity::Before,
             cosmic_text::Affinity::After => CursorAffinity::After,
         };
 
         Some(TextCursor {
-            index: hit.index,
+            index: absolute_index,
             line: hit.line,
             affinity,
         })
@@ -977,11 +987,24 @@ impl TextRenderer {
     pub fn get_cursor_pos(&self, buffer: &Buffer, index: usize) -> Option<(f32, f32, f32)> {
         let inv_scale = 1.0 / self.scale_factor;
 
-        for (line_idx, run) in buffer.layout_runs().enumerate() {
+        // Build line byte offset map (glyph indices are line-relative)
+        let mut line_byte_offsets: Vec<usize> = Vec::new();
+        let mut cumulative_offset = 0usize;
+        for line in buffer.lines.iter() {
+            line_byte_offsets.push(cumulative_offset);
+            cumulative_offset += line.text().len() + 1; // +1 for newline
+        }
+
+        for run in buffer.layout_runs() {
+            let line_offset = line_byte_offsets
+                .get(run.line_i)
+                .copied()
+                .unwrap_or(0);
+
             // Check if cursor is at the start of this line
             if run.glyphs.is_empty() {
                 // Empty line - cursor at line start
-                if index == 0 || line_idx == 0 {
+                if index == line_offset {
                     let x = 0.0;
                     let y = run.line_top * inv_scale;
                     let height = run.line_height * inv_scale;
@@ -991,8 +1014,11 @@ impl TextRenderer {
             }
 
             for glyph in run.glyphs.iter() {
+                let abs_start = line_offset + glyph.start;
+                let abs_end = line_offset + glyph.end;
+
                 // Cursor before this glyph
-                if index == glyph.start {
+                if index == abs_start {
                     let x = glyph.x * inv_scale;
                     let y = run.line_top * inv_scale;
                     let height = run.line_height * inv_scale;
@@ -1000,7 +1026,7 @@ impl TextRenderer {
                 }
 
                 // Cursor after this glyph (at end of glyph)
-                if index == glyph.end {
+                if index == abs_end {
                     let x = (glyph.x + glyph.w) * inv_scale;
                     let y = run.line_top * inv_scale;
                     let height = run.line_height * inv_scale;
@@ -1008,9 +1034,11 @@ impl TextRenderer {
                 }
             }
 
-            // Check if cursor is at end of this run
+            // Check if cursor is within this run's range
             if let Some(last_glyph) = run.glyphs.last() {
-                if index > last_glyph.start && index <= last_glyph.end {
+                let abs_start = line_offset + last_glyph.start;
+                let abs_end = line_offset + last_glyph.end;
+                if index > abs_start && index <= abs_end {
                     let x = (last_glyph.x + last_glyph.w) * inv_scale;
                     let y = run.line_top * inv_scale;
                     let height = run.line_height * inv_scale;
@@ -1072,25 +1100,39 @@ impl TextRenderer {
             (end, start)
         };
 
+        // Build a map of line index -> byte offset in the source text.
+        // cosmic_text glyph.start/end are relative to the line, not absolute.
+        let mut line_byte_offsets: Vec<usize> = Vec::new();
+        let mut cumulative_offset = 0usize;
+        for line in buffer.lines.iter() {
+            line_byte_offsets.push(cumulative_offset);
+            // Add line text length + 1 for the newline character
+            cumulative_offset += line.text().len() + 1;
+        }
+
         for run in buffer.layout_runs() {
+            // Get the byte offset for this run's source line
+            let line_offset = line_byte_offsets
+                .get(run.line_i)
+                .copied()
+                .unwrap_or(0);
+
             // Track the selection region on this line
             let mut line_start_x: Option<f32> = None;
             let mut line_end_x: f32 = 0.0;
 
             for glyph in run.glyphs.iter() {
+                // Convert line-relative glyph indices to absolute
+                let abs_glyph_start = line_offset + glyph.start;
+                let abs_glyph_end = line_offset + glyph.end;
+
                 // Check if this glyph overlaps the selection
                 let glyph_in_selection =
-                    glyph.start < sel_end && glyph.end > sel_start;
+                    abs_glyph_start < sel_end && abs_glyph_end > sel_start;
 
                 if glyph_in_selection {
                     if line_start_x.is_none() {
-                        // Partial glyph at start?
-                        if glyph.start >= sel_start {
-                            line_start_x = Some(glyph.x);
-                        } else {
-                            // Selection starts mid-glyph (approximate)
-                            line_start_x = Some(glyph.x);
-                        }
+                        line_start_x = Some(glyph.x);
                     }
                     line_end_x = glyph.x + glyph.w;
                 }

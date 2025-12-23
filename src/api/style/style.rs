@@ -656,6 +656,34 @@ impl Style {
         self
     }
 
+    /// Sets the top margin.
+    #[inline]
+    pub const fn margin_top(mut self, m: f32) -> Self {
+        self.margin[0] = m;
+        self
+    }
+
+    /// Sets the right margin.
+    #[inline]
+    pub const fn margin_right(mut self, m: f32) -> Self {
+        self.margin[1] = m;
+        self
+    }
+
+    /// Sets the bottom margin.
+    #[inline]
+    pub const fn margin_bottom(mut self, m: f32) -> Self {
+        self.margin[2] = m;
+        self
+    }
+
+    /// Sets the left margin.
+    #[inline]
+    pub const fn margin_left(mut self, m: f32) -> Self {
+        self.margin[3] = m;
+        self
+    }
+
     // === Position Builders ===
 
     /// Sets the position mode.
@@ -871,6 +899,34 @@ impl Style {
     #[inline]
     pub const fn padding_vh(mut self, vertical: f32, horizontal: f32) -> Self {
         self.padding = [vertical, horizontal, vertical, horizontal];
+        self
+    }
+
+    /// Sets the top padding.
+    #[inline]
+    pub const fn padding_top(mut self, p: f32) -> Self {
+        self.padding[0] = p;
+        self
+    }
+
+    /// Sets the right padding.
+    #[inline]
+    pub const fn padding_right(mut self, p: f32) -> Self {
+        self.padding[1] = p;
+        self
+    }
+
+    /// Sets the bottom padding.
+    #[inline]
+    pub const fn padding_bottom(mut self, p: f32) -> Self {
+        self.padding[2] = p;
+        self
+    }
+
+    /// Sets the left padding.
+    #[inline]
+    pub const fn padding_left(mut self, p: f32) -> Self {
+        self.padding[3] = p;
         self
     }
 

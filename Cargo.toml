@@ -288,6 +288,10 @@ path = "examples/text/compositor_text_demo.rs"
 name = "ime_demo"
 path = "examples/text/ime_demo.rs"
 
+[[example]]
+name = "rich_text_editor_demo"
+path = "examples/text/rich_text_editor_demo.rs"
+
 # --- Materials ---
 [[example]]
 name = "backdrop_demo"

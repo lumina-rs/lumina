@@ -1843,6 +1843,39 @@ impl Compositor {
         }
     }
 
+    /// Queues positioned text from a ViewTree with an offset applied.
+    ///
+    /// This is a convenience method for rendering sub-trees at specific positions.
+    /// All positions in the input are offset by (offset_x, offset_y) before queuing.
+    ///
+    /// Requires the `text` feature.
+    ///
+    /// # Arguments
+    /// * `text_items` - Positioned text items from [`ViewTree::generate_positioned_text`]
+    /// * `offset_x` - X offset to apply to all positions
+    /// * `offset_y` - Y offset to apply to all positions
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Render a sub-tree at position (100, 200)
+    /// let sub_tree_text = sub_tree.generate_positioned_text();
+    /// compositor.queue_positioned_text_offset(&sub_tree_text, 100.0, 200.0);
+    /// ```
+    #[cfg(feature = "text")]
+    pub fn queue_positioned_text_offset(
+        &mut self,
+        text_items: &[PositionedText],
+        offset_x: f32,
+        offset_y: f32,
+    ) {
+        let offset_items: Vec<_> = text_items
+            .iter()
+            .map(|item| item.with_offset(offset_x, offset_y))
+            .collect();
+        self.queue_positioned_text(&offset_items);
+    }
+
     /// Returns a mutable reference to the internal TextRenderer.
     ///
     /// This is only available when high-level text support is enabled.
