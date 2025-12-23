@@ -760,3 +760,241 @@ fn view_tree_outline_only_view() {
     assert!(quads[0].style.border_width > 0.0);
     assert_eq!(quads[0].style.background.a, 0.0);
 }
+
+// === Text Layout Tests ===
+
+use super::TextMeasurer;
+
+/// Mock text measurer that returns consistent dimensions based on character count.
+struct MockMeasurer;
+
+impl TextMeasurer for MockMeasurer {
+    fn measure_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        _max_width: Option<f32>,
+    ) -> (f32, f32) {
+        // Approximate width: chars * font_size * 0.6 (monospace-ish)
+        let width = text.len() as f32 * font_size * 0.6;
+        (width, line_height)
+    }
+}
+
+#[test]
+fn view_tree_text_min_size_prevents_shrinking() {
+    // Simulates button with text that should not wrap
+    // Text "Secondary" at font_size 14 = 9 chars * 14 * 0.6 = 75.6px
+    // With padding 16px on each side = 75.6 + 32 = 107.6px min width
+    let button = View::new()
+        .style(
+            Style::new()
+                .height(36.0)
+                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .flex_shrink(0.0)
+                .background(Color::WHITE),
+        )
+        .text("Secondary")
+        .font_size(14.0);
+
+    let button_id = button.id();
+
+    // Put button in a narrow container (50px) that would force shrinking
+    let root = View::new()
+        .style(Style::new().width(50.0).height(100.0))
+        .child(button);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(50.0, 100.0, &mut measurer).unwrap();
+
+    // Get button bounds - should NOT be shrunk below text width + padding
+    let bounds = tree.get_bounds(button_id).expect("button should have bounds");
+    let expected_min_width = 9.0 * 14.0 * 0.6 + 32.0; // text_width + padding
+
+    assert!(
+        bounds.width >= expected_min_width,
+        "Button width {} should be >= min_size {} (text_width + padding). \
+         min_size from text measurement should prevent shrinking below text width.",
+        bounds.width,
+        expected_min_width
+    );
+}
+
+#[test]
+fn view_tree_text_positioned_width_matches_content_area() {
+    // When min_size is honored, content_width should be >= text_width
+    // Therefore positioned text width should equal text_width (not clamped)
+    let button = View::new()
+        .style(
+            Style::new()
+                .height(36.0)
+                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .background(Color::WHITE),
+        )
+        .text("Secondary")
+        .font_size(14.0);
+
+    let button_id = button.id();
+
+    // Container large enough to fit the button
+    let root = View::new()
+        .style(Style::new().width(200.0).height(100.0))
+        .child(button);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(200.0, 100.0, &mut measurer).unwrap();
+
+    let text_items = tree.generate_positioned_text();
+    let positioned = text_items.iter().find(|t| t.view_id == button_id);
+    assert!(positioned.is_some(), "should have positioned text for button");
+
+    let positioned = positioned.unwrap();
+    let expected_text_width = 9.0 * 14.0 * 0.6; // "Secondary" = 9 chars
+
+    assert_eq!(
+        positioned.width, expected_text_width,
+        "Positioned text width should equal measured text width, not clamped to content_width"
+    );
+}
+
+#[test]
+fn view_tree_multiple_buttons_in_row_respect_min_size() {
+    // Simulates multiple buttons in an hstack where total min_size exceeds container
+    // This is the exact scenario from the bug report
+
+    // Create buttons with different text lengths
+    let btn1 = View::new()
+        .style(
+            Style::new()
+                .height(36.0)
+                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .background(Color::WHITE),
+        )
+        .text("Secondary")
+        .font_size(14.0);
+    let btn1_id = btn1.id();
+
+    let btn2 = View::new()
+        .style(
+            Style::new()
+                .height(36.0)
+                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .background(Color::WHITE),
+        )
+        .text("Danger")
+        .font_size(14.0);
+    let btn2_id = btn2.id();
+
+    // HStack with gap
+    let hstack = View::new()
+        .style(Style::new().row().gap(12.0))
+        .child(btn1)
+        .child(btn2);
+
+    // VStack container with padding
+    let vstack = View::new()
+        .style(Style::new().column().padding(32.0).width(800.0).height(600.0))
+        .child(hstack);
+
+    let mut tree = ViewTree::new(vstack).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+
+    // Calculate expected widths
+    let btn1_text_width = 9.0 * 14.0 * 0.6; // "Secondary"
+    let btn2_text_width = 6.0 * 14.0 * 0.6; // "Danger"
+    let padding_h = 32.0; // 16px each side
+
+    let btn1_min_width = btn1_text_width + padding_h;
+    let btn2_min_width = btn2_text_width + padding_h;
+
+    // Check that buttons are at least min_size
+    let bounds1 = tree.get_bounds(btn1_id).expect("btn1 should have bounds");
+    let bounds2 = tree.get_bounds(btn2_id).expect("btn2 should have bounds");
+
+    assert!(
+        bounds1.width >= btn1_min_width - 0.5, // Allow small float rounding
+        "Button 1 width {} should be >= min_size {} (text_width + padding)",
+        bounds1.width,
+        btn1_min_width
+    );
+
+    assert!(
+        bounds2.width >= btn2_min_width - 0.5,
+        "Button 2 width {} should be >= min_size {} (text_width + padding)",
+        bounds2.width,
+        btn2_min_width
+    );
+
+    // Check positioned text widths - the key bug was that positioned.width was
+    // being clamped to content_width, which caused text to wrap unexpectedly
+    let text_items = tree.generate_positioned_text();
+    let pos1 = text_items.iter().find(|t| t.view_id == btn1_id).unwrap();
+    let pos2 = text_items.iter().find(|t| t.view_id == btn2_id).unwrap();
+
+    // positioned.width should NOT be smaller than text_width
+    // If content_width < text_width due to layout issues, the text would wrap
+    assert!(
+        pos1.width >= btn1_text_width - 0.5,
+        "Positioned text 1 width {} should be >= text_width {}. \
+         If smaller, text will wrap unexpectedly.",
+        pos1.width,
+        btn1_text_width
+    );
+
+    assert!(
+        pos2.width >= btn2_text_width - 0.5,
+        "Positioned text 2 width {} should be >= text_width {}. \
+         If smaller, text will wrap unexpectedly.",
+        pos2.width,
+        btn2_text_width
+    );
+}
+
+#[test]
+fn view_tree_constrained_container_with_text_buttons() {
+    // Test with a very narrow container that CANNOT fit buttons
+    // This tests what happens when min_size exceeds available space
+
+    let button = View::new()
+        .style(
+            Style::new()
+                .height(36.0)
+                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .flex_shrink(0.0) // Explicitly prevent shrinking
+                .background(Color::WHITE),
+        )
+        .text("VeryLongButtonText")
+        .font_size(14.0);
+    let button_id = button.id();
+
+    // Container that's smaller than button's min_size
+    // text_width = 18 chars * 14 * 0.6 = 151.2px
+    // min_width = 151.2 + 32 = 183.2px
+    // But container is only 100px
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(button);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(100.0, 100.0, &mut measurer).unwrap();
+
+    let bounds = tree.get_bounds(button_id).expect("button should have bounds");
+    let text_width = 18.0 * 14.0 * 0.6;
+    let expected_min_width = text_width + 32.0;
+
+    // With flex_shrink(0.0) and min_size set, button should overflow container
+    // rather than shrink below min_size
+    // Allow 0.5px tolerance for Taffy's internal rounding
+    assert!(
+        bounds.width >= expected_min_width - 0.5,
+        "Button with flex_shrink(0) and min_size should overflow container, \
+         not shrink. Width {} should be >= min_size {}",
+        bounds.width,
+        expected_min_width
+    );
+}

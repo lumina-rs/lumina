@@ -12,7 +12,7 @@ use taffy::prelude::*;
 
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 use crate::api::shortcuts::Key;
-use crate::api::text_content::{TextAlign, TextValign};
+use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
 use crate::api::{InteractionState, Overflow, Quad, Style, View, ViewId};
 
 use super::animation::ViewAnimationState;
@@ -527,12 +527,20 @@ impl ViewTree {
                 TextValign::Bottom => content_y + content_height - text_height,
             };
 
+            // For Clip/Ellipsis modes, use measured text_width to prevent unwanted wrapping.
+            // Text will be clipped at view bounds via clip_bounds.
+            // For Wrap mode, clamp to content_width so text wraps at the content boundary.
+            let effective_width = match tc.overflow {
+                TextOverflow::Wrap { .. } => text_width.min(content_width),
+                TextOverflow::Clip | TextOverflow::Ellipsis => text_width,
+            };
+
             text_items.push(PositionedText {
                 view_id: view.id(),
                 text: tc.text.clone(),
                 x: text_x,
                 y: text_y,
-                width: text_width.min(content_width),
+                width: effective_width,
                 height: text_height.min(content_height),
                 font_size: tc.font_size,
                 line_height: tc.line_height,
