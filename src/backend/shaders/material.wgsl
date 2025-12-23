@@ -248,12 +248,12 @@ fn displacement_concave_lens(uv: vec2<f32>, strength: f32, ior: f32) -> vec2<f32
     let dist = length(to_center);
 
     // Concave lens: minification at center, expansion at edges
-    // Uses barrel distortion formula for fisheye effect
-    let normalized_dist = dist * 2.0; // 0 at center, 1 at edge
-    let distortion = 1.0 + strength * (ior - 1.0) * normalized_dist * normalized_dist;
+    // Opposite of convex lens: shrink content to fit more in (zoom out)
+    // Formula decays from max minification at center to 1.0 at edge
+    let minification = 1.0 + strength * (ior - 1.0) * (1.0 - dist * 2.0);
 
     // Multiply (not divide) to achieve minification
-    let displaced = center + to_center * distortion;
+    let displaced = center + to_center * minification;
 
     return displaced;
 }
