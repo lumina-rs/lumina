@@ -381,67 +381,6 @@ impl Quad {
     pub fn bounds(&self) -> [f32; 4] {
         [self.position[0], self.position[1], self.size[0], self.size[1]]
     }
-
-    /// Converts this Quad to a QuadInstance for GPU rendering.
-    ///
-    /// This maps all Style properties to the appropriate QuadInstance fields.
-    /// Effects (shadow, border, gradient) require a material_id to be set on
-    /// the Style - the Compositor handles material caching.
-    pub fn to_instance(&self) -> crate::backend::buffers::QuadInstance {
-        use crate::api::Rotation3D;
-        use crate::backend::buffers::QuadInstance;
-
-        // Convert rotation: prefer 3D rotation, fall back to 2D
-        let rotation = match self.style.rotation_3d {
-            Rotation3D::None => {
-                // 2D rotation around Z axis
-                let half = self.style.rotation * 0.5;
-                [0.0, 0.0, half.sin(), half.cos()]
-            }
-            ref r => r.to_quaternion(),
-        };
-
-        // Build flags: shape_type (bits 0-7), backdrop (bit 8), vertex_count (bits 16-23)
-        let mut flags = self.style.shape.shape_type_id() as u32;
-        if self.style.backdrop {
-            flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
-        }
-        // Set vertex count for polygon shapes
-        let vertex_count = self.style.shape.vertex_count();
-        if vertex_count > 0 {
-            flags |= (vertex_count as u32) << QuadInstance::FLAG_VERTEX_COUNT_SHIFT;
-        }
-
-        QuadInstance {
-            position: self.position,
-            size: self.size,
-            rotation,
-            scale: self.style.scale_3d,
-            transform_origin: [
-                self.style.transform_origin[0],
-                self.style.transform_origin[1],
-                self.style.transform_origin_z,
-            ],
-            color: self.style.background,
-            radii: self.style.corner_radii,
-            material_id: self.style.material_id,
-            flags,
-            texture_layer: self.style.texture_layer,
-            polygon_id: 0, // Use to_instance_with() for polygon registration
-        }
-    }
-}
-
-impl From<Quad> for crate::backend::buffers::QuadInstance {
-    fn from(quad: Quad) -> Self {
-        quad.to_instance()
-    }
-}
-
-impl From<&Quad> for crate::backend::buffers::QuadInstance {
-    fn from(quad: &Quad) -> Self {
-        quad.to_instance()
-    }
 }
 
 // =========================================================================
@@ -511,17 +450,18 @@ impl Quad {
         mat.build()
     }
 
-    /// Converts this Quad to a QuadInstance, automatically registering
-    /// any effects as a material with the compositor.
+    /// Converts this Quad to a QuadInstance for GPU rendering.
     ///
-    /// This is the recommended method for converting Quads when using effects
-    /// like shadows, borders, gradients, skew, or distortion. It handles
-    /// material deduplication automatically.
+    /// This method automatically registers materials (shadows, borders, gradients,
+    /// textures, etc.) with the compositor. Material deduplication is handled
+    /// automatically - identical materials share the same ID.
     ///
     /// # Arguments
-    /// * `compositor` - The compositor to register materials with
+    ///
+    /// * `compositor` - The compositor to register materials and polygons with
     ///
     /// # Example
+    ///
     /// ```ignore
     /// let quad = Quad::new()
     ///     .at(100.0, 100.0)
@@ -529,10 +469,9 @@ impl Quad {
     ///     .shadow(10.0, Color::BLACK.with_alpha(0.3), [4.0, 4.0])
     ///     .border(2.0, Color::WHITE);
     ///
-    /// // Material is automatically registered
-    /// let instance = quad.to_instance_with(&mut compositor);
+    /// let instance = quad.to_instance(&mut compositor);
     /// ```
-    pub fn to_instance_with(
+    pub fn to_instance(
         &self,
         compositor: &mut crate::compositor::Compositor,
     ) -> crate::backend::buffers::QuadInstance {
@@ -615,6 +554,60 @@ impl Quad {
             flags,
             texture_layer: self.style.texture_layer,
             polygon_id,
+        }
+    }
+}
+
+// =========================================================================
+// Test Helpers
+// =========================================================================
+
+impl Quad {
+    /// Converts this Quad to a QuadInstance for unit testing only.
+    ///
+    /// This bypasses material and polygon registration. It's used in unit tests
+    /// that verify field mappings without needing a full compositor.
+    ///
+    /// **Not for production use** - always use `to_instance(&mut compositor)` in
+    /// actual code to ensure materials and polygons are properly registered.
+    #[cfg(test)]
+    pub(crate) fn to_instance_for_test(&self) -> crate::backend::buffers::QuadInstance {
+        use crate::api::Rotation3D;
+        use crate::backend::buffers::QuadInstance;
+
+        let rotation = match self.style.rotation_3d {
+            Rotation3D::None => {
+                let half = self.style.rotation * 0.5;
+                [0.0, 0.0, half.sin(), half.cos()]
+            }
+            ref r => r.to_quaternion(),
+        };
+
+        let mut flags = self.style.shape.shape_type_id() as u32;
+        if self.style.backdrop {
+            flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
+        }
+        let vertex_count = self.style.shape.vertex_count();
+        if vertex_count > 0 {
+            flags |= (vertex_count as u32) << QuadInstance::FLAG_VERTEX_COUNT_SHIFT;
+        }
+
+        QuadInstance {
+            position: self.position,
+            size: self.size,
+            rotation,
+            scale: self.style.scale_3d,
+            transform_origin: [
+                self.style.transform_origin[0],
+                self.style.transform_origin[1],
+                self.style.transform_origin_z,
+            ],
+            color: self.style.background,
+            radii: self.style.corner_radii,
+            material_id: self.style.material_id,
+            flags,
+            texture_layer: self.style.texture_layer,
+            polygon_id: 0,
         }
     }
 }
@@ -716,7 +709,7 @@ mod tests {
     #[test]
     fn test_quad_material_in_to_instance() {
         let quad = Quad::new().material(7);
-        let instance = quad.to_instance();
+        let instance = quad.to_instance_for_test();
         assert_eq!(instance.material_id, 7);
     }
 
@@ -757,7 +750,7 @@ mod tests {
         // Euler angles are in degrees
         let rotation = Rotation3D::euler(0.0, 0.0, 90.0);
         let quad = Quad::new().rotation_3d(rotation);
-        let instance = quad.to_instance();
+        let instance = quad.to_instance_for_test();
         // Should produce a quaternion representing Z rotation
         // For 90 degrees around Z: [0, 0, sin(45°), cos(45°)]
         let half_angle = std::f32::consts::PI / 4.0;
@@ -769,7 +762,7 @@ mod tests {
     fn test_quad_2d_rotation_fallback_in_to_instance() {
         use std::f32::consts::PI;
         let quad = Quad::new().rotate(PI / 4.0); // 45 degrees
-        let instance = quad.to_instance();
+        let instance = quad.to_instance_for_test();
         // 2D rotation should be encoded as Z rotation in quaternion
         let half_angle = PI / 8.0;
         assert!((instance.rotation[2] - half_angle.sin()).abs() < 0.01);
@@ -833,7 +826,7 @@ mod tests {
     #[test]
     fn test_quad_texture_layer_to_instance() {
         let quad = Quad::new().with_texture_layer(42, 0.9);
-        let instance = quad.to_instance();
+        let instance = quad.to_instance_for_test();
         assert_eq!(instance.texture_layer, 42);
     }
 
@@ -842,7 +835,7 @@ mod tests {
         // Without setting texture_layer, it defaults to 0
         let quad = Quad::new();
         assert_eq!(quad.style.texture_layer, 0);
-        let instance = quad.to_instance();
+        let instance = quad.to_instance_for_test();
         assert_eq!(instance.texture_layer, 0);
     }
 
@@ -885,7 +878,7 @@ mod tests {
     #[test]
     fn test_quad_transform_origin_in_to_instance() {
         let quad = Quad::new().transform_origin(0.0, 1.0);
-        let instance = quad.to_instance();
+        let instance = quad.to_instance_for_test();
         assert_eq!(instance.transform_origin[0], 0.0);
         assert_eq!(instance.transform_origin[1], 1.0);
     }
@@ -949,7 +942,7 @@ mod tests {
     fn test_quad_backdrop_flag_in_to_instance() {
         use crate::backend::buffers::QuadInstance;
         let quad = Quad::new().backdrop(15.0);
-        let instance = quad.to_instance();
+        let instance = quad.to_instance_for_test();
         assert!(instance.flags & QuadInstance::FLAG_NEEDS_BACKDROP != 0);
     }
 
@@ -975,27 +968,11 @@ mod tests {
             .color(Color::RED)
             .corner_radius(8.0);
 
-        let instance = quad.to_instance();
+        let instance = quad.to_instance_for_test();
         assert_eq!(instance.position, [100.0, 200.0, 0.0]);
         assert_eq!(instance.size, [50.0, 75.0]);
         assert_eq!(instance.color, Color::RED);
         assert_eq!(instance.radii, [8.0; 4]);
-    }
-
-    #[test]
-    fn test_quad_from_impl() {
-        let quad = Quad::new().at(10.0, 20.0).size(30.0, 40.0);
-        let instance: crate::backend::buffers::QuadInstance = quad.into();
-        assert_eq!(instance.position, [10.0, 20.0, 0.0]);
-        assert_eq!(instance.size, [30.0, 40.0]);
-    }
-
-    #[test]
-    fn test_quad_ref_from_impl() {
-        let quad = Quad::new().at(5.0, 10.0).size(15.0, 20.0);
-        let instance: crate::backend::buffers::QuadInstance = (&quad).into();
-        assert_eq!(instance.position, [5.0, 10.0, 0.0]);
-        assert_eq!(instance.size, [15.0, 20.0]);
     }
 
     // ==========================================================================

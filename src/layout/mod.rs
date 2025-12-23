@@ -461,8 +461,8 @@ mod tests {
 
         let quads = tree.generate_quads();
         assert_eq!(quads.len(), 1);
-        // Check transform_origin via to_instance() which produces the GPU data
-        let instance = quads[0].to_instance();
+        // Check transform_origin via to_instance_for_test() which produces the GPU data
+        let instance = quads[0].to_instance_for_test();
         // transform_origin is [x, y, z] - default is center (0.5, 0.5, 0.5)
         assert_eq!(instance.transform_origin, [0.5, 0.5, 0.5]);
     }
@@ -481,7 +481,7 @@ mod tests {
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        let instance = quads[0].to_instance();
+        let instance = quads[0].to_instance_for_test();
         assert_eq!(instance.transform_origin, [0.0, 0.0, 0.0]);
     }
 
@@ -500,7 +500,7 @@ mod tests {
         tree.compute_layout(800.0, 600.0).unwrap();
 
         let quads = tree.generate_quads();
-        let instance = quads[0].to_instance();
+        let instance = quads[0].to_instance_for_test();
         assert_eq!(instance.transform_origin, [0.25, 0.75, 0.5]);
     }
 

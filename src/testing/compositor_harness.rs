@@ -309,7 +309,7 @@ impl CompositorTestHarness {
 
     /// Renders high-level Quads with automatic material registration.
     ///
-    /// This method converts `Quad`s to `QuadInstance`s using `to_instance_with()`,
+    /// This method converts `Quad`s to `QuadInstance`s using `to_instance()`,
     /// which properly registers materials for effects like borders, shadows, and gradients.
     /// Use this when rendering quads from ViewTree or other sources that use the
     /// high-level Style API.
@@ -327,7 +327,7 @@ impl CompositorTestHarness {
         // Convert Quads to QuadInstances with material registration
         let instances: Vec<QuadInstance> = quads
             .iter()
-            .map(|q| q.to_instance_with(&mut self.compositor))
+            .map(|q| q.to_instance(&mut self.compositor))
             .collect();
 
         self.render_simple(&instances, clear_color)

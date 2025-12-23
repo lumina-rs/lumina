@@ -377,6 +377,24 @@ impl Style {
     }
 
     /// Sets width as percentage of parent.
+    ///
+    /// # Arguments
+    ///
+    /// * `percent` - The actual percentage value where 100.0 = 100%, 50.0 = 50%, etc.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Fill half the parent width
+    /// Style::new().width_percent(50.0)  // 50%
+    ///
+    /// // Fill full parent width
+    /// Style::new().width_percent(100.0)  // 100%
+    /// ```
+    ///
+    /// # See Also
+    ///
+    /// - [`width_fraction`](Self::width_fraction) - Uses 0.0-1.0 convention (1.0 = 100%)
     #[inline]
     pub const fn width_percent(mut self, percent: f32) -> Self {
         self.width = Dimension::Percent(percent);
@@ -384,9 +402,143 @@ impl Style {
     }
 
     /// Sets height as percentage of parent.
+    ///
+    /// # Arguments
+    ///
+    /// * `percent` - The actual percentage value where 100.0 = 100%, 50.0 = 50%, etc.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Fill half the parent height
+    /// Style::new().height_percent(50.0)  // 50%
+    ///
+    /// // Fill full parent height
+    /// Style::new().height_percent(100.0)  // 100%
+    /// ```
+    ///
+    /// # See Also
+    ///
+    /// - [`height_fraction`](Self::height_fraction) - Uses 0.0-1.0 convention (1.0 = 100%)
     #[inline]
     pub const fn height_percent(mut self, percent: f32) -> Self {
         self.height = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets width as a fraction of parent (0.0 to 1.0).
+    ///
+    /// This uses the intuitive 0.0-1.0 convention where 1.0 = 100%.
+    ///
+    /// # Arguments
+    ///
+    /// * `fraction` - A value from 0.0 to 1.0 where 1.0 = 100% of parent width
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Fill half the parent width
+    /// Style::new().width_fraction(0.5)  // 50%
+    ///
+    /// // Fill full parent width
+    /// Style::new().width_fraction(1.0)  // 100%
+    /// ```
+    ///
+    /// # Panics (debug builds only)
+    ///
+    /// Panics if `fraction` is negative or greater than 2.0 (allowing some overshoot
+    /// for animation purposes, but catching likely mistakes like passing 100.0).
+    #[inline]
+    pub fn width_fraction(mut self, fraction: f32) -> Self {
+        debug_assert!(
+            (0.0..=2.0).contains(&fraction),
+            "width_fraction expects 0.0-1.0 (where 1.0 = 100%), got {}. \
+             Did you mean width_percent({})?",
+            fraction, fraction
+        );
+        self.width = Dimension::Percent(fraction * 100.0);
+        self
+    }
+
+    /// Sets height as a fraction of parent (0.0 to 1.0).
+    ///
+    /// This uses the intuitive 0.0-1.0 convention where 1.0 = 100%.
+    ///
+    /// # Arguments
+    ///
+    /// * `fraction` - A value from 0.0 to 1.0 where 1.0 = 100% of parent height
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Fill half the parent height
+    /// Style::new().height_fraction(0.5)  // 50%
+    ///
+    /// // Fill full parent height
+    /// Style::new().height_fraction(1.0)  // 100%
+    /// ```
+    ///
+    /// # Panics (debug builds only)
+    ///
+    /// Panics if `fraction` is negative or greater than 2.0 (allowing some overshoot
+    /// for animation purposes, but catching likely mistakes like passing 100.0).
+    #[inline]
+    pub fn height_fraction(mut self, fraction: f32) -> Self {
+        debug_assert!(
+            (0.0..=2.0).contains(&fraction),
+            "height_fraction expects 0.0-1.0 (where 1.0 = 100%), got {}. \
+             Did you mean height_percent({})?",
+            fraction, fraction
+        );
+        self.height = Dimension::Percent(fraction * 100.0);
+        self
+    }
+
+    /// Sets both width and height as fractions of parent (0.0 to 1.0).
+    ///
+    /// Convenience method combining [`width_fraction`](Self::width_fraction) and
+    /// [`height_fraction`](Self::height_fraction).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Fill entire parent
+    /// Style::new().size_fraction(1.0, 1.0)  // 100% x 100%
+    ///
+    /// // Half width, full height
+    /// Style::new().size_fraction(0.5, 1.0)  // 50% x 100%
+    /// ```
+    #[inline]
+    pub fn size_fraction(self, width: f32, height: f32) -> Self {
+        self.width_fraction(width).height_fraction(height)
+    }
+
+    /// Sets both width and height to 100% of available space.
+    ///
+    /// This works for both root views (fills the viewport) and child views
+    /// (fills the parent container).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Root view that fills the window
+    /// let root = View::new().style(Style::new().fill().background(Color::WHITE));
+    ///
+    /// // Child that fills its parent
+    /// let child = View::new().style(Style::new().fill().background(Color::BLUE));
+    /// ```
+    ///
+    /// # Equivalent To
+    ///
+    /// ```ignore
+    /// Style::new().width_percent(100.0).height_percent(100.0)
+    /// // or
+    /// Style::new().size_fraction(1.0, 1.0)
+    /// ```
+    #[inline]
+    pub const fn fill(mut self) -> Self {
+        self.width = Dimension::Percent(100.0);
+        self.height = Dimension::Percent(100.0);
         self
     }
 

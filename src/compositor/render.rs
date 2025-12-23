@@ -23,7 +23,7 @@ impl Compositor {
     /// Each Quad's effects (shadow, border, gradient, skew, distortion) are converted
     /// to a material and registered with the compositor's material cache.
     pub(crate) fn convert_quads(&mut self, quads: &[Quad]) -> Vec<QuadInstance> {
-        quads.iter().map(|q| q.to_instance_with(self)).collect()
+        quads.iter().map(|q| q.to_instance(self)).collect()
     }
 
     /// Internal render method that works with pre-converted QuadInstances.

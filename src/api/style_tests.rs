@@ -258,6 +258,44 @@ fn style_height_percent() {
 }
 
 #[test]
+fn style_width_fraction() {
+    let style = Style::new().width_fraction(0.5);
+    // 0.5 fraction = 50%
+    assert_eq!(style.width, Dimension::Percent(50.0));
+}
+
+#[test]
+fn style_height_fraction() {
+    let style = Style::new().height_fraction(0.75);
+    // 0.75 fraction = 75%
+    assert_eq!(style.height, Dimension::Percent(75.0));
+}
+
+#[test]
+fn style_size_fraction() {
+    let style = Style::new().size_fraction(1.0, 0.5);
+    // 1.0 = 100%, 0.5 = 50%
+    assert_eq!(style.width, Dimension::Percent(100.0));
+    assert_eq!(style.height, Dimension::Percent(50.0));
+}
+
+#[test]
+fn style_fraction_full_coverage() {
+    // Full parent coverage with fraction
+    let style = Style::new().size_fraction(1.0, 1.0);
+    assert_eq!(style.width, Dimension::Percent(100.0));
+    assert_eq!(style.height, Dimension::Percent(100.0));
+}
+
+#[test]
+fn style_fill() {
+    // fill() is equivalent to size_fraction(1.0, 1.0)
+    let style = Style::new().fill();
+    assert_eq!(style.width, Dimension::Percent(100.0));
+    assert_eq!(style.height, Dimension::Percent(100.0));
+}
+
+#[test]
 fn style_width_fill() {
     let style = Style::new().width_fill();
     assert_eq!(style.flex_grow, 1.0);

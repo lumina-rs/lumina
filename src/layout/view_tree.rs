@@ -277,7 +277,7 @@ impl ViewTree {
 
         // Generate outline quad FIRST (renders behind the main element)
         // Uses SDF border rendering for efficient stroke-only rendering.
-        // Requires material registration via Quad::to_instance_with(compositor).
+        // Requires material registration via Quad::to_instance(compositor).
         if style.outline_width > 0.0 && style.outline_color.a > 0.0 {
             let total_offset = style.outline_offset + style.outline_width / 2.0;
             let outline_radii = [
@@ -559,6 +559,53 @@ impl ViewTree {
     /// Use this when your UI has interactive elements with style overrides.
     pub fn generate_animated_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
         (self.generate_animated_quads(), self.generate_positioned_text())
+    }
+
+    /// Generates GPU-ready QuadInstances with materials auto-registered.
+    ///
+    /// This is the recommended method for the complete ViewTree → GPU flow.
+    /// It generates quads and converts them to QuadInstances, automatically
+    /// registering any materials (shadows, borders, gradients) with the compositor.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let mut tree = ViewTree::new(root)?;
+    /// tree.compute_layout(800.0, 600.0)?;
+    ///
+    /// // One-liner to get GPU-ready instances
+    /// let instances = tree.generate_instances(&mut compositor);
+    ///
+    /// compositor.render(&device, &queue, RenderRequest {
+    ///     quads: &instances,
+    ///     ..Default::default()
+    /// })?;
+    /// ```
+    pub fn generate_instances(
+        &self,
+        compositor: &mut crate::compositor::Compositor,
+    ) -> Vec<crate::backend::buffers::QuadInstance> {
+        self.generate_quads()
+            .iter()
+            .map(|q| q.to_instance(compositor))
+            .collect()
+    }
+
+    /// Generates GPU-ready QuadInstances with animated styles.
+    ///
+    /// Like [`generate_instances`](Self::generate_instances), but applies
+    /// interactive style transitions (hover, focus, pressed, etc.) before
+    /// converting to GPU instances.
+    ///
+    /// Use this when your UI has interactive elements with style overrides.
+    pub fn generate_animated_instances(
+        &self,
+        compositor: &mut crate::compositor::Compositor,
+    ) -> Vec<crate::backend::buffers::QuadInstance> {
+        self.generate_animated_quads()
+            .iter()
+            .map(|q| q.to_instance(compositor))
+            .collect()
     }
 
     // ==========================================================================
@@ -965,14 +1012,25 @@ impl ViewTree {
 
     /// Handle a pointer event, dispatching to appropriate views.
     ///
+    /// Events are dispatched to the nearest interactive ancestor of the hit view.
+    /// For example, clicking on a text label inside a button will dispatch to the
+    /// button (which has hover/pressed styles), not the text label.
+    ///
     /// Returns true if the event was consumed.
     pub fn handle_pointer_event(&mut self, event: PointerEvent, kind: PointerEventKind) -> bool {
         let view_id = if let Some(captured) = self.captured_view {
             captured
         } else {
-            match self.node_at(event.x, event.y) {
+            // Use interactive_view_at to find the nearest interactive ancestor.
+            // This ensures clicks on child elements (like text labels inside buttons)
+            // trigger the parent button's event handlers.
+            match self.interactive_view_at(event.x, event.y) {
                 Some(id) => id,
-                None => return false,
+                // Fall back to deepest view if no interactive ancestor exists
+                None => match self.node_at(event.x, event.y) {
+                    Some(id) => id,
+                    None => return false,
+                },
             }
         };
 
@@ -1056,7 +1114,8 @@ impl ViewTree {
     }
 
     fn update_hover(&mut self, x: f32, y: f32, event: &PointerEvent) {
-        let new_hovered = self.node_at(x, y);
+        // Use interactive_view_at so hover states apply to buttons, not their children
+        let new_hovered = self.interactive_view_at(x, y).or_else(|| self.node_at(x, y));
 
         if new_hovered != self.hovered_view {
             if let Some(old_id) = self.hovered_view {
@@ -1560,7 +1619,7 @@ impl ViewTree {
         // Generate outline quad FIRST (renders behind the main element)
         // Outlines are used for focus rings and render outside the element bounds.
         // Uses SDF border rendering for efficient stroke-only rendering.
-        // Requires material registration via Quad::to_instance_with(compositor).
+        // Requires material registration via Quad::to_instance(compositor).
         if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
             // Total offset from element edge to outline center
             let total_offset = effective_style.outline_offset + effective_style.outline_width / 2.0;

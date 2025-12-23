@@ -1365,7 +1365,7 @@ impl Compositor {
     /// Clears all registered polygons, resetting the polygon buffer.
     ///
     /// Use this at the start of a frame if you have many dynamically-generated
-    /// shapes. Most applications don't need this - use `Quad::to_instance_with()`
+    /// shapes. Most applications don't need this - use `Quad::to_instance()`
     /// which handles polygon registration automatically.
     ///
     /// **Note:** This invalidates all previously returned polygon IDs. Call this
