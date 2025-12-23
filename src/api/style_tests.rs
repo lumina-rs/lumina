@@ -666,3 +666,158 @@ fn style_absolute_positioning_chain() {
     assert_eq!(style.inset_right, Some(20.0));
     assert_eq!(style.width, Dimension::Px(50.0));
 }
+
+// === StyleOverride Tests ===
+
+#[test]
+fn style_override_new_is_empty() {
+    let so = StyleOverride::new();
+    assert!(so.is_empty());
+}
+
+#[test]
+fn style_override_builder_methods() {
+    let so = StyleOverride::new()
+        .background(Color::RED)
+        .border(2.0, Color::BLACK)
+        .shadow(5.0, Color::BLACK, [2.0, 2.0])
+        .corner_radius(8.0)
+        .scale(0.95)
+        .rotation_degrees(5.0)
+        .opacity(0.8)
+        .outline(2.0, Color::BLUE);
+
+    assert!(!so.is_empty());
+    assert!(so.background.is_some());
+    assert!(so.border_width.is_some());
+    assert!(so.shadow_softness.is_some());
+    assert!(so.scale_3d.is_some());
+    assert!(so.rotation.is_some());
+    assert!(so.opacity.is_some());
+    assert!(so.outline_width.is_some());
+}
+
+#[test]
+fn style_override_skew() {
+    let so = StyleOverride::new().skew(0.2);
+    assert_eq!(so.skew_x, Some(0.2));
+    assert!(!so.is_empty());
+}
+
+#[test]
+fn style_override_translation() {
+    let so = StyleOverride::new().translation(0.0, -4.0);
+    assert_eq!(so.translation, Some([0.0, -4.0]));
+    assert!(!so.is_empty());
+}
+
+#[test]
+fn style_override_text_color() {
+    let so = StyleOverride::new().text_color(Color::WHITE);
+    assert_eq!(so.text_color, Some(Color::WHITE));
+    assert!(!so.is_empty());
+}
+
+#[test]
+fn style_override_brightness() {
+    let so = StyleOverride::new().brightness(0.2);
+    assert_eq!(so.brightness, Some(0.2));
+    assert!(!so.is_empty());
+}
+
+#[test]
+fn style_override_saturation() {
+    let so = StyleOverride::new().saturation(0.5);
+    assert_eq!(so.saturation, Some(0.5));
+    assert!(!so.is_empty());
+}
+
+#[test]
+fn style_apply_override_skew() {
+    let base = Style::new().skew(0.0);
+    let so = StyleOverride::new().skew(0.4);
+
+    let result = base.apply_override(&so, 0.5);
+    assert!((result.skew_x - 0.2).abs() < 0.001);
+}
+
+#[test]
+fn style_apply_override_translation() {
+    let base = Style::new();
+    let so = StyleOverride::new().translation(0.0, -8.0);
+
+    let result = base.apply_override(&so, 0.5);
+    assert!((result.translation[0] - 0.0).abs() < 0.001);
+    assert!((result.translation[1] - (-4.0)).abs() < 0.001);
+}
+
+#[test]
+fn style_apply_override_text_color() {
+    let base = Style::new();
+    let so = StyleOverride::new().text_color(Color::WHITE);
+
+    // With no base text_color, override should be applied
+    let result = base.apply_override(&so, 1.0);
+    assert!(result.text_color.is_some());
+    assert_eq!(result.text_color.unwrap(), Color::WHITE);
+}
+
+#[test]
+fn style_apply_override_brightness_lighten() {
+    let base = Style::new().background(Color::from_rgb(0.5, 0.5, 0.5));
+    let so = StyleOverride::new().brightness(0.5);
+
+    let result = base.apply_override(&so, 1.0);
+    // Should be lightened toward white
+    assert!(result.background.r > 0.5);
+    assert!(result.background.g > 0.5);
+    assert!(result.background.b > 0.5);
+}
+
+#[test]
+fn style_apply_override_brightness_darken() {
+    let base = Style::new().background(Color::from_rgb(0.5, 0.5, 0.5));
+    let so = StyleOverride::new().brightness(-0.5);
+
+    let result = base.apply_override(&so, 1.0);
+    // Should be darkened toward black
+    assert!(result.background.r < 0.5);
+    assert!(result.background.g < 0.5);
+    assert!(result.background.b < 0.5);
+}
+
+#[test]
+fn style_apply_override_saturation_desaturate() {
+    let base = Style::new().background(Color::from_rgb(1.0, 0.0, 0.0)); // Pure red
+    let so = StyleOverride::new().saturation(0.0); // Grayscale
+
+    let result = base.apply_override(&so, 1.0);
+    // Should be grayscale (r ≈ g ≈ b)
+    let diff = (result.background.r - result.background.g).abs()
+        + (result.background.g - result.background.b).abs();
+    assert!(diff < 0.01);
+}
+
+#[test]
+fn style_apply_override_interactive_button() {
+    // Comprehensive test: typical button hover effect
+    let base = Style::new()
+        .background(Color::from_hex(0x3B82F6))
+        .corner_radius(8.0);
+
+    let hover = StyleOverride::new()
+        .background(Color::from_hex(0x60A5FA))
+        .translation(0.0, -2.0)
+        .text_color(Color::WHITE);
+
+    // At t=0, should equal base
+    let result_0 = base.apply_override(&hover, 0.0);
+    assert_eq!(result_0.background, base.background);
+    assert_eq!(result_0.translation, [0.0, 0.0]);
+
+    // At t=1, should be fully overridden
+    let result_1 = base.apply_override(&hover, 1.0);
+    assert_eq!(result_1.background, Color::from_hex(0x60A5FA));
+    assert_eq!(result_1.translation, [0.0, -2.0]);
+    assert_eq!(result_1.text_color, Some(Color::WHITE));
+}

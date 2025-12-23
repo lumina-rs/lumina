@@ -279,6 +279,27 @@ pub struct StyleOverride {
     pub scale_3d: Option<[f32; 3]>,
     /// 2D rotation override in radians.
     pub rotation: Option<f32>,
+    /// Horizontal skew override.
+    pub skew_x: Option<f32>,
+    /// Translation offset override [x, y] in pixels.
+    /// Useful for hover "lift" or press "push" effects.
+    pub translation: Option<[f32; 2]>,
+
+    // === Text Properties ===
+
+    /// Text color override for this view's text content.
+    pub text_color: Option<Color>,
+
+    // === Color Adjustment Properties ===
+
+    /// Brightness adjustment (-1.0 to 1.0).
+    /// Positive values lighten, negative values darken.
+    /// Applied to background color. 0.0 = no change.
+    pub brightness: Option<f32>,
+    /// Saturation adjustment (0.0 to 1.0+).
+    /// 0.0 = grayscale, 1.0 = normal, >1.0 = oversaturated.
+    /// Applied to background color.
+    pub saturation: Option<f32>,
 
     // === Opacity ===
 
@@ -310,6 +331,11 @@ impl StyleOverride {
             corner_radii: None,
             scale_3d: None,
             rotation: None,
+            skew_x: None,
+            translation: None,
+            text_color: None,
+            brightness: None,
+            saturation: None,
             opacity: None,
             outline_width: None,
             outline_color: None,
@@ -418,6 +444,81 @@ impl StyleOverride {
         self
     }
 
+    /// Sets horizontal skew override.
+    #[inline]
+    pub const fn skew(mut self, skew_x: f32) -> Self {
+        self.skew_x = Some(skew_x);
+        self
+    }
+
+    /// Sets translation offset override.
+    ///
+    /// Translation shifts the rendered element without affecting layout.
+    /// Useful for hover "lift" or press "push" effects.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Lift element up on hover
+    /// StyleOverride::new().translation(0.0, -4.0)
+    /// ```
+    #[inline]
+    pub const fn translation(mut self, x: f32, y: f32) -> Self {
+        self.translation = Some([x, y]);
+        self
+    }
+
+    /// Sets text color override.
+    ///
+    /// Changes the text color for this view's text content during
+    /// interactive states.
+    #[inline]
+    pub const fn text_color(mut self, color: Color) -> Self {
+        self.text_color = Some(color);
+        self
+    }
+
+    /// Sets brightness adjustment.
+    ///
+    /// Adjusts the brightness of the background color.
+    /// - Positive values (0.0 to 1.0) lighten the color
+    /// - Negative values (-1.0 to 0.0) darken the color
+    /// - 0.0 = no change
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Lighten on hover
+    /// StyleOverride::new().brightness(0.1)
+    ///
+    /// // Darken on press
+    /// StyleOverride::new().brightness(-0.1)
+    /// ```
+    #[inline]
+    pub const fn brightness(mut self, brightness: f32) -> Self {
+        self.brightness = Some(brightness);
+        self
+    }
+
+    /// Sets saturation adjustment.
+    ///
+    /// Adjusts the saturation of the background color.
+    /// - 0.0 = grayscale
+    /// - 1.0 = normal saturation
+    /// - >1.0 = oversaturated
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Desaturate on disabled
+    /// StyleOverride::new().saturation(0.3)
+    /// ```
+    #[inline]
+    pub const fn saturation(mut self, saturation: f32) -> Self {
+        self.saturation = Some(saturation);
+        self
+    }
+
     /// Sets opacity override.
     ///
     /// This multiplies with the background color's alpha. A value of 0.5
@@ -471,6 +572,11 @@ impl StyleOverride {
             && self.corner_radii.is_none()
             && self.scale_3d.is_none()
             && self.rotation.is_none()
+            && self.skew_x.is_none()
+            && self.translation.is_none()
+            && self.text_color.is_none()
+            && self.brightness.is_none()
+            && self.saturation.is_none()
             && self.opacity.is_none()
             && self.outline_width.is_none()
             && self.outline_color.is_none()
@@ -646,6 +752,16 @@ pub struct Style {
     /// and (1,1) is bottom-right. Default is [0.5, 0.5] (center).
     /// Transforms (rotation, skew) are applied around this point.
     pub transform_origin: [f32; 2],
+    /// Translation offset [x, y] in pixels.
+    /// Applied after layout, useful for hover "lift" or press "push" effects.
+    pub translation: [f32; 2],
+
+    // === Text Properties ===
+
+    /// Default text color for this view's text content.
+    /// When set, overrides TextContent.color during rendering.
+    /// Useful for hover/pressed states that change text color.
+    pub text_color: Option<Color>,
 
     // === 3D Transform Properties ===
 
@@ -777,6 +893,9 @@ impl Style {
             skew_x: 0.0,
             rotation: 0.0,
             transform_origin: [0.5, 0.5], // Center by default
+            translation: [0.0, 0.0],
+            // Text defaults
+            text_color: None,
             // 3D transform defaults
             rotation_3d: Rotation3D::None,
             scale_3d: [1.0, 1.0, 1.0],
@@ -1298,6 +1417,46 @@ impl Style {
         self
     }
 
+    /// Sets translation offset in pixels.
+    ///
+    /// Translation is applied after layout, shifting the rendered element
+    /// without affecting layout. Useful for hover "lift" or press "push" effects.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Lift element up on hover
+    /// StyleOverride::new().translation(0.0, -4.0)
+    ///
+    /// // Push element down on press
+    /// StyleOverride::new().translation(0.0, 2.0)
+    /// ```
+    #[inline]
+    pub const fn translation(mut self, x: f32, y: f32) -> Self {
+        self.translation = [x, y];
+        self
+    }
+
+    /// Sets the default text color for this view's text content.
+    ///
+    /// When set, this overrides the TextContent.color during rendering.
+    /// Useful for interactive states that need to change text color on
+    /// hover, press, or disabled states.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Change text to white on hover
+    /// StyleOverride::new()
+    ///     .background(Color::from_hex(0x3B82F6))
+    ///     .text_color(Color::WHITE)
+    /// ```
+    #[inline]
+    pub const fn text_color(mut self, color: Color) -> Self {
+        self.text_color = Some(color);
+        self
+    }
+
     // === 3D Transform Builders ===
 
     /// Sets 3D rotation using the Rotation3D type.
@@ -1748,6 +1907,47 @@ impl Style {
         }
         if let Some(rot) = override_style.rotation {
             result.rotation = lerp_f32(result.rotation, rot, t);
+        }
+        if let Some(skew) = override_style.skew_x {
+            result.skew_x = lerp_f32(result.skew_x, skew, t);
+        }
+        if let Some(trans) = override_style.translation {
+            result.translation = lerp_array(result.translation, trans, t);
+        }
+
+        // Text color
+        if let Some(tc) = override_style.text_color {
+            result.text_color = Some(match result.text_color {
+                Some(base) => base.lerp(tc, t),
+                None => tc, // No base color, use override directly at t > 0
+            });
+        }
+
+        // Color adjustments (brightness/saturation applied to background)
+        if let Some(brightness) = override_style.brightness {
+            // Interpolate brightness adjustment (0.0 = no change)
+            let adj = brightness * t;
+            if adj > 0.0 {
+                // Lighten: lerp toward white
+                result.background.r = lerp_f32(result.background.r, 1.0, adj);
+                result.background.g = lerp_f32(result.background.g, 1.0, adj);
+                result.background.b = lerp_f32(result.background.b, 1.0, adj);
+            } else if adj < 0.0 {
+                // Darken: lerp toward black
+                result.background.r = lerp_f32(result.background.r, 0.0, -adj);
+                result.background.g = lerp_f32(result.background.g, 0.0, -adj);
+                result.background.b = lerp_f32(result.background.b, 0.0, -adj);
+            }
+        }
+        if let Some(saturation) = override_style.saturation {
+            // Interpolate toward target saturation
+            let sat = lerp_f32(1.0, saturation, t);
+            let gray = result.background.r * 0.299
+                + result.background.g * 0.587
+                + result.background.b * 0.114;
+            result.background.r = lerp_f32(gray, result.background.r, sat);
+            result.background.g = lerp_f32(gray, result.background.g, sat);
+            result.background.b = lerp_f32(gray, result.background.b, sat);
         }
 
         // Opacity (applied to background alpha)
