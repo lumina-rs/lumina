@@ -29,6 +29,10 @@
 //!     Cmd+X / Ctrl+X     - Cut selection
 //!     Cmd+V / Ctrl+V     - Paste from clipboard
 //!
+//!   Undo/Redo (platform-aware):
+//!     Cmd+Z / Ctrl+Z           - Undo
+//!     Cmd+Shift+Z / Ctrl+Y     - Redo
+//!
 //!   Word Movement (platform-specific):
 //!     macOS:   Option+Left/Right
 //!     Linux:   Ctrl+Left/Right
@@ -54,7 +58,8 @@ use lumina::backend::Renderer;
 use lumina::layout::ViewTree;
 use lumina::text::{
     expand_selection, match_text_edit_action, next_grapheme, next_word, prev_grapheme, prev_word,
-    SelectionGranularity, TextCursor, TextEditAction, TextSelection,
+    DeleteText, InsertText, ReplaceSelection, SelectionGranularity, TextCursor, TextEditAction,
+    TextSelection, UndoManager,
 };
 // Platform key conversions (From<KeyCode> for Key, From<ModifiersState> for Modifiers)
 // are automatically available via lumina::api::platform_keys
@@ -200,6 +205,8 @@ struct EditorState {
     /// Preferred X position for vertical cursor movement.
     /// This is the "remembered" X position when moving up/down through lines.
     preferred_x: Option<f32>,
+    /// Undo manager for tracking text changes
+    undo: UndoManager,
 }
 
 impl EditorState {
@@ -224,6 +231,7 @@ impl EditorState {
             scroll_offset: 0.0,
             content_height: 0.0,
             preferred_x: None,
+            undo: UndoManager::new(100),
         }
     }
 
@@ -246,6 +254,7 @@ impl EditorState {
         };
         self.selection = TextSelection::cursor(0);
         self.scroll_offset = 0.0; // Reset scroll on sample change
+        self.undo.clear(); // Clear undo history on sample change
     }
 
     /// Returns true if current sample is scrollable
@@ -617,6 +626,21 @@ fn build_stats_view(state: &EditorState) -> View {
         )
     };
 
+    // Undo/redo status indicator
+    let undo_status = format!(
+        "Undo: {} | Redo: {}",
+        if state.undo.can_undo() {
+            format!("{}", state.undo.undo_count())
+        } else {
+            "—".to_string()
+        },
+        if state.undo.can_redo() {
+            format!("{}", state.undo.redo_count())
+        } else {
+            "—".to_string()
+        }
+    );
+
     View::new()
         .with_style(|s| {
             s.row()
@@ -634,6 +658,12 @@ fn build_stats_view(state: &EditorState) -> View {
                 .text(&format!("Text length: {} bytes", state.plain_text.len()))
                 .font_size(12.0)
                 .text_color(Color::new(0.5, 0.5, 0.6, 1.0)),
+        )
+        .child(
+            View::new()
+                .text(&undo_status)
+                .font_size(12.0)
+                .text_color(Color::new(0.6, 0.7, 0.9, 1.0)),
         )
 }
 
@@ -711,12 +741,43 @@ impl App {
         if let Err(e) = clipboard.set_text(&selected) {
             eprintln!("Cut failed: {}", e);
         } else {
-            // Delete the selected text
-            self.state.plain_text.replace_range(start..end, "");
+            // Delete the selected text with undo support
+            let cmd = DeleteText::new(start, end, &selected);
+            self.state
+                .undo
+                .execute(cmd, &mut self.state.plain_text, &mut start.clone());
             self.state.selection = TextSelection::cursor(start);
             self.state.preferred_x = None;
             self.feedback_message = Some(("Cut!".to_string(), Instant::now()));
             println!("Cut: {:?}", selected);
+        }
+    }
+
+    /// Undo the last edit.
+    fn undo(&mut self) {
+        let mut cursor = self.state.selection.active;
+        if self.state
+            .undo
+            .undo(&mut self.state.plain_text, &mut cursor)
+        {
+            self.state.selection = TextSelection::cursor(cursor);
+            self.state.preferred_x = None;
+            self.feedback_message = Some(("Undo".to_string(), Instant::now()));
+            println!("Undo");
+        }
+    }
+
+    /// Redo the last undone edit.
+    fn redo(&mut self) {
+        let mut cursor = self.state.selection.active;
+        if self.state
+            .undo
+            .redo(&mut self.state.plain_text, &mut cursor)
+        {
+            self.state.selection = TextSelection::cursor(cursor);
+            self.state.preferred_x = None;
+            self.feedback_message = Some(("Redo".to_string(), Instant::now()));
+            println!("Redo");
         }
     }
 
@@ -728,18 +789,26 @@ impl App {
 
         match clipboard.get_text() {
             Ok(text) => {
-                // If there's a selection, delete it first
+                let mut cursor = self.state.selection.active;
+
+                // If there's a selection, replace it; otherwise insert
                 if self.state.selection.is_selection() {
                     let start = self.state.selection.start();
                     let end = self.state.selection.end();
-                    self.state.plain_text.replace_range(start..end, "");
-                    self.state.selection = TextSelection::cursor(start);
+                    let old_text = self.state.plain_text[start..end].to_string();
+                    let cmd = ReplaceSelection::new(start, end, old_text, &text);
+                    self.state
+                        .undo
+                        .execute(cmd, &mut self.state.plain_text, &mut cursor);
+                } else {
+                    // Insert at cursor position
+                    let cmd = InsertText::new(cursor, &text);
+                    self.state
+                        .undo
+                        .execute(cmd, &mut self.state.plain_text, &mut cursor);
                 }
 
-                // Insert at cursor position
-                let pos = self.state.selection.active;
-                self.state.plain_text.insert_str(pos, &text);
-                self.state.selection = TextSelection::cursor(pos + text.len());
+                self.state.selection = TextSelection::cursor(cursor);
                 self.state.preferred_x = None;
                 self.feedback_message = Some(("Pasted!".to_string(), Instant::now()));
                 println!("Pasted {} chars", text.len());
@@ -1145,6 +1214,7 @@ impl ApplicationHandler for App {
         println!("  - Keyboard navigation (arrows, Up/Down, Cmd+arrows, Home/End)");
         println!("  - Vertical cursor movement with X position affinity");
         println!("  - Clipboard operations (Cmd/Ctrl+C/X/V for copy/cut/paste)");
+        println!("  - Undo/Redo (Cmd/Ctrl+Z for undo, Cmd+Shift+Z/Ctrl+Y for redo)");
         println!("  - Rich text with styled spans");
         println!("  - Middle truncation for file paths");
         println!("  - ScrollView integration - text/cursor/selection clipping\n");
@@ -1298,11 +1368,16 @@ impl ApplicationHandler for App {
                                 self.paste_from_clipboard();
                             }
 
-                            // === Actions not yet implemented in this demo ===
-                            // (These would be implemented in Phase 10: Undo/Redo)
-                            TextEditAction::Undo
-                            | TextEditAction::Redo
-                            | TextEditAction::DeleteBackward
+                            // === Undo/Redo ===
+                            TextEditAction::Undo => {
+                                self.undo();
+                            }
+                            TextEditAction::Redo => {
+                                self.redo();
+                            }
+
+                            // === Actions not implemented in this demo ===
+                            TextEditAction::DeleteBackward
                             | TextEditAction::DeleteForward
                             | TextEditAction::DeleteWordBackward
                             | TextEditAction::DeleteWordForward
@@ -1310,7 +1385,7 @@ impl ApplicationHandler for App {
                             | TextEditAction::DeleteToLineEnd
                             | TextEditAction::InsertNewline
                             | TextEditAction::InsertTab => {
-                                // Not implemented in this read-only demo
+                                // Not implemented in this clipboard demo
                             }
                         }
                     }

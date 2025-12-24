@@ -5,6 +5,7 @@
 //! - Text shaping and layout
 //! - GPU texture atlas for glyph caching
 //! - Automatic HiDPI scaling for crisp text on Retina displays
+//! - **Undo/redo** with intelligent command grouping
 //!
 //! # HiDPI Support
 //!
@@ -34,6 +35,27 @@
 //! If you forget to set the scale factor on either component, text or shapes
 //! will appear at the wrong size on HiDPI displays.
 //!
+//! # Undo/Redo
+//!
+//! Enable undo support on a [`TextField`] with [`TextField::with_undo()`]:
+//!
+//! ```rust
+//! use lumina::text::TextField;
+//!
+//! let mut field = TextField::new("Hello").with_undo(100);
+//!
+//! field.insert_text(" World");
+//! assert_eq!(field.text(), "Hello World");
+//!
+//! field.undo();
+//! assert_eq!(field.text(), "Hello");
+//!
+//! field.redo();
+//! assert_eq!(field.text(), "Hello World");
+//! ```
+//!
+//! For lower-level control, use [`UndoManager`] with [`EditCommand`] directly.
+//!
 //! # SDF Text (feature: `text-sdf`)
 //!
 //! When the `text-sdf` feature is enabled, this module also provides SDF-based
@@ -42,12 +64,14 @@
 
 mod atlas;
 mod clipboard;
+mod commands;
 mod field;
 mod renderer;
 mod selection;
 mod shortcuts;
 mod style;
 mod transform;
+mod undo;
 
 #[cfg(feature = "text-sdf")]
 mod sdf_atlas;
@@ -58,6 +82,7 @@ mod sdf_generator;
 // Re-exports
 pub use atlas::{GlyphAtlas, GlyphLocation, GlyphUv};
 pub use clipboard::{EditableText, TextClipboard};
+pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
 pub use field::TextField;
 pub use renderer::{CursorAffinity, TextCursor, TextRenderer, TextSelection};
 pub use selection::{
@@ -68,6 +93,7 @@ pub use selection::{
 pub use shortcuts::{base_movement_action, is_selection_action, match_text_edit_action, TextEditAction};
 pub use style::TextStyle;
 pub use transform::TextTransform;
+pub use undo::{UndoManager, DEFAULT_GROUP_TIMEOUT_MS, DEFAULT_MAX_HISTORY};
 
 #[cfg(feature = "text-sdf")]
 pub use sdf_atlas::{SdfAtlas, SdfCacheKey, SdfGlyphLocation, SdfGlyphMetrics, SdfGlyphUv};

@@ -1,8 +1,9 @@
-//! Text field with IME (Input Method Editor) support.
+//! Text field with IME (Input Method Editor) and undo/redo support.
 //!
 //! This module provides [`TextField`], a complete text editing state manager that
-//! integrates cursor, selection, and IME composition handling. It builds on
-//! [`EditableText`] to add international input method support.
+//! integrates cursor, selection, IME composition, and undo/redo handling. It builds
+//! on [`EditableText`] to add international input method support and command-based
+//! editing for reversible operations.
 //!
 //! # IME Workflow
 //!
@@ -13,6 +14,30 @@
 //! 3. The preedit text is displayed with an underline at the cursor position
 //! 4. User selects a candidate (e.g., "toukyou" → "東京")
 //! 5. [`ImeEvent::Commit`] inserts the final text
+//!
+//! # Undo/Redo
+//!
+//! Enable undo support with [`with_undo()`](TextField::with_undo):
+//!
+//! ```rust
+//! use lumina::text::TextField;
+//!
+//! let mut field = TextField::new("Hello").with_undo(100);
+//!
+//! field.insert_text(" World");
+//! assert_eq!(field.text(), "Hello World");
+//!
+//! field.undo();
+//! assert_eq!(field.text(), "Hello");
+//!
+//! field.redo();
+//! assert_eq!(field.text(), "Hello World");
+//! ```
+//!
+//! Undo groups are managed automatically:
+//! - Consecutive character typing merges into one undo step
+//! - Whitespace/punctuation breaks the group
+//! - Cursor movement breaks the group (call [`break_undo_group()`](TextField::break_undo_group))
 //!
 //! # Example
 //!
@@ -40,6 +65,8 @@
 
 use crate::api::ime::{ImeEvent, ImeState, PreeditStyle};
 use crate::text::clipboard::EditableText;
+use crate::text::commands::{DeleteText, InsertText, ReplaceSelection};
+use crate::text::undo::UndoManager;
 use crate::text::TextSelection;
 
 #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
@@ -47,11 +74,12 @@ use crate::text::TextClipboard;
 #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
 use crate::{Clipboard, ClipboardError};
 
-/// A text field with integrated IME support.
+/// A text field with integrated IME and undo/redo support.
 ///
 /// `TextField` combines:
 /// - Text editing (via [`EditableText`])
 /// - IME composition tracking (via [`ImeState`])
+/// - Undo/redo history (via [`UndoManager`])
 /// - Display text generation that includes preedit
 /// - Cursor position tracking for IME window placement
 ///
@@ -77,7 +105,19 @@ use crate::{Clipboard, ClipboardError};
 ///     // Use with TextRenderer to get screen coordinates
 /// }
 /// ```
-#[derive(Debug, Clone)]
+///
+/// # Undo/Redo
+///
+/// Enable undo with [`with_undo()`](Self::with_undo):
+///
+/// ```rust
+/// use lumina::text::TextField;
+///
+/// let mut field = TextField::new("Hello").with_undo(100);
+/// field.insert_text(" World");
+/// field.undo();
+/// assert_eq!(field.text(), "Hello");
+/// ```
 pub struct TextField {
     /// The committed text buffer with cursor/selection.
     buffer: EditableText,
@@ -87,24 +127,75 @@ pub struct TextField {
     preedit_style: PreeditStyle,
     /// Cached display text (buffer + preedit), cleared on mutation.
     display_cache: Option<String>,
+    /// Optional undo/redo manager.
+    undo: Option<UndoManager>,
 }
 
 impl TextField {
     /// Creates a new text field with the given initial content.
     ///
     /// The cursor is positioned at the start of the text.
+    /// Undo is disabled by default; use [`with_undo()`](Self::with_undo) to enable.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             buffer: EditableText::new(text),
             ime: ImeState::new(),
             preedit_style: PreeditStyle::default(),
             display_cache: None,
+            undo: None,
         }
     }
 
     /// Creates an empty text field.
     pub fn empty() -> Self {
         Self::new(String::new())
+    }
+
+    /// Enables undo/redo with the specified history limit.
+    ///
+    /// # Arguments
+    ///
+    /// * `max_history` - Maximum number of undo steps to keep. Older steps are
+    ///   discarded when this limit is exceeded.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::text::TextField;
+    ///
+    /// // 100 undo steps is good for most apps
+    /// let field = TextField::new("Hello").with_undo(100);
+    ///
+    /// // For memory-constrained environments
+    /// let field = TextField::new("Hello").with_undo(25);
+    /// ```
+    pub fn with_undo(mut self, max_history: usize) -> Self {
+        self.undo = Some(UndoManager::new(max_history));
+        self
+    }
+
+    /// Enables undo/redo with timeout-based grouping.
+    ///
+    /// After `group_timeout_ms` milliseconds of no edits, the current undo
+    /// group is automatically closed. Use with [`tick()`](Self::tick) to
+    /// check timeouts periodically.
+    ///
+    /// # Arguments
+    ///
+    /// * `max_history` - Maximum number of undo steps
+    /// * `group_timeout_ms` - Milliseconds before group auto-closes
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::text::TextField;
+    ///
+    /// let field = TextField::new("Hello")
+    ///     .with_undo_timeout(100, 500); // Close group after 500ms pause
+    /// ```
+    pub fn with_undo_timeout(mut self, max_history: usize, group_timeout_ms: u64) -> Self {
+        self.undo = Some(UndoManager::with_timeout(max_history, group_timeout_ms));
+        self
     }
 
     /// Creates a text field with custom preedit styling.
@@ -212,9 +303,11 @@ impl TextField {
 
     /// Sets the cursor position.
     ///
-    /// This clears any active selection and cancels IME composition.
+    /// This clears any active selection, cancels IME composition, and breaks
+    /// the current undo group.
     pub fn set_cursor(&mut self, position: usize) {
         self.cancel_composition();
+        self.break_undo_group();
         self.buffer.set_cursor(position);
         self.invalidate_cache();
     }
@@ -227,9 +320,10 @@ impl TextField {
 
     /// Sets the selection range.
     ///
-    /// This cancels any active IME composition.
+    /// This cancels any active IME composition and breaks the current undo group.
     pub fn set_selection(&mut self, anchor: usize, active: usize) {
         self.cancel_composition();
+        self.break_undo_group();
         self.buffer.set_selection(anchor, active);
         self.invalidate_cache();
     }
@@ -259,23 +353,59 @@ impl TextField {
     ///
     /// If IME is composing, this is ignored (characters come through IME events).
     /// If there's a selection, it's replaced.
+    ///
+    /// With undo enabled, consecutive character insertions merge into one undo step.
     pub fn insert_char(&mut self, ch: char) {
         if self.is_composing() {
             return;
         }
-        self.buffer.insert_text(&ch.to_string());
-        self.invalidate_cache();
+        self.insert_text_impl(&ch.to_string());
     }
 
     /// Inserts text at the cursor position.
     ///
     /// If IME is composing, this is ignored.
     /// If there's a selection, it's replaced.
+    ///
+    /// With undo enabled, this creates a single undo step.
     pub fn insert_text(&mut self, text: &str) {
         if self.is_composing() {
             return;
         }
-        self.buffer.insert_text(text);
+        self.insert_text_impl(text);
+    }
+
+    /// Internal implementation for text insertion with undo support.
+    fn insert_text_impl(&mut self, text: &str) {
+        let sel = self.buffer.selection();
+
+        if sel.is_selection() {
+            // Replace selection
+            let old_text = self.buffer.text()[sel.start()..sel.end()].to_string();
+            if let Some(ref mut undo) = self.undo {
+                let cmd = ReplaceSelection::new(sel.start(), sel.end(), old_text, text);
+                let mut buf = self.buffer.text().to_string();
+                let mut cursor = self.buffer.cursor();
+                undo.execute(cmd, &mut buf, &mut cursor);
+                self.buffer.set_text(buf);
+                self.buffer.set_cursor(cursor);
+            } else {
+                self.buffer.insert_text(text);
+            }
+        } else {
+            // Simple insert
+            let pos = self.buffer.cursor();
+            if let Some(ref mut undo) = self.undo {
+                let cmd = InsertText::new(pos, text);
+                let mut buf = self.buffer.text().to_string();
+                let mut cursor = self.buffer.cursor();
+                undo.execute(cmd, &mut buf, &mut cursor);
+                self.buffer.set_text(buf);
+                self.buffer.set_cursor(cursor);
+            } else {
+                self.buffer.insert_text(text);
+            }
+        }
         self.invalidate_cache();
     }
 
@@ -283,21 +413,34 @@ impl TextField {
     ///
     /// If IME is composing, this is ignored (IME handles its own deletion).
     /// If there's a selection, it's deleted instead.
+    ///
+    /// With undo enabled, consecutive backspaces merge into one undo step.
     pub fn delete_backward(&mut self) {
         if self.is_composing() {
             return;
         }
 
         if self.buffer.has_selection() {
-            self.buffer.delete_selection();
+            self.delete_selection_impl();
         } else {
             let cursor = self.buffer.cursor();
             if cursor > 0 {
                 // Find previous grapheme boundary
                 let text = self.buffer.text();
                 let prev = crate::text::prev_grapheme(text, cursor);
-                self.buffer.set_selection(prev, cursor);
-                self.buffer.delete_selection();
+                let deleted = text[prev..cursor].to_string();
+
+                if let Some(ref mut undo) = self.undo {
+                    let cmd = DeleteText::new(prev, cursor, deleted);
+                    let mut buf = self.buffer.text().to_string();
+                    let mut cur = cursor;
+                    undo.execute(cmd, &mut buf, &mut cur);
+                    self.buffer.set_text(buf);
+                    self.buffer.set_cursor(cur);
+                } else {
+                    self.buffer.set_selection(prev, cursor);
+                    self.buffer.delete_selection();
+                }
             }
         }
         self.invalidate_cache();
@@ -307,21 +450,34 @@ impl TextField {
     ///
     /// If IME is composing, this is ignored.
     /// If there's a selection, it's deleted instead.
+    ///
+    /// With undo enabled, consecutive forward deletes merge into one undo step.
     pub fn delete_forward(&mut self) {
         if self.is_composing() {
             return;
         }
 
         if self.buffer.has_selection() {
-            self.buffer.delete_selection();
+            self.delete_selection_impl();
         } else {
             let cursor = self.buffer.cursor();
             let text = self.buffer.text();
             if cursor < text.len() {
                 // Find next grapheme boundary
                 let next = crate::text::next_grapheme(text, cursor);
-                self.buffer.set_selection(cursor, next);
-                self.buffer.delete_selection();
+                let deleted = text[cursor..next].to_string();
+
+                if let Some(ref mut undo) = self.undo {
+                    let cmd = DeleteText::new(cursor, next, deleted);
+                    let mut buf = self.buffer.text().to_string();
+                    let mut cur = cursor;
+                    undo.execute(cmd, &mut buf, &mut cur);
+                    self.buffer.set_text(buf);
+                    self.buffer.set_cursor(cur);
+                } else {
+                    self.buffer.set_selection(cursor, next);
+                    self.buffer.delete_selection();
+                }
             }
         }
         self.invalidate_cache();
@@ -334,29 +490,196 @@ impl TextField {
         if self.is_composing() {
             return false;
         }
-        let deleted = self.buffer.delete_selection();
-        if deleted {
-            self.invalidate_cache();
+        self.delete_selection_impl()
+    }
+
+    /// Internal implementation for selection deletion with undo support.
+    fn delete_selection_impl(&mut self) -> bool {
+        let sel = self.buffer.selection();
+        if !sel.is_selection() {
+            return false;
         }
-        deleted
+
+        let deleted = self.buffer.text()[sel.start()..sel.end()].to_string();
+
+        if let Some(ref mut undo) = self.undo {
+            let cmd = DeleteText::new(sel.start(), sel.end(), deleted);
+            let mut buf = self.buffer.text().to_string();
+            let mut cursor = sel.start();
+            undo.execute(cmd, &mut buf, &mut cursor);
+            self.buffer.set_text(buf);
+            self.buffer.set_cursor(cursor);
+        } else {
+            self.buffer.delete_selection();
+        }
+        self.invalidate_cache();
+        true
     }
 
     /// Replaces all text content.
     ///
-    /// This cancels any IME composition and moves cursor to end.
+    /// This cancels any IME composition, clears undo history, and moves cursor to end.
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.cancel_composition();
+        if let Some(ref mut undo) = self.undo {
+            undo.clear();
+        }
         self.buffer.set_text(text);
         self.invalidate_cache();
     }
 
     /// Clears all text content.
     ///
-    /// This cancels any IME composition.
+    /// This cancels any IME composition and clears undo history.
     pub fn clear(&mut self) {
         self.cancel_composition();
+        if let Some(ref mut undo) = self.undo {
+            undo.clear();
+        }
         self.buffer.clear();
         self.invalidate_cache();
+    }
+
+    // ========================================================================
+    // Undo/Redo
+    // ========================================================================
+
+    /// Undo the last edit.
+    ///
+    /// Returns `true` if an undo was performed.
+    /// Returns `false` if undo is disabled or there's nothing to undo.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::text::TextField;
+    ///
+    /// let mut field = TextField::new("Hello").with_undo(100);
+    /// field.insert_text(" World");
+    /// assert_eq!(field.text(), "Hello World");
+    ///
+    /// assert!(field.undo());
+    /// assert_eq!(field.text(), "Hello");
+    /// ```
+    pub fn undo(&mut self) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+
+        let Some(ref mut undo) = self.undo else {
+            return false;
+        };
+
+        let mut buf = self.buffer.text().to_string();
+        let mut cursor = self.buffer.cursor();
+        if undo.undo(&mut buf, &mut cursor) {
+            self.buffer.set_text(buf);
+            self.buffer.set_cursor(cursor);
+            self.invalidate_cache();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Redo the last undone edit.
+    ///
+    /// Returns `true` if a redo was performed.
+    /// Returns `false` if undo is disabled or there's nothing to redo.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::text::TextField;
+    ///
+    /// let mut field = TextField::new("Hello").with_undo(100);
+    /// field.insert_text(" World");
+    /// field.undo();
+    ///
+    /// assert!(field.redo());
+    /// assert_eq!(field.text(), "Hello World");
+    /// ```
+    pub fn redo(&mut self) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+
+        let Some(ref mut undo) = self.undo else {
+            return false;
+        };
+
+        let mut buf = self.buffer.text().to_string();
+        let mut cursor = self.buffer.cursor();
+        if undo.redo(&mut buf, &mut cursor) {
+            self.buffer.set_text(buf);
+            self.buffer.set_cursor(cursor);
+            self.invalidate_cache();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Check if undo is available.
+    ///
+    /// Returns `false` if undo is disabled or there's nothing to undo.
+    pub fn can_undo(&self) -> bool {
+        self.undo.as_ref().map_or(false, |u| u.can_undo())
+    }
+
+    /// Check if redo is available.
+    ///
+    /// Returns `false` if undo is disabled or there's nothing to redo.
+    pub fn can_redo(&self) -> bool {
+        self.undo.as_ref().map_or(false, |u| u.can_redo())
+    }
+
+    /// Break the current undo group.
+    ///
+    /// Call this when the cursor moves to ensure the next edit starts a new
+    /// undo group. Consecutive edits will no longer merge with previous edits.
+    pub fn break_undo_group(&mut self) {
+        if let Some(ref mut undo) = self.undo {
+            undo.break_group();
+        }
+    }
+
+    /// Check undo group timeout.
+    ///
+    /// Call this periodically (e.g., each frame) with the current timestamp.
+    /// If enough time has passed since the last edit, the current undo group
+    /// is closed.
+    ///
+    /// # Arguments
+    ///
+    /// * `now_ms` - Current timestamp in milliseconds (e.g., `performance.now()`)
+    ///
+    /// # Returns
+    ///
+    /// `true` if the group was closed due to timeout.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::text::TextField;
+    ///
+    /// let mut field = TextField::new("").with_undo_timeout(100, 500);
+    ///
+    /// // In your render loop:
+    /// // let now_ms = performance.now();  // or web_sys::window().performance().now()
+    /// // field.tick(now_ms);
+    /// ```
+    pub fn tick(&mut self, now_ms: f64) -> bool {
+        if let Some(ref mut undo) = self.undo {
+            undo.check_timeout(now_ms)
+        } else {
+            false
+        }
+    }
+
+    /// Returns `true` if undo/redo is enabled for this field.
+    pub fn has_undo(&self) -> bool {
+        self.undo.is_some()
     }
 
     // ========================================================================
@@ -426,8 +749,20 @@ impl TextField {
                 self.invalidate_cache();
             }
             ImeEvent::Commit(text) => {
-                // Insert committed text at cursor position
-                self.buffer.insert_text(text);
+                // Insert committed text at cursor position with undo support
+                let pos = self.buffer.cursor();
+                if let Some(ref mut undo) = self.undo {
+                    let cmd = InsertText::new(pos, text.as_str());
+                    let mut buf = self.buffer.text().to_string();
+                    let mut cursor = pos;
+                    undo.execute(cmd, &mut buf, &mut cursor);
+                    self.buffer.set_text(buf);
+                    self.buffer.set_cursor(cursor);
+                    // IME commits always break the undo group
+                    undo.break_group();
+                } else {
+                    self.buffer.insert_text(text);
+                }
                 self.ime.commit(text);
                 self.invalidate_cache();
             }
@@ -776,5 +1111,216 @@ mod tests {
 
         let field = TextField::new("Hello").with_preedit_style(style.clone());
         assert_eq!(field.preedit_style().underline_thickness, 2.0);
+    }
+
+    // =========================================================================
+    // Undo/Redo Tests
+    // =========================================================================
+
+    #[test]
+    fn test_undo_disabled_by_default() {
+        let field = TextField::new("Hello");
+        assert!(!field.has_undo());
+        assert!(!field.can_undo());
+        assert!(!field.can_redo());
+    }
+
+    #[test]
+    fn test_with_undo() {
+        let field = TextField::new("Hello").with_undo(100);
+        assert!(field.has_undo());
+    }
+
+    #[test]
+    fn test_undo_insert() {
+        let mut field = TextField::new("Hello").with_undo(100);
+        field.set_cursor(5);
+        field.insert_text(" World");
+        assert_eq!(field.text(), "Hello World");
+
+        assert!(field.undo());
+        assert_eq!(field.text(), "Hello");
+    }
+
+    #[test]
+    fn test_redo_insert() {
+        let mut field = TextField::new("Hello").with_undo(100);
+        field.set_cursor(5);
+        field.insert_text(" World");
+        field.undo();
+
+        assert!(field.redo());
+        assert_eq!(field.text(), "Hello World");
+    }
+
+    #[test]
+    fn test_undo_delete_backward() {
+        let mut field = TextField::new("Hello").with_undo(100);
+        field.set_cursor(5);
+        field.delete_backward();
+        assert_eq!(field.text(), "Hell");
+
+        assert!(field.undo());
+        assert_eq!(field.text(), "Hello");
+    }
+
+    #[test]
+    fn test_undo_delete_forward() {
+        let mut field = TextField::new("Hello").with_undo(100);
+        field.set_cursor(0);
+        field.delete_forward();
+        assert_eq!(field.text(), "ello");
+
+        assert!(field.undo());
+        assert_eq!(field.text(), "Hello");
+    }
+
+    #[test]
+    fn test_undo_replace_selection() {
+        let mut field = TextField::new("Hello World").with_undo(100);
+        field.set_selection(6, 11);
+        field.insert_text("Universe");
+        assert_eq!(field.text(), "Hello Universe");
+
+        assert!(field.undo());
+        assert_eq!(field.text(), "Hello World");
+    }
+
+    #[test]
+    fn test_undo_delete_selection() {
+        let mut field = TextField::new("Hello World").with_undo(100);
+        field.set_selection(5, 11);
+        field.delete_selection();
+        assert_eq!(field.text(), "Hello");
+
+        assert!(field.undo());
+        assert_eq!(field.text(), "Hello World");
+    }
+
+    #[test]
+    fn test_undo_merge_typing() {
+        let mut field = TextField::new("").with_undo(100);
+
+        // Type "Hello" one character at a time
+        field.insert_char('H');
+        field.insert_char('e');
+        field.insert_char('l');
+        field.insert_char('l');
+        field.insert_char('o');
+        assert_eq!(field.text(), "Hello");
+
+        // Should undo all at once since they merge
+        assert!(field.undo());
+        assert_eq!(field.text(), "");
+    }
+
+    #[test]
+    fn test_undo_no_merge_after_cursor_move() {
+        let mut field = TextField::new("").with_undo(100);
+
+        field.insert_char('a');
+        field.insert_char('b');
+        field.set_cursor(2); // This breaks the group
+        field.insert_char('c');
+        assert_eq!(field.text(), "abc");
+
+        // Undo should only remove "c"
+        field.undo();
+        assert_eq!(field.text(), "ab");
+
+        // Undo should remove "ab"
+        field.undo();
+        assert_eq!(field.text(), "");
+    }
+
+    #[test]
+    fn test_redo_cleared_on_new_edit() {
+        let mut field = TextField::new("Hello").with_undo(100);
+        field.set_cursor(5);
+
+        field.insert_text("!");
+        field.undo();
+        assert!(field.can_redo());
+
+        field.insert_text("?");
+        assert!(!field.can_redo());
+    }
+
+    #[test]
+    fn test_undo_during_composition_ignored() {
+        let mut field = TextField::new("Hello").with_undo(100);
+        field.set_cursor(5);
+        field.insert_text("!");
+        field.handle_ime(&ImeEvent::preedit("test", None));
+
+        // Can't undo during composition
+        assert!(!field.undo());
+        assert_eq!(field.text(), "Hello!");
+    }
+
+    #[test]
+    fn test_ime_commit_undo() {
+        let mut field = TextField::new("Hello ").with_undo(100);
+        field.set_cursor(6);
+
+        field.handle_ime(&ImeEvent::preedit("とうきょう", None));
+        field.handle_ime(&ImeEvent::Commit("東京".to_string()));
+        assert_eq!(field.text(), "Hello 東京");
+
+        assert!(field.undo());
+        assert_eq!(field.text(), "Hello ");
+    }
+
+    #[test]
+    fn test_set_text_clears_undo() {
+        let mut field = TextField::new("Hello").with_undo(100);
+        field.insert_text(" World");
+        assert!(field.can_undo());
+
+        field.set_text("New content");
+        assert!(!field.can_undo());
+    }
+
+    #[test]
+    fn test_clear_clears_undo() {
+        let mut field = TextField::new("Hello").with_undo(100);
+        field.insert_text(" World");
+        assert!(field.can_undo());
+
+        field.clear();
+        assert!(!field.can_undo());
+    }
+
+    #[test]
+    fn test_break_undo_group() {
+        let mut field = TextField::new("").with_undo(100);
+
+        field.insert_char('a');
+        field.break_undo_group();
+        field.insert_char('b');
+        assert_eq!(field.text(), "ab");
+
+        field.undo();
+        assert_eq!(field.text(), "a");
+
+        field.undo();
+        assert_eq!(field.text(), "");
+    }
+
+    #[test]
+    fn test_tick_timeout() {
+        let mut field = TextField::new("").with_undo_timeout(100, 500);
+
+        // Type quickly
+        field.insert_char('a');
+        assert!(!field.tick(100.0)); // 100ms elapsed, no timeout
+
+        // Wait longer
+        assert!(field.tick(700.0)); // 600ms since last edit, timeout triggers
+
+        // Next edit starts new group
+        field.insert_char('b');
+        field.undo();
+        assert_eq!(field.text(), "a");
     }
 }
