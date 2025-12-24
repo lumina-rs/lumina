@@ -1459,6 +1459,187 @@ impl TextRenderer {
     pub fn font_system(&self) -> &FontSystem {
         &self.font_system
     }
+
+    // =========================================================================
+    // IME / Preedit Support
+    // =========================================================================
+
+    /// Creates a buffer with preedit text inserted at the cursor position.
+    ///
+    /// This is used for IME (Input Method Editor) rendering where provisional
+    /// composition text needs to be displayed before being committed.
+    ///
+    /// # Arguments
+    /// * `text` - The committed text content
+    /// * `cursor` - Byte position where preedit should be inserted
+    /// * `preedit` - The IME composition text to insert
+    /// * `font_size` - Font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    ///
+    /// # Returns
+    /// A tuple of `(Buffer, preedit_start, preedit_end)` where:
+    /// - `Buffer` contains the display text (text + preedit)
+    /// - `preedit_start` is the byte offset where preedit begins in the display text
+    /// - `preedit_end` is the byte offset where preedit ends
+    ///
+    /// # Example
+    /// ```ignore
+    /// let (buffer, preedit_start, preedit_end) = text_renderer.create_buffer_with_preedit(
+    ///     "Hello ",
+    ///     6, // Cursor after "Hello "
+    ///     "とうきょう",
+    ///     16.0,
+    ///     24.0,
+    /// );
+    /// // buffer contains "Hello とうきょう"
+    /// // preedit_start = 6, preedit_end = 6 + "とうきょう".len()
+    /// ```
+    pub fn create_buffer_with_preedit(
+        &mut self,
+        text: &str,
+        cursor: usize,
+        preedit: &str,
+        font_size: f32,
+        line_height: f32,
+    ) -> (Buffer, usize, usize) {
+        let cursor = cursor.min(text.len());
+        let preedit_start = cursor;
+        let preedit_end = cursor + preedit.len();
+
+        // Build display text: text[..cursor] + preedit + text[cursor..]
+        let mut display_text = String::with_capacity(text.len() + preedit.len());
+        display_text.push_str(&text[..cursor]);
+        display_text.push_str(preedit);
+        display_text.push_str(&text[cursor..]);
+
+        let buffer = self.create_buffer(&display_text, font_size, line_height);
+        (buffer, preedit_start, preedit_end)
+    }
+
+    /// Creates a buffer with preedit text, constrained to a width.
+    ///
+    /// Like [`create_buffer_with_preedit`](Self::create_buffer_with_preedit) but
+    /// with text wrapping at the specified width.
+    ///
+    /// # Arguments
+    /// * `text` - The committed text content
+    /// * `cursor` - Byte position where preedit should be inserted
+    /// * `preedit` - The IME composition text to insert
+    /// * `font_size` - Font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    /// * `width` - Maximum width for text wrapping
+    pub fn create_buffer_with_preedit_and_width(
+        &mut self,
+        text: &str,
+        cursor: usize,
+        preedit: &str,
+        font_size: f32,
+        line_height: f32,
+        width: f32,
+    ) -> (Buffer, usize, usize) {
+        let cursor = cursor.min(text.len());
+        let preedit_start = cursor;
+        let preedit_end = cursor + preedit.len();
+
+        // Build display text
+        let mut display_text = String::with_capacity(text.len() + preedit.len());
+        display_text.push_str(&text[..cursor]);
+        display_text.push_str(preedit);
+        display_text.push_str(&text[cursor..]);
+
+        let buffer = self.create_buffer_with_width(&display_text, font_size, line_height, width);
+        (buffer, preedit_start, preedit_end)
+    }
+
+    /// Gets the underline rectangle for preedit text.
+    ///
+    /// Returns rectangles for rendering an underline beneath the preedit region.
+    /// The underline indicates provisional (uncommitted) IME composition text.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped buffer containing preedit text
+    /// * `preedit_start` - Start byte offset of preedit in the buffer
+    /// * `preedit_end` - End byte offset of preedit in the buffer
+    /// * `underline_offset` - Vertical offset from baseline (positive = down)
+    /// * `underline_thickness` - Thickness of the underline
+    ///
+    /// # Returns
+    /// Vector of `(x, y, width, height)` rectangles in logical pixels.
+    /// Multiple rectangles are returned if preedit spans multiple lines.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let (buffer, start, end) = text_renderer.create_buffer_with_preedit(
+    ///     "Hello ", 6, "とうきょう", 16.0, 24.0
+    /// );
+    /// let underlines = text_renderer.get_preedit_underline_rects(
+    ///     &buffer, start, end, 2.0, 1.0
+    /// );
+    /// for (x, y, w, h) in underlines {
+    ///     draw_rect(text_origin_x + x, text_origin_y + y, w, h, underline_color);
+    /// }
+    /// ```
+    pub fn get_preedit_underline_rects(
+        &self,
+        buffer: &Buffer,
+        preedit_start: usize,
+        preedit_end: usize,
+        underline_offset: f32,
+        underline_thickness: f32,
+    ) -> Vec<(f32, f32, f32, f32)> {
+        // Get selection rects for the preedit range
+        let sel_rects = self.get_selection_rects(buffer, preedit_start, preedit_end);
+
+        // Convert selection rects to underline rects
+        // Selection rect: (x, y, width, height) where y is top of line
+        // Underline: positioned at bottom of line + offset
+        sel_rects
+            .into_iter()
+            .map(|(x, y, w, line_height)| {
+                let underline_y = y + line_height + underline_offset;
+                (x, underline_y, w, underline_thickness)
+            })
+            .collect()
+    }
+
+    /// Gets the cursor position within preedit text for IME window placement.
+    ///
+    /// This returns the screen position where the IME candidate window should
+    /// appear, based on the cursor position within the preedit text.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped buffer containing preedit text
+    /// * `preedit_start` - Start byte offset of preedit in the buffer
+    /// * `preedit_cursor` - Cursor position within preedit as (start, end)
+    ///
+    /// # Returns
+    /// `(x, y, height)` in logical pixels for IME window placement,
+    /// or `None` if position cannot be determined.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // preedit_cursor from ImeEvent::Preedit { cursor: Some((6, 6)), .. }
+    /// if let Some((x, y, h)) = text_renderer.get_preedit_cursor_pos(
+    ///     &buffer, preedit_start, (6, 6)
+    /// ) {
+    ///     // Convert to physical coordinates and set IME cursor area
+    ///     window.set_ime_cursor_area(
+    ///         PhysicalPosition::new(x * scale, y * scale),
+    ///         PhysicalSize::new(1, h * scale),
+    ///     );
+    /// }
+    /// ```
+    pub fn get_preedit_cursor_pos(
+        &self,
+        buffer: &Buffer,
+        preedit_start: usize,
+        preedit_cursor: (usize, usize),
+    ) -> Option<(f32, f32, f32)> {
+        // The cursor position within the preedit is relative to preedit start
+        let (cursor_offset, _) = preedit_cursor;
+        let absolute_cursor = preedit_start + cursor_offset;
+        self.get_cursor_pos(buffer, absolute_cursor)
+    }
 }
 
 // =============================================================================

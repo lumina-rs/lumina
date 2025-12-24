@@ -1908,6 +1908,24 @@ impl Compositor {
         self.resources.as_mut().and_then(|r| r.glyph_atlas.as_mut())
     }
 
+    /// Returns mutable references to both the TextRenderer and GlyphAtlas.
+    ///
+    /// This is useful when you need to call methods like `prepare_buffer`
+    /// that require both resources simultaneously.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn text_resources_mut(
+        &mut self,
+    ) -> Option<(&mut crate::text::TextRenderer, &mut crate::text::GlyphAtlas)> {
+        self.resources.as_mut().and_then(|r| {
+            match (r.text_renderer.as_mut(), r.glyph_atlas.as_mut()) {
+                (Some(tr), Some(ga)) => Some((tr, ga)),
+                _ => None,
+            }
+        })
+    }
+
     /// Renders text on top of existing content.
     ///
     /// This should be called after other rendering passes to ensure text
@@ -2004,6 +2022,88 @@ impl Compositor {
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
         // Borrow cache for reading during render pass
+        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(cache_key);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+        render_pass.draw(0..6, 0..count as u32);
+
+        Ok(())
+    }
+
+    /// Renders additional text instances using internal resources.
+    ///
+    /// This is a convenience method for rendering pre-prepared text instances
+    /// (e.g., from IME preedit buffers) without needing direct access to the
+    /// internal glyph atlas and instance buffer.
+    ///
+    /// Requires the `text` feature and high-level text support enabled via
+    /// [`CompositorBuilder::with_text()`].
+    #[cfg(feature = "text")]
+    pub fn render_extra_text(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output_view: &wgpu::TextureView,
+        instances: &[TextInstance],
+    ) -> Result<(), CompositorError> {
+        if instances.is_empty() {
+            return Ok(());
+        }
+
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let text_pipeline = resources
+            .text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let glyph_atlas = resources
+            .glyph_atlas
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let instance_buffer = resources
+            .text_instance_buffer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let width = self.state.width();
+        let height = self.state.height();
+
+        // Update text uniforms
+        let uniforms = TextUniforms {
+            viewport_size: [width as f32, height as f32],
+            _padding: [0.0, 0.0],
+        };
+        text_pipeline.update_uniforms(queue, &uniforms);
+
+        // Scale and upload instance data
+        let count = self.state.scale_and_upload_text(queue, instance_buffer, instances);
+        if count == 0 {
+            return Ok(());
+        }
+
+        // Ensure atlas bind group is cached
+        let cache_key = text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
+
+        // Render pass
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Extra Text Render Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(text_pipeline.pipeline());
+        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
         let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(cache_key);
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));

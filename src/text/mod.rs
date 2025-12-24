@@ -42,6 +42,7 @@
 
 mod atlas;
 mod clipboard;
+mod field;
 mod renderer;
 mod selection;
 mod shortcuts;
@@ -57,6 +58,7 @@ mod sdf_generator;
 // Re-exports
 pub use atlas::{GlyphAtlas, GlyphLocation, GlyphUv};
 pub use clipboard::{EditableText, TextClipboard};
+pub use field::TextField;
 pub use renderer::{CursorAffinity, TextCursor, TextRenderer, TextSelection};
 pub use selection::{
     expand_selection, find_line_boundaries, find_paragraph_boundaries, find_word_boundaries,

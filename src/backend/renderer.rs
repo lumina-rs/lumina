@@ -407,6 +407,15 @@ impl<'window> Renderer<'window> {
         &self.queue
     }
 
+    /// Returns a clone of the queue Arc.
+    ///
+    /// Useful when you need to hold a queue reference while also borrowing
+    /// other parts of the renderer mutably (e.g., compositor).
+    #[inline]
+    pub fn queue_arc(&self) -> std::sync::Arc<wgpu::Queue> {
+        self.queue.clone()
+    }
+
     /// Returns the current surface configuration.
     #[inline]
     pub fn surface_config(&self) -> &wgpu::SurfaceConfiguration {
@@ -466,9 +475,45 @@ impl<'window> Renderer<'window> {
     /// automatically scales to physical pixels for crisp rendering.
     ///
     /// Call this when the window's scale factor changes.
+    /// Consider using [`handle_window_event`](Self::handle_window_event) instead
+    /// for automatic handling of resize and scale factor events.
     pub fn set_scale_factor(&mut self, scale: f32) {
         self.scale_factor = scale;
         self.compositor.set_scale_factor(scale);
+    }
+
+    /// Handles common window events that affect rendering.
+    ///
+    /// This method automatically handles:
+    /// - `WindowEvent::Resized` - resizes the surface
+    /// - `WindowEvent::ScaleFactorChanged` - updates the scale factor
+    ///
+    /// Returns `true` if the event was handled, `false` otherwise.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// fn window_event(&mut self, event: WindowEvent) {
+    ///     // Let renderer handle resize/scale factor automatically
+    ///     renderer.handle_window_event(&event);
+    ///
+    ///     match event {
+    ///         // Handle other events...
+    ///     }
+    /// }
+    /// ```
+    pub fn handle_window_event(&mut self, event: &winit::event::WindowEvent) -> bool {
+        match event {
+            winit::event::WindowEvent::Resized(size) => {
+                self.resize(size.width, size.height);
+                true
+            }
+            winit::event::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.set_scale_factor(*scale_factor as f32);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Converts physical pixel coordinates to logical coordinates.
@@ -553,6 +598,8 @@ impl<'window> Renderer<'window> {
             cursor: None,
             #[cfg(feature = "text")]
             view_tree_quads: None,
+            #[cfg(feature = "text")]
+            extra_text_instances: None,
         })
     }
 
@@ -755,6 +802,9 @@ pub struct Frame<'r, 'window> {
     /// Owned quads from ViewTree (feature-gated to avoid allocation when not used)
     #[cfg(feature = "text")]
     view_tree_quads: Option<Vec<Quad>>,
+    /// Additional text instances (e.g., from IME preedit rendering)
+    #[cfg(feature = "text")]
+    extra_text_instances: Option<&'r [crate::TextInstance]>,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
@@ -849,6 +899,35 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
+    /// Adds pre-rendered text instances to the frame.
+    ///
+    /// Use this for advanced text scenarios like IME preedit rendering where
+    /// you need direct control over text buffer creation and positioning.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // For IME preedit text with custom buffer
+    /// let text_renderer = renderer.compositor_mut().text_renderer_mut().unwrap();
+    /// let (buffer, start, end) = text_renderer.create_buffer_with_preedit(
+    ///     text, cursor, preedit, font_size, line_height
+    /// );
+    /// let instances = text_renderer.prepare_buffer(&buffer, atlas, queue, pos, color);
+    ///
+    /// renderer.frame(clear, time)?
+    ///     .quads(&quads)
+    ///     .text_instances(&instances)
+    ///     .present()?;
+    /// ```
+    ///
+    /// Requires the `text` feature.
+    #[must_use]
+    #[cfg(feature = "text")]
+    pub fn text_instances(mut self, instances: &'r [crate::TextInstance]) -> Self {
+        self.extra_text_instances = Some(instances);
+        self
+    }
+
     /// Executes all draw commands and presents the frame.
     ///
     /// Automatically detects quads with backdrop blur materials and renders them
@@ -892,6 +971,18 @@ impl<'r, 'window> Frame<'r, 'window> {
                 cursor: self.cursor,
             },
         )?;
+
+        // Render extra text instances (e.g., IME preedit text)
+        #[cfg(feature = "text")]
+        if let Some(instances) = self.extra_text_instances {
+            self.renderer.compositor.render_extra_text(
+                &mut encoder,
+                &self.renderer.device,
+                &self.renderer.queue,
+                &self.view,
+                instances,
+            )?;
+        }
 
         // Submit and present
         self.renderer
