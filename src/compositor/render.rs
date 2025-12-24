@@ -1692,8 +1692,9 @@ impl Compositor {
 
     /// Renders plain text (no style effects) using TextPipeline.
     ///
-    /// Text items are grouped by clip_bounds and rendered in separate passes
-    /// so that scissor rects can be applied for scrollable containers.
+    /// Text items are grouped by clip_bounds and rendered with per-draw scissor rects
+    /// within a single render pass. All glyph instances are prepared into one buffer,
+    /// then each clip_bounds group is drawn with its appropriate scissor rect.
     #[cfg(feature = "text")]
     fn render_plain_text(
         &mut self,
@@ -1706,45 +1707,22 @@ impl Compositor {
         height: u32,
         scale: f32,
     ) -> Result<(), CompositorError> {
-        // Group text items by clip_bounds for batched rendering with scissor rects
-        // None clip_bounds = no clipping, Some([x,y,w,h]) = apply scissor rect
-        let mut groups: Vec<(Option<[f32; 4]>, Vec<&crate::compositor::state::QueuedText>)> = Vec::new();
-
-        for &text in text_items {
-            // Find existing group with same clip_bounds or create new one
-            let found = groups.iter_mut().find(|(bounds, _)| *bounds == text.clip_bounds);
-            if let Some((_, items)) = found {
-                items.push(text);
-            } else {
-                groups.push((text.clip_bounds, vec![text]));
-            }
+        if text_items.is_empty() {
+            return Ok(());
         }
 
-        // Render each group with its scissor rect
-        for (clip_bounds, items) in groups {
-            self.render_plain_text_batch(device, queue, encoder, output, &items, width, height, scale, clip_bounds)?;
-        }
-
-        Ok(())
-    }
-
-    /// Renders a batch of plain text items with optional scissor clipping.
-    #[cfg(feature = "text")]
-    fn render_plain_text_batch(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        text_items: &[&crate::compositor::state::QueuedText],
-        width: u32,
-        height: u32,
-        scale: f32,
-        clip_bounds: Option<[f32; 4]>,
-    ) -> Result<(), CompositorError> {
         self.state.scaled_text_buffer.clear();
 
-        for text in text_items {
+        // Group text items by clip_bounds, tracking instance ranges for each group
+        // Each group entry: (clip_bounds, start_instance, instance_count)
+        let mut groups: Vec<(Option<[f32; 4]>, u32, u32)> = Vec::new();
+        let mut current_clip_bounds: Option<Option<[f32; 4]>> = None;
+        let mut group_start: u32 = 0;
+
+        for &text in text_items {
+            let instance_start = self.state.scaled_text_buffer.len() as u32;
+
+            // Prepare glyph instances for this text item
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
             let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
             let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
@@ -1777,6 +1755,28 @@ impl Compositor {
             } else {
                 self.state.scaled_text_buffer.extend(instances);
             }
+
+            // Track groups by clip_bounds
+            if current_clip_bounds != Some(text.clip_bounds) {
+                // Finalize previous group if it had instances
+                if let Some(prev_bounds) = current_clip_bounds {
+                    let count = instance_start - group_start;
+                    if count > 0 {
+                        groups.push((prev_bounds, group_start, count));
+                    }
+                }
+                // Start new group
+                current_clip_bounds = Some(text.clip_bounds);
+                group_start = instance_start;
+            }
+        }
+
+        // Finalize last group
+        if let Some(bounds) = current_clip_bounds {
+            let count = self.state.scaled_text_buffer.len() as u32 - group_start;
+            if count > 0 {
+                groups.push((bounds, group_start, count));
+            }
         }
 
         if self.state.scaled_text_buffer.is_empty() {
@@ -1795,7 +1795,7 @@ impl Compositor {
         text_pipeline.update_uniforms(queue, &text_uniforms);
 
         let buffer_capacity = self.state.buffer_capacity;
-        let instance_count = self.state.scaled_text_buffer.len().min(buffer_capacity);
+        let total_instances = self.state.scaled_text_buffer.len().min(buffer_capacity);
 
         if self.state.scaled_text_buffer.len() > buffer_capacity {
             log::warn!(
@@ -1805,10 +1805,11 @@ impl Compositor {
             );
         }
 
+        // Write ALL instances to GPU buffer once
         queue.write_buffer(
             text_instance_buffer,
             0,
-            bytemuck::cast_slice(&self.state.scaled_text_buffer[..instance_count]),
+            bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]),
         );
 
         let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
@@ -1817,6 +1818,7 @@ impl Compositor {
         );
         let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
 
+        // Single render pass for all text
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Plain Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1833,27 +1835,45 @@ impl Compositor {
             occlusion_query_set: None,
         });
 
-        // Apply scissor rect if clip_bounds is set (for scroll containers)
-        if let Some([x, y, w, h]) = clip_bounds {
-            // Convert logical to physical pixels and clamp to viewport
-            let phys_x = (x * scale).round() as u32;
-            let phys_y = (y * scale).round() as u32;
-            let phys_w = ((w * scale).round() as u32).min(width.saturating_sub(phys_x));
-            let phys_h = ((h * scale).round() as u32).min(height.saturating_sub(phys_y));
-            render_pass.set_scissor_rect(phys_x, phys_y, phys_w, phys_h);
-        }
-
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..instance_count as u32);
+
+        // Draw each group with its scissor rect
+        for (clip_bounds, start, count) in groups {
+            // Clamp to buffer capacity
+            let clamped_start = start.min(total_instances as u32);
+            let clamped_count = count.min(total_instances as u32 - clamped_start);
+            if clamped_count == 0 {
+                continue;
+            }
+
+            // Set scissor rect for this group
+            if let Some([x, y, w, h]) = clip_bounds {
+                // Convert logical to physical pixels and clamp to viewport
+                let phys_x = (x * scale).round() as u32;
+                let phys_y = (y * scale).round() as u32;
+                let phys_w = ((w * scale).round() as u32).min(width.saturating_sub(phys_x));
+                let phys_h = ((h * scale).round() as u32).min(height.saturating_sub(phys_y));
+                render_pass.set_scissor_rect(phys_x, phys_y, phys_w, phys_h);
+            } else {
+                // Reset to full viewport for unclipped text
+                render_pass.set_scissor_rect(0, 0, width, height);
+            }
+
+            // Draw this group's instances
+            render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+        }
 
         Ok(())
     }
 
     /// Renders styled text (shadow, outline effects) using StyledTextPipeline.
+    ///
+    /// Like `render_plain_text`, styled text items are grouped by clip_bounds and
+    /// rendered with per-draw scissor rects within a single render pass.
     #[cfg(feature = "text")]
     fn render_styled_text(
         &mut self,
@@ -1866,9 +1886,20 @@ impl Compositor {
         height: u32,
         scale: f32,
     ) -> Result<(), CompositorError> {
+        if text_items.is_empty() {
+            return Ok(());
+        }
+
         self.state.scaled_styled_text_buffer.clear();
 
-        for text in text_items {
+        // Group text items by clip_bounds, tracking instance ranges for each group
+        // Each group entry: (clip_bounds, start_instance, instance_count)
+        let mut groups: Vec<(Option<[f32; 4]>, u32, u32)> = Vec::new();
+        let mut current_clip_bounds: Option<Option<[f32; 4]>> = None;
+        let mut group_start: u32 = 0;
+
+        for &text in text_items {
+            let instance_start = self.state.scaled_styled_text_buffer.len() as u32;
             let style = text.style.expect("styled text must have style");
 
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
@@ -1903,6 +1934,28 @@ impl Compositor {
             } else {
                 self.state.scaled_styled_text_buffer.extend(instances);
             }
+
+            // Track groups by clip_bounds
+            if current_clip_bounds != Some(text.clip_bounds) {
+                // Finalize previous group if it had instances
+                if let Some(prev_bounds) = current_clip_bounds {
+                    let count = instance_start - group_start;
+                    if count > 0 {
+                        groups.push((prev_bounds, group_start, count));
+                    }
+                }
+                // Start new group
+                current_clip_bounds = Some(text.clip_bounds);
+                group_start = instance_start;
+            }
+        }
+
+        // Finalize last group
+        if let Some(bounds) = current_clip_bounds {
+            let count = self.state.scaled_styled_text_buffer.len() as u32 - group_start;
+            if count > 0 {
+                groups.push((bounds, group_start, count));
+            }
         }
 
         if self.state.scaled_styled_text_buffer.is_empty() {
@@ -1923,7 +1976,7 @@ impl Compositor {
         styled_pipeline.update_uniforms(queue, &text_uniforms);
 
         let buffer_capacity = self.state.buffer_capacity;
-        let instance_count = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
+        let total_instances = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
 
         if self.state.scaled_styled_text_buffer.len() > buffer_capacity {
             log::warn!(
@@ -1933,10 +1986,11 @@ impl Compositor {
             );
         }
 
+        // Write ALL instances to GPU buffer once
         queue.write_buffer(
             styled_instance_buffer,
             0,
-            bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..instance_count]),
+            bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]),
         );
 
         let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(
@@ -1945,6 +1999,7 @@ impl Compositor {
         );
         let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
 
+        // Single render pass for all styled text
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Styled Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1966,7 +2021,32 @@ impl Compositor {
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..instance_count as u32);
+
+        // Draw each group with its scissor rect
+        for (clip_bounds, start, count) in groups {
+            // Clamp to buffer capacity
+            let clamped_start = start.min(total_instances as u32);
+            let clamped_count = count.min(total_instances as u32 - clamped_start);
+            if clamped_count == 0 {
+                continue;
+            }
+
+            // Set scissor rect for this group
+            if let Some([x, y, w, h]) = clip_bounds {
+                // Convert logical to physical pixels and clamp to viewport
+                let phys_x = (x * scale).round() as u32;
+                let phys_y = (y * scale).round() as u32;
+                let phys_w = ((w * scale).round() as u32).min(width.saturating_sub(phys_x));
+                let phys_h = ((h * scale).round() as u32).min(height.saturating_sub(phys_y));
+                render_pass.set_scissor_rect(phys_x, phys_y, phys_w, phys_h);
+            } else {
+                // Reset to full viewport for unclipped text
+                render_pass.set_scissor_rect(0, 0, width, height);
+            }
+
+            // Draw this group's instances
+            render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+        }
 
         Ok(())
     }
