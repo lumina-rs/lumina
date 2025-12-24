@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
 use crate::api::{AlignItems, Color, JustifyContent, Quad, Signal, View};
 use crate::backend::web::WebContext;
@@ -42,6 +43,9 @@ use crate::compositor::{Compositor, RenderRequest};
 use crate::layout::ViewTree;
 #[cfg(feature = "text")]
 use cosmic_text::Buffer;
+
+/// Stored closure for event listeners (prevents dropping)
+type JsonEventClosure = Closure<dyn FnMut(web_sys::MouseEvent)>;
 
 /// Request an animation frame callback.
 ///
@@ -120,6 +124,9 @@ pub struct LuminaApp {
     next_buffer_id: u32,
     /// Late-latching cursor position for cursor-relative effects
     cursor: crate::CursorPosition,
+    /// Stored mousemove closure (prevents garbage collection)
+    #[allow(dead_code)]
+    mousemove_closure: Option<JsonEventClosure>,
 }
 
 /// Internal handle for different signal types.
@@ -168,6 +175,25 @@ impl LuminaApp {
         )
         .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
 
+        // Set up automatic cursor tracking via mousemove listener
+        let cursor = crate::CursorPosition::new();
+        let cursor_clone = cursor.clone();
+        let mousemove_closure = Closure::wrap(Box::new(move |event: web_sys::MouseEvent| {
+            // offsetX/offsetY are in CSS pixels (logical), which is what we want
+            cursor_clone.update(event.offset_x() as f32, event.offset_y() as f32);
+        }) as Box<dyn FnMut(web_sys::MouseEvent)>);
+
+        // Attach listener to canvas
+        context
+            .canvas()
+            .add_event_listener_with_callback(
+                "mousemove",
+                mousemove_closure.as_ref().unchecked_ref(),
+            )
+            .map_err(|e| {
+                JsValue::from_str(&format!("Failed to attach mousemove listener: {:?}", e))
+            })?;
+
         Ok(Self {
             context,
             compositor,
@@ -179,9 +205,10 @@ impl LuminaApp {
             pending_quads: Vec::with_capacity(1000),
             #[cfg(feature = "text")]
             text_buffers: HashMap::new(),
-            cursor: crate::CursorPosition::new(),
+            cursor,
             #[cfg(feature = "text")]
             next_buffer_id: 1,
+            mousemove_closure: Some(mousemove_closure),
         })
     }
 
@@ -286,18 +313,13 @@ impl LuminaApp {
         self.context.device_pixel_ratio()
     }
 
-    /// Update cursor position for late-latching effects.
+    /// Manually update cursor position for late-latching effects.
     ///
-    /// Call this from your mousemove handler. Coordinates should be in
-    /// logical pixels (CSS pixels, not physical pixels).
+    /// Note: Cursor tracking is automatic - a mousemove listener is attached
+    /// to the canvas during creation. This method is only needed if you want
+    /// to override the automatic tracking or inject synthetic cursor positions.
     ///
-    /// # JavaScript Example
-    ///
-    /// ```javascript
-    /// canvas.addEventListener('mousemove', (e) => {
-    ///     app.update_cursor(e.offsetX, e.offsetY);
-    /// });
-    /// ```
+    /// Coordinates should be in logical pixels (CSS pixels, not physical pixels).
     #[wasm_bindgen]
     pub fn update_cursor(&self, x: f32, y: f32) {
         self.cursor.update(x, y);
@@ -906,6 +928,18 @@ impl LuminaApp {
     /// Get mutable access to the compositor (for advanced Rust usage).
     pub fn compositor_mut(&mut self) -> &mut Compositor {
         &mut self.compositor
+    }
+}
+
+impl Drop for LuminaApp {
+    fn drop(&mut self) {
+        // Remove the mousemove event listener to prevent memory leaks
+        if let Some(closure) = self.mousemove_closure.take() {
+            let _ = self.context.canvas().remove_event_listener_with_callback(
+                "mousemove",
+                closure.as_ref().unchecked_ref(),
+            );
+        }
     }
 }
 

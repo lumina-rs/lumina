@@ -135,6 +135,11 @@ impl WebContext {
         })
     }
 
+    /// Get a reference to the canvas element.
+    pub fn canvas(&self) -> &HtmlCanvasElement {
+        &self.canvas
+    }
+
     /// Get the wgpu device.
     pub fn device(&self) -> &wgpu::Device {
         &self.device
