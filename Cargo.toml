@@ -104,6 +104,10 @@ web-sys = { version = "0.3.83", features = [
     "MediaQueryList",
     # For keyboard event handling
     "KeyboardEvent",
+    # For clipboard support
+    "Navigator",
+    "Clipboard",
+    "ClipboardEvent",
 ] }
 
 # WASM testing dependencies

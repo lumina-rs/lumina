@@ -24,6 +24,11 @@
 //!     Cmd+A (macOS)      - Select all
 //!     Ctrl+A (Linux/Win) - Select all
 //!
+//!   Clipboard (platform-aware):
+//!     Cmd+C / Ctrl+C     - Copy selection
+//!     Cmd+X / Ctrl+X     - Cut selection
+//!     Cmd+V / Ctrl+V     - Paste from clipboard
+//!
 //!   Word Movement (platform-specific):
 //!     macOS:   Option+Left/Right
 //!     Linux:   Ctrl+Left/Right
@@ -54,7 +59,7 @@ use lumina::text::{
 // Platform key conversions (From<KeyCode> for Key, From<ModifiersState> for Modifiers)
 // are automatically available via lumina::api::platform_keys
 use lumina::api::events::Modifiers;
-use lumina::{Color, Quad, RichText, SpanStyle, TextSpan, View};
+use lumina::{Clipboard, Color, Quad, RichText, SpanStyle, TextSpan, View};
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -644,10 +649,20 @@ struct App {
     cursor_pos: (f32, f32),
     /// Cached truncated path for file path sample
     truncated_path: String,
+    /// System clipboard for copy/paste operations
+    clipboard: Option<Clipboard>,
+    /// Feedback message to show (e.g., "Copied!")
+    feedback_message: Option<(String, Instant)>,
 }
 
 impl App {
     fn new() -> Self {
+        // Try to create clipboard, but continue if it fails (e.g., headless mode)
+        let clipboard = Clipboard::new().ok();
+        if clipboard.is_none() {
+            eprintln!("Warning: Could not initialize clipboard");
+        }
+
         Self {
             window: None,
             renderer: None,
@@ -655,6 +670,83 @@ impl App {
             start_time: Instant::now(),
             cursor_pos: (0.0, 0.0),
             truncated_path: String::new(),
+            clipboard,
+            feedback_message: None,
+        }
+    }
+
+    /// Copy selected text to clipboard.
+    fn copy_selection(&mut self) {
+        if !self.state.selection.is_selection() {
+            return;
+        }
+
+        let Some(clipboard) = &mut self.clipboard else {
+            return;
+        };
+
+        let selected = &self.state.plain_text[self.state.selection.start()..self.state.selection.end()];
+        if let Err(e) = clipboard.set_text(selected) {
+            eprintln!("Copy failed: {}", e);
+        } else {
+            self.feedback_message = Some(("Copied!".to_string(), Instant::now()));
+            println!("Copied: {:?}", selected);
+        }
+    }
+
+    /// Cut selected text to clipboard.
+    fn cut_selection(&mut self) {
+        if !self.state.selection.is_selection() {
+            return;
+        }
+
+        let Some(clipboard) = &mut self.clipboard else {
+            return;
+        };
+
+        let start = self.state.selection.start();
+        let end = self.state.selection.end();
+        let selected = self.state.plain_text[start..end].to_string();
+
+        if let Err(e) = clipboard.set_text(&selected) {
+            eprintln!("Cut failed: {}", e);
+        } else {
+            // Delete the selected text
+            self.state.plain_text.replace_range(start..end, "");
+            self.state.selection = TextSelection::cursor(start);
+            self.state.preferred_x = None;
+            self.feedback_message = Some(("Cut!".to_string(), Instant::now()));
+            println!("Cut: {:?}", selected);
+        }
+    }
+
+    /// Paste text from clipboard at cursor position.
+    fn paste_from_clipboard(&mut self) {
+        let Some(clipboard) = &mut self.clipboard else {
+            return;
+        };
+
+        match clipboard.get_text() {
+            Ok(text) => {
+                // If there's a selection, delete it first
+                if self.state.selection.is_selection() {
+                    let start = self.state.selection.start();
+                    let end = self.state.selection.end();
+                    self.state.plain_text.replace_range(start..end, "");
+                    self.state.selection = TextSelection::cursor(start);
+                }
+
+                // Insert at cursor position
+                let pos = self.state.selection.active;
+                self.state.plain_text.insert_str(pos, &text);
+                self.state.selection = TextSelection::cursor(pos + text.len());
+                self.state.preferred_x = None;
+                self.feedback_message = Some(("Pasted!".to_string(), Instant::now()));
+                println!("Pasted {} chars", text.len());
+            }
+            Err(e) => {
+                eprintln!("Paste failed: {}", e);
+            }
         }
     }
 
@@ -869,6 +961,39 @@ impl App {
             TEXT_AREA_Y + TEXT_AREA_HEIGHT,
         );
 
+        // Show clipboard feedback message (fades out after 1 second)
+        if let Some((ref message, ref start)) = self.feedback_message {
+            let elapsed = start.elapsed().as_secs_f32();
+            if elapsed < 1.0 {
+                let alpha = (1.0 - elapsed).clamp(0.0, 1.0);
+
+                // Feedback pill background
+                let pill_width = 100.0;
+                let pill_height = 36.0;
+                let pill_x = w / 2.0 - pill_width / 2.0;
+                let pill_y = TEXT_AREA_Y - 60.0;
+
+                all_quads.push(
+                    Quad::new()
+                        .at(pill_x, pill_y)
+                        .size(pill_width, pill_height)
+                        .color(Color::new(0.2, 0.6, 0.4, alpha * 0.9))
+                        .corner_radius(pill_height / 2.0),
+                );
+
+                // Queue feedback text
+                renderer.compositor_mut().text(message)
+                    .at(pill_x + pill_width / 2.0 - 25.0, pill_y + 10.0)
+                    .size(14.0)
+                    .line_height(18.0)
+                    .color(Color::new(1.0, 1.0, 1.0, alpha))
+                    .queue();
+            } else {
+                // Clear the message after it's faded out
+                self.feedback_message = None;
+            }
+        }
+
         // Render frame
         let frame = match renderer.frame(
             wgpu::Color {
@@ -1019,6 +1144,7 @@ impl ApplicationHandler for App {
         println!("  - Selection (drag, double-click word, triple-click line)");
         println!("  - Keyboard navigation (arrows, Up/Down, Cmd+arrows, Home/End)");
         println!("  - Vertical cursor movement with X position affinity");
+        println!("  - Clipboard operations (Cmd/Ctrl+C/X/V for copy/cut/paste)");
         println!("  - Rich text with styled spans");
         println!("  - Middle truncation for file paths");
         println!("  - ScrollView integration - text/cursor/selection clipping\n");
@@ -1161,12 +1287,20 @@ impl ApplicationHandler for App {
                                 self.state.preferred_x = None;
                             }
 
+                            // === Clipboard Operations ===
+                            TextEditAction::Copy => {
+                                self.copy_selection();
+                            }
+                            TextEditAction::Cut => {
+                                self.cut_selection();
+                            }
+                            TextEditAction::Paste => {
+                                self.paste_from_clipboard();
+                            }
+
                             // === Actions not yet implemented in this demo ===
-                            // (These would be implemented in Phase 8: Clipboard, Phase 10: Undo/Redo)
-                            TextEditAction::Copy
-                            | TextEditAction::Cut
-                            | TextEditAction::Paste
-                            | TextEditAction::Undo
+                            // (These would be implemented in Phase 10: Undo/Redo)
+                            TextEditAction::Undo
                             | TextEditAction::Redo
                             | TextEditAction::DeleteBackward
                             | TextEditAction::DeleteForward

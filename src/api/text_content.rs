@@ -351,6 +351,125 @@ impl RichText {
     pub fn plain_text(&self) -> String {
         self.spans.iter().map(|s| s.text.as_str()).collect()
     }
+
+    /// Convert the rich text to HTML markup.
+    ///
+    /// This generates HTML that can be placed on the clipboard for pasting
+    /// into other applications that support rich text.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::{RichText, Color};
+    ///
+    /// let rt = RichText::new()
+    ///     .text("Hello, ")
+    ///     .bold("world")
+    ///     .text("!");
+    ///
+    /// let html = rt.to_html();
+    /// assert!(html.contains("<strong>world</strong>"));
+    /// ```
+    pub fn to_html(&self) -> String {
+        let mut html = String::new();
+
+        for span in &self.spans {
+            let text = html_escape(&span.text);
+
+            if let Some(ref style) = span.span_style {
+                // Build inline style and determine tags
+                let mut inline_styles = Vec::new();
+                let mut open_tags = Vec::new();
+                let mut close_tags = Vec::new();
+
+                // Font size
+                if let Some(size) = style.font_size {
+                    inline_styles.push(format!("font-size: {size}px"));
+                }
+
+                // Color
+                if let Some(color) = style.color {
+                    let r = (color.r * 255.0) as u8;
+                    let g = (color.g * 255.0) as u8;
+                    let b = (color.b * 255.0) as u8;
+                    inline_styles.push(format!("color: rgb({r}, {g}, {b})"));
+                }
+
+                // Font family
+                if let Some(ref family) = style.font_family {
+                    inline_styles.push(format!("font-family: {family}"));
+                }
+
+                // Bold (use <strong> tag for semantics)
+                if matches!(style.weight, Some(FontWeight::Bold | FontWeight::ExtraBold | FontWeight::Black)) {
+                    open_tags.push("<strong>");
+                    close_tags.push("</strong>");
+                } else if let Some(weight) = style.weight {
+                    inline_styles.push(format!("font-weight: {}", weight.to_value()));
+                }
+
+                // Italic (use <em> tag for semantics)
+                if matches!(style.style, Some(FontStyle::Italic)) {
+                    open_tags.push("<em>");
+                    close_tags.push("</em>");
+                } else if matches!(style.style, Some(FontStyle::Oblique)) {
+                    inline_styles.push("font-style: oblique".to_string());
+                }
+
+                // Underline
+                if style.underline {
+                    open_tags.push("<u>");
+                    close_tags.push("</u>");
+                }
+
+                // Strikethrough
+                if style.strikethrough {
+                    open_tags.push("<s>");
+                    close_tags.push("</s>");
+                }
+
+                // Build the HTML for this span
+                for tag in &open_tags {
+                    html.push_str(tag);
+                }
+
+                if !inline_styles.is_empty() {
+                    html.push_str("<span style=\"");
+                    html.push_str(&inline_styles.join("; "));
+                    html.push_str("\">");
+                    html.push_str(&text);
+                    html.push_str("</span>");
+                } else {
+                    html.push_str(&text);
+                }
+
+                for tag in close_tags.iter().rev() {
+                    html.push_str(tag);
+                }
+            } else {
+                // No style, just output the text
+                html.push_str(&text);
+            }
+        }
+
+        html
+    }
+}
+
+/// Escape HTML special characters.
+fn html_escape(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => result.push_str("&amp;"),
+            '<' => result.push_str("&lt;"),
+            '>' => result.push_str("&gt;"),
+            '"' => result.push_str("&quot;"),
+            '\'' => result.push_str("&#39;"),
+            _ => result.push(c),
+        }
+    }
+    result
 }
 
 impl From<&str> for TextSpan {
@@ -1040,6 +1159,91 @@ mod tests {
             .bold("World");
 
         assert_eq!(rt.plain_text(), "Hello World");
+    }
+
+    // === RichText HTML Tests ===
+
+    #[test]
+    fn rich_text_to_html_plain() {
+        let rt = RichText::new().text("Hello World");
+        assert_eq!(rt.to_html(), "Hello World");
+    }
+
+    #[test]
+    fn rich_text_to_html_bold() {
+        let rt = RichText::new()
+            .text("Hello, ")
+            .bold("world")
+            .text("!");
+        assert_eq!(rt.to_html(), "Hello, <strong>world</strong>!");
+    }
+
+    #[test]
+    fn rich_text_to_html_italic() {
+        let rt = RichText::new()
+            .text("Hello, ")
+            .italic("world")
+            .text("!");
+        assert_eq!(rt.to_html(), "Hello, <em>world</em>!");
+    }
+
+    #[test]
+    fn rich_text_to_html_underline() {
+        let rt = RichText::new()
+            .push(TextSpan::new("underlined").style(SpanStyle::new().underline()));
+        assert_eq!(rt.to_html(), "<u>underlined</u>");
+    }
+
+    #[test]
+    fn rich_text_to_html_strikethrough() {
+        let rt = RichText::new()
+            .push(TextSpan::new("deleted").style(SpanStyle::new().strikethrough()));
+        assert_eq!(rt.to_html(), "<s>deleted</s>");
+    }
+
+    #[test]
+    fn rich_text_to_html_color() {
+        let rt = RichText::new()
+            .colored("red text", Color::RED);
+        // Color::RED is (1.0, 0.0, 0.0)
+        assert!(rt.to_html().contains("color: rgb(255, 0, 0)"));
+    }
+
+    #[test]
+    fn rich_text_to_html_bold_and_italic() {
+        let rt = RichText::new()
+            .push(TextSpan::new("emphasized").style(SpanStyle::new().bold().italic()));
+        assert_eq!(rt.to_html(), "<strong><em>emphasized</em></strong>");
+    }
+
+    #[test]
+    fn rich_text_to_html_escapes_html() {
+        let rt = RichText::new().text("<script>alert('xss')</script>");
+        let html = rt.to_html();
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn rich_text_to_html_font_size() {
+        let rt = RichText::new()
+            .push(TextSpan::new("large").style(SpanStyle::new().font_size(24.0)));
+        assert!(rt.to_html().contains("font-size: 24px"));
+    }
+
+    #[test]
+    fn rich_text_to_html_complex() {
+        let rt = RichText::new()
+            .text("Normal ")
+            .bold("bold ")
+            .italic("italic ")
+            .colored("colored", Color::new(0.0, 0.5, 1.0, 1.0));
+
+        let html = rt.to_html();
+        assert!(html.contains("Normal "));
+        assert!(html.contains("<strong>bold </strong>"));
+        assert!(html.contains("<em>italic </em>"));
+        assert!(html.contains("color: rgb(0, 127, 255)"));
     }
 
     // === TextBody Tests ===

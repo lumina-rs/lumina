@@ -52,6 +52,7 @@
 //! ```
 
 mod bridge;
+mod clipboard;
 mod ime;
 mod preferences;
 
@@ -59,6 +60,7 @@ pub use bridge::{
     cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
     StringSignal,
 };
+pub use clipboard::{is_clipboard_available, WebClipboard, WebClipboardError, WebClipboardResult};
 pub use ime::{WebIme, WebImeError, WebImeResult};
 pub use preferences::{
     ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,

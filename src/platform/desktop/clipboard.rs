@@ -308,6 +308,72 @@ impl Clipboard {
     pub fn has_image(&mut self) -> bool {
         self.get_image().is_ok()
     }
+
+    /// Get HTML content from the clipboard.
+    ///
+    /// This is useful for pasting rich text from other applications.
+    /// Returns HTML markup if available.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClipboardError::Empty` if no HTML is available.
+    /// Returns `ClipboardError::ContentType` if HTML format is not supported.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// if let Ok(html) = clipboard.get_html() {
+    ///     println!("Rich content: {}", html);
+    /// } else if let Ok(text) = clipboard.get_text() {
+    ///     println!("Plain text: {}", text);
+    /// }
+    /// ```
+    pub fn get_html(&mut self) -> Result<String, ClipboardError> {
+        self.inner.get().html().map_err(|e| match e {
+            arboard::Error::ContentNotAvailable => ClipboardError::Empty,
+            arboard::Error::Unknown { description } if description.contains("not supported") => {
+                ClipboardError::ContentType("HTML".to_string())
+            }
+            _ => ClipboardError::Access(e.to_string()),
+        })
+    }
+
+    /// Set HTML content to the clipboard with a plain text fallback.
+    ///
+    /// This writes both HTML and plain text to the clipboard, allowing
+    /// applications to paste in their preferred format. The plain text
+    /// fallback is used by applications that don't support HTML.
+    ///
+    /// # Arguments
+    ///
+    /// * `html` - The HTML markup to store
+    /// * `alt_text` - Plain text fallback for applications that don't support HTML
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the content cannot be written.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// clipboard.set_html(
+    ///     "<b>Hello</b> <i>World</i>",
+    ///     "Hello World"
+    /// )?;
+    /// ```
+    pub fn set_html(&mut self, html: &str, alt_text: &str) -> Result<(), ClipboardError> {
+        self.inner
+            .set()
+            .html(html, Some(alt_text))
+            .map_err(|e| ClipboardError::Access(e.to_string()))
+    }
+
+    /// Check if the clipboard contains HTML content.
+    ///
+    /// Note: This attempts to read the HTML, which may be slow.
+    pub fn has_html(&mut self) -> bool {
+        self.get_html().is_ok()
+    }
 }
 
 impl std::fmt::Debug for Clipboard {
