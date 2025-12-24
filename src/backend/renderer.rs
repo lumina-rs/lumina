@@ -211,6 +211,9 @@ pub struct Renderer<'window> {
     // Renderer-specific state
     presentation_mode: PresentationMode,
     scale_factor: f32,
+
+    // Late-latching cursor position for cursor-relative effects
+    cursor: CursorPosition,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -364,6 +367,7 @@ impl<'window> Renderer<'window> {
             compositor,
             presentation_mode,
             scale_factor: 1.0,
+            cursor: CursorPosition::new(),
         })
     }
 
@@ -487,6 +491,7 @@ impl<'window> Renderer<'window> {
     /// This method automatically handles:
     /// - `WindowEvent::Resized` - resizes the surface
     /// - `WindowEvent::ScaleFactorChanged` - updates the scale factor
+    /// - `WindowEvent::CursorMoved` - updates cursor position for late-latching
     ///
     /// Returns `true` if the event was handled, `false` otherwise.
     ///
@@ -494,7 +499,7 @@ impl<'window> Renderer<'window> {
     ///
     /// ```ignore
     /// fn window_event(&mut self, event: WindowEvent) {
-    ///     // Let renderer handle resize/scale factor automatically
+    ///     // Let renderer handle resize/scale factor/cursor automatically
     ///     renderer.handle_window_event(&event);
     ///
     ///     match event {
@@ -512,8 +517,34 @@ impl<'window> Renderer<'window> {
                 self.set_scale_factor(*scale_factor as f32);
                 true
             }
+            winit::event::WindowEvent::CursorMoved { position, .. } => {
+                // Convert physical to logical and update late-latching cursor
+                let (x, y) = self.to_logical(position.x as f32, position.y as f32);
+                self.cursor.update(x, y);
+                true
+            }
             _ => false,
         }
+    }
+
+    /// Updates the cursor position for late-latching effects.
+    ///
+    /// This is called automatically by [`handle_window_event`](Self::handle_window_event)
+    /// for `CursorMoved` events, but can be called manually if needed.
+    ///
+    /// Coordinates should be in logical pixels.
+    #[inline]
+    pub fn update_cursor(&self, x: f32, y: f32) {
+        self.cursor.update(x, y);
+    }
+
+    /// Returns a reference to the internal cursor position.
+    ///
+    /// This is used automatically by [`Frame`] for cursor-relative effects.
+    /// You can also use this for custom late-latching scenarios.
+    #[inline]
+    pub fn cursor(&self) -> &CursorPosition {
+        &self.cursor
     }
 
     /// Converts physical pixel coordinates to logical coordinates.
@@ -595,7 +626,7 @@ impl<'window> Renderer<'window> {
             clear_color,
             time,
             quads: None,
-            cursor: None,
+            cursor: None, // None means use renderer's internal cursor
             #[cfg(feature = "text")]
             view_tree_quads: None,
             #[cfg(feature = "text")]
@@ -821,21 +852,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Sets cursor position for cursor-relative lighting effects.
+    /// Overrides the cursor position for cursor-relative lighting effects.
+    ///
+    /// By default, Frame uses the renderer's internal cursor position which is
+    /// automatically updated by [`Renderer::handle_window_event`]. Use this
+    /// method only if you need to override that behavior.
     ///
     /// Materials with `dynamic_lighting(LightingMode::Cursor, strength)` will
     /// shift their specular highlights based on this position.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let cursor = CursorPosition::at(mouse_x, mouse_y);
-    ///
-    /// renderer.frame(wgpu::Color::BLACK, 0.0)?
-    ///     .cursor(&cursor)
-    ///     .quads(&quads)
-    ///     .present()?;
-    /// ```
     #[inline]
     pub fn cursor(mut self, cursor: &'r CursorPosition) -> Self {
         self.cursor = Some(cursor);
@@ -958,6 +982,8 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Use auto-backdrop rendering which automatically detects materials
         // with backdrop blur and handles them correctly
+        // Use internal cursor if none explicitly set (late-latching)
+        let cursor = self.cursor.unwrap_or(&self.renderer.cursor);
         self.renderer.compositor.render_with_auto_backdrop(
             &self.renderer.device,
             &self.renderer.queue,
@@ -968,7 +994,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 clear_color: self.clear_color,
                 time: self.time,
                 texture: None,
-                cursor: self.cursor,
+                cursor: Some(cursor),
             },
         )?;
 
