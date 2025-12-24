@@ -878,6 +878,101 @@ impl TextField {
     }
 
     // ========================================================================
+    // Accessibility
+    // ========================================================================
+
+    /// Returns accessibility attributes for the current text field state.
+    ///
+    /// Use this to generate accessibility information for screen readers.
+    /// The returned attributes can be passed to [`AccessibilityAttrs`] or
+    /// [`AccessibilityTreeBuilder::build_text_field_node`].
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - The accessible name for this field (e.g., "Username", "Email")
+    /// * `multiline` - Whether this is a multiline text area
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::text::TextField;
+    /// use lumina::a11y::{AccessibilityAttrs, Role};
+    ///
+    /// let field = TextField::new("john_doe");
+    /// let attrs = field.accessibility_attrs("Username", false);
+    ///
+    /// assert_eq!(attrs.label, Some("Username".to_string()));
+    /// assert_eq!(attrs.role, Role::TextField);
+    /// assert!(attrs.editable);
+    /// ```
+    pub fn accessibility_attrs(
+        &self,
+        label: impl Into<String>,
+        multiline: bool,
+    ) -> crate::a11y::AccessibilityAttrs {
+        use crate::a11y::{AccessibilityAttrs, Role};
+
+        let selection = self.selection();
+
+        AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label(label)
+            .value(self.text().to_string())
+            .editable(true)
+            .multiline(multiline)
+            .text_selection(selection.anchor, selection.active)
+    }
+
+    /// Returns accessibility attributes with a placeholder.
+    ///
+    /// Similar to [`accessibility_attrs`](Self::accessibility_attrs) but also
+    /// sets placeholder text that screen readers announce when the field is empty.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::text::TextField;
+    ///
+    /// let field = TextField::empty();
+    /// let attrs = field.accessibility_attrs_with_placeholder(
+    ///     "Email",
+    ///     "name@example.com",
+    ///     false,
+    /// );
+    ///
+    /// assert_eq!(attrs.placeholder, Some("name@example.com".to_string()));
+    /// ```
+    pub fn accessibility_attrs_with_placeholder(
+        &self,
+        label: impl Into<String>,
+        placeholder: impl Into<String>,
+        multiline: bool,
+    ) -> crate::a11y::AccessibilityAttrs {
+        self.accessibility_attrs(label, multiline)
+            .placeholder(placeholder)
+    }
+
+    /// Returns the selection range for accessibility purposes.
+    ///
+    /// Returns `(start, end)` byte offsets. When the field has a cursor
+    /// (no selection), `start == end`.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use lumina::text::TextField;
+    ///
+    /// let mut field = TextField::new("Hello World");
+    /// field.set_selection(0, 5);
+    ///
+    /// assert_eq!(field.accessibility_selection(), (0, 5));
+    /// ```
+    pub fn accessibility_selection(&self) -> (usize, usize) {
+        let sel = self.selection();
+        (sel.anchor, sel.active)
+    }
+
+    // ========================================================================
     // Internal
     // ========================================================================
 
@@ -1322,5 +1417,81 @@ mod tests {
         field.insert_char('b');
         field.undo();
         assert_eq!(field.text(), "a");
+    }
+
+    // =========================================================================
+    // Accessibility Tests
+    // =========================================================================
+
+    #[test]
+    fn test_accessibility_attrs() {
+        use crate::a11y::Role;
+
+        let field = TextField::new("john_doe");
+        let attrs = field.accessibility_attrs("Username", false);
+
+        assert_eq!(attrs.label, Some("Username".to_string()));
+        assert_eq!(attrs.role, Role::TextField);
+        assert_eq!(attrs.value, Some("john_doe".to_string()));
+        assert!(attrs.editable);
+        assert!(!attrs.multiline);
+        assert_eq!(attrs.text_selection, Some((0, 0))); // Cursor at start
+    }
+
+    #[test]
+    fn test_accessibility_attrs_multiline() {
+        let field = TextField::new("Line 1\nLine 2");
+        let attrs = field.accessibility_attrs("Notes", true);
+
+        assert!(attrs.multiline);
+        assert_eq!(attrs.value, Some("Line 1\nLine 2".to_string()));
+    }
+
+    #[test]
+    fn test_accessibility_attrs_with_selection() {
+        let mut field = TextField::new("Hello World");
+        field.set_selection(0, 5);
+        let attrs = field.accessibility_attrs("Text", false);
+
+        assert_eq!(attrs.text_selection, Some((0, 5)));
+    }
+
+    #[test]
+    fn test_accessibility_attrs_with_cursor() {
+        let mut field = TextField::new("Hello");
+        field.set_cursor(3);
+        let attrs = field.accessibility_attrs("Text", false);
+
+        // Cursor is represented as selection with same start/end
+        assert_eq!(attrs.text_selection, Some((3, 3)));
+    }
+
+    #[test]
+    fn test_accessibility_attrs_with_placeholder() {
+        let field = TextField::empty();
+        let attrs = field.accessibility_attrs_with_placeholder(
+            "Email",
+            "name@example.com",
+            false,
+        );
+
+        assert_eq!(attrs.placeholder, Some("name@example.com".to_string()));
+        assert_eq!(attrs.label, Some("Email".to_string()));
+    }
+
+    #[test]
+    fn test_accessibility_selection() {
+        let mut field = TextField::new("Hello World");
+        field.set_selection(6, 11);
+
+        assert_eq!(field.accessibility_selection(), (6, 11));
+    }
+
+    #[test]
+    fn test_accessibility_cursor() {
+        let mut field = TextField::new("Hello");
+        field.set_cursor(3);
+
+        assert_eq!(field.accessibility_selection(), (3, 3));
     }
 }

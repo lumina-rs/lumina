@@ -16,6 +16,9 @@ pub fn view_id_to_node_id(view_id: ViewId) -> NodeId {
 }
 
 /// Converts a Lumina Role to an AccessKit Role.
+///
+/// Note: For TextField, this returns TextInput by default. Call
+/// `convert_text_field_role` if you need to handle multiline text areas.
 pub fn convert_role(role: Role) -> AkRole {
     match role {
         Role::GenericContainer => AkRole::GenericContainer,
@@ -48,6 +51,17 @@ pub fn convert_role(role: Role) -> AkRole {
     }
 }
 
+/// Converts a text field role with multiline consideration.
+///
+/// Returns `MultilineTextInput` for multiline text fields, `TextInput` otherwise.
+pub fn convert_text_field_role(multiline: bool) -> AkRole {
+    if multiline {
+        AkRole::MultilineTextInput
+    } else {
+        AkRole::TextInput
+    }
+}
+
 /// Converts Lumina Live region to AccessKit Live.
 pub fn convert_live(live: Live) -> accesskit::Live {
     match live {
@@ -62,7 +76,13 @@ pub fn build_node(
     attrs: &AccessibilityAttrs,
     children: Vec<NodeId>,
 ) -> Node {
-    let mut node = Node::new(convert_role(attrs.role));
+    // For text fields, use the correct role based on multiline attribute
+    let role = if matches!(attrs.role, Role::TextField) {
+        convert_text_field_role(attrs.multiline)
+    } else {
+        convert_role(attrs.role)
+    };
+    let mut node = Node::new(role);
 
     // Set basic properties
     if let Some(label) = &attrs.label {
@@ -129,6 +149,34 @@ pub fn build_node(
         node.set_keyboard_shortcut(shortcut.clone());
     }
 
+    // =========================================================================
+    // Text Field Properties
+    // =========================================================================
+
+    // For text fields, set additional properties
+    if matches!(attrs.role, Role::TextField) {
+        // Note: Multiline is handled via role selection above
+        // (TextInput vs MultilineTextInput)
+
+        // Placeholder text
+        if let Some(placeholder) = &attrs.placeholder {
+            node.set_placeholder(placeholder.clone());
+        }
+
+        // Text selection/cursor position
+        // AccessKit uses TextPosition with node reference and character index.
+        // Since we're building the node here and don't have the node ID yet,
+        // text selection must be set by the caller using build_text_field_node()
+        // on AccessibilityTreeBuilder, which has access to the view ID mapping.
+
+        // Editable text fields should have actions
+        if attrs.editable {
+            node.add_action(accesskit::Action::SetValue);
+            // Also support focus for text editing
+            node.add_action(accesskit::Action::Focus);
+        }
+    }
+
     node
 }
 
@@ -165,6 +213,70 @@ impl AccessibilityTreeBuilder {
     /// Returns the current node mapping.
     pub fn node_map(&self) -> &HashMap<ViewId, NodeId> {
         &self.node_map
+    }
+
+    /// Builds a text field node with proper text selection support.
+    ///
+    /// This method creates an AccessKit node for a text field and properly
+    /// configures text selection using the node's ID.
+    ///
+    /// # Arguments
+    ///
+    /// * `view_id` - The ViewId for this text field
+    /// * `attrs` - The accessibility attributes
+    /// * `text` - The current text content (used for character-level positioning)
+    /// * `children` - Child node IDs (usually empty for text fields)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let mut builder = AccessibilityTreeBuilder::new();
+    /// let node = builder.build_text_field_node(
+    ///     view_id,
+    ///     &AccessibilityAttrs::new()
+    ///         .role(Role::TextField)
+    ///         .label("Username")
+    ///         .editable(true)
+    ///         .text_selection(0, 5),
+    ///     "john_doe",
+    ///     vec![],
+    /// );
+    /// ```
+    pub fn build_text_field_node(
+        &mut self,
+        view_id: ViewId,
+        attrs: &AccessibilityAttrs,
+        text: &str,
+        children: Vec<NodeId>,
+    ) -> Node {
+        let node_id = self.get_or_create_node_id(view_id);
+        let mut node = build_node(attrs, children);
+
+        // Set the text value
+        if attrs.value.is_none() && !text.is_empty() {
+            node.set_value(text.to_string());
+        }
+
+        // Set text selection with proper node reference
+        if let Some((start, end)) = attrs.text_selection {
+            // Convert byte offsets to character indices for AccessKit
+            let char_start = text[..start.min(text.len())].chars().count();
+            let char_end = text[..end.min(text.len())].chars().count();
+
+            let selection = accesskit::TextSelection {
+                anchor: accesskit::TextPosition {
+                    node: node_id,
+                    character_index: char_start,
+                },
+                focus: accesskit::TextPosition {
+                    node: node_id,
+                    character_index: char_end,
+                },
+            };
+            node.set_text_selection(selection);
+        }
+
+        node
     }
 }
 
@@ -251,5 +363,176 @@ mod tests {
 
         // Different ViewIds should return different NodeIds
         assert_ne!(node_id1, node_id2);
+    }
+
+    // =========================================================================
+    // Text Field Tests
+    // =========================================================================
+
+    #[test]
+    fn text_field_basic_attrs() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Username")
+            .editable(true);
+
+        let node = build_node(&attrs, vec![]);
+
+        assert_eq!(node.role(), AkRole::TextInput);
+        assert_eq!(node.label(), Some("Username"));
+        // Editable text field should have SetValue action
+        assert!(node.supports_action(accesskit::Action::SetValue));
+        assert!(node.supports_action(accesskit::Action::Focus));
+    }
+
+    #[test]
+    fn text_field_multiline() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Notes")
+            .multiline(true);
+
+        let node = build_node(&attrs, vec![]);
+
+        // Multiline text fields use MultilineTextInput role
+        assert_eq!(node.role(), AkRole::MultilineTextInput);
+    }
+
+    #[test]
+    fn text_field_singleline() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Name")
+            .multiline(false);
+
+        let node = build_node(&attrs, vec![]);
+
+        // Single-line text fields use TextInput role
+        assert_eq!(node.role(), AkRole::TextInput);
+    }
+
+    #[test]
+    fn text_field_placeholder() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Email")
+            .placeholder("name@example.com");
+
+        let node = build_node(&attrs, vec![]);
+
+        assert_eq!(node.placeholder(), Some("name@example.com"));
+    }
+
+    #[test]
+    fn text_field_with_value() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Name")
+            .value("John Doe")
+            .editable(true);
+
+        let node = build_node(&attrs, vec![]);
+
+        assert_eq!(node.value(), Some("John Doe"));
+    }
+
+    #[test]
+    fn text_field_builder_with_selection() {
+        let mut builder = AccessibilityTreeBuilder::new();
+        let view_id = ViewId(42);
+
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Search")
+            .editable(true)
+            .text_selection(0, 5);
+
+        let text = "hello world";
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+
+        // Verify selection was set (we can check via the node's text_selection method)
+        let selection = node.text_selection();
+        assert!(selection.is_some());
+
+        let sel = selection.unwrap();
+        assert_eq!(sel.anchor.character_index, 0);
+        assert_eq!(sel.focus.character_index, 5);
+    }
+
+    #[test]
+    fn text_field_builder_cursor_position() {
+        let mut builder = AccessibilityTreeBuilder::new();
+        let view_id = ViewId(123);
+
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Input")
+            .editable(true)
+            .text_cursor(3);  // Cursor at position 3
+
+        let text = "abcdef";
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+
+        let selection = node.text_selection().unwrap();
+        // Cursor is represented as anchor == focus
+        assert_eq!(selection.anchor.character_index, selection.focus.character_index);
+        assert_eq!(selection.anchor.character_index, 3);
+    }
+
+    #[test]
+    fn text_field_builder_unicode_selection() {
+        let mut builder = AccessibilityTreeBuilder::new();
+        let view_id = ViewId(456);
+
+        // Unicode text: "Hello 东京!" - "東京" starts at byte 6, ends at byte 12
+        let text = "Hello 東京!";
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Location")
+            .editable(true)
+            .text_selection(6, 12);  // Select "東京" by bytes
+
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+
+        let selection = node.text_selection().unwrap();
+        // "Hello " is 6 chars, "東京" is 2 chars
+        // So character indices should be 6 and 8
+        assert_eq!(selection.anchor.character_index, 6);
+        assert_eq!(selection.focus.character_index, 8);
+    }
+
+    #[test]
+    fn text_field_builder_sets_value() {
+        let mut builder = AccessibilityTreeBuilder::new();
+        let view_id = ViewId(789);
+
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Name")
+            .editable(true);
+
+        let text = "Hello World";
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+
+        // Value should be set from text parameter
+        assert_eq!(node.value(), Some("Hello World"));
+    }
+
+    #[test]
+    fn text_field_builder_prefers_attrs_value() {
+        let mut builder = AccessibilityTreeBuilder::new();
+        let view_id = ViewId(111);
+
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Name")
+            .value("From Attrs")
+            .editable(true);
+
+        let text = "From Text Param";
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+
+        // Value from attrs should take precedence
+        assert_eq!(node.value(), Some("From Attrs"));
     }
 }

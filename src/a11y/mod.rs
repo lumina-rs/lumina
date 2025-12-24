@@ -32,17 +32,36 @@
 //! ];
 //! bridge.sync(&nodes)?;
 //! ```
+//!
+//! # Text Accessibility
+//!
+//! Use [`TextAnnouncer`] to generate screen reader announcements for
+//! cursor movement and selection changes:
+//!
+//! ```rust
+//! use lumina::a11y::TextAnnouncer;
+//!
+//! let mut announcer = TextAnnouncer::new();
+//! let text = "Hello World";
+//!
+//! // User presses Right arrow
+//! if let Some(msg) = announcer.on_cursor_move(0, 1, text) {
+//!     // Feed msg to screen reader via live region
+//! }
+//! ```
 
+mod announcer;
 mod node;
 mod tree;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+pub use announcer::TextAnnouncer;
 pub use node::{AccessibilityAttrs, Live, Role};
 pub use tree::{
-    build_node, convert_action, convert_live, convert_role, view_id_to_node_id,
-    AccessibilityAction, AccessibilityTreeBuilder,
+    build_node, convert_action, convert_live, convert_role, convert_text_field_role,
+    view_id_to_node_id, AccessibilityAction, AccessibilityTreeBuilder,
 };
 
 #[cfg(target_arch = "wasm32")]

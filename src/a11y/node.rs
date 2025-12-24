@@ -92,6 +92,17 @@ pub enum Live {
 ///     .role(Role::Button)
 ///     .description("Submit the form");
 /// ```
+///
+/// # Text Field Example
+/// ```ignore
+/// let attrs = AccessibilityAttrs::new()
+///     .label("Username")
+///     .role(Role::TextField)
+///     .editable(true)
+///     .placeholder("Enter your username")
+///     .text_cursor(5)
+///     .text_selection(0, 5);
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct AccessibilityAttrs {
     /// Human-readable name/label (required for most interactive elements)
@@ -122,6 +133,31 @@ pub struct AccessibilityAttrs {
     pub required: bool,
     /// Keyboard shortcut for this action
     pub keyboard_shortcut: Option<String>,
+
+    // =========================================================================
+    // Text Field Attributes
+    // =========================================================================
+    /// Text selection range (start, end byte offsets).
+    ///
+    /// When start == end, this represents a cursor position (caret).
+    /// When start != end, this represents a selected text range.
+    pub text_selection: Option<(usize, usize)>,
+
+    /// Whether the text content is editable.
+    ///
+    /// When true, screen readers will announce the field as editable
+    /// and enable text editing commands.
+    pub editable: bool,
+
+    /// Whether the text field supports multiple lines.
+    ///
+    /// Affects screen reader behavior for line navigation announcements.
+    pub multiline: bool,
+
+    /// Placeholder text shown when the field is empty.
+    ///
+    /// Screen readers announce this when the field has no value.
+    pub placeholder: Option<String>,
 }
 
 impl AccessibilityAttrs {
@@ -214,6 +250,55 @@ impl AccessibilityAttrs {
         self.keyboard_shortcut = Some(shortcut.into());
         self
     }
+
+    // =========================================================================
+    // Text Field Builders
+    // =========================================================================
+
+    /// Sets the text selection range.
+    ///
+    /// # Arguments
+    /// * `start` - Start byte offset of selection
+    /// * `end` - End byte offset of selection
+    ///
+    /// When start == end, this represents a cursor position (caret).
+    pub fn text_selection(mut self, start: usize, end: usize) -> Self {
+        self.text_selection = Some((start, end));
+        self
+    }
+
+    /// Sets the cursor position (caret with no selection).
+    ///
+    /// This is a convenience method equivalent to `text_selection(pos, pos)`.
+    pub fn text_cursor(mut self, position: usize) -> Self {
+        self.text_selection = Some((position, position));
+        self
+    }
+
+    /// Marks the element as editable.
+    ///
+    /// Screen readers will announce the field as editable and enable
+    /// text editing commands.
+    pub fn editable(mut self, editable: bool) -> Self {
+        self.editable = editable;
+        self
+    }
+
+    /// Marks the text field as multiline.
+    ///
+    /// Affects screen reader line navigation announcements.
+    pub fn multiline(mut self, multiline: bool) -> Self {
+        self.multiline = multiline;
+        self
+    }
+
+    /// Sets the placeholder text.
+    ///
+    /// Screen readers announce this when the field is empty.
+    pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
 }
 
 #[cfg(test)]
@@ -253,5 +338,35 @@ mod tests {
         assert_eq!(attrs.value, Some("50".to_string()));
         assert_eq!(attrs.value_min, Some(0.0));
         assert_eq!(attrs.value_max, Some(100.0));
+    }
+
+    #[test]
+    fn text_field_attrs() {
+        let attrs = AccessibilityAttrs::new()
+            .label("Username")
+            .role(Role::TextField)
+            .editable(true)
+            .multiline(false)
+            .placeholder("Enter username")
+            .value("john_doe")
+            .text_selection(0, 4);
+
+        assert_eq!(attrs.label, Some("Username".to_string()));
+        assert_eq!(attrs.role, Role::TextField);
+        assert!(attrs.editable);
+        assert!(!attrs.multiline);
+        assert_eq!(attrs.placeholder, Some("Enter username".to_string()));
+        assert_eq!(attrs.value, Some("john_doe".to_string()));
+        assert_eq!(attrs.text_selection, Some((0, 4)));
+    }
+
+    #[test]
+    fn text_cursor_attrs() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .text_cursor(5);
+
+        // Cursor is represented as selection with same start/end
+        assert_eq!(attrs.text_selection, Some((5, 5)));
     }
 }

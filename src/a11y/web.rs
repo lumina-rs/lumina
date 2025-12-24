@@ -410,6 +410,40 @@ impl WebAccessibilityBridge {
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-level".to_string()))?;
         }
 
+        // =====================================================================
+        // Text Field Properties (WASM/ARIA)
+        // =====================================================================
+
+        if matches!(attrs.role, Role::TextField) {
+            // Multiline text areas
+            if attrs.multiline {
+                elem.set_attribute("aria-multiline", "true")
+                    .map_err(|_| WebA11yError::AttributeSetFailed("aria-multiline".to_string()))?;
+            }
+
+            // Placeholder text
+            if let Some(placeholder) = &attrs.placeholder {
+                // Use aria-placeholder for consistency with custom textboxes
+                elem.set_attribute("aria-placeholder", placeholder)
+                    .map_err(|_| WebA11yError::AttributeSetFailed("aria-placeholder".to_string()))?;
+            }
+
+            // Editable state - use contenteditable for proper screen reader behavior
+            if attrs.editable {
+                elem.set_attribute("contenteditable", "true")
+                    .map_err(|_| WebA11yError::AttributeSetFailed("contenteditable".to_string()))?;
+            } else {
+                elem.set_attribute("aria-readonly", "true")
+                    .map_err(|_| WebA11yError::AttributeSetFailed("aria-readonly".to_string()))?;
+            }
+
+            // Note: Text selection (cursor position) cannot be directly exposed
+            // to screen readers via ARIA in the same way as AccessKit.
+            // For screen readers on the web, the browser handles selection state
+            // automatically when using contenteditable or input elements.
+            // The text_selection attribute is primarily for desktop accessibility.
+        }
+
         // Apply visually hidden styles
         elem.set_attribute("style", VISUALLY_HIDDEN_STYLE)
             .map_err(|_| WebA11yError::AttributeSetFailed("style".to_string()))?;
@@ -948,5 +982,126 @@ mod tests {
 
         let err = WebA11yError::AppendChildFailed;
         assert!(err.to_string().contains("append"));
+    }
+
+    // =========================================================================
+    // Text Field ARIA Tests
+    // =========================================================================
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_text_field_editable() {
+        let container = create_test_container("a11y-test-editable");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .label("Username")
+                .editable(true),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("role"), Some("textbox".to_string()));
+        assert_eq!(aria_elem.get_attribute("contenteditable"), Some("true".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_text_field_readonly() {
+        let container = create_test_container("a11y-test-readonly");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .label("Display Name")
+                .editable(false),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-readonly"), Some("true".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_text_field_multiline() {
+        let container = create_test_container("a11y-test-multiline");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .label("Description")
+                .editable(true)
+                .multiline(true),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("aria-multiline"), Some("true".to_string()));
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_text_field_placeholder() {
+        let container = create_test_container("a11y-test-placeholder");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .label("Email")
+                .editable(true)
+                .placeholder("Enter your email address"),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(
+            aria_elem.get_attribute("aria-placeholder"),
+            Some("Enter your email address".to_string())
+        );
+
+        cleanup_container(&container);
+    }
+
+    #[wasm_bindgen_test]
+    fn bridge_sets_text_field_complete() {
+        let container = create_test_container("a11y-test-complete");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        // Complete text field with all attributes
+        let nodes = vec![
+            AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .label("Bio")
+                .editable(true)
+                .multiline(true)
+                .placeholder("Tell us about yourself")
+                .required(true)
+                .value("Hello, I'm a developer."),
+        ];
+
+        bridge.sync(&nodes).unwrap();
+
+        let aria_elem = container.first_element_child().unwrap();
+        assert_eq!(aria_elem.get_attribute("role"), Some("textbox".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-label"), Some("Bio".to_string()));
+        assert_eq!(aria_elem.get_attribute("contenteditable"), Some("true".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-multiline"), Some("true".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-placeholder"), Some("Tell us about yourself".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-required"), Some("true".to_string()));
+        assert_eq!(aria_elem.get_attribute("aria-valuenow"), Some("Hello, I'm a developer.".to_string()));
+
+        cleanup_container(&container);
     }
 }
