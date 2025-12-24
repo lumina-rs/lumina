@@ -140,6 +140,14 @@ let status_dot = View::new()
 - Reactive state management with `Signal`, `Effect`, `Computed`
 - Every operation succeeds or returns a clear, actionable error
 
+### Text Editing That Disappears
+
+Custom text fields are where UI toolkits go to die. Platform-specific shortcuts, IME composition for CJK languages, screen reader announcements, undo grouping that feels right—each one is a rabbit hole that can consume months.
+
+Lumina handles all of it. Cmd+Backspace deletes to line start on macOS; Ctrl+Backspace deletes the previous word on Linux. Japanese IME shows proper preedit underlines. Screen readers announce "selected: hello world" when you shift-select. Undo groups consecutive typing but breaks on punctuation and pauses.
+
+You get native text behavior on every platform without writing platform-specific code. The text system disappears—which is exactly what good infrastructure should do.
+
 ### Future-Proof Architecture
 
 - **Signed Distance Fields (SDFs)** for infinite resolution scaling
