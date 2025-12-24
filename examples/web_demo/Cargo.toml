@@ -6,11 +6,14 @@ description = "Lumina web demo using trunk"
 license = "MIT OR Apache-2.0"
 publish = false
 
+# Exclude from parent workspace
+[workspace]
+
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-lumina = { path = "../.." }
+lumina = { path = "../..", default-features = false, features = ["text", "webgl"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"

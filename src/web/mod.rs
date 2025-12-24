@@ -64,7 +64,8 @@ pub use preferences::{
     ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,
 };
 
-// Re-export accessibility bridge for convenience
+// Re-export accessibility bridge for convenience (when a11y feature is enabled)
+#[cfg(feature = "a11y")]
 pub use crate::a11y::{
     live_to_aria_string, role_to_aria_string, WebA11yError, WebA11yResult, WebAccessibilityBridge,
 };

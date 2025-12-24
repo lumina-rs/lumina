@@ -27,7 +27,7 @@ use wasm_bindgen::prelude::*;
 /// The user's preferred color scheme (web).
 ///
 /// Detected via the `prefers-color-scheme` CSS media query.
-#[wasm_bindgen]
+#[wasm_bindgen(js_name = WebColorScheme)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ColorScheme {
     /// Light color scheme (default).
@@ -63,7 +63,7 @@ impl ColorScheme {
 /// The user's motion preference (web).
 ///
 /// Detected via the `prefers-reduced-motion` CSS media query.
-#[wasm_bindgen]
+#[wasm_bindgen(js_name = WebMotionPreference)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MotionPreference {
     /// No preference specified (default).

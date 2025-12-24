@@ -55,6 +55,7 @@ pub struct TextBuilder<'c> {
     max_width: Option<f32>,
     scalable: bool,
     style: Option<TextStyle>,
+    clip_bounds: Option<[f32; 4]>,
 }
 
 impl<'c> TextBuilder<'c> {
@@ -72,6 +73,7 @@ impl<'c> TextBuilder<'c> {
             max_width: None,
             scalable: false,
             style: None,
+            clip_bounds: None,
         }
     }
 
@@ -164,6 +166,36 @@ impl<'c> TextBuilder<'c> {
     #[must_use]
     pub fn scalable(mut self) -> Self {
         self.scalable = true;
+        self
+    }
+
+    /// Sets clip bounds for scrollable text containers.
+    ///
+    /// Text glyphs outside these bounds will be clipped. Essential for
+    /// scroll views where text content extends beyond the visible area.
+    ///
+    /// # Arguments
+    /// * `x` - Left edge of clip region in logical pixels
+    /// * `y` - Top edge of clip region in logical pixels
+    /// * `width` - Width of clip region in logical pixels
+    /// * `height` - Height of clip region in logical pixels
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Text in a scrollable container
+    /// let scroll_offset = 50.0;
+    /// compositor.text(&long_text)
+    ///     .at(container_x, container_y - scroll_offset)
+    ///     .size(16.0)
+    ///     .max_width(container_width)
+    ///     .clip_bounds(container_x, container_y, container_width, container_height)
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn clip_bounds(mut self, x: f32, y: f32, width: f32, height: f32) -> Self {
+        self.clip_bounds = Some([x, y, width, height]);
         self
     }
 
@@ -299,6 +331,7 @@ impl<'c> TextBuilder<'c> {
             max_width: self.max_width,
             scalable: self.scalable,
             style: self.style,
+            clip_bounds: self.clip_bounds,
         });
     }
 }
@@ -442,5 +475,29 @@ mod tests {
         let queued = &compositor.state.queued_text[0];
         assert_eq!(queued.font_size, 24.0);
         assert!(queued.scalable);
+    }
+
+    #[test]
+    fn text_builder_clip_bounds() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Scrollable")
+            .at(50.0, 50.0)
+            .clip_bounds(100.0, 100.0, 200.0, 300.0)
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.clip_bounds, Some([100.0, 100.0, 200.0, 300.0]));
+    }
+
+    #[test]
+    fn text_builder_no_clip_bounds_by_default() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("No clip").queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.clip_bounds, None);
     }
 }

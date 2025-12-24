@@ -6,6 +6,7 @@
 //! - Cursor navigation: Arrow keys, Cmd+Left/Right for word, Home/End for line
 //! - Rich text: Bold, italic, colored spans
 //! - Middle truncation: File paths with "…" in the middle
+//! - **ScrollView Integration**: Text clipping in scrollable containers (Phase 5.2)
 //!
 //! Controls:
 //!   Mouse:
@@ -13,6 +14,7 @@
 //!     Double-click  - Select word
 //!     Triple-click  - Select line
 //!     Drag          - Select range
+//!     Scroll        - Scroll text in scrollable sample
 //!
 //!   Keyboard:
 //!     Left/Right    - Move cursor by character
@@ -60,6 +62,8 @@ enum TextSample {
     Plain(&'static str),
     Rich(RichText),
     FilePath(&'static str),
+    /// Scrollable text that demonstrates clipping (Phase 5.2)
+    Scrollable(&'static str),
 }
 
 fn get_samples() -> Vec<(&'static str, TextSample)> {
@@ -119,6 +123,29 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
                     .text(");\n}")
             ),
         ),
+        (
+            "Scrollable Text - Tests clipping in scroll container (Phase 5.2)",
+            TextSample::Scrollable(
+                "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod \
+                 tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, \
+                 quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n\
+                 Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore \
+                 eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt \
+                 in culpa qui officia deserunt mollit anim id est laborum.\n\n\
+                 Curabitur pretium tincidunt lacus. Nulla gravida orci a odio. Nullam varius, \
+                 turpis et commodo pharetra, est eros bibendum elit, nec luctus magna felis \
+                 sollicitudin mauris. Integer in mauris eu nibh euismod gravida.\n\n\
+                 Duis ac tellus et risus vulputate vehicula. Donec lobortis risus a elit. \
+                 Etiam tempor. Ut ullamcorper, ligula eu tempor congue, eros est euismod turpis, \
+                 id tincidunt sapien risus a quam. Maecenas fermentum consequat mi.\n\n\
+                 Donec fermentum. Pellentesque malesuada nulla a mi. Duis sapien sem, aliquet \
+                 sed, vulputate eget, feugiat non, justo. Sed in libero ut nibh placerat accumsan.\n\n\
+                 Proin faucibus arcu quis ante. In consectetuer turpis ut velit. Nulla sit amet \
+                 est. Praesent metus tellus, elementum eu, semper a, adipiscing nec, purus.\n\n\
+                 Scroll with mouse wheel or trackpad to see text clipping in action. \
+                 Selection and cursor should clip at the container boundaries."
+            ),
+        ),
     ]
 }
 
@@ -143,6 +170,10 @@ struct EditorState {
     last_click_pos: (f32, f32),
     /// Keyboard modifiers state
     modifiers: ModifiersState,
+    /// Scroll offset for scrollable text samples (Phase 5.2)
+    scroll_offset: f32,
+    /// Total content height for scrollable samples
+    content_height: f32,
 }
 
 impl EditorState {
@@ -152,6 +183,7 @@ impl EditorState {
             TextSample::Plain(s) => s.to_string(),
             TextSample::Rich(r) => r.plain_text(),
             TextSample::FilePath(s) => s.to_string(),
+            TextSample::Scrollable(s) => s.to_string(),
         };
 
         Self {
@@ -163,6 +195,8 @@ impl EditorState {
             last_click_time: Instant::now(),
             last_click_pos: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
+            scroll_offset: 0.0,
+            content_height: 0.0,
         }
     }
 
@@ -181,8 +215,24 @@ impl EditorState {
             TextSample::Plain(s) => s.to_string(),
             TextSample::Rich(r) => r.plain_text(),
             TextSample::FilePath(s) => s.to_string(),
+            TextSample::Scrollable(s) => s.to_string(),
         };
         self.selection = TextSelection::cursor(0);
+        self.scroll_offset = 0.0; // Reset scroll on sample change
+    }
+
+    /// Returns true if current sample is scrollable
+    fn is_scrollable(&self) -> bool {
+        matches!(self.current_sample(), TextSample::Scrollable(_))
+    }
+
+    /// Handle scroll input, clamping to valid range
+    fn handle_scroll(&mut self, delta_y: f32) {
+        if !self.is_scrollable() {
+            return;
+        }
+        let max_scroll = (self.content_height - TEXT_AREA_HEIGHT).max(0.0);
+        self.scroll_offset = (self.scroll_offset - delta_y).clamp(0.0, max_scroll);
     }
 
     fn handle_click(&mut self, x: f32, y: f32, cursor: Option<TextCursor>) {
@@ -348,6 +398,114 @@ fn build_cursor_quad(cursor_pos: Option<(f32, f32, f32)>, time: f32) -> Option<Q
             .size(2.0, height)
             .color(Color::new(0.4, 0.8, 1.0, alpha))
     })
+}
+
+// ============================================================================
+// Clipping Helpers (Phase 5.2 - ScrollView Integration)
+// ============================================================================
+
+/// Clips a rectangle to visible bounds, returning None if fully clipped.
+/// Input: (x, y, w, h) in local coordinates, scroll_offset, and clip_height.
+/// Output: Option<(x, y, w, h)> in local coordinates after clipping.
+fn clip_rect_to_bounds(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scroll_offset: f32,
+    clip_height: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    // Adjust y position by scroll offset
+    let adjusted_y = y - scroll_offset;
+
+    // Rect bounds
+    let rect_top = adjusted_y;
+    let rect_bottom = adjusted_y + h;
+
+    // Clip bounds (0 to clip_height in local space)
+    let clip_top = 0.0;
+    let clip_bottom = clip_height;
+
+    // Check if completely outside clip bounds
+    if rect_bottom <= clip_top || rect_top >= clip_bottom {
+        return None;
+    }
+
+    // Calculate clipped bounds
+    let clipped_top = rect_top.max(clip_top);
+    let clipped_bottom = rect_bottom.min(clip_bottom);
+    let clipped_height = clipped_bottom - clipped_top;
+
+    if clipped_height <= 0.0 {
+        return None;
+    }
+
+    Some((x, clipped_top, w, clipped_height))
+}
+
+/// Build selection quads with scroll offset and clipping applied.
+fn build_selection_quads_clipped(
+    selection_rects: &[(f32, f32, f32, f32)],
+    scroll_offset: f32,
+) -> Vec<Quad> {
+    selection_rects
+        .iter()
+        .filter_map(|(x, y, w, h)| {
+            clip_rect_to_bounds(*x, *y, *w, *h, scroll_offset, TEXT_AREA_HEIGHT)
+                .map(|(cx, cy, cw, ch)| {
+                    Quad::new()
+                        .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
+                        .size(cw, ch)
+                        .color(Color::new(0.3, 0.5, 0.8, 0.4))
+                })
+        })
+        .collect()
+}
+
+/// Build cursor quad with scroll offset and clipping applied.
+fn build_cursor_quad_clipped(
+    cursor_pos: Option<(f32, f32, f32)>,
+    time: f32,
+    scroll_offset: f32,
+) -> Option<Quad> {
+    cursor_pos.and_then(|(x, y, height)| {
+        clip_rect_to_bounds(x, y, 2.0, height, scroll_offset, TEXT_AREA_HEIGHT)
+            .map(|(cx, cy, cw, ch)| {
+                // Blinking cursor
+                let alpha = if (time * 2.0) as i32 % 2 == 0 { 1.0 } else { 0.0 };
+                Quad::new()
+                    .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
+                    .size(cw, ch)
+                    .color(Color::new(0.4, 0.8, 1.0, alpha))
+            })
+    })
+}
+
+/// Build scroll indicator showing current scroll position.
+fn build_scroll_indicator(scroll_offset: f32, content_height: f32) -> Option<Quad> {
+    if content_height <= TEXT_AREA_HEIGHT {
+        return None; // No scrollbar needed
+    }
+
+    let scrollbar_width = 6.0;
+    let margin = 4.0;
+
+    // Calculate thumb position and size
+    let visible_ratio = TEXT_AREA_HEIGHT / content_height;
+    let thumb_height = (TEXT_AREA_HEIGHT * visible_ratio).max(30.0);
+    let scroll_ratio = scroll_offset / (content_height - TEXT_AREA_HEIGHT);
+    let thumb_y = scroll_ratio * (TEXT_AREA_HEIGHT - thumb_height);
+
+    Some(
+        Quad::new()
+            .at(
+                TEXT_AREA_X + TEXT_AREA_WIDTH - scrollbar_width - margin,
+                TEXT_AREA_Y + thumb_y,
+            )
+            .size(scrollbar_width, thumb_height)
+            .color(Color::new(0.4, 0.4, 0.5, 0.6))
+            .corner_radius(scrollbar_width / 2.0),
+    )
 }
 
 fn build_file_path_display(path: &str, truncated: &str, w: f32) -> View {
@@ -581,6 +739,58 @@ impl App {
                     TEXT_AREA_Y,
                 );
             }
+            TextSample::Scrollable(_) => {
+                // Phase 5.2: ScrollView Integration - Text with clipping
+                let text_renderer = renderer
+                    .compositor_mut()
+                    .text_renderer_mut()
+                    .expect("text renderer");
+
+                // Create buffer to measure content height
+                let buffer = text_renderer.create_buffer_with_width(
+                    &self.state.plain_text,
+                    16.0,
+                    24.0,
+                    TEXT_AREA_WIDTH - 20.0, // Leave room for scrollbar
+                );
+
+                // Calculate and store content height for scroll bounds
+                let line_count = buffer.lines.len();
+                self.state.content_height = line_count as f32 * 24.0;
+
+                // Get selection rectangles (in content space, before scroll)
+                if self.state.selection.is_selection() {
+                    let rects = text_renderer.get_selection_rects(
+                        &buffer,
+                        self.state.selection.start(),
+                        self.state.selection.end(),
+                    );
+                    // Apply scroll offset and clipping
+                    all_quads.extend(build_selection_quads_clipped(&rects, self.state.scroll_offset));
+                }
+
+                // Get cursor position (in content space, before scroll)
+                let cursor_pos = text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
+                // Apply scroll offset and clipping
+                if let Some(cursor_quad) = build_cursor_quad_clipped(cursor_pos, time, self.state.scroll_offset) {
+                    all_quads.push(cursor_quad);
+                }
+
+                // Add scroll indicator
+                if let Some(scrollbar) = build_scroll_indicator(self.state.scroll_offset, self.state.content_height) {
+                    all_quads.push(scrollbar);
+                }
+
+                // Queue text with scroll offset and clip bounds for proper clipping
+                renderer.compositor_mut().text(&self.state.plain_text)
+                    .at(TEXT_AREA_X, TEXT_AREA_Y - self.state.scroll_offset)
+                    .size(16.0)
+                    .line_height(24.0)
+                    .max_width(TEXT_AREA_WIDTH - 20.0)
+                    .color(Color::new(0.9, 0.9, 0.95, 1.0))
+                    .clip_bounds(TEXT_AREA_X, TEXT_AREA_Y, TEXT_AREA_WIDTH, TEXT_AREA_HEIGHT)
+                    .queue();
+            }
         }
 
         // Build and render stats
@@ -640,7 +850,12 @@ impl App {
         }
 
         let local_x = x - TEXT_AREA_X;
-        let local_y = y - TEXT_AREA_Y;
+        // For scrollable samples, add scroll offset to get content-space y coordinate
+        let local_y = if self.state.is_scrollable() {
+            (y - TEXT_AREA_Y) + self.state.scroll_offset
+        } else {
+            y - TEXT_AREA_Y
+        };
 
         // Hit test using text renderer - buffer MUST match displayed text's max_width
         if let Some(renderer) = &mut self.renderer {
@@ -649,11 +864,18 @@ impl App {
                 .text_renderer_mut()
                 .expect("text renderer");
 
+            // Use narrower width for scrollable text (leave room for scrollbar)
+            let max_width = if self.state.is_scrollable() {
+                TEXT_AREA_WIDTH - 20.0
+            } else {
+                TEXT_AREA_WIDTH
+            };
+
             let buffer = text_renderer.create_buffer_with_width(
                 &self.state.plain_text,
                 16.0,
                 24.0,
-                TEXT_AREA_WIDTH,
+                max_width,
             );
             text_renderer.hit_test(&buffer, local_x, local_y)
         } else {
@@ -687,8 +909,10 @@ impl ApplicationHandler for App {
         println!("  - Selection (drag, double-click word, triple-click line)");
         println!("  - Keyboard navigation (arrows, Cmd+arrows, Home/End)");
         println!("  - Rich text with styled spans");
-        println!("  - Middle truncation for file paths\n");
-        println!("Press TAB to cycle through samples");
+        println!("  - Middle truncation for file paths");
+        println!("  - ScrollView integration (Phase 5.2) - text/cursor/selection clipping\n");
+        println!("Press TAB to cycle through samples (last sample is scrollable)");
+        println!("Use mouse wheel/trackpad to scroll in the scrollable sample");
         println!("Press Q or Escape to quit\n");
     }
 
@@ -763,6 +987,14 @@ impl ApplicationHandler for App {
                     }
                     _ => {}
                 }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // Handle scroll for scrollable text samples
+                let scroll_amount = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y * 24.0, // Line-based scroll
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32, // Pixel-based (trackpad)
+                };
+                self.state.handle_scroll(scroll_amount);
             }
             WindowEvent::RedrawRequested => {
                 self.render();

@@ -535,6 +535,19 @@ impl ViewTree {
                 TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => text_width,
             };
 
+            // Only set clip_bounds for text that actually needs clipping
+            // (Clip/Ellipsis modes where text may exceed container bounds)
+            // For Wrap mode, text wraps within bounds so no scissor needed
+            let needs_clipping = matches!(
+                tc.overflow,
+                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+            );
+            let clip_bounds = if needs_clipping {
+                Some([content_x, content_y, content_width, content_height])
+            } else {
+                None
+            };
+
             text_items.push(PositionedText {
                 view_id: view.id(),
                 text: tc.text.clone(),
@@ -546,7 +559,7 @@ impl ViewTree {
                 line_height: tc.line_height,
                 color: [tc.color.r, tc.color.g, tc.color.b, tc.color.a],
                 overflow: tc.overflow,
-                clip_bounds: Some([content_x, content_y, content_width, content_height]),
+                clip_bounds,
                 shadow: tc.shadow,
                 outline: tc.outline,
             });

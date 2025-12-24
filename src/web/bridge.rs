@@ -36,11 +36,12 @@ use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 
-use crate::api::Signal;
-use crate::backend::buffers::QuadInstance;
-use crate::backend::pipelines::SdfPipeline;
+use crate::api::{AlignItems, Color, JustifyContent, Quad, Signal, View};
 use crate::backend::web::WebContext;
-use crate::compositor::Compositor;
+use crate::compositor::{Compositor, RenderRequest};
+use crate::layout::ViewTree;
+#[cfg(feature = "text")]
+use cosmic_text::Buffer;
 
 /// Request an animation frame callback.
 ///
@@ -104,15 +105,19 @@ pub fn now() -> f64 {
 pub struct LuminaApp {
     context: WebContext,
     compositor: Compositor,
-    sdf_pipeline: SdfPipeline,
-    instance_buffer: wgpu::Buffer,
     signals: HashMap<String, SignalHandle>,
     last_frame_time: f64,
     frame_count: u32,
     fps: f64,
     time: f32,
     /// Pending quads for batch rendering
-    pending_quads: Vec<QuadInstance>,
+    pending_quads: Vec<Quad>,
+    /// Text buffers stored by ID for hit-testing and rendering
+    #[cfg(feature = "text")]
+    text_buffers: HashMap<u32, Buffer>,
+    /// Next text buffer ID
+    #[cfg(feature = "text")]
+    next_buffer_id: u32,
 }
 
 /// Internal handle for different signal types.
@@ -148,27 +153,12 @@ impl LuminaApp {
             .await
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        // Create SDF pipeline for rendering shapes
-        let sdf_pipeline = SdfPipeline::new(
-            context.device(),
-            context.queue(),
-            context.surface_format(),
-        );
-
-        // Create instance buffer for quad instances (start with capacity for 1000 quads)
-        let instance_buffer = context.device().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Lumina Instance Buffer"),
-            size: (std::mem::size_of::<QuadInstance>() * 1000) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         // Create and initialize compositor with pre-warmed pipelines
         let (width, height) = context.physical_size();
         let scale_factor = context.device_pixel_ratio() as f32;
         let compositor = Compositor::new(
-            context.device(),
-            context.queue(),
+            context.device_arc(),
+            context.queue_arc(),
             width,
             height,
             context.surface_format(),
@@ -179,14 +169,16 @@ impl LuminaApp {
         Ok(Self {
             context,
             compositor,
-            sdf_pipeline,
-            instance_buffer,
             signals: HashMap::new(),
             last_frame_time: 0.0,
             frame_count: 0,
             fps: 60.0,
             time: 0.0,
             pending_quads: Vec::with_capacity(1000),
+            #[cfg(feature = "text")]
+            text_buffers: HashMap::new(),
+            #[cfg(feature = "text")]
+            next_buffer_id: 1,
         })
     }
 
@@ -387,10 +379,10 @@ impl LuminaApp {
         bg_g: f64,
         bg_b: f64,
     ) -> Result<(), JsValue> {
-        let quad = QuadInstance::new()
+        let quad = Quad::new()
             .at(x, y)
             .size(width, height)
-            .color(r, g, b, a);
+            .color(Color::new(r, g, b, a));
 
         self.render_internal(&[quad], bg_r, bg_g, bg_b)
     }
@@ -450,17 +442,13 @@ impl LuminaApp {
         bg_g: f64,
         bg_b: f64,
     ) -> Result<(), JsValue> {
-        let quad = QuadInstance::new()
+        let quad = Quad::new()
             .at(x, y)
             .size(width, height)
-            .color(r, g, b, a)
+            .color(Color::new(r, g, b, a))
             .corner_radius(radius)
-            .border(border_width, border_r, border_g, border_b, border_a)
-            .shadow(
-                shadow_blur,
-                [0.0, 0.0, 0.0, 0.5],
-                [shadow_offset_x, shadow_offset_y],
-            );
+            .border(border_width, Color::new(border_r, border_g, border_b, border_a))
+            .shadow(shadow_blur, Color::new(0.0, 0.0, 0.0, 0.5), [shadow_offset_x, shadow_offset_y]);
 
         self.render_internal(&[quad], bg_r, bg_g, bg_b)
     }
@@ -532,10 +520,10 @@ impl LuminaApp {
         b: f32,
         a: f32,
     ) {
-        let quad = QuadInstance::new()
+        let quad = Quad::new()
             .at(x, y)
             .size(width, height)
-            .color(r, g, b, a);
+            .color(Color::new(r, g, b, a));
 
         self.pending_quads.push(quad);
     }
@@ -577,17 +565,13 @@ impl LuminaApp {
         shadow_offset_x: f32,
         shadow_offset_y: f32,
     ) {
-        let quad = QuadInstance::new()
+        let quad = Quad::new()
             .at(x, y)
             .size(width, height)
-            .color(r, g, b, a)
+            .color(Color::new(r, g, b, a))
             .corner_radius(radius)
-            .border(border_width, border_r, border_g, border_b, border_a)
-            .shadow(
-                shadow_blur,
-                [0.0, 0.0, 0.0, 0.5],
-                [shadow_offset_x, shadow_offset_y],
-            );
+            .border(border_width, Color::new(border_r, border_g, border_b, border_a))
+            .shadow(shadow_blur, Color::new(0.0, 0.0, 0.0, 0.5), [shadow_offset_x, shadow_offset_y]);
 
         self.pending_quads.push(quad);
     }
@@ -608,7 +592,7 @@ impl LuminaApp {
     /// Internal render implementation.
     fn render_internal(
         &mut self,
-        quads: &[QuadInstance],
+        quads: &[Quad],
         bg_r: f64,
         bg_g: f64,
         bg_b: f64,
@@ -631,25 +615,22 @@ impl LuminaApp {
                 label: Some("Lumina Render Encoder"),
             });
 
-        // Render using compositor
-        let clear_color = wgpu::Color {
-            r: bg_r,
-            g: bg_g,
-            b: bg_b,
-            a: 1.0,
-        };
-
+        // Render using the high-level RenderRequest API
         self.compositor
             .render(
-                &mut encoder,
+                self.context.device(),
                 self.context.queue(),
-                &view,
-                &self.sdf_pipeline,
-                &self.instance_buffer,
-                quads,
-                clear_color,
-                self.time,
-                None,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads,
+                    clear_color: wgpu::Color { r: bg_r, g: bg_g, b: bg_b, a: 1.0 },
+                    time: self.time,
+                    damage: None,
+                    texture: None,
+                    backdrop: None,
+                    cursor: None,
+                },
             )
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
@@ -658,6 +639,230 @@ impl LuminaApp {
         surface_texture.present();
 
         Ok(())
+    }
+
+    // =========================================================================
+    // Text Buffer API
+    // =========================================================================
+
+    /// Create a text buffer for rendering and hit-testing.
+    ///
+    /// Returns a buffer ID that can be used with other text methods.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The text content
+    /// * `font_size` - Font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    /// * `max_width` - Maximum width for text wrapping (0 for no wrapping)
+    ///
+    /// # JavaScript Example
+    ///
+    /// ```javascript
+    /// const bufferId = app.create_text_buffer("Hello, World!", 16, 20, 400);
+    /// ```
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn create_text_buffer(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+    ) -> Result<u32, JsValue> {
+        let text_renderer = self
+            .compositor
+            .text_renderer_mut()
+            .ok_or_else(|| JsValue::from_str("Text rendering not initialized"))?;
+
+        let buffer = if max_width > 0.0 {
+            text_renderer.create_buffer_with_width(text, font_size, line_height, max_width)
+        } else {
+            text_renderer.create_buffer(text, font_size, line_height)
+        };
+
+        let id = self.next_buffer_id;
+        self.next_buffer_id += 1;
+        self.text_buffers.insert(id, buffer);
+
+        Ok(id)
+    }
+
+    /// Update the text content of an existing buffer.
+    ///
+    /// # Arguments
+    ///
+    /// * `buffer_id` - The buffer ID returned by `create_text_buffer`
+    /// * `text` - The new text content
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn set_text_buffer_content(&mut self, buffer_id: u32, text: &str) -> Result<(), JsValue> {
+        let buffer = self
+            .text_buffers
+            .get_mut(&buffer_id)
+            .ok_or_else(|| JsValue::from_str("Invalid buffer ID"))?;
+
+        let text_renderer = self
+            .compositor
+            .text_renderer_mut()
+            .ok_or_else(|| JsValue::from_str("Text rendering not initialized"))?;
+
+        text_renderer.set_buffer_text(buffer, text);
+        Ok(())
+    }
+
+    /// Delete a text buffer and free its resources.
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn delete_text_buffer(&mut self, buffer_id: u32) -> bool {
+        self.text_buffers.remove(&buffer_id).is_some()
+    }
+
+    /// Hit-test a point against a text buffer.
+    ///
+    /// Returns the character index at the given position, or -1 if outside the text.
+    ///
+    /// # Arguments
+    ///
+    /// * `buffer_id` - The buffer ID
+    /// * `x`, `y` - Position relative to the text origin (in logical pixels)
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn text_hit_test(&self, buffer_id: u32, x: f32, y: f32) -> i32 {
+        let Some(buffer) = self.text_buffers.get(&buffer_id) else {
+            return -1;
+        };
+        let Some(text_renderer) = self.compositor.text_renderer() else {
+            return -1;
+        };
+
+        match text_renderer.hit_test(buffer, x, y) {
+            Some(cursor) => cursor.index as i32,
+            None => -1,
+        }
+    }
+
+    /// Get cursor position for a character index.
+    ///
+    /// Returns [x, y, height] in logical pixels, or null if invalid.
+    ///
+    /// # Arguments
+    ///
+    /// * `buffer_id` - The buffer ID
+    /// * `index` - Character index in the text
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn text_cursor_position(&self, buffer_id: u32, index: u32) -> Option<Vec<f32>> {
+        let buffer = self.text_buffers.get(&buffer_id)?;
+        let text_renderer = self.compositor.text_renderer()?;
+
+        let (x, y, height) = text_renderer.get_cursor_pos(buffer, index as usize)?;
+        Some(vec![x, y, height])
+    }
+
+    /// Get selection rectangles for a text range.
+    ///
+    /// Returns an array of [x, y, width, height] rectangles (flattened).
+    ///
+    /// # Arguments
+    ///
+    /// * `buffer_id` - The buffer ID
+    /// * `start` - Start character index
+    /// * `end` - End character index
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn text_selection_rects(&self, buffer_id: u32, start: u32, end: u32) -> Option<Vec<f32>> {
+        let buffer = self.text_buffers.get(&buffer_id)?;
+        let text_renderer = self.compositor.text_renderer()?;
+
+        let rects = text_renderer.get_selection_rects(buffer, start as usize, end as usize);
+        if rects.is_empty() {
+            return None;
+        }
+
+        // Flatten to [x, y, w, h, x, y, w, h, ...]
+        let mut result = Vec::with_capacity(rects.len() * 4);
+        for (x, y, w, h) in rects {
+            result.push(x);
+            result.push(y);
+            result.push(w);
+            result.push(h);
+        }
+        Some(result)
+    }
+
+    /// Queue text for rendering at a position.
+    ///
+    /// The text will be rendered when `end_frame()` is called.
+    ///
+    /// # Arguments
+    ///
+    /// * `buffer_id` - The buffer ID
+    /// * `x`, `y` - Position in logical pixels
+    /// * `r`, `g`, `b`, `a` - Text color (0.0-1.0)
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn draw_text(
+        &mut self,
+        buffer_id: u32,
+        x: f32,
+        y: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) -> Result<(), JsValue> {
+        let buffer = self
+            .text_buffers
+            .get(&buffer_id)
+            .ok_or_else(|| JsValue::from_str("Invalid buffer ID"))?;
+
+        // Queue text using the compositor's text() builder
+        let color = Color::new(r, g, b, a);
+
+        // Get the text content from the buffer
+        let text_content: String = buffer
+            .lines
+            .iter()
+            .map(|line| line.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        self.compositor
+            .text(&text_content)
+            .at(x, y)
+            .color(color)
+            .queue();
+
+        Ok(())
+    }
+
+    /// Get the measured width of a text buffer in logical pixels.
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn text_buffer_width(&self, buffer_id: u32) -> f32 {
+        let Some(buffer) = self.text_buffers.get(&buffer_id) else {
+            return 0.0;
+        };
+        let Some(text_renderer) = self.compositor.text_renderer() else {
+            return 0.0;
+        };
+
+        text_renderer.measure_buffer_width(buffer)
+    }
+
+    /// Get the measured height of a text buffer in logical pixels.
+    #[wasm_bindgen]
+    #[cfg(feature = "text")]
+    pub fn text_buffer_height(&self, buffer_id: u32) -> f32 {
+        let Some(buffer) = self.text_buffers.get(&buffer_id) else {
+            return 0.0;
+        };
+        let Some(text_renderer) = self.compositor.text_renderer() else {
+            return 0.0;
+        };
+
+        text_renderer.measure_buffer_height(buffer)
     }
 }
 
@@ -789,6 +994,364 @@ impl BoolSignal {
     pub fn toggle(&self) {
         let current = self.inner.borrow().get();
         self.inner.borrow().set(!current);
+    }
+}
+
+// =============================================================================
+// View and Layout API
+// =============================================================================
+
+/// A View exposed to JavaScript for building UI hierarchies.
+///
+/// Views are the building blocks of Lumina's layout system. Create views,
+/// style them, add children, and then create a ViewTree for layout and rendering.
+///
+/// # JavaScript Example
+///
+/// ```javascript
+/// // Create a container with children
+/// const container = new WebView()
+///     .width(400)
+///     .height(300)
+///     .padding(20)
+///     .background(0.2, 0.2, 0.25, 1.0)
+///     .corner_radius(8);
+///
+/// const title = new WebView()
+///     .text("Hello, Lumina!", 24, 30)
+///     .text_color(1.0, 1.0, 1.0, 1.0);
+///
+/// container.add_child(title);
+///
+/// // Create a ViewTree and get layout results
+/// const tree = app.create_view_tree(container, 800, 600);
+/// const quads = tree.generate_quads();
+/// const text = tree.generate_positioned_text();
+/// ```
+#[wasm_bindgen]
+pub struct WebView {
+    inner: View,
+}
+
+#[wasm_bindgen]
+impl WebView {
+    /// Create a new empty view.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self { inner: View::new() }
+    }
+
+    /// Set the view's width in logical pixels.
+    #[wasm_bindgen]
+    pub fn width(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.width(value));
+        self
+    }
+
+    /// Set the view's height in logical pixels.
+    #[wasm_bindgen]
+    pub fn height(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.height(value));
+        self
+    }
+
+    /// Set the view's minimum width.
+    #[wasm_bindgen]
+    pub fn min_width(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.min_width(value));
+        self
+    }
+
+    /// Set the view's minimum height.
+    #[wasm_bindgen]
+    pub fn min_height(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.min_height(value));
+        self
+    }
+
+    // Note: max_width/max_height not yet available in Style API
+
+    /// Make the view fill available width.
+    #[wasm_bindgen]
+    pub fn fill_width(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.width_fill());
+        self
+    }
+
+    /// Make the view fill available height (using 100% fraction).
+    #[wasm_bindgen]
+    pub fn fill_height(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.height_fraction(1.0));
+        self
+    }
+
+    /// Make the view fill both width and height.
+    #[wasm_bindgen]
+    pub fn fill(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.fill());
+        self
+    }
+
+    /// Set padding on all sides.
+    #[wasm_bindgen]
+    pub fn padding(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.padding(value));
+        self
+    }
+
+    /// Set horizontal padding (left and right).
+    #[wasm_bindgen]
+    pub fn padding_x(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.padding_left(value).padding_right(value));
+        self
+    }
+
+    /// Set vertical padding (top and bottom).
+    #[wasm_bindgen]
+    pub fn padding_y(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.padding_top(value).padding_bottom(value));
+        self
+    }
+
+    /// Set margin on all sides.
+    #[wasm_bindgen]
+    pub fn margin(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.margin(value));
+        self
+    }
+
+    /// Set the gap between flex items.
+    #[wasm_bindgen]
+    pub fn gap(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.gap(value));
+        self
+    }
+
+    /// Set the background color.
+    #[wasm_bindgen]
+    pub fn background(mut self, r: f32, g: f32, b: f32, a: f32) -> Self {
+        self.inner = self.inner.background(Color::new(r, g, b, a));
+        self
+    }
+
+    /// Set corner radius.
+    #[wasm_bindgen]
+    pub fn corner_radius(mut self, value: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.corner_radius(value));
+        self
+    }
+
+    /// Set border width and color.
+    #[wasm_bindgen]
+    pub fn border(mut self, width: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.border(width, Color::new(r, g, b, a)));
+        self
+    }
+
+    /// Add a shadow effect.
+    #[wasm_bindgen]
+    pub fn shadow(mut self, blur: f32, offset_x: f32, offset_y: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.shadow(blur, Color::new(r, g, b, a), [offset_x, offset_y]));
+        self
+    }
+
+    /// Set text content.
+    #[wasm_bindgen]
+    pub fn text(mut self, content: &str, font_size: f32, line_height: f32) -> Self {
+        self.inner = self.inner.text(content).font_size(font_size).line_height(line_height);
+        self
+    }
+
+    /// Set text color.
+    #[wasm_bindgen]
+    pub fn text_color(mut self, r: f32, g: f32, b: f32, a: f32) -> Self {
+        self.inner = self.inner.text_color(Color::new(r, g, b, a));
+        self
+    }
+
+    /// Set layout direction to column (vertical).
+    #[wasm_bindgen]
+    pub fn column(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.column());
+        self
+    }
+
+    /// Set layout direction to row (horizontal).
+    #[wasm_bindgen]
+    pub fn row(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.row());
+        self
+    }
+
+    /// Center children along the main axis.
+    #[wasm_bindgen]
+    pub fn justify_center(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.justify(JustifyContent::Center));
+        self
+    }
+
+    /// Distribute space between children.
+    #[wasm_bindgen]
+    pub fn justify_between(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.justify(JustifyContent::SpaceBetween));
+        self
+    }
+
+    /// Center children along the cross axis.
+    #[wasm_bindgen]
+    pub fn align_center(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.align(AlignItems::Center));
+        self
+    }
+
+    /// Stretch children along the cross axis.
+    #[wasm_bindgen]
+    pub fn align_stretch(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.align(AlignItems::Stretch));
+        self
+    }
+
+    /// Set absolute positioning.
+    #[wasm_bindgen]
+    pub fn absolute(mut self) -> Self {
+        self.inner = self.inner.with_style(|s| s.absolute());
+        self
+    }
+
+    /// Set position for absolute views.
+    #[wasm_bindgen]
+    pub fn position(mut self, left: f32, top: f32) -> Self {
+        self.inner = self.inner.with_style(|s| s.left(left).top(top));
+        self
+    }
+
+    /// Add a child view.
+    #[wasm_bindgen]
+    pub fn add_child(&mut self, child: WebView) {
+        self.inner = std::mem::take(&mut self.inner).child(child.inner);
+    }
+}
+
+impl WebView {
+    /// Take ownership of the inner View (for Rust-side use).
+    /// This method is not exposed to JavaScript.
+    pub fn into_view(self) -> View {
+        self.inner
+    }
+}
+
+impl Default for WebView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A ViewTree exposed to JavaScript for layout and quad generation.
+///
+/// Created from a WebView, this performs layout and generates
+/// renderable quads and positioned text.
+#[wasm_bindgen]
+pub struct WebViewTree {
+    tree: ViewTree,
+}
+
+#[wasm_bindgen]
+impl WebViewTree {
+    /// Generate quads from the laid-out view tree.
+    ///
+    /// Returns a flattened array of quad data:
+    /// [x, y, w, h, r, g, b, a, corner_radius, ...]
+    #[wasm_bindgen]
+    pub fn generate_quads(&self) -> Vec<f32> {
+        let quads = self.tree.generate_quads();
+        let mut result = Vec::with_capacity(quads.len() * 9);
+
+        for quad in &quads {
+            result.push(quad.position[0]);
+            result.push(quad.position[1]);
+            result.push(quad.size[0]);
+            result.push(quad.size[1]);
+            result.push(quad.style.background.r);
+            result.push(quad.style.background.g);
+            result.push(quad.style.background.b);
+            result.push(quad.style.background.a);
+            result.push(quad.style.corner_radii[0]); // Just use first corner radius
+        }
+
+        result
+    }
+
+    /// Get the number of quads.
+    #[wasm_bindgen]
+    pub fn quad_count(&self) -> usize {
+        self.tree.generate_quads().len()
+    }
+
+    /// Generate positioned text from the laid-out view tree.
+    ///
+    /// Returns a flattened array of text data:
+    /// Each text item is: [x, y, font_size, line_height, r, g, b, a, content_length, ...content_bytes]
+    #[wasm_bindgen]
+    pub fn generate_positioned_text(&self) -> Vec<f32> {
+        let text_items = self.tree.generate_positioned_text();
+        let mut result = Vec::new();
+
+        for item in &text_items {
+            result.push(item.x);
+            result.push(item.y);
+            result.push(item.font_size);
+            result.push(item.line_height);
+            result.push(item.color[0]);
+            result.push(item.color[1]);
+            result.push(item.color[2]);
+            result.push(item.color[3]);
+            // Content as UTF-8 bytes (length followed by bytes as f32)
+            let bytes = item.text.as_bytes();
+            result.push(bytes.len() as f32);
+            for &b in bytes {
+                result.push(b as f32);
+            }
+        }
+
+        result
+    }
+
+    /// Get the number of text items.
+    #[wasm_bindgen]
+    pub fn text_count(&self) -> usize {
+        self.tree.generate_positioned_text().len()
+    }
+}
+
+// Add ViewTree creation to LuminaApp
+#[wasm_bindgen]
+impl LuminaApp {
+    /// Create a ViewTree from a WebView for layout and rendering.
+    ///
+    /// # Arguments
+    ///
+    /// * `root` - The root view of the UI hierarchy
+    /// * `width` - Available width for layout
+    /// * `height` - Available height for layout
+    #[wasm_bindgen]
+    pub fn create_view_tree(&self, root: WebView, width: f32, height: f32) -> Result<WebViewTree, JsValue> {
+        let mut tree = ViewTree::new(root.into_view())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        tree.compute_layout(width, height)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(WebViewTree { tree })
+    }
+
+    /// Render quads directly from a WebViewTree.
+    ///
+    /// This is a convenience method that generates quads from the view tree
+    /// and adds them to the pending render queue.
+    #[wasm_bindgen]
+    pub fn draw_view_tree(&mut self, tree: &WebViewTree) {
+        let quads = tree.tree.generate_quads();
+        for quad in quads {
+            self.pending_quads.push(quad);
+        }
     }
 }
 

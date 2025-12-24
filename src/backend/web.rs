@@ -13,6 +13,8 @@
 //! }
 //! ```
 
+use std::sync::Arc;
+
 use wasm_bindgen::JsCast;
 use web_sys::HtmlCanvasElement;
 
@@ -22,8 +24,8 @@ use web_sys::HtmlCanvasElement;
 /// Created from an HTML canvas element ID.
 pub struct WebContext {
     canvas: HtmlCanvasElement,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
 }
@@ -126,8 +128,8 @@ impl WebContext {
 
         Ok(Self {
             canvas,
-            device,
-            queue,
+            device: Arc::new(device),
+            queue: Arc::new(queue),
             surface,
             surface_config,
         })
@@ -138,9 +140,19 @@ impl WebContext {
         &self.device
     }
 
+    /// Get the wgpu device as Arc (for sharing with Compositor).
+    pub fn device_arc(&self) -> Arc<wgpu::Device> {
+        Arc::clone(&self.device)
+    }
+
     /// Get the wgpu queue.
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// Get the wgpu queue as Arc (for sharing with Compositor).
+    pub fn queue_arc(&self) -> Arc<wgpu::Queue> {
+        Arc::clone(&self.queue)
     }
 
     /// Get the surface.

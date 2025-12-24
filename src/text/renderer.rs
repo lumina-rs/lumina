@@ -299,6 +299,24 @@ impl TextRenderer {
         buffer
     }
 
+    /// Update the text content of an existing buffer.
+    ///
+    /// This preserves the buffer's metrics and width settings while replacing
+    /// the text content.
+    ///
+    /// # Arguments
+    /// * `buffer` - The buffer to update
+    /// * `text` - The new text content
+    pub fn set_buffer_text(&mut self, buffer: &mut Buffer, text: &str) {
+        buffer.set_text(
+            &mut self.font_system,
+            text,
+            &Attrs::new(),
+            Shaping::Advanced,
+            None,
+        );
+    }
+
     /// Creates a text buffer with middle truncation for long text.
     ///
     /// If the text exceeds `max_width`, it will be truncated with "..." in the
@@ -891,7 +909,7 @@ impl TextRenderer {
     /// Measures the size of text without rendering.
     ///
     /// Returns (width, height) in **logical pixels**.
-    pub fn measure(&mut self, buffer: &Buffer) -> (f32, f32) {
+    pub fn measure(&self, buffer: &Buffer) -> (f32, f32) {
         let mut width: f32 = 0.0;
         let mut height: f32 = 0.0;
         let inv_scale = 1.0 / self.scale_factor;
@@ -904,6 +922,16 @@ impl TextRenderer {
 
         // Convert from physical to logical
         (width * inv_scale, height * inv_scale)
+    }
+
+    /// Measures the width of a text buffer in logical pixels.
+    pub fn measure_buffer_width(&self, buffer: &Buffer) -> f32 {
+        self.measure(buffer).0
+    }
+
+    /// Measures the height of a text buffer in logical pixels.
+    pub fn measure_buffer_height(&self, buffer: &Buffer) -> f32 {
+        self.measure(buffer).1
     }
 
     // =========================================================================

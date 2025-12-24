@@ -1691,6 +1691,9 @@ impl Compositor {
     }
 
     /// Renders plain text (no style effects) using TextPipeline.
+    ///
+    /// Text items are grouped by clip_bounds and rendered in separate passes
+    /// so that scissor rects can be applied for scrollable containers.
     #[cfg(feature = "text")]
     fn render_plain_text(
         &mut self,
@@ -1702,6 +1705,42 @@ impl Compositor {
         width: u32,
         height: u32,
         scale: f32,
+    ) -> Result<(), CompositorError> {
+        // Group text items by clip_bounds for batched rendering with scissor rects
+        // None clip_bounds = no clipping, Some([x,y,w,h]) = apply scissor rect
+        let mut groups: Vec<(Option<[f32; 4]>, Vec<&crate::compositor::state::QueuedText>)> = Vec::new();
+
+        for &text in text_items {
+            // Find existing group with same clip_bounds or create new one
+            let found = groups.iter_mut().find(|(bounds, _)| *bounds == text.clip_bounds);
+            if let Some((_, items)) = found {
+                items.push(text);
+            } else {
+                groups.push((text.clip_bounds, vec![text]));
+            }
+        }
+
+        // Render each group with its scissor rect
+        for (clip_bounds, items) in groups {
+            self.render_plain_text_batch(device, queue, encoder, output, &items, width, height, scale, clip_bounds)?;
+        }
+
+        Ok(())
+    }
+
+    /// Renders a batch of plain text items with optional scissor clipping.
+    #[cfg(feature = "text")]
+    fn render_plain_text_batch(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        text_items: &[&crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        scale: f32,
+        clip_bounds: Option<[f32; 4]>,
     ) -> Result<(), CompositorError> {
         self.state.scaled_text_buffer.clear();
 
@@ -1793,6 +1832,16 @@ impl Compositor {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
+
+        // Apply scissor rect if clip_bounds is set (for scroll containers)
+        if let Some([x, y, w, h]) = clip_bounds {
+            // Convert logical to physical pixels and clamp to viewport
+            let phys_x = (x * scale).round() as u32;
+            let phys_y = (y * scale).round() as u32;
+            let phys_w = ((w * scale).round() as u32).min(width.saturating_sub(phys_x));
+            let phys_h = ((h * scale).round() as u32).min(height.saturating_sub(phys_y));
+            render_pass.set_scissor_rect(phys_x, phys_y, phys_w, phys_h);
+        }
 
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);

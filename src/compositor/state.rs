@@ -51,6 +51,11 @@ pub struct QueuedText {
     /// When set, enables styled text rendering with drop shadows, outlines,
     /// and transforms. When None, uses simple color-only rendering.
     pub style: Option<crate::text::TextStyle>,
+    /// Optional clip bounds [x, y, width, height] for scroll containers.
+    ///
+    /// When set, text glyphs are clipped to these bounds. Used for
+    /// scrollable text areas where content extends beyond visible region.
+    pub clip_bounds: Option<[f32; 4]>,
 }
 
 /// Default buffer capacity for quad instances

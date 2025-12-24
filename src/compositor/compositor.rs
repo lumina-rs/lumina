@@ -1839,6 +1839,7 @@ impl Compositor {
                 max_width: Some(item.width),
                 scalable: false,
                 style,
+                clip_bounds: item.clip_bounds,
             });
         }
     }
@@ -1885,6 +1886,15 @@ impl Compositor {
     #[cfg(feature = "text")]
     pub fn text_renderer_mut(&mut self) -> Option<&mut crate::text::TextRenderer> {
         self.resources.as_mut().and_then(|r| r.text_renderer.as_mut())
+    }
+
+    /// Returns an immutable reference to the internal TextRenderer.
+    ///
+    /// Use this for read-only operations like hit-testing and measuring.
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn text_renderer(&self) -> Option<&crate::text::TextRenderer> {
+        self.resources.as_ref().and_then(|r| r.text_renderer.as_ref())
     }
 
     /// Returns a mutable reference to the internal GlyphAtlas.
