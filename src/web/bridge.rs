@@ -118,6 +118,8 @@ pub struct LuminaApp {
     /// Next text buffer ID
     #[cfg(feature = "text")]
     next_buffer_id: u32,
+    /// Late-latching cursor position for cursor-relative effects
+    cursor: crate::CursorPosition,
 }
 
 /// Internal handle for different signal types.
@@ -177,6 +179,7 @@ impl LuminaApp {
             pending_quads: Vec::with_capacity(1000),
             #[cfg(feature = "text")]
             text_buffers: HashMap::new(),
+            cursor: crate::CursorPosition::new(),
             #[cfg(feature = "text")]
             next_buffer_id: 1,
         })
@@ -281,6 +284,23 @@ impl LuminaApp {
     #[wasm_bindgen]
     pub fn device_pixel_ratio(&self) -> f64 {
         self.context.device_pixel_ratio()
+    }
+
+    /// Update cursor position for late-latching effects.
+    ///
+    /// Call this from your mousemove handler. Coordinates should be in
+    /// logical pixels (CSS pixels, not physical pixels).
+    ///
+    /// # JavaScript Example
+    ///
+    /// ```javascript
+    /// canvas.addEventListener('mousemove', (e) => {
+    ///     app.update_cursor(e.offsetX, e.offsetY);
+    /// });
+    /// ```
+    #[wasm_bindgen]
+    pub fn update_cursor(&self, x: f32, y: f32) {
+        self.cursor.update(x, y);
     }
 
     /// Get canvas width in physical pixels.
@@ -629,7 +649,7 @@ impl LuminaApp {
                     damage: None,
                     texture: None,
                     backdrop: None,
-                    cursor: None,
+                    cursor: Some(&self.cursor),
                 },
             )
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
