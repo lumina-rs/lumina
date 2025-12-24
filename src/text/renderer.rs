@@ -1092,6 +1092,271 @@ impl TextRenderer {
         None
     }
 
+    /// Moves the cursor up one visual line, preserving horizontal position.
+    ///
+    /// This implements native-style vertical cursor navigation where the cursor
+    /// maintains its horizontal "affinity" position as it moves between lines.
+    /// If a target line is shorter than the preferred X position, the cursor
+    /// moves to the end of that line but remembers the original X for subsequent
+    /// vertical movements.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `index` - Current cursor byte index
+    /// * `preferred_x` - The horizontal position to try to maintain (in logical pixels)
+    ///
+    /// # Returns
+    /// The new cursor byte index on the line above, or the document start
+    /// if already on the first line.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Track preferred_x in your editor state
+    /// let preferred_x = state.preferred_x.unwrap_or_else(|| {
+    ///     text_renderer.get_cursor_pos(&buffer, state.cursor).map(|(x, _, _)| x).unwrap_or(0.0)
+    /// });
+    /// let new_index = text_renderer.cursor_up(&buffer, state.cursor, preferred_x);
+    /// state.cursor = new_index;
+    /// ```
+    pub fn cursor_up(&self, buffer: &Buffer, index: usize, preferred_x: f32) -> Option<usize> {
+        let inv_scale = 1.0 / self.scale_factor;
+
+        // Build logical line byte offset map
+        let mut line_byte_offsets: Vec<usize> = Vec::new();
+        let mut cumulative_offset = 0usize;
+        for line in buffer.lines.iter() {
+            line_byte_offsets.push(cumulative_offset);
+            cumulative_offset += line.text().len() + 1;
+        }
+
+        // Build visual line info from layout runs
+        // Each layout run IS a visual line (handles wrapping correctly)
+        // Store: (line_top, line_height, first_byte, last_byte)
+        let mut visual_lines: Vec<(f32, f32, usize, usize)> = Vec::new();
+
+        for run in buffer.layout_runs() {
+            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
+
+            // Calculate byte range for this visual line from its glyphs
+            let (first_byte, last_byte) = if run.glyphs.is_empty() {
+                (line_offset, line_offset)
+            } else {
+                let first = line_offset + run.glyphs.first().map(|g| g.start).unwrap_or(0);
+                let last = line_offset + run.glyphs.last().map(|g| g.end).unwrap_or(0);
+                (first, last)
+            };
+
+            visual_lines.push((run.line_top, run.line_height, first_byte, last_byte));
+        }
+
+        if visual_lines.is_empty() {
+            return Some(0);
+        }
+
+        // Find current visual line based on cursor index
+        let mut current_visual_line = 0;
+        for (i, (_, _, first_byte, last_byte)) in visual_lines.iter().enumerate() {
+            // Cursor is on this line if it's within or at the boundaries
+            if index >= *first_byte && index <= *last_byte {
+                current_visual_line = i;
+                break;
+            }
+            // Also handle cursor at start of next line (between lines)
+            if let Some((_, _, next_first, _)) = visual_lines.get(i + 1) {
+                if index > *last_byte && index < *next_first {
+                    current_visual_line = i;
+                    break;
+                }
+            }
+            // Fallback: cursor is past this line
+            if index >= *first_byte {
+                current_visual_line = i;
+            }
+        }
+
+        // If on first line, move to document start
+        if current_visual_line == 0 {
+            return Some(0);
+        }
+
+        // Get target line (one above)
+        let target_visual_line = current_visual_line - 1;
+        let (target_y, target_height, _, _) = visual_lines[target_visual_line];
+
+        // Hit test at preferred_x on the target line's vertical center
+        let target_y_center = (target_y + target_height / 2.0) * inv_scale;
+        self.hit_test(buffer, preferred_x, target_y_center)
+            .map(|cursor| cursor.index)
+    }
+
+    /// Moves the cursor up one visual line - convenience method with buffer creation.
+    ///
+    /// This is the ergonomic version that handles buffer creation internally.
+    /// Use this when you don't already have a buffer for other operations.
+    ///
+    /// # Arguments
+    /// * `text` - The source text
+    /// * `font_size` - Font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    /// * `max_width` - Maximum width for text wrapping
+    /// * `index` - Current cursor byte index
+    /// * `preferred_x` - The horizontal position to try to maintain
+    ///
+    /// # Example
+    /// ```ignore
+    /// let new_index = text_renderer.cursor_up_in_text(
+    ///     &text, 16.0, 24.0, 400.0,
+    ///     cursor_index, preferred_x,
+    /// );
+    /// ```
+    pub fn cursor_up_in_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        index: usize,
+        preferred_x: f32,
+    ) -> Option<usize> {
+        let buffer = self.create_buffer_with_width(text, font_size, line_height, max_width);
+        self.cursor_up(&buffer, index, preferred_x)
+    }
+
+    /// Moves the cursor down one visual line - convenience method with buffer creation.
+    ///
+    /// This is the ergonomic version that handles buffer creation internally.
+    /// Use this when you don't already have a buffer for other operations.
+    ///
+    /// # Arguments
+    /// * `text` - The source text
+    /// * `font_size` - Font size in logical pixels
+    /// * `line_height` - Line height in logical pixels
+    /// * `max_width` - Maximum width for text wrapping
+    /// * `index` - Current cursor byte index
+    /// * `preferred_x` - The horizontal position to try to maintain
+    pub fn cursor_down_in_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        index: usize,
+        preferred_x: f32,
+    ) -> Option<usize> {
+        let buffer = self.create_buffer_with_width(text, font_size, line_height, max_width);
+        self.cursor_down(&buffer, index, preferred_x)
+    }
+
+    /// Gets cursor position - convenience method with buffer creation.
+    ///
+    /// Use this when you don't already have a buffer for other operations.
+    pub fn cursor_pos_in_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        index: usize,
+    ) -> Option<(f32, f32, f32)> {
+        let buffer = self.create_buffer_with_width(text, font_size, line_height, max_width);
+        self.get_cursor_pos(&buffer, index)
+    }
+
+    /// Moves the cursor down one visual line, preserving horizontal position.
+    ///
+    /// This implements native-style vertical cursor navigation where the cursor
+    /// maintains its horizontal "affinity" position as it moves between lines.
+    ///
+    /// # Arguments
+    /// * `buffer` - The shaped text buffer
+    /// * `index` - Current cursor byte index
+    /// * `preferred_x` - The horizontal position to try to maintain (in logical pixels)
+    ///
+    /// # Returns
+    /// The new cursor byte index on the line below, or the document end
+    /// if already on the last line.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let preferred_x = state.preferred_x.unwrap_or_else(|| {
+    ///     text_renderer.get_cursor_pos(&buffer, state.cursor).map(|(x, _, _)| x).unwrap_or(0.0)
+    /// });
+    /// let new_index = text_renderer.cursor_down(&buffer, state.cursor, preferred_x);
+    /// state.cursor = new_index;
+    /// ```
+    pub fn cursor_down(&self, buffer: &Buffer, index: usize, preferred_x: f32) -> Option<usize> {
+        let inv_scale = 1.0 / self.scale_factor;
+
+        // Build logical line byte offset map
+        let mut line_byte_offsets: Vec<usize> = Vec::new();
+        let mut cumulative_offset = 0usize;
+        for line in buffer.lines.iter() {
+            line_byte_offsets.push(cumulative_offset);
+            cumulative_offset += line.text().len() + 1;
+        }
+
+        let total_text_len = cumulative_offset.saturating_sub(1); // Subtract final newline
+
+        // Build visual line info from layout runs
+        // Each layout run IS a visual line (handles wrapping correctly)
+        // Store: (line_top, line_height, first_byte, last_byte)
+        let mut visual_lines: Vec<(f32, f32, usize, usize)> = Vec::new();
+
+        for run in buffer.layout_runs() {
+            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
+
+            // Calculate byte range for this visual line from its glyphs
+            let (first_byte, last_byte) = if run.glyphs.is_empty() {
+                (line_offset, line_offset)
+            } else {
+                let first = line_offset + run.glyphs.first().map(|g| g.start).unwrap_or(0);
+                let last = line_offset + run.glyphs.last().map(|g| g.end).unwrap_or(0);
+                (first, last)
+            };
+
+            visual_lines.push((run.line_top, run.line_height, first_byte, last_byte));
+        }
+
+        if visual_lines.is_empty() {
+            return Some(total_text_len);
+        }
+
+        // Find current visual line based on cursor index
+        let mut current_visual_line = 0;
+        for (i, (_, _, first_byte, last_byte)) in visual_lines.iter().enumerate() {
+            // Cursor is on this line if it's within or at the boundaries
+            if index >= *first_byte && index <= *last_byte {
+                current_visual_line = i;
+                break;
+            }
+            // Also handle cursor at start of next line (between lines)
+            if let Some((_, _, next_first, _)) = visual_lines.get(i + 1) {
+                if index > *last_byte && index < *next_first {
+                    current_visual_line = i;
+                    break;
+                }
+            }
+            // Fallback: cursor is past this line
+            if index >= *first_byte {
+                current_visual_line = i;
+            }
+        }
+
+        // If on last line, move to document end
+        if current_visual_line >= visual_lines.len() - 1 {
+            return Some(total_text_len);
+        }
+
+        // Get target line (one below)
+        let target_visual_line = current_visual_line + 1;
+        let (target_y, target_height, _, _) = visual_lines[target_visual_line];
+
+        // Hit test at preferred_x on the target line's vertical center
+        let target_y_center = (target_y + target_height / 2.0) * inv_scale;
+        self.hit_test(buffer, preferred_x, target_y_center)
+            .map(|cursor| cursor.index)
+    }
+
     /// Gets the visual bounds of a text selection for highlight rendering.
     ///
     /// Given a selection range (start, end) as byte indices, returns a list

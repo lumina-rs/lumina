@@ -6,7 +6,7 @@
 //! - Cursor navigation: Arrow keys, Cmd+Left/Right for word, Home/End for line
 //! - Rich text: Bold, italic, colored spans
 //! - Middle truncation: File paths with "…" in the middle
-//! - **ScrollView Integration**: Text clipping in scrollable containers (Phase 5.2)
+//! - **ScrollView Integration**: Text clipping in scrollable containers
 //!
 //! Controls:
 //!   Mouse:
@@ -18,6 +18,7 @@
 //!
 //!   Keyboard:
 //!     Left/Right    - Move cursor by character
+//!     Up/Down       - Move cursor by line (preserves X position)
 //!     Cmd+Left/Right- Move cursor by word
 //!     Home/End      - Move to line start/end
 //!     Shift+Arrow   - Extend selection
@@ -62,7 +63,7 @@ enum TextSample {
     Plain(&'static str),
     Rich(RichText),
     FilePath(&'static str),
-    /// Scrollable text that demonstrates clipping (Phase 5.2)
+    /// Scrollable text that demonstrates clipping
     Scrollable(&'static str),
 }
 
@@ -124,7 +125,7 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
             ),
         ),
         (
-            "Scrollable Text - Tests clipping in scroll container (Phase 5.2)",
+            "Scrollable Text - Tests clipping in scroll container",
             TextSample::Scrollable(
                 "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod \
                  tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, \
@@ -170,10 +171,13 @@ struct EditorState {
     last_click_pos: (f32, f32),
     /// Keyboard modifiers state
     modifiers: ModifiersState,
-    /// Scroll offset for scrollable text samples (Phase 5.2)
+    /// Scroll offset for scrollable text samples
     scroll_offset: f32,
     /// Total content height for scrollable samples
     content_height: f32,
+    /// Preferred X position for vertical cursor movement.
+    /// This is the "remembered" X position when moving up/down through lines.
+    preferred_x: Option<f32>,
 }
 
 impl EditorState {
@@ -197,6 +201,7 @@ impl EditorState {
             modifiers: ModifiersState::empty(),
             scroll_offset: 0.0,
             content_height: 0.0,
+            preferred_x: None,
         }
     }
 
@@ -250,6 +255,9 @@ impl EditorState {
         self.last_click_time = now;
         self.last_click_pos = (x, y);
 
+        // Clear preferred_x on click - user is explicitly positioning cursor
+        self.preferred_x = None;
+
         let index = cursor.map(|c| c.index).unwrap_or(0);
 
         match self.click_count {
@@ -302,7 +310,14 @@ impl EditorState {
                 let (_, end) = expand_selection(&self.plain_text, self.selection.active, SelectionGranularity::Line);
                 end
             }
+            // Up/Down are handled separately in the keyboard handler
+            // because they require TextRenderer access
+            CursorMove::Up | CursorMove::Down => return,
         };
+
+        // Clear preferred_x on horizontal movement - user is explicitly
+        // changing their horizontal position
+        self.preferred_x = None;
 
         if extend_selection {
             self.selection.active = new_pos;
@@ -310,12 +325,30 @@ impl EditorState {
             self.selection = TextSelection::cursor(new_pos);
         }
     }
+
+    /// Moves the cursor vertically, maintaining horizontal position affinity.
+    /// Returns the new cursor position, or None if movement not possible.
+    fn move_cursor_vertical(
+        &mut self,
+        new_index: usize,
+        extend_selection: bool,
+    ) {
+        if extend_selection {
+            self.selection.active = new_index;
+        } else {
+            self.selection = TextSelection::cursor(new_index);
+        }
+        // Note: preferred_x is NOT cleared here - it's preserved for subsequent
+        // vertical movements and only cleared by horizontal movements or clicks
+    }
 }
 
 #[derive(Clone, Copy)]
 enum CursorMove {
     Left,
     Right,
+    Up,
+    Down,
     WordLeft,
     WordRight,
     LineStart,
@@ -401,7 +434,7 @@ fn build_cursor_quad(cursor_pos: Option<(f32, f32, f32)>, time: f32) -> Option<Q
 }
 
 // ============================================================================
-// Clipping Helpers (Phase 5.2 - ScrollView Integration)
+// Clipping Helpers for ScrollView Integration
 // ============================================================================
 
 /// Clips a rectangle to visible bounds, returning None if fully clipped.
@@ -740,7 +773,7 @@ impl App {
                 );
             }
             TextSample::Scrollable(_) => {
-                // Phase 5.2: ScrollView Integration - Text with clipping
+                // ScrollView Integration - Text with clipping
                 let text_renderer = renderer
                     .compositor_mut()
                     .text_renderer_mut()
@@ -841,6 +874,66 @@ impl App {
         }
     }
 
+    /// Handles vertical cursor movement (Up/Down arrows).
+    /// Uses the ergonomic convenience methods that handle buffer creation internally.
+    fn handle_vertical_cursor_move(&mut self, direction: CursorMove, extend_selection: bool) {
+        let renderer = match &mut self.renderer {
+            Some(r) => r,
+            None => return,
+        };
+
+        // Use narrower width for scrollable text
+        let max_width = if self.state.is_scrollable() {
+            TEXT_AREA_WIDTH - 20.0
+        } else {
+            TEXT_AREA_WIDTH
+        };
+
+        let text_renderer = renderer
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
+
+        // Get or calculate preferred_x using convenience method
+        let preferred_x = self.state.preferred_x.unwrap_or_else(|| {
+            text_renderer
+                .cursor_pos_in_text(
+                    &self.state.plain_text,
+                    16.0, 24.0, max_width,
+                    self.state.selection.active,
+                )
+                .map(|(x, _, _)| x)
+                .unwrap_or(0.0)
+        });
+
+        // Calculate new position using convenience methods
+        let new_index = match direction {
+            CursorMove::Up => text_renderer.cursor_up_in_text(
+                &self.state.plain_text,
+                16.0, 24.0, max_width,
+                self.state.selection.active,
+                preferred_x,
+            ),
+            CursorMove::Down => text_renderer.cursor_down_in_text(
+                &self.state.plain_text,
+                16.0, 24.0, max_width,
+                self.state.selection.active,
+                preferred_x,
+            ),
+            _ => return,
+        };
+
+        if let Some(new_idx) = new_index {
+            // Store preferred_x if not already set (first vertical movement)
+            if self.state.preferred_x.is_none() {
+                self.state.preferred_x = Some(preferred_x);
+            }
+
+            // Update cursor position
+            self.state.move_cursor_vertical(new_idx, extend_selection);
+        }
+    }
+
     fn handle_mouse_at(&mut self, x: f32, y: f32) -> Option<TextCursor> {
         // Check if inside text area
         if x < TEXT_AREA_X || x > TEXT_AREA_X + TEXT_AREA_WIDTH
@@ -907,10 +1000,11 @@ impl ApplicationHandler for App {
         println!("Features demonstrated:");
         println!("  - Hit-testing (click to position cursor)");
         println!("  - Selection (drag, double-click word, triple-click line)");
-        println!("  - Keyboard navigation (arrows, Cmd+arrows, Home/End)");
+        println!("  - Keyboard navigation (arrows, Up/Down, Cmd+arrows, Home/End)");
+        println!("  - Vertical cursor movement with X position affinity");
         println!("  - Rich text with styled spans");
         println!("  - Middle truncation for file paths");
-        println!("  - ScrollView integration (Phase 5.2) - text/cursor/selection clipping\n");
+        println!("  - ScrollView integration - text/cursor/selection clipping\n");
         println!("Press TAB to cycle through samples (last sample is scrollable)");
         println!("Use mouse wheel/trackpad to scroll in the scrollable sample");
         println!("Press Q or Escape to quit\n");
@@ -978,6 +1072,12 @@ impl ApplicationHandler for App {
                         } else {
                             self.state.move_cursor(CursorMove::Right, shift);
                         }
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowUp) => {
+                        self.handle_vertical_cursor_move(CursorMove::Up, shift);
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowDown) => {
+                        self.handle_vertical_cursor_move(CursorMove::Down, shift);
                     }
                     PhysicalKey::Code(KeyCode::Home) => {
                         self.state.move_cursor(CursorMove::LineStart, shift);
