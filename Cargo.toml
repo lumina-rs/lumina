@@ -132,7 +132,7 @@ tray-icon = { version = "0.21.2", optional = true }
 # Native application menu bar
 muda = { version = "0.17.1", optional = true }
 # Cross-platform clipboard (text and images)
-arboard = { version = "3.6.1", optional = true }
+arboard = { version = "3.6.1", optional = true, features = ["wayland-data-control"] }
 
 [features]
 # Default: full desktop experience with text and accessibility
