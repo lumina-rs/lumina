@@ -76,6 +76,15 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 **WGSL Alignment:** Never use `vec2<f32>` or `vec3<f32>` in storage buffers—alignment differs from Rust. Use individual `f32` fields instead.
 
+### wgpu Execution Model
+
+**Buffer writes are immediate; render passes are deferred.** `queue.write_buffer()` executes right away, but render passes are recorded into the command encoder and execute later when submitted.
+
+- Multiple writes to the same buffer offset before submission → only the last write survives
+- Prefer single render pass with state changes (scissor, bind groups) over multiple passes sharing buffers
+- When batching draw calls, accumulate all data first, write once, then issue draws
+- Treat GPU buffer management like concurrent code—assume race conditions until proven otherwise
+
 ## Development Guidelines
 
 ### Code Standards
