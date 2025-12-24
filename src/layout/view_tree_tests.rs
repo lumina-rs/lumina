@@ -998,3 +998,298 @@ fn view_tree_constrained_container_with_text_buttons() {
         expected_min_width
     );
 }
+
+// === Focus Navigation Tests ===
+
+#[test]
+fn focus_next_returns_none_without_focusable() {
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0));
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    let result = tree.focus_next(false);
+    assert!(result.is_none());
+}
+
+#[test]
+fn focus_next_finds_focusable_view() {
+    use crate::api::EventResult;
+
+    let btn = View::new()
+        .style(Style::new().width(100.0).height(50.0))
+        .on_click(|_| EventResult::Consume);
+    let btn_id = btn.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .child(btn);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    let result = tree.focus_next(false);
+    assert_eq!(result, Some(btn_id));
+    assert_eq!(tree.focused(), Some(btn_id));
+}
+
+#[test]
+fn focus_next_respects_tab_index_order() {
+    use crate::api::EventResult;
+
+    let btn3 = View::new()
+        .tab_index(3)
+        .on_click(|_| EventResult::Consume);
+    let btn1 = View::new()
+        .tab_index(1)
+        .on_click(|_| EventResult::Consume);
+    let btn2 = View::new()
+        .tab_index(2)
+        .on_click(|_| EventResult::Consume);
+
+    let btn1_id = btn1.id();
+    let btn2_id = btn2.id();
+    let btn3_id = btn3.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .children(vec![btn3, btn1, btn2]); // Tree order: 3, 1, 2
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    // First focus should go to tab_index(1)
+    let first = tree.focus_next(false);
+    assert_eq!(first, Some(btn1_id));
+
+    // Second should go to tab_index(2)
+    let second = tree.focus_next(false);
+    assert_eq!(second, Some(btn2_id));
+
+    // Third should go to tab_index(3)
+    let third = tree.focus_next(false);
+    assert_eq!(third, Some(btn3_id));
+}
+
+#[test]
+fn focus_next_skips_negative_tab_index() {
+    use crate::api::EventResult;
+
+    let btn1 = View::new()
+        .tab_index(1)
+        .on_click(|_| EventResult::Consume);
+    let skipped = View::new()
+        .tab_index(-1)
+        .on_click(|_| EventResult::Consume);
+    let btn2 = View::new()
+        .tab_index(2)
+        .on_click(|_| EventResult::Consume);
+
+    let btn1_id = btn1.id();
+    let btn2_id = btn2.id();
+    let skipped_id = skipped.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .children(vec![btn1, skipped, btn2]);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    // Tab through - should never focus skipped_id
+    tree.focus_next(false);
+    assert_ne!(tree.focused(), Some(skipped_id));
+
+    tree.focus_next(false);
+    assert_ne!(tree.focused(), Some(skipped_id));
+
+    // Should cycle: btn1 -> btn2 -> btn1
+    let f1 = tree.focus_next(false);
+    assert_eq!(f1, Some(btn1_id));
+
+    let f2 = tree.focus_next(false);
+    assert_eq!(f2, Some(btn2_id));
+}
+
+#[test]
+fn focus_next_reverse_navigates_backward() {
+    use crate::api::EventResult;
+
+    let btn1 = View::new()
+        .tab_index(1)
+        .on_click(|_| EventResult::Consume);
+    let btn2 = View::new()
+        .tab_index(2)
+        .on_click(|_| EventResult::Consume);
+
+    let btn1_id = btn1.id();
+    let btn2_id = btn2.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .children(vec![btn1, btn2]);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    // Forward: btn1
+    let first = tree.focus_next(false);
+    assert_eq!(first, Some(btn1_id));
+
+    // Forward: btn2
+    let second = tree.focus_next(false);
+    assert_eq!(second, Some(btn2_id));
+
+    // Reverse: btn1
+    let back = tree.focus_next(true);
+    assert_eq!(back, Some(btn1_id));
+}
+
+#[test]
+fn focusable_false_excludes_from_navigation() {
+    use crate::api::EventResult;
+
+    let btn1 = View::new()
+        .tab_index(1)
+        .on_click(|_| EventResult::Consume);
+    let not_focusable = View::new()
+        .tab_index(2)
+        .focusable(false)
+        .on_click(|_| EventResult::Consume);
+    let btn3 = View::new()
+        .tab_index(3)
+        .on_click(|_| EventResult::Consume);
+
+    let btn1_id = btn1.id();
+    let btn3_id = btn3.id();
+    let not_focusable_id = not_focusable.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .children(vec![btn1, not_focusable, btn3]);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    // Focus btn1
+    tree.focus_next(false);
+    assert_eq!(tree.focused(), Some(btn1_id));
+
+    // Next should skip not_focusable and go to btn3
+    tree.focus_next(false);
+    assert_eq!(tree.focused(), Some(btn3_id));
+    assert_ne!(tree.focused(), Some(not_focusable_id));
+}
+
+#[test]
+fn focusable_true_makes_view_focusable() {
+    let btn = View::new()
+        .style(Style::new().width(100.0).height(50.0))
+        .focusable(true); // No handlers, but explicitly focusable
+
+    let btn_id = btn.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .child(btn);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    let result = tree.focus_next(false);
+    assert_eq!(result, Some(btn_id));
+}
+
+#[test]
+fn focus_visible_set_on_tab_navigation() {
+    use crate::api::EventResult;
+
+    let btn = View::new()
+        .on_click(|_| EventResult::Consume);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .child(btn);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    assert!(!tree.is_focus_visible());
+
+    tree.focus_next(false);
+
+    assert!(tree.is_focus_visible());
+}
+
+#[test]
+fn navigate_in_group_returns_false_without_focus_group() {
+    use crate::api::EventResult;
+
+    let btn = View::new()
+        .on_click(|_| EventResult::Consume);
+    let btn_id = btn.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .child(btn);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+    tree.set_focus(Some(btn_id));
+
+    let result = tree.navigate_in_group(FocusDirection::Right);
+    assert!(!result);
+}
+
+#[test]
+fn navigate_in_group_moves_focus_horizontally() {
+    use crate::api::EventResult;
+
+    let btn1 = View::new()
+        .style(Style::new().width(50.0).height(50.0))
+        .focus_group("toolbar")
+        .on_click(|_| EventResult::Consume);
+    let btn2 = View::new()
+        .style(Style::new().width(50.0).height(50.0))
+        .focus_group("toolbar")
+        .on_click(|_| EventResult::Consume);
+    let btn3 = View::new()
+        .style(Style::new().width(50.0).height(50.0))
+        .focus_group("toolbar")
+        .on_click(|_| EventResult::Consume);
+
+    let btn1_id = btn1.id();
+    let btn2_id = btn2.id();
+    let btn3_id = btn3.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0).row())
+        .children(vec![btn1, btn2, btn3]);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(400.0, 100.0).unwrap();
+
+    // Focus first button
+    tree.set_focus(Some(btn1_id));
+
+    // Arrow right should move to btn2
+    let moved = tree.navigate_in_group(FocusDirection::Right);
+    assert!(moved);
+    assert_eq!(tree.focused(), Some(btn2_id));
+
+    // Arrow right again should move to btn3
+    let moved2 = tree.navigate_in_group(FocusDirection::Right);
+    assert!(moved2);
+    assert_eq!(tree.focused(), Some(btn3_id));
+
+    // Arrow right at edge should not move
+    let moved3 = tree.navigate_in_group(FocusDirection::Right);
+    assert!(!moved3);
+    assert_eq!(tree.focused(), Some(btn3_id));
+
+    // Arrow left should move back to btn2
+    let moved4 = tree.navigate_in_group(FocusDirection::Left);
+    assert!(moved4);
+    assert_eq!(tree.focused(), Some(btn2_id));
+}

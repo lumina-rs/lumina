@@ -200,6 +200,22 @@ impl PositionedText {
     }
 }
 
+/// Direction for spatial focus navigation within focus groups.
+///
+/// Used with [`ViewTree::navigate_in_group`](super::ViewTree::navigate_in_group)
+/// to move focus based on visual position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusDirection {
+    /// Navigate to the element to the left
+    Left,
+    /// Navigate to the element to the right
+    Right,
+    /// Navigate to the element above
+    Up,
+    /// Navigate to the element below
+    Down,
+}
+
 /// Errors that can occur during layout operations.
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {

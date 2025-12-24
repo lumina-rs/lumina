@@ -19,7 +19,7 @@ use super::animation::ViewAnimationState;
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive};
-use super::types::{ClippedQuadGroup, LayoutError, PositionedText, Rect};
+use super::types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect};
 
 /// A tree of views with computed layout and event handling.
 ///
@@ -1185,11 +1185,39 @@ impl ViewTree {
 
     /// Handle a keyboard event. Dispatches to focused view.
     ///
+    /// Handles Tab/Shift+Tab for focus navigation and arrow keys for
+    /// spatial navigation within focus groups.
+    ///
     /// Returns true if the event was consumed.
     pub fn handle_key_event(&mut self, event: KeyEvent) -> bool {
+        // Tab navigation (works even without focused view)
+        if let KeyEvent::Down { key: Key::Tab, modifiers, .. } = &event {
+            self.focus_visible = true;
+            if self.focus_next(modifiers.shift).is_some() {
+                return true;
+            }
+        }
+
         let Some(focused_id) = self.focused_view else {
             return false;
         };
+
+        // Arrow key navigation within focus groups
+        if let KeyEvent::Down { key, .. } = &event {
+            let direction = match key {
+                Key::Left => Some(FocusDirection::Left),
+                Key::Right => Some(FocusDirection::Right),
+                Key::Up => Some(FocusDirection::Up),
+                Key::Down => Some(FocusDirection::Down),
+                _ => None,
+            };
+
+            if let Some(dir) = direction {
+                if self.navigate_in_group(dir) {
+                    return true;
+                }
+            }
+        }
 
         // Space/Enter on focused element triggers click (accessibility)
         if let KeyEvent::Down { key: Key::Space | Key::Enter, modifiers } = &event
@@ -1320,6 +1348,289 @@ impl ViewTree {
     /// Sets whether focus ring should be visible.
     pub fn set_focus_visible(&mut self, visible: bool) {
         self.focus_visible = visible;
+    }
+
+    // ==========================================================================
+    // Tab Navigation
+    // ==========================================================================
+
+    /// Moves focus to the next/previous focusable view.
+    ///
+    /// Implements Tab (forward) and Shift+Tab (reverse) navigation.
+    /// Views are ordered by (tab_index, tree_order). Views with
+    /// `tab_index(-1)` are skipped.
+    ///
+    /// # Returns
+    ///
+    /// The newly focused view ID, or None if no focusable views exist.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Handle Tab key press
+    /// if let KeyEvent::Down { key: Key::Tab, modifiers, .. } = &event {
+    ///     view_tree.focus_next(modifiers.shift);
+    /// }
+    /// ```
+    pub fn focus_next(&mut self, reverse: bool) -> Option<ViewId> {
+        let mut focusable = self.collect_focusable_views();
+
+        // Filter out tab_index(-1) views
+        focusable.retain(|(_, tab_index, _, _, _)| *tab_index != Some(-1));
+
+        if focusable.is_empty() {
+            return None;
+        }
+
+        // Sort by (tab_index, tree_order)
+        focusable.sort_by(|a, b| {
+            let a_idx = a.1.unwrap_or(i32::MAX);
+            let b_idx = b.1.unwrap_or(i32::MAX);
+            a_idx.cmp(&b_idx).then(a.2.cmp(&b.2))
+        });
+
+        // Find current position
+        let current_pos = self
+            .focused_view
+            .and_then(|id| focusable.iter().position(|(vid, _, _, _, _)| *vid == id));
+
+        let next_pos = match (current_pos, reverse) {
+            (None, false) => 0,
+            (None, true) => focusable.len() - 1,
+            (Some(pos), false) => (pos + 1) % focusable.len(),
+            (Some(pos), true) => (pos + focusable.len() - 1) % focusable.len(),
+        };
+
+        let next_id = focusable[next_pos].0;
+        self.focus_visible = true;
+        self.set_focus(Some(next_id));
+        Some(next_id)
+    }
+
+    /// Collects all focusable views with their metadata for tab ordering.
+    ///
+    /// Returns: Vec<(ViewId, tab_index, tree_order, focus_group, bounds)>
+    fn collect_focusable_views(&self) -> Vec<(ViewId, Option<i32>, usize, Option<String>, Rect)> {
+        let mut result = Vec::new();
+        let mut tree_order = 0;
+        self.collect_focusable_recursive(&self.root, 0.0, 0.0, &mut tree_order, &mut result);
+        result
+    }
+
+    fn collect_focusable_recursive(
+        &self,
+        view: &View,
+        parent_x: f32,
+        parent_y: f32,
+        tree_order: &mut usize,
+        result: &mut Vec<(ViewId, Option<i32>, usize, Option<String>, Rect)>,
+    ) {
+        let Some(&node) = self.view_to_node.get(&view.id()) else {
+            *tree_order += 1;
+            for child in &view.children {
+                self.collect_focusable_recursive(child, parent_x, parent_y, tree_order, result);
+            }
+            return;
+        };
+        let Ok(layout) = self.layout.get_layout(node) else {
+            *tree_order += 1;
+            for child in &view.children {
+                self.collect_focusable_recursive(child, parent_x, parent_y, tree_order, result);
+            }
+            return;
+        };
+
+        let x = parent_x + layout.location.x;
+        let y = parent_y + layout.location.y;
+        let bounds = Rect::new(x, y, layout.size.width, layout.size.height);
+
+        if self.is_view_focusable(view) {
+            result.push((
+                view.id(),
+                view.tab_index,
+                *tree_order,
+                view.focus_group.clone(),
+                bounds,
+            ));
+        }
+
+        *tree_order += 1;
+
+        for child in &view.children {
+            self.collect_focusable_recursive(child, x, y, tree_order, result);
+        }
+    }
+
+    /// Checks if a view is focusable.
+    ///
+    /// A view is focusable if:
+    /// 1. `focusable` is not explicitly `Some(false)`, AND
+    /// 2. Has `on_click`, `on_focus`, `on_key_down`, or an interactive Role
+    fn is_view_focusable(&self, view: &View) -> bool {
+        // Explicit override takes precedence
+        if let Some(focusable) = view.focusable {
+            return focusable;
+        }
+
+        // Check for interactive handlers
+        if let Some(handlers) = &view.handlers {
+            if handlers.on_click.is_some()
+                || handlers.on_focus.is_some()
+                || handlers.on_key_down.is_some()
+            {
+                return true;
+            }
+        }
+
+        // Check for interactive role (requires a11y feature)
+        #[cfg(feature = "a11y")]
+        {
+            use crate::a11y::Role;
+            if matches!(
+                view.a11y.role,
+                Role::Button
+                    | Role::Checkbox
+                    | Role::RadioButton
+                    | Role::TextField
+                    | Role::Link
+                    | Role::Slider
+                    | Role::Tab
+                    | Role::MenuItem
+            ) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    // ==========================================================================
+    // Spatial Navigation (Focus Groups)
+    // ==========================================================================
+
+    /// Navigates focus within the current focus group using arrow keys.
+    ///
+    /// Arrow keys move focus based on visual position within the group.
+    /// Returns true if focus moved, false if at boundary or not in a group.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Handle arrow keys for spatial navigation
+    /// if let KeyEvent::Down { key, .. } = &event {
+    ///     let direction = match key {
+    ///         Key::ArrowLeft => Some(FocusDirection::Left),
+    ///         Key::ArrowRight => Some(FocusDirection::Right),
+    ///         Key::ArrowUp => Some(FocusDirection::Up),
+    ///         Key::ArrowDown => Some(FocusDirection::Down),
+    ///         _ => None,
+    ///     };
+    ///     if let Some(dir) = direction {
+    ///         view_tree.navigate_in_group(dir);
+    ///     }
+    /// }
+    /// ```
+    pub fn navigate_in_group(&mut self, direction: FocusDirection) -> bool {
+        let Some(focused_id) = self.focused_view else {
+            return false;
+        };
+
+        // Get the focused view's focus group
+        let focused_group = self
+            .find_view_recursive(&self.root, focused_id)
+            .and_then(|v| v.focus_group.clone());
+
+        let Some(group) = focused_group else {
+            return false;
+        };
+
+        // Collect all views in the same group (or nested within it)
+        let focusable = self.collect_focusable_views();
+        let group_members: Vec<_> = focusable
+            .iter()
+            .filter(|(_, _, _, fg, _)| {
+                fg.as_ref().map_or(false, |g| {
+                    g == &group || g.starts_with(&format!("{}/", group))
+                })
+            })
+            .collect();
+
+        if group_members.len() <= 1 {
+            return false;
+        }
+
+        // Find current view's bounds
+        let Some(current) = group_members.iter().find(|(vid, _, _, _, _)| *vid == focused_id)
+        else {
+            return false;
+        };
+        let current_bounds = current.4;
+
+        // Find nearest neighbor in the specified direction
+        let next = self.find_nearest_in_direction(
+            current_bounds,
+            &group_members,
+            focused_id,
+            direction,
+        );
+
+        if let Some(next_id) = next {
+            self.focus_visible = true;
+            self.set_focus(Some(next_id));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn find_nearest_in_direction(
+        &self,
+        from: Rect,
+        candidates: &[&(ViewId, Option<i32>, usize, Option<String>, Rect)],
+        exclude: ViewId,
+        direction: FocusDirection,
+    ) -> Option<ViewId> {
+        let from_center_x = from.x + from.width / 2.0;
+        let from_center_y = from.y + from.height / 2.0;
+
+        candidates
+            .iter()
+            .filter(|(vid, _, _, _, _)| *vid != exclude)
+            .filter(|(_, _, _, _, bounds)| {
+                let c_center_x = bounds.x + bounds.width / 2.0;
+                let c_center_y = bounds.y + bounds.height / 2.0;
+
+                match direction {
+                    FocusDirection::Right => c_center_x > from_center_x,
+                    FocusDirection::Left => c_center_x < from_center_x,
+                    FocusDirection::Down => c_center_y > from_center_y,
+                    FocusDirection::Up => c_center_y < from_center_y,
+                }
+            })
+            .min_by(|a, b| {
+                let dist_a = self.directional_distance(from, a.4, direction);
+                let dist_b = self.directional_distance(from, b.4, direction);
+                dist_a
+                    .partial_cmp(&dist_b)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(vid, _, _, _, _)| *vid)
+    }
+
+    fn directional_distance(&self, from: Rect, to: Rect, direction: FocusDirection) -> f32 {
+        let from_cx = from.x + from.width / 2.0;
+        let from_cy = from.y + from.height / 2.0;
+        let to_cx = to.x + to.width / 2.0;
+        let to_cy = to.y + to.height / 2.0;
+
+        let dx = to_cx - from_cx;
+        let dy = to_cy - from_cy;
+
+        // Weight perpendicular distance more heavily to prefer aligned elements
+        match direction {
+            FocusDirection::Left | FocusDirection::Right => dx.abs() + dy.abs() * 2.0,
+            FocusDirection::Up | FocusDirection::Down => dy.abs() + dx.abs() * 2.0,
+        }
     }
 
     /// Returns the currently hovered view, if any.

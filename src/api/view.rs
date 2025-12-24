@@ -251,6 +251,21 @@ pub struct View {
     /// is NOT stored here. ViewTree owns all interaction state for consistency and to
     /// allow runtime mutation without tree rebuild.
     pub(crate) interactive: Option<Box<InteractiveStyles>>,
+
+    // === Focus Navigation ===
+    /// Tab index for keyboard navigation order.
+    /// - None: Use tree traversal order (default)
+    /// - Some(n) where n >= 0: Custom order (lower numbers first)
+    /// - Some(-1): Excluded from tab order but still focusable programmatically
+    pub(crate) tab_index: Option<i32>,
+    /// Focus group for spatial navigation (path-based hierarchy).
+    /// Examples: "toolbar", "toolbar/formatting", "sidebar/nav"
+    pub(crate) focus_group: Option<String>,
+    /// Explicit focusability override.
+    /// - None: Infer from handlers/role (default)
+    /// - Some(true): Force focusable
+    /// - Some(false): Never focusable (decorative elements)
+    pub(crate) focusable: Option<bool>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -270,6 +285,9 @@ impl View {
             a11y: AccessibilityAttrs::default(),
             handlers: None,
             interactive: None,
+            tab_index: None,
+            focus_group: None,
+            focusable: None,
         }
     }
 
@@ -1147,6 +1165,87 @@ impl View {
     fn ensure_interactive(&mut self) -> &mut InteractiveStyles {
         self.interactive.get_or_insert_with(Box::default)
     }
+
+    // === Focus Navigation ===
+
+    /// Sets the tab index for keyboard navigation order.
+    ///
+    /// Controls how Tab/Shift+Tab navigation moves between focusable elements.
+    ///
+    /// - Positive values: Custom order (lower numbers focused first)
+    /// - Zero: First in tab order
+    /// - Negative (-1): Excluded from tab order but still focusable programmatically
+    ///
+    /// Views without an explicit tab_index are sorted last in tree order.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .tab_index(1)  // Second in custom order (after 0)
+    ///     .on_click(|_| EventResult::Consume)
+    /// ```
+    #[inline]
+    pub fn tab_index(mut self, index: i32) -> Self {
+        self.tab_index = Some(index);
+        self
+    }
+
+    /// Assigns this view to a focus group for spatial navigation.
+    ///
+    /// Within a focus group, arrow keys move focus based on visual position
+    /// rather than tab order. Use path syntax for nested groups.
+    ///
+    /// # Path Syntax
+    ///
+    /// - `"toolbar"` - Flat group
+    /// - `"toolbar/formatting"` - Nested group (formatting is inside toolbar)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Horizontal toolbar with arrow key navigation
+    /// View::new()
+    ///     .focus_group("toolbar")
+    ///     .children(vec![
+    ///         button("Bold"),    // ← → moves between these
+    ///         button("Italic"),
+    ///         button("Underline"),
+    ///     ])
+    /// ```
+    #[inline]
+    pub fn focus_group(mut self, group: impl Into<String>) -> Self {
+        self.focus_group = Some(group.into());
+        self
+    }
+
+    /// Sets explicit focusability for this view.
+    ///
+    /// By default, focusability is inferred from handlers and role:
+    /// - Views with `on_click`, `on_focus`, or `on_key_down` are focusable
+    /// - Views with interactive roles (Button, TextField, etc.) are focusable
+    ///
+    /// Use this to override the default behavior:
+    /// - `true`: Force focusable even without handlers
+    /// - `false`: Never focusable (for decorative elements)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Make a decorative view non-focusable
+    /// View::new()
+    ///     .focusable(false)
+    ///     .on_click(|_| EventResult::Consume)  // Still clickable, but not via Tab
+    ///
+    /// // Make a container focusable for keyboard navigation
+    /// View::new()
+    ///     .focusable(true)  // Can receive focus without handlers
+    /// ```
+    #[inline]
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = Some(focusable);
+        self
+    }
 }
 
 impl Default for View {
@@ -1957,5 +2056,81 @@ mod tests {
             assert_eq!(a11y.label, Some("Test".to_string()));
             assert_eq!(a11y.role, Role::Link);
         }
+    }
+
+    // === Focus Navigation Tests ===
+
+    #[test]
+    fn view_tab_index_sets_value() {
+        let view = View::new().tab_index(5);
+        assert_eq!(view.tab_index, Some(5));
+    }
+
+    #[test]
+    fn view_tab_index_zero() {
+        let view = View::new().tab_index(0);
+        assert_eq!(view.tab_index, Some(0));
+    }
+
+    #[test]
+    fn view_tab_index_negative_one() {
+        let view = View::new().tab_index(-1);
+        assert_eq!(view.tab_index, Some(-1));
+    }
+
+    #[test]
+    fn view_tab_index_default_none() {
+        let view = View::new();
+        assert_eq!(view.tab_index, None);
+    }
+
+    #[test]
+    fn view_focus_group_sets_value() {
+        let view = View::new().focus_group("toolbar/formatting");
+        assert_eq!(view.focus_group, Some("toolbar/formatting".to_string()));
+    }
+
+    #[test]
+    fn view_focus_group_simple() {
+        let view = View::new().focus_group("toolbar");
+        assert_eq!(view.focus_group, Some("toolbar".to_string()));
+    }
+
+    #[test]
+    fn view_focus_group_default_none() {
+        let view = View::new();
+        assert_eq!(view.focus_group, None);
+    }
+
+    #[test]
+    fn view_focusable_explicit_true() {
+        let view = View::new().focusable(true);
+        assert_eq!(view.focusable, Some(true));
+    }
+
+    #[test]
+    fn view_focusable_explicit_false() {
+        let view = View::new().focusable(false);
+        assert_eq!(view.focusable, Some(false));
+    }
+
+    #[test]
+    fn view_focusable_default_none() {
+        let view = View::new();
+        assert_eq!(view.focusable, None);
+    }
+
+    #[test]
+    fn view_focus_navigation_chain() {
+        let view = View::new()
+            .tab_index(1)
+            .focus_group("toolbar")
+            .focusable(true)
+            .on_click(|_| EventResult::Consume);
+
+        assert_eq!(view.tab_index, Some(1));
+        assert_eq!(view.focus_group, Some("toolbar".to_string()));
+        assert_eq!(view.focusable, Some(true));
+        assert!(view.handlers().is_some());
     }
 }
