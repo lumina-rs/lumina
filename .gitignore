@@ -1,6 +1,6 @@
 # Build artifacts
-/target/
-lumina-effects/target/
+**/target/
+**/dist/
 
 # Cargo lock for library crates (optional - remove if you want to commit it)
 # Cargo.lock
