@@ -43,6 +43,7 @@
 mod atlas;
 mod renderer;
 mod selection;
+mod shortcuts;
 mod style;
 mod transform;
 
@@ -60,6 +61,7 @@ pub use selection::{
     grapheme_at, line_end, line_start, next_grapheme, next_word, prev_grapheme, prev_word,
     SelectionGranularity,
 };
+pub use shortcuts::{base_movement_action, is_selection_action, match_text_edit_action, TextEditAction};
 pub use style::TextStyle;
 pub use transform::TextTransform;
 

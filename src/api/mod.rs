@@ -19,6 +19,7 @@ mod display;
 pub mod drag_drop;
 pub mod events;
 pub mod ime;
+pub mod platform_keys;
 mod quad;
 mod rotation3d;
 mod shape;

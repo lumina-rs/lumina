@@ -358,6 +358,19 @@ impl Modifiers {
             self.ctrl
         }
     }
+
+    /// Returns the word-movement modifier for the current platform.
+    ///
+    /// Returns `ctrl` on Windows/Linux, `alt` (Option) on macOS.
+    /// This is used for word-by-word navigation (e.g., Option+Arrow on macOS,
+    /// Ctrl+Arrow on Linux/Windows).
+    pub fn word_modifier(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.alt // Option key for word movement on macOS
+        } else {
+            self.ctrl // Ctrl for word movement on Linux/Windows
+        }
+    }
 }
 
 /// The kind of pointer event for dispatch purposes.
@@ -559,6 +572,26 @@ mod tests {
 
         let ctrl = Modifiers::ctrl();
         assert!(!ctrl.primary());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn modifiers_word_modifier_non_mac() {
+        let ctrl = Modifiers::ctrl();
+        assert!(ctrl.word_modifier());
+
+        let alt = Modifiers::alt();
+        assert!(!alt.word_modifier());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn modifiers_word_modifier_mac() {
+        let alt = Modifiers::alt();
+        assert!(alt.word_modifier());
+
+        let ctrl = Modifiers::ctrl();
+        assert!(!ctrl.word_modifier());
     }
 
     // PointerEventKind tests

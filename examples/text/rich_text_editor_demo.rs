@@ -3,7 +3,7 @@
 //! Showcases Lumina's native-quality text editing features:
 //! - Hit-testing: Click to position cursor
 //! - Selection: Drag to select, double-click for word, triple-click for line
-//! - Cursor navigation: Arrow keys, Cmd+Left/Right for word, Home/End for line
+//! - Platform-aware navigation: Uses native keyboard conventions per OS
 //! - Rich text: Bold, italic, colored spans
 //! - Middle truncation: File paths with "…" in the middle
 //! - **ScrollView Integration**: Text clipping in scrollable containers
@@ -16,12 +16,25 @@
 //!     Drag          - Select range
 //!     Scroll        - Scroll text in scrollable sample
 //!
-//!   Keyboard:
-//!     Left/Right    - Move cursor by character
-//!     Up/Down       - Move cursor by line (preserves X position)
-//!     Cmd+Left/Right- Move cursor by word
-//!     Home/End      - Move to line start/end
-//!     Shift+Arrow   - Extend selection
+//!   Keyboard (platform-aware):
+//!     Left/Right         - Move cursor by character
+//!     Up/Down            - Move cursor by line (preserves X position)
+//!     Home/End           - Move to line start/end
+//!     Shift+Arrow        - Extend selection
+//!     Cmd+A (macOS)      - Select all
+//!     Ctrl+A (Linux/Win) - Select all
+//!
+//!   Word Movement (platform-specific):
+//!     macOS:   Option+Left/Right
+//!     Linux:   Ctrl+Left/Right
+//!
+//!   Line Movement (platform-specific):
+//!     macOS:   Cmd+Left/Right (also Home/End)
+//!     Linux:   Home/End
+//!
+//!   Document Start/End:
+//!     macOS:   Cmd+Up/Down
+//!     Linux:   Ctrl+Home/End
 //!
 //!   General:
 //!     Tab           - Cycle through text samples
@@ -30,13 +43,17 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::api::shortcuts::Key;
 use lumina::api::AlignItems;
 use lumina::backend::Renderer;
 use lumina::layout::ViewTree;
 use lumina::text::{
-    expand_selection, next_grapheme, next_word, prev_grapheme, prev_word,
-    SelectionGranularity, TextCursor, TextSelection,
+    expand_selection, match_text_edit_action, next_grapheme, next_word, prev_grapheme, prev_word,
+    SelectionGranularity, TextCursor, TextEditAction, TextSelection,
 };
+// Platform key conversions (From<KeyCode> for Key, From<ModifiersState> for Modifiers)
+// are automatically available via lumina::api::platform_keys
+use lumina::api::events::Modifiers;
 use lumina::{Color, Quad, RichText, SpanStyle, TextSpan, View};
 
 use winit::application::ApplicationHandler;
@@ -1048,44 +1065,121 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                let shift = self.state.modifiers.shift_key();
-                let cmd = self.state.modifiers.super_key() || self.state.modifiers.control_key();
-
+                // Handle special demo keys first (Q/Escape for quit, Tab for sample cycling)
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::KeyQ) | PhysicalKey::Code(KeyCode::Escape) => {
                         event_loop.exit();
+                        return;
                     }
-                    PhysicalKey::Code(KeyCode::Tab) => {
+                    PhysicalKey::Code(KeyCode::Tab) if !self.state.modifiers.shift_key() => {
                         self.state.next_sample();
                         println!("Sample: {}", self.state.current_title());
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowLeft) => {
-                        if cmd {
-                            self.state.move_cursor(CursorMove::WordLeft, shift);
-                        } else {
-                            self.state.move_cursor(CursorMove::Left, shift);
-                        }
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowRight) => {
-                        if cmd {
-                            self.state.move_cursor(CursorMove::WordRight, shift);
-                        } else {
-                            self.state.move_cursor(CursorMove::Right, shift);
-                        }
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowUp) => {
-                        self.handle_vertical_cursor_move(CursorMove::Up, shift);
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowDown) => {
-                        self.handle_vertical_cursor_move(CursorMove::Down, shift);
-                    }
-                    PhysicalKey::Code(KeyCode::Home) => {
-                        self.state.move_cursor(CursorMove::LineStart, shift);
-                    }
-                    PhysicalKey::Code(KeyCode::End) => {
-                        self.state.move_cursor(CursorMove::LineEnd, shift);
+                        return;
                     }
                     _ => {}
+                }
+
+                // Convert winit key event to Lumina key and handle text editing shortcuts
+                if let PhysicalKey::Code(keycode) = event.physical_key {
+                    // Use Lumina's platform key conversion (From<KeyCode> for Key)
+                    let key: Key = keycode.into();
+                    // Use Lumina's platform modifier conversion (From<ModifiersState> for Modifiers)
+                    let mods: Modifiers = self.state.modifiers.into();
+
+                    // Use platform-aware shortcut matching
+                    if let Some(action) = match_text_edit_action(key, mods.shift, mods.ctrl, mods.alt, mods.meta) {
+                        match action {
+                            // === Cursor Movement ===
+                            TextEditAction::Left => {
+                                self.state.move_cursor(CursorMove::Left, false);
+                            }
+                            TextEditAction::Right => {
+                                self.state.move_cursor(CursorMove::Right, false);
+                            }
+                            TextEditAction::Up => {
+                                self.handle_vertical_cursor_move(CursorMove::Up, false);
+                            }
+                            TextEditAction::Down => {
+                                self.handle_vertical_cursor_move(CursorMove::Down, false);
+                            }
+                            TextEditAction::WordLeft => {
+                                self.state.move_cursor(CursorMove::WordLeft, false);
+                            }
+                            TextEditAction::WordRight => {
+                                self.state.move_cursor(CursorMove::WordRight, false);
+                            }
+                            TextEditAction::LineStart => {
+                                self.state.move_cursor(CursorMove::LineStart, false);
+                            }
+                            TextEditAction::LineEnd => {
+                                self.state.move_cursor(CursorMove::LineEnd, false);
+                            }
+                            TextEditAction::DocumentStart => {
+                                self.state.selection = TextSelection::cursor(0);
+                                self.state.preferred_x = None;
+                            }
+                            TextEditAction::DocumentEnd => {
+                                self.state.selection = TextSelection::cursor(self.state.plain_text.len());
+                                self.state.preferred_x = None;
+                            }
+
+                            // === Selection Extension ===
+                            TextEditAction::SelectLeft => {
+                                self.state.move_cursor(CursorMove::Left, true);
+                            }
+                            TextEditAction::SelectRight => {
+                                self.state.move_cursor(CursorMove::Right, true);
+                            }
+                            TextEditAction::SelectUp => {
+                                self.handle_vertical_cursor_move(CursorMove::Up, true);
+                            }
+                            TextEditAction::SelectDown => {
+                                self.handle_vertical_cursor_move(CursorMove::Down, true);
+                            }
+                            TextEditAction::SelectWordLeft => {
+                                self.state.move_cursor(CursorMove::WordLeft, true);
+                            }
+                            TextEditAction::SelectWordRight => {
+                                self.state.move_cursor(CursorMove::WordRight, true);
+                            }
+                            TextEditAction::SelectToLineStart => {
+                                self.state.move_cursor(CursorMove::LineStart, true);
+                            }
+                            TextEditAction::SelectToLineEnd => {
+                                self.state.move_cursor(CursorMove::LineEnd, true);
+                            }
+                            TextEditAction::SelectToDocumentStart => {
+                                self.state.selection.active = 0;
+                                self.state.preferred_x = None;
+                            }
+                            TextEditAction::SelectToDocumentEnd => {
+                                self.state.selection.active = self.state.plain_text.len();
+                                self.state.preferred_x = None;
+                            }
+                            TextEditAction::SelectAll => {
+                                self.state.selection = TextSelection::new(0, self.state.plain_text.len());
+                                self.state.preferred_x = None;
+                            }
+
+                            // === Actions not yet implemented in this demo ===
+                            // (These would be implemented in Phase 8: Clipboard, Phase 10: Undo/Redo)
+                            TextEditAction::Copy
+                            | TextEditAction::Cut
+                            | TextEditAction::Paste
+                            | TextEditAction::Undo
+                            | TextEditAction::Redo
+                            | TextEditAction::DeleteBackward
+                            | TextEditAction::DeleteForward
+                            | TextEditAction::DeleteWordBackward
+                            | TextEditAction::DeleteWordForward
+                            | TextEditAction::DeleteToLineStart
+                            | TextEditAction::DeleteToLineEnd
+                            | TextEditAction::InsertNewline
+                            | TextEditAction::InsertTab => {
+                                // Not implemented in this read-only demo
+                            }
+                        }
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
