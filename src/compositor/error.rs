@@ -55,6 +55,13 @@ pub enum CompositorError {
     #[error("High-level text support not enabled - use CompositorBuilder::with_text() or render_text() for manual control")]
     TextNotEnabled,
 
+    /// The vibrant text pipeline is not available.
+    ///
+    /// This usually means the compositor was not built with text support.
+    /// Use [`CompositorBuilder::with_text()`] to enable vibrant text.
+    #[error("Vibrant text pipeline not initialized - use CompositorBuilder::with_text() to enable")]
+    VibrantTextPipelineNotInitialized,
+
     /// Too many backdrop regions requested.
     ///
     /// Call [`Compositor::set_max_backdrop_regions`] to increase capacity,

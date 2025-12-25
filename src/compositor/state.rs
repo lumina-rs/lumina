@@ -9,6 +9,75 @@ use std::sync::Arc;
 #[cfg(feature = "text")]
 use crate::api::Color;
 use crate::backend::buffers::QuadInstance;
+
+/// Configuration for vibrant (backdrop-adaptive) text rendering.
+///
+/// Vibrant text automatically adjusts its color based on the luminance
+/// of the backdrop behind it, similar to Apple's vibrancy text effects.
+///
+/// # Example
+///
+/// ```ignore
+/// compositor.text("Menu Item")
+///     .at(100.0, 50.0)
+///     .vibrant(VibrantTextConfig::default())
+///     .queue();
+/// ```
+#[cfg(feature = "text")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VibrantTextConfig {
+    /// Primary color used for dark backgrounds (usually white/light).
+    pub primary_color: [f32; 4],
+    /// Secondary color used for light backgrounds (usually dark).
+    pub secondary_color: [f32; 4],
+    /// Minimum luminance threshold (below this, use primary color).
+    /// Default: 0.3
+    pub lum_min: f32,
+    /// Maximum luminance threshold (above this, use secondary color).
+    /// Default: 0.7
+    pub lum_max: f32,
+    /// Contrast boost factor (0.0-1.0) for improved readability.
+    /// Default: 0.2
+    pub contrast_boost: f32,
+}
+
+#[cfg(feature = "text")]
+impl Default for VibrantTextConfig {
+    fn default() -> Self {
+        Self {
+            primary_color: [1.0, 1.0, 1.0, 1.0],   // White for dark backgrounds
+            secondary_color: [0.1, 0.1, 0.1, 1.0], // Dark for light backgrounds
+            lum_min: 0.3,
+            lum_max: 0.7,
+            contrast_boost: 0.2,
+        }
+    }
+}
+
+#[cfg(feature = "text")]
+impl VibrantTextConfig {
+    /// Creates a new VibrantTextConfig with custom colors.
+    pub fn with_colors(primary: [f32; 4], secondary: [f32; 4]) -> Self {
+        Self {
+            primary_color: primary,
+            secondary_color: secondary,
+            ..Default::default()
+        }
+    }
+
+    /// Sets the luminance thresholds.
+    pub fn with_thresholds(mut self, min: f32, max: f32) -> Self {
+        self.lum_min = min;
+        self.lum_max = max;
+        self
+    }
+
+    /// Sets the contrast boost factor.
+    pub fn with_contrast_boost(mut self, boost: f32) -> Self {
+        self.contrast_boost = boost;
+        self
+    }
+}
 #[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
 use crate::compositor::config::BackdropConfig;
@@ -27,6 +96,11 @@ pub struct QueuedText {
     pub content: String,
     /// Position [x, y] in logical pixels.
     pub position: [f32; 2],
+    /// Z-index for depth ordering (cumulative from view hierarchy).
+    ///
+    /// Text respects the same z-ordering as quads, enabling proper layering
+    /// for modals, tooltips, and other overlay UI that contains text.
+    pub z_index: f32,
     /// Font size in logical pixels.
     pub font_size: f32,
     /// Line height in logical pixels.
@@ -56,6 +130,12 @@ pub struct QueuedText {
     /// When set, text glyphs are clipped to these bounds. Used for
     /// scrollable text areas where content extends beyond visible region.
     pub clip_bounds: Option<[f32; 4]>,
+    /// Optional vibrant text configuration for backdrop-adaptive rendering.
+    ///
+    /// When set, text color automatically adapts based on the luminance of
+    /// the backdrop behind it (Apple-style vibrancy). This requires the
+    /// backdrop blur system to be enabled.
+    pub vibrant: Option<VibrantTextConfig>,
 }
 
 /// Default buffer capacity for quad instances
@@ -191,14 +271,34 @@ impl CompositorState {
             return 0;
         }
 
-        if self.needs_scaling() {
-            self.scaled_quad_buffer.clear();
-            self.scaled_quad_buffer
-                .extend(quads.iter().map(|q| q.scaled(self.scale_factor)));
-            buffer.upload(queue, &self.scaled_quad_buffer)
-        } else {
-            buffer.upload(queue, quads)
-        }
+        // Find max z for normalization (GPU clip space is [0, 1])
+        let max_z = quads
+            .iter()
+            .map(|q| q.position[2])
+            .fold(1.0_f32, |acc, z| acc.max(z));
+
+        // Cache values before closure
+        let needs_scaling = self.needs_scaling();
+        let scale_factor = self.scale_factor;
+
+        // Apply both HiDPI scaling and z normalization
+        self.scaled_quad_buffer.clear();
+        self.scaled_quad_buffer.extend(quads.iter().map(|q| {
+            let mut scaled = if needs_scaling {
+                q.scaled(scale_factor)
+            } else {
+                *q
+            };
+            // Normalize z to [0, 1] range to avoid GPU clipping
+            // Add small offset to ensure z > 0 for proper ordering
+            scaled.position[2] = if max_z > 0.0 {
+                (q.position[2] / max_z) * 0.999 + 0.0005
+            } else {
+                0.5
+            };
+            scaled
+        }));
+        buffer.upload(queue, &self.scaled_quad_buffer)
     }
 
     /// Scales text instances for HiDPI and uploads to the GPU buffer.

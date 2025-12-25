@@ -280,7 +280,9 @@ impl Compositor {
             };
 
             let vibrant_text_pipeline = if set.contains(Pipeline::VibrantText) {
-                Some(VibrantTextPipeline::new(&device, surface_format))
+                let pipeline = VibrantTextPipeline::new(&device, surface_format);
+                pipeline.init_vertex_buffer(&queue);
+                Some(pipeline)
             } else {
                 None
             };
@@ -293,7 +295,7 @@ impl Compositor {
 
             // High-level text resources (if enabled and text feature available)
             #[cfg(feature = "text")]
-            let (text_renderer, glyph_atlas, text_instance_buffer, styled_text_instance_buffer) = if enable_text {
+            let (text_renderer, glyph_atlas, text_instance_buffer, styled_text_instance_buffer, vibrant_text_instance_buffer) = if enable_text {
                 let mut tr = TextRenderer::new();
                 tr.set_scale_factor(scale_factor);
 
@@ -315,9 +317,17 @@ impl Compositor {
                     mapped_at_creation: false,
                 });
 
-                (Some(tr), Some(atlas), Some(text_buffer), Some(styled_buffer))
+                // Create vibrant text instance buffer (uses TextInstance, same as plain text)
+                let vibrant_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Lumina Vibrant Text Instance Buffer"),
+                    size: (buffer_capacity * std::mem::size_of::<TextInstance>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+
+                (Some(tr), Some(atlas), Some(text_buffer), Some(styled_buffer), Some(vibrant_buffer))
             } else {
-                (None, None, None, None)
+                (None, None, None, None, None)
             };
 
             // SDF text resources (when feature enabled and text is enabled)
@@ -427,6 +437,8 @@ impl Compositor {
                 text_instance_buffer,
                 #[cfg(feature = "text")]
                 styled_text_instance_buffer,
+                #[cfg(feature = "text")]
+                vibrant_text_instance_buffer,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline,
                 #[cfg(feature = "text-sdf")]
@@ -539,6 +551,8 @@ impl Compositor {
                 text_instance_buffer: None,
                 #[cfg(feature = "text")]
                 styled_text_instance_buffer: None,
+                #[cfg(feature = "text")]
+                vibrant_text_instance_buffer: None,
                 // SDF text not enabled via prewarm_pipelines
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline: None,
@@ -605,8 +619,9 @@ impl Compositor {
                 }
                 Pipeline::VibrantText => {
                     if resources.vibrant_text_pipeline.is_none() {
-                        resources.vibrant_text_pipeline =
-                            Some(VibrantTextPipeline::new(device, format));
+                        let pipeline = VibrantTextPipeline::new(device, format);
+                        pipeline.init_vertex_buffer(queue);
+                        resources.vibrant_text_pipeline = Some(pipeline);
                     }
                 }
                 Pipeline::Feedback => {
@@ -797,6 +812,8 @@ impl Compositor {
             text_instance_buffer: None,
             #[cfg(feature = "text")]
             styled_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            vibrant_text_instance_buffer: None,
             // SDF text not enabled via from_device
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1032,6 +1049,8 @@ impl Compositor {
             text_instance_buffer: None,
             #[cfg(feature = "text")]
             styled_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            vibrant_text_instance_buffer: None,
             // SDF text not enabled via initialize
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1833,6 +1852,7 @@ impl Compositor {
             self.state.queued_text.push(QueuedText {
                 content: item.text.clone(),
                 position: [item.x, item.y],
+                z_index: item.z_index,
                 font_size: item.font_size,
                 line_height: item.line_height,
                 color: Color::new(item.color[0], item.color[1], item.color[2], item.color[3]),
@@ -1840,6 +1860,7 @@ impl Compositor {
                 scalable: false,
                 style,
                 clip_bounds: item.clip_bounds,
+                vibrant: item.vibrant,
             });
         }
     }

@@ -25,7 +25,7 @@
 //! ```
 
 use crate::api::Color;
-use crate::compositor::state::QueuedText;
+use crate::compositor::state::{QueuedText, VibrantTextConfig};
 use crate::compositor::Compositor;
 use crate::text::TextStyle;
 
@@ -49,6 +49,7 @@ pub struct TextBuilder<'c> {
     compositor: &'c mut Compositor,
     content: String,
     position: [f32; 2],
+    z_index: f32,
     font_size: f32,
     line_height: f32,
     color: Color,
@@ -56,6 +57,7 @@ pub struct TextBuilder<'c> {
     scalable: bool,
     style: Option<TextStyle>,
     clip_bounds: Option<[f32; 4]>,
+    vibrant: Option<VibrantTextConfig>,
 }
 
 impl<'c> TextBuilder<'c> {
@@ -67,6 +69,7 @@ impl<'c> TextBuilder<'c> {
             compositor,
             content,
             position: [0.0, 0.0],
+            z_index: 0.0,
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
@@ -74,6 +77,7 @@ impl<'c> TextBuilder<'c> {
             scalable: false,
             style: None,
             clip_bounds: None,
+            vibrant: None,
         }
     }
 
@@ -84,6 +88,20 @@ impl<'c> TextBuilder<'c> {
     #[must_use]
     pub fn at(mut self, x: f32, y: f32) -> Self {
         self.position = [x, y];
+        self
+    }
+
+    /// Sets the z-index for depth ordering.
+    ///
+    /// Text with higher z-index values renders in front of text and quads
+    /// with lower z-index values. This enables proper layering for modals,
+    /// tooltips, and other overlay UI.
+    ///
+    /// Default is 0.0.
+    #[inline]
+    #[must_use]
+    pub fn z(mut self, z_index: f32) -> Self {
+        self.z_index = z_index;
         self
     }
 
@@ -196,6 +214,68 @@ impl<'c> TextBuilder<'c> {
     #[must_use]
     pub fn clip_bounds(mut self, x: f32, y: f32, width: f32, height: f32) -> Self {
         self.clip_bounds = Some([x, y, width, height]);
+        self
+    }
+
+    // =========================================================================
+    // Vibrant Text Methods
+    // =========================================================================
+
+    /// Enables vibrant (backdrop-adaptive) text rendering with custom configuration.
+    ///
+    /// Vibrant text automatically adjusts its color based on the luminance
+    /// of the backdrop behind it, similar to Apple's vibrancy effects.
+    ///
+    /// # Arguments
+    /// * `config` - The vibrant text configuration
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// compositor.text("Status")
+    ///     .at(200.0, 50.0)
+    ///     .size(12.0)
+    ///     .vibrant(VibrantTextConfig {
+    ///         primary_color: [0.9, 0.95, 1.0, 1.0],   // Slight blue tint
+    ///         secondary_color: [0.05, 0.1, 0.15, 1.0], // Dark blue
+    ///         lum_min: 0.4,
+    ///         lum_max: 0.6,
+    ///         contrast_boost: 0.3,
+    ///     })
+    ///     .queue();
+    /// ```
+    ///
+    /// # Requirements
+    ///
+    /// Vibrant text requires the backdrop blur system to be enabled.
+    #[inline]
+    #[must_use]
+    pub fn vibrant(mut self, config: VibrantTextConfig) -> Self {
+        self.vibrant = Some(config);
+        self
+    }
+
+    /// Enables vibrant text rendering with Apple-like default settings.
+    ///
+    /// This is a convenience method that applies sensible defaults:
+    /// - White text on dark backgrounds
+    /// - Dark text on light backgrounds
+    /// - Smooth luminance transition (0.3-0.7)
+    /// - Moderate contrast boost (0.2)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// compositor.text("Menu Item")
+    ///     .at(100.0, 50.0)
+    ///     .size(14.0)
+    ///     .vibrant_auto()  // Apple-like defaults
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn vibrant_auto(mut self) -> Self {
+        self.vibrant = Some(VibrantTextConfig::default());
         self
     }
 
@@ -325,6 +405,7 @@ impl<'c> TextBuilder<'c> {
         self.compositor.state.queued_text.push(QueuedText {
             content: self.content,
             position: self.position,
+            z_index: self.z_index,
             font_size: self.font_size,
             line_height: self.line_height,
             color: self.color,
@@ -332,6 +413,7 @@ impl<'c> TextBuilder<'c> {
             scalable: self.scalable,
             style: self.style,
             clip_bounds: self.clip_bounds,
+            vibrant: self.vibrant,
         });
     }
 }
@@ -499,5 +581,71 @@ mod tests {
 
         let queued = &compositor.state.queued_text[0];
         assert_eq!(queued.clip_bounds, None);
+    }
+
+    #[test]
+    fn text_builder_vibrant_auto() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Vibrant").vibrant_auto().queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert!(queued.vibrant.is_some());
+        let config = queued.vibrant.unwrap();
+        assert_eq!(config.primary_color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(config.secondary_color, [0.1, 0.1, 0.1, 1.0]);
+        assert!((config.lum_min - 0.3).abs() < 0.001);
+        assert!((config.lum_max - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_builder_vibrant_custom() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Custom Vibrant")
+            .vibrant(VibrantTextConfig {
+                primary_color: [0.9, 0.95, 1.0, 1.0],
+                secondary_color: [0.05, 0.1, 0.15, 1.0],
+                lum_min: 0.4,
+                lum_max: 0.6,
+                contrast_boost: 0.3,
+            })
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert!(queued.vibrant.is_some());
+        let config = queued.vibrant.unwrap();
+        assert_eq!(config.primary_color, [0.9, 0.95, 1.0, 1.0]);
+        assert!((config.lum_min - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_builder_no_vibrant_by_default() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("No vibrant").queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert!(queued.vibrant.is_none());
+    }
+
+    #[test]
+    fn text_builder_vibrant_with_other_options() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Combined")
+            .at(100.0, 200.0)
+            .size(24.0)
+            .z(10.0)
+            .vibrant_auto()
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.position, [100.0, 200.0]);
+        assert_eq!(queued.font_size, 24.0);
+        assert!((queued.z_index - 10.0).abs() < 0.001);
+        assert!(queued.vibrant.is_some());
     }
 }

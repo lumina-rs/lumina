@@ -274,6 +274,12 @@ pub struct CompositorResources {
     #[cfg(feature = "text")]
     pub styled_text_instance_buffer: Option<wgpu::Buffer>,
 
+    /// Instance buffer for vibrant text rendering (backdrop-aware text).
+    /// Uses TextInstance (same as plain text) but needs separate buffer
+    /// since vibrant text is rendered in a separate pass.
+    #[cfg(feature = "text")]
+    pub vibrant_text_instance_buffer: Option<wgpu::Buffer>,
+
     // === SDF text resources (feature: text-sdf) ===
     // These are initialized when CompositorBuilder::with_text() is used AND text-sdf feature is enabled.
 

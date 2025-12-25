@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::backend::buffers::TextInstance;
+use crate::backend::buffers::{QuadVertex, TextInstance};
 
 /// Uniform data for vibrant text rendering.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -24,8 +24,9 @@ use crate::backend::buffers::TextInstance;
 pub struct VibrantTextUniforms {
     /// Viewport size for coordinate transformation
     pub viewport_size: [f32; 2],
-    /// Padding for alignment
-    pub _padding: [f32; 2],
+    /// Backdrop texture scale (viewport_size / texture_size).
+    /// Used to correctly sample from bucketed textures.
+    pub backdrop_scale: [f32; 2],
     /// Primary text color (for dark backgrounds)
     pub primary_color: [f32; 4],
     /// Secondary text color (for light backgrounds)
@@ -42,7 +43,7 @@ impl Default for VibrantTextUniforms {
     fn default() -> Self {
         Self {
             viewport_size: [800.0, 600.0],
-            _padding: [0.0, 0.0],
+            backdrop_scale: [1.0, 1.0], // 1.0 = texture matches viewport
             // White text for dark backgrounds
             primary_color: [1.0, 1.0, 1.0, 1.0],
             // Dark text for light backgrounds
@@ -97,12 +98,8 @@ pub struct VibrantTextPipeline {
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     backdrop_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    // Stored to keep the buffer alive; not read after construction
-    #[allow(dead_code)]
+    /// Unit quad vertex buffer (shared with other text pipelines)
     vertex_buffer: wgpu::Buffer,
-    // Stored for consistency; not read after construction
-    #[allow(dead_code)]
-    instance_buffer_layout: wgpu::VertexBufferLayout<'static>,
     /// Cached bind groups for text atlas textures
     cached_atlas_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
     /// Cached bind groups for backdrop textures
@@ -191,58 +188,14 @@ impl VibrantTextPipeline {
             push_constant_ranges: &[],
         });
 
-        // Instance buffer layout for TextInstance
-        let instance_buffer_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TextInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[
-                // pos
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                // size
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 8,
-                    shader_location: 1,
-                },
-                // uv_pos
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 16,
-                    shader_location: 2,
-                },
-                // uv_size
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 24,
-                    shader_location: 3,
-                },
-                // color
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 32,
-                    shader_location: 4,
-                },
-                // transform
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 48,
-                    shader_location: 5,
-                },
-            ],
-        };
-
-        // Main vibrant text pipeline
+        // Main vibrant text pipeline - uses both QuadVertex and TextInstance layouts
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Vibrant Text Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: std::slice::from_ref(&instance_buffer_layout),
+                buffers: &[QuadVertex::LAYOUT, TextInstance::LAYOUT],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -264,7 +217,7 @@ impl VibrantTextPipeline {
                 polygon_mode: wgpu::PolygonMode::Fill,
                 conservative: false,
             },
-            depth_stencil: None,
+            depth_stencil: None, // TODO: Add depth when text depth/stencil is implemented
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
             cache: None,
@@ -284,7 +237,7 @@ impl VibrantTextPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: std::slice::from_ref(&instance_buffer_layout),
+                buffers: &[QuadVertex::LAYOUT, TextInstance::LAYOUT],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -306,7 +259,7 @@ impl VibrantTextPipeline {
                 polygon_mode: wgpu::PolygonMode::Fill,
                 conservative: false,
             },
-            depth_stencil: None,
+            depth_stencil: None, // TODO: Add depth when text depth/stencil is implemented
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
             cache: None,
@@ -341,11 +294,11 @@ impl VibrantTextPipeline {
             ..Default::default()
         });
 
-        // Empty vertex buffer (we use instancing)
+        // Create unit quad vertex buffer
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Vibrant Text Vertex Buffer (Empty)"),
-            size: 0,
-            usage: wgpu::BufferUsages::VERTEX,
+            label: Some("Vibrant Text Vertex Buffer"),
+            size: std::mem::size_of::<[QuadVertex; 6]>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
@@ -359,10 +312,16 @@ impl VibrantTextPipeline {
             backdrop_bind_group_layout,
             sampler,
             vertex_buffer,
-            instance_buffer_layout,
             cached_atlas_bind_groups: RefCell::new(HashMap::new()),
             cached_backdrop_bind_groups: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Initializes the vertex buffer with unit quad data.
+    ///
+    /// Call this once after creating the pipeline.
+    pub fn init_vertex_buffer(&self, queue: &wgpu::Queue) {
+        queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&QuadVertex::UNIT_QUAD));
     }
 
     /// Updates the uniform buffer.
@@ -424,6 +383,26 @@ impl VibrantTextPipeline {
         key
     }
 
+    /// Gets a cached atlas bind group by key.
+    pub fn get_cached_atlas_bind_group(&self, key: usize) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
+        let cache = self.cached_atlas_bind_groups.borrow();
+        if cache.contains_key(&key) {
+            Some(std::cell::Ref::map(cache, |c| c.get(&key).unwrap()))
+        } else {
+            None
+        }
+    }
+
+    /// Gets a cached backdrop bind group by key.
+    pub fn get_cached_backdrop_bind_group(&self, key: usize) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
+        let cache = self.cached_backdrop_bind_groups.borrow();
+        if cache.contains_key(&key) {
+            Some(std::cell::Ref::map(cache, |c| c.get(&key).unwrap()))
+        } else {
+            None
+        }
+    }
+
     /// Clears all cached bind groups.
     pub fn clear_bind_group_cache(&self) {
         self.cached_atlas_bind_groups.borrow_mut().clear();
@@ -458,6 +437,12 @@ impl VibrantTextPipeline {
     #[inline]
     pub fn backdrop_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.backdrop_bind_group_layout
+    }
+
+    /// Returns a slice of the vertex buffer.
+    #[inline]
+    pub fn vertex_buffer_slice(&self) -> wgpu::BufferSlice<'_> {
+        self.vertex_buffer.slice(..)
     }
 }
 

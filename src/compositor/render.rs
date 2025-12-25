@@ -8,7 +8,7 @@ use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{
     BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline, MaterialCompositeParams,
-    SdfPushConstants, TemporalCompositeParams, TextUniforms,
+    SdfPushConstants, TemporalCompositeParams, TextUniforms, VibrantTextUniforms,
 };
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
@@ -395,6 +395,12 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
+        // Check if vibrant text is queued (requires scene texture for backdrop sampling)
+        #[cfg(feature = "text")]
+        let has_vibrant_text = self.state.queued_text.iter().any(|t| t.vibrant.is_some());
+        #[cfg(not(feature = "text"))]
+        let has_vibrant_text = false;
+
         // Prepare push constants for SDF pipeline (with optional cursor for late-latching)
         let push_constants = SdfPushConstants::new(
             [width as f32, height as f32],
@@ -411,7 +417,43 @@ impl Compositor {
         // Simple path has no foreground (backdrop.foreground is for backdrop path only)
         let foreground_count = 0;
 
-        // Create render pass for background
+        // If vibrant text is queued, render to scene texture first for backdrop sampling
+        if has_vibrant_text {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let count = resources.background_buffer.len();
+            let scene_view = &resources.render_targets.scene.view;
+
+            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Scene Texture Pass (for vibrant text)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: scene_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(request.clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            if count > 0 {
+                let tex_bind_group = request
+                    .texture
+                    .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, tex_bind_group, &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                render_pass.draw(0..6, 0..count as u32);
+            }
+        }
+
+        // Create render pass for background (to output/swap chain)
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let count = resources.background_buffer.len();
@@ -1627,18 +1669,23 @@ impl Compositor {
         // Take queued text to process (clears the queue)
         let queued = std::mem::take(&mut self.state.queued_text);
 
-        // Separate into raster (non-scalable) and SDF (scalable) text
-        let (raster_text, sdf_text): (Vec<_>, Vec<_>) = queued.into_iter().partition(|t| !t.scalable);
+        // First partition: vibrant vs non-vibrant
+        let (vibrant_text, non_vibrant_text): (Vec<_>, Vec<_>) =
+            queued.into_iter().partition(|t| t.vibrant.is_some());
+
+        // Second partition: raster (non-scalable) and SDF (scalable) for non-vibrant
+        let (raster_text, sdf_text): (Vec<_>, Vec<_>) =
+            non_vibrant_text.into_iter().partition(|t| !t.scalable);
 
         // =========================================================================
-        // Render raster text (non-scalable)
+        // Render raster text (non-scalable, non-vibrant)
         // =========================================================================
         if !raster_text.is_empty() {
             self.render_raster_text(device, queue, encoder, output, &raster_text, width, height, scale)?;
         }
 
         // =========================================================================
-        // Render SDF text (scalable)
+        // Render SDF text (scalable, non-vibrant)
         // =========================================================================
         #[cfg(feature = "text-sdf")]
         if !sdf_text.is_empty() {
@@ -1649,6 +1696,13 @@ impl Compositor {
         #[cfg(not(feature = "text-sdf"))]
         if !sdf_text.is_empty() {
             self.render_raster_text(device, queue, encoder, output, &sdf_text, width, height, scale)?;
+        }
+
+        // =========================================================================
+        // Render vibrant text (backdrop-adaptive)
+        // =========================================================================
+        if !vibrant_text.is_empty() {
+            self.render_vibrant_text(device, queue, encoder, output, &vibrant_text, width, height, scale)?;
         }
 
         Ok(())
@@ -1750,10 +1804,20 @@ impl Compositor {
                 text.color.into(),
             );
 
+            // Apply z_index to each glyph instance
+            // z_index will be normalized later when we know the max z across all text
+            let z = text.z_index;
             if (scale - 1.0).abs() >= 0.001 {
-                self.state.scaled_text_buffer.extend(instances.iter().map(|i| i.scaled(scale)));
+                self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
+                    let mut scaled = i.scaled(scale);
+                    scaled.z_index[0] = z;
+                    scaled
+                }));
             } else {
-                self.state.scaled_text_buffer.extend(instances);
+                self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                    i.z_index[0] = z;
+                    i
+                }));
             }
 
             // Track groups by clip_bounds
@@ -1803,6 +1867,18 @@ impl Compositor {
                 self.state.scaled_text_buffer.len(),
                 buffer_capacity
             );
+        }
+
+        // Normalize z_index values to [0, 1] range for GPU depth buffer
+        // This matches the normalization done for quads in scale_and_upload_to_buffer
+        let max_z = self.state.scaled_text_buffer[..total_instances]
+            .iter()
+            .map(|i| i.z_index[0])
+            .fold(1.0_f32, |acc, z| acc.max(z));
+        if max_z > 0.0 {
+            for instance in &mut self.state.scaled_text_buffer[..total_instances] {
+                instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
+            }
         }
 
         // Write ALL instances to GPU buffer once
@@ -1929,10 +2005,20 @@ impl Compositor {
                 style,
             );
 
+            // Apply z_index to each glyph instance
+            // z_index will be normalized later when we know the max z across all text
+            let z = text.z_index;
             if (scale - 1.0).abs() >= 0.001 {
-                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| i.scaled(scale)));
+                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
+                    let mut scaled = i.scaled(scale);
+                    scaled.z_index[0] = z;
+                    scaled
+                }));
             } else {
-                self.state.scaled_styled_text_buffer.extend(instances);
+                self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                    i.z_index[0] = z;
+                    i
+                }));
             }
 
             // Track groups by clip_bounds
@@ -1984,6 +2070,18 @@ impl Compositor {
                 self.state.scaled_styled_text_buffer.len(),
                 buffer_capacity
             );
+        }
+
+        // Normalize z_index values to [0, 1] range for GPU depth buffer
+        // This matches the normalization done for quads in scale_and_upload_to_buffer
+        let max_z = self.state.scaled_styled_text_buffer[..total_instances]
+            .iter()
+            .map(|i| i.z_index[0])
+            .fold(1.0_f32, |acc, z| acc.max(z));
+        if max_z > 0.0 {
+            for instance in &mut self.state.scaled_styled_text_buffer[..total_instances] {
+                instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
+            }
         }
 
         // Write ALL instances to GPU buffer once
@@ -2132,11 +2230,21 @@ impl Compositor {
                 text.font_size, // Target render size
             );
 
+            // Apply z_index to each glyph instance
+            // z_index will be normalized later when we know the max z across all text
+            let z = text.z_index;
             // Scale to physical coordinates
             if (scale - 1.0).abs() >= 0.001 {
-                sdf_instances.extend(instances.iter().map(|i| i.scaled(scale)));
+                sdf_instances.extend(instances.iter().map(|i| {
+                    let mut scaled = i.scaled(scale);
+                    scaled.z_index[0] = z;
+                    scaled
+                }));
             } else {
-                sdf_instances.extend(instances);
+                sdf_instances.extend(instances.into_iter().map(|mut i| {
+                    i.z_index[0] = z;
+                    i
+                }));
             }
         }
 
@@ -2170,6 +2278,18 @@ impl Compositor {
                 sdf_instances.len(),
                 buffer_capacity
             );
+        }
+
+        // Normalize z_index values to [0, 1] range for GPU depth buffer
+        // This matches the normalization done for quads in scale_and_upload_to_buffer
+        let max_z = sdf_instances[..instance_count]
+            .iter()
+            .map(|i| i.z_index[0])
+            .fold(1.0_f32, |acc, z| acc.max(z));
+        if max_z > 0.0 {
+            for instance in &mut sdf_instances[..instance_count] {
+                instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
+            }
         }
 
         // Upload instances to dedicated SDF GPU buffer
@@ -2209,6 +2329,199 @@ impl Compositor {
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
         render_pass.draw(0..6, 0..instance_count as u32);
+
+        Ok(())
+    }
+
+    /// Renders vibrant (backdrop-adaptive) text using the VibrantTextPipeline.
+    ///
+    /// Vibrant text automatically adapts its color based on the luminance of the
+    /// backdrop behind it, similar to Apple's vibrancy effects. Each text item's
+    /// VibrantTextConfig specifies primary/secondary colors and luminance thresholds.
+    ///
+    /// The scene texture is used as the backdrop for luminance sampling.
+    #[cfg(feature = "text")]
+    fn render_vibrant_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        text_items: &[crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        use crate::backend::buffers::TextInstance;
+
+        if text_items.is_empty() {
+            return Ok(());
+        }
+
+        // Check if vibrant text pipeline is available
+        let has_vibrant_pipeline = self.resources.as_ref()
+            .is_some_and(|r| r.vibrant_text_pipeline.is_some());
+        if !has_vibrant_pipeline {
+            // Fall back to raster rendering if pipeline not available
+            log::debug!("Vibrant text pipeline not available, falling back to raster");
+            return self.render_raster_text(device, queue, encoder, output, text_items, width, height, scale);
+        }
+
+        // Scene texture is already populated by render_simple_impl when vibrant text is queued.
+        // This avoids trying to blit from the swap chain which may not be readable.
+
+        // Prepare glyph instances (requires mutable access)
+        let mut instances: Vec<TextInstance> = Vec::new();
+
+        for text in text_items {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+
+            let buffer = if let Some(max_width) = text.max_width {
+                text_renderer.create_buffer_with_width(
+                    &text.content,
+                    text.font_size,
+                    text.line_height,
+                    max_width,
+                )
+            } else {
+                text_renderer.create_buffer(
+                    &text.content,
+                    text.font_size,
+                    text.line_height,
+                )
+            };
+
+            let text_instances = text_renderer.prepare_buffer(
+                &buffer,
+                glyph_atlas,
+                queue,
+                text.position,
+                text.color.into(),
+            );
+
+            // Apply z_index and scaling to each glyph instance
+            let z = text.z_index;
+            if (scale - 1.0).abs() >= 0.001 {
+                instances.extend(text_instances.iter().map(|i| {
+                    let mut scaled = i.scaled(scale);
+                    scaled.z_index[0] = z;
+                    scaled
+                }));
+            } else {
+                instances.extend(text_instances.into_iter().map(|mut i| {
+                    i.z_index[0] = z;
+                    i
+                }));
+            }
+        }
+
+        if instances.is_empty() {
+            return Ok(());
+        }
+
+        // Get the first vibrant config (all items should have one since we partitioned by vibrant)
+        // For now, use the first item's config for all text in this batch
+        // TODO: Group by config for mixed vibrant configurations
+        let config = text_items[0].vibrant.as_ref()
+            .expect("vibrant text must have vibrant config");
+
+        // Normalize z_index values to [0, 1] range for GPU depth buffer
+        let buffer_capacity = self.state.buffer_capacity;
+        let total_instances = instances.len().min(buffer_capacity);
+
+        if instances.len() > buffer_capacity {
+            log::warn!(
+                "[lumina::compositor] Vibrant text instance buffer overflow: {} instances but only {} capacity.",
+                instances.len(),
+                buffer_capacity
+            );
+        }
+
+        let max_z = instances[..total_instances]
+            .iter()
+            .map(|i| i.z_index[0])
+            .fold(1.0_f32, |acc, z| acc.max(z));
+        if max_z > 0.0 {
+            for instance in &mut instances[..total_instances] {
+                instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
+            }
+        }
+
+        // Now get immutable resources for rendering
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let vibrant_pipeline = resources.vibrant_text_pipeline.as_ref()
+            .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
+        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let scene_view = &resources.render_targets.scene.view;
+
+        // Compute backdrop scale for texture bucketing
+        // Scene texture is bucketed (rounded up to 64px), so we need to scale UVs
+        let scene_width = resources.render_targets.scene.width as f32;
+        let scene_height = resources.render_targets.scene.height as f32;
+        let backdrop_scale = [
+            width as f32 / scene_width,
+            height as f32 / scene_height,
+        ];
+
+        // Update uniforms with this config
+        let uniforms = VibrantTextUniforms {
+            viewport_size: [width as f32, height as f32],
+            backdrop_scale,
+            primary_color: config.primary_color,
+            secondary_color: config.secondary_color,
+            vibrancy_params: [
+                config.lum_min,
+                config.lum_max,
+                config.contrast_boost,
+                0.0, // reserved
+            ],
+        };
+        vibrant_pipeline.update_uniforms(queue, &uniforms);
+
+        // Write instances to GPU buffer
+        queue.write_buffer(
+            vibrant_instance_buffer,
+            0,
+            bytemuck::cast_slice(&instances[..total_instances]),
+        );
+
+        // Create bind groups for atlas and backdrop
+        let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
+        let atlas_bind_group = vibrant_pipeline.get_cached_atlas_bind_group(atlas_key)
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let backdrop_key = vibrant_pipeline.get_backdrop_bind_group(device, scene_view);
+        let backdrop_bind_group = vibrant_pipeline.get_cached_backdrop_bind_group(backdrop_key)
+            .ok_or(CompositorError::NotInitialized)?;
+
+        // Render pass
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Vibrant Text Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(vibrant_pipeline.pipeline());
+        render_pass.set_bind_group(0, vibrant_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
+        render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
+        render_pass.draw(0..6, 0..total_instances as u32);
 
         Ok(())
     }

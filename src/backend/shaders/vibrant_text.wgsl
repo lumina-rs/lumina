@@ -14,9 +14,12 @@
 struct VibrantTextUniforms {
     // Viewport size for coordinate transformation
     viewport_size: vec2<f32>,
-    // Primary text color (RGBA)
+    // Backdrop texture scale (viewport_size / texture_size)
+    // Used to correctly sample from bucketed textures
+    backdrop_scale: vec2<f32>,
+    // Primary text color (RGBA) - used for dark backgrounds
     primary_color: vec4<f32>,
-    // Secondary color used for contrast (shadow/outline)
+    // Secondary color (RGBA) - used for light backgrounds
     secondary_color: vec4<f32>,
     // Vibrancy settings:
     // x: minimum luminance threshold (0.0-1.0, text goes dark below this)
@@ -43,13 +46,21 @@ var backdrop_texture: texture_2d<f32>;
 @group(2) @binding(1)
 var backdrop_sampler: sampler;
 
-struct TextInstance {
-    @location(0) pos: vec2<f32>,
-    @location(1) size: vec2<f32>,
-    @location(2) uv_pos: vec2<f32>,
-    @location(3) uv_size: vec2<f32>,
-    @location(4) color: vec4<f32>,
-    @location(5) transform: vec4<f32>, // skew_x, rotation, scale_x, scale_y
+// Vertex inputs (from unit quad vertex buffer)
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+}
+
+// Instance inputs (matching TextInstance layout)
+struct InstanceInput {
+    @location(2) inst_position: vec2<f32>,
+    @location(3) inst_size: vec2<f32>,
+    @location(4) inst_uv: vec4<f32>,           // u0, v0, u1, v1
+    @location(5) inst_color: vec4<f32>,
+    @location(6) inst_transform: vec4<f32>,    // [skew_x, rotation, scale_x, scale_y]
+    @location(7) inst_origin: vec4<f32>,       // [origin_x, origin_y, _, _]
+    @location(8) inst_z_index: vec4<f32>,      // [z_index, _, _, _]
 }
 
 struct VertexOutput {
@@ -59,77 +70,93 @@ struct VertexOutput {
     @location(2) screen_pos: vec2<f32>,
 }
 
-// Standard 2x3 affine transform matrix from transform params
-fn build_transform(t: vec4<f32>) -> mat2x2<f32> {
-    let skew_x = t.x;
-    let rotation = t.y;
-    let scale_x = t.z;
-    let scale_y = t.w;
-
+// Build 2D affine transform matrix: scale -> shear -> rotate
+fn build_transform(skew_x: f32, rotation: f32, scale: vec2<f32>) -> mat2x2<f32> {
     let cos_r = cos(rotation);
     let sin_r = sin(rotation);
 
+    // Scale matrix
+    let scale_mat = mat2x2<f32>(
+        vec2<f32>(scale.x, 0.0),
+        vec2<f32>(0.0, scale.y)
+    );
+
     // Rotation matrix
     let rot = mat2x2<f32>(
-        cos_r, sin_r,
-        -sin_r, cos_r
+        vec2<f32>(cos_r, sin_r),
+        vec2<f32>(-sin_r, cos_r)
     );
 
-    // Scale matrix
-    let scale = mat2x2<f32>(
-        scale_x, 0.0,
-        0.0, scale_y
+    // Shear/skew matrix (horizontal shear)
+    let shear = mat2x2<f32>(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(skew_x, 1.0)
     );
 
-    // Skew matrix
-    let skew = mat2x2<f32>(
-        1.0, 0.0,
-        tan(skew_x), 1.0
-    );
-
-    return rot * scale * skew;
+    // Combined: scale -> shear -> rotate
+    return rot * shear * scale_mat;
 }
 
 @vertex
-fn vs_main(
-    @builtin(vertex_index) vertex_index: u32,
-    instance: TextInstance,
-) -> VertexOutput {
+fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
 
-    // Quad vertices (two triangles)
-    let corners = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 0.0), // TL
-        vec2<f32>(1.0, 0.0), // TR
-        vec2<f32>(0.0, 1.0), // BL
-        vec2<f32>(1.0, 0.0), // TR
-        vec2<f32>(1.0, 1.0), // BR
-        vec2<f32>(0.0, 1.0), // BL
+    // Unpack transform parameters
+    let skew_x = instance.inst_transform.x;
+    let rotation = instance.inst_transform.y;
+    // Default scale to 1.0 if zero (for backwards compatibility)
+    let scale = vec2<f32>(
+        select(instance.inst_transform.z, 1.0, instance.inst_transform.z == 0.0),
+        select(instance.inst_transform.w, 1.0, instance.inst_transform.w == 0.0)
     );
 
-    let corner = corners[vertex_index];
+    // Transform origin (offset from position)
+    let origin = instance.inst_origin.xy;
 
-    // Build transform matrix
-    let transform = build_transform(instance.transform);
+    // Check if any transform is applied (branchless fast path detection)
+    let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
+                        abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
 
-    // Transform the corner position
-    let local_pos = corner * instance.size;
-    let center = instance.size * 0.5;
-    let transformed_local = transform * (local_pos - center) + center;
+    var pixel_pos: vec2<f32>;
 
-    // World position
-    let world_pos = instance.pos + transformed_local;
+    if has_transform {
+        // Build transform matrix
+        let transform = build_transform(skew_x, rotation, scale);
 
-    // Convert to NDC
+        // Local position relative to origin
+        let local = vertex.position * instance.inst_size - origin;
+
+        // Apply transform around origin
+        let transformed = transform * local + origin;
+
+        // Final position
+        pixel_pos = instance.inst_position + transformed;
+    } else {
+        // Fast path: no transform
+        pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
+    }
+
+    // Convert to NDC (normalized device coordinates)
+    // Flip Y axis (GPU has Y pointing down in framebuffer)
     let ndc = vec2<f32>(
-        (world_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
-        1.0 - (world_pos.y / uniforms.viewport_size.y) * 2.0
+        (pixel_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
+        1.0 - (pixel_pos.y / uniforms.viewport_size.y) * 2.0
     );
 
-    out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
-    out.uv = instance.uv_pos + corner * instance.uv_size;
-    out.color = instance.color;
-    out.screen_pos = world_pos / uniforms.viewport_size;
+    // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
+    out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
+
+    // Interpolate UV coordinates within the glyph's atlas region
+    out.uv = mix(
+        instance.inst_uv.xy,  // u0, v0
+        instance.inst_uv.zw,  // u1, v1
+        vertex.uv
+    );
+
+    out.color = instance.inst_color;
+
+    // Screen position for backdrop sampling (0-1 range)
+    out.screen_pos = pixel_pos / uniforms.viewport_size;
 
     return out;
 }
@@ -149,7 +176,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Sample backdrop at this position
-    let backdrop = textureSample(backdrop_texture, backdrop_sampler, in.screen_pos);
+    // Apply backdrop_scale to account for texture bucketing
+    let backdrop_uv = in.screen_pos * uniforms.backdrop_scale;
+    let backdrop = textureSample(backdrop_texture, backdrop_sampler, backdrop_uv);
     let bg_luminance = luminance(backdrop.rgb);
 
     // Vibrancy parameters
