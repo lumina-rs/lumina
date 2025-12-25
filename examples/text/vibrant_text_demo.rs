@@ -8,10 +8,6 @@
 //!
 //! Controls:
 //! - Q/Escape: Quit
-//!
-//! Note: Full vibrant text rendering requires the backdrop blur system.
-//! This demo shows the API usage; the actual backdrop-adaptive effect
-//! will be visible once the vibrant text pipeline is fully integrated.
 
 use std::sync::Arc;
 
@@ -54,12 +50,17 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
 
         // Renderer handles ALL GPU initialization
-        let renderer = pollster::block_on(Renderer::from_arc_window(
+        let mut renderer = pollster::block_on(Renderer::from_arc_window(
             window.clone(),
             size.width,
             size.height,
         ))
         .expect("Failed to create renderer");
+
+        // Enable vibrant text support (compiles the VibrantText pipeline)
+        renderer
+            .enable_vibrant_text()
+            .expect("Failed to enable vibrant text");
 
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -166,14 +167,6 @@ impl ApplicationHandler for App {
                     .at(20.0, 250.0)
                     .size(16.0)
                     .vibrant_auto()
-                    .queue();
-
-                // Status note
-                renderer
-                    .text("Note: Full vibrancy requires backdrop blur integration")
-                    .at(20.0, height - 40.0)
-                    .size(14.0)
-                    .color(Color::from_rgba(0.5, 0.5, 0.5, 0.8))
                     .queue();
 
                 // Text on colored backgrounds

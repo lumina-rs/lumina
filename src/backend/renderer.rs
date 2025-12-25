@@ -630,6 +630,12 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "text")]
             view_tree_quads: None,
             #[cfg(feature = "text")]
+            accumulated_quads: None,
+            #[cfg(feature = "text")]
+            used_view_tree: false,
+            #[cfg(feature = "text")]
+            used_add_view_tree: false,
+            #[cfg(feature = "text")]
             extra_text_instances: None,
         })
     }
@@ -784,6 +790,54 @@ impl<'window> Renderer<'window> {
     pub fn clear_feedback(&mut self) {
         self.compositor.clear_feedback()
     }
+
+    // ========================================================================
+    // Vibrant Text API
+    // ========================================================================
+
+    /// Enables vibrant (backdrop-adaptive) text support.
+    ///
+    /// Vibrant text automatically adapts its color based on the luminance of
+    /// the background behind it - rendering dark text on light backgrounds and
+    /// light text on dark backgrounds. This creates Apple-style vibrancy effects
+    /// for text that needs to remain readable over varying backgrounds.
+    ///
+    /// This compiles the VibrantText pipeline, which has some overhead:
+    /// - Extra GPU memory for the pipeline
+    /// - Scene texture rendering pass when vibrant text is queued
+    ///
+    /// After calling this, use `.vibrant_auto()` or `.vibrant(config)` on text:
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Enable vibrant text support (call once, typically at startup)
+    /// renderer.enable_vibrant_text()?;
+    ///
+    /// // Now vibrant text will work
+    /// renderer.text("Adaptive Text")
+    ///     .at(100.0, 100.0)
+    ///     .vibrant_auto()  // Auto-adapts to background
+    ///     .queue();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if pipeline compilation fails.
+    pub fn enable_vibrant_text(&mut self) -> Result<(), RenderError> {
+        use crate::backend::pipelines::{Pipeline, PipelineSet};
+        self.compositor
+            .prewarm_pipelines(&self.device, &self.queue, PipelineSet::empty().with(Pipeline::VibrantText))
+            .map_err(RenderError::from)
+    }
+
+    /// Returns true if vibrant text support is enabled.
+    pub fn has_vibrant_text_support(&self) -> bool {
+        self.compositor
+            .resources
+            .as_ref()
+            .is_some_and(|r| r.vibrant_text_pipeline.is_some())
+    }
 }
 
 /// Creates a renderer from an Arc<Window> (convenience for common use case).
@@ -833,6 +887,16 @@ pub struct Frame<'r, 'window> {
     /// Owned quads from ViewTree (feature-gated to avoid allocation when not used)
     #[cfg(feature = "text")]
     view_tree_quads: Option<Vec<Quad>>,
+    /// Accumulated quads from multiple ViewTrees and quads() calls.
+    /// Used when building layered UIs with multiple trees.
+    #[cfg(feature = "text")]
+    accumulated_quads: Option<Vec<Quad>>,
+    /// Tracks whether view_tree() was called (for debug assert)
+    #[cfg(feature = "text")]
+    used_view_tree: bool,
+    /// Tracks whether add_view_tree() was called (for debug assert)
+    #[cfg(feature = "text")]
+    used_add_view_tree: bool,
     /// Additional text instances (e.g., from IME preedit rendering)
     #[cfg(feature = "text")]
     extra_text_instances: Option<&'r [crate::TextInstance]>,
@@ -846,7 +910,30 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// Coordinates are in logical pixels; HiDPI scaling is automatic.
     /// Materials (shadows, borders, gradients) are auto-registered with the compositor.
+    ///
+    /// When used with [`add_view_tree`](Self::add_view_tree), quads are accumulated
+    /// and z-sorted together. Otherwise, replaces any previously set quads.
     #[inline]
+    #[cfg(feature = "text")]
+    pub fn quads(mut self, quads: &'r [Quad]) -> Self {
+        // When using the accumulation API, add to the accumulated quads
+        if self.used_add_view_tree || self.accumulated_quads.is_some() {
+            self.extend_quads(quads.to_vec());
+        } else {
+            self.quads = Some(quads);
+        }
+        self
+    }
+
+    /// Adds quads to render.
+    ///
+    /// Quads are rendered first (background layer). When using backdrop effects,
+    /// these become the background that gets blurred.
+    ///
+    /// Coordinates are in logical pixels; HiDPI scaling is automatic.
+    /// Materials (shadows, borders, gradients) are auto-registered with the compositor.
+    #[inline]
+    #[cfg(not(feature = "text"))]
     pub fn quads(mut self, quads: &'r [Quad]) -> Self {
         self.quads = Some(quads);
         self
@@ -889,6 +976,12 @@ impl<'r, 'window> Frame<'r, 'window> {
     #[must_use]
     #[cfg(feature = "text")]
     pub fn view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+        debug_assert!(
+            !self.used_add_view_tree,
+            "Cannot mix view_tree() and add_view_tree() on the same frame. \
+             Use add_view_tree() for all trees, or view_tree() for a single tree."
+        );
+        self.used_view_tree = true;
         let (quads, text) = tree.generate_render_data();
         self.renderer.compositor.queue_positioned_text(&text);
         self.view_tree_quads = Some(quads);
@@ -917,10 +1010,95 @@ impl<'r, 'window> Frame<'r, 'window> {
     #[must_use]
     #[cfg(feature = "text")]
     pub fn animated_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+        debug_assert!(
+            !self.used_add_view_tree,
+            "Cannot mix animated_view_tree() and add_view_tree() on the same frame. \
+             Use add_animated_view_tree() for all trees, or animated_view_tree() for a single tree."
+        );
+        self.used_view_tree = true;
         let (quads, text) = tree.generate_animated_render_data();
         self.renderer.compositor.queue_positioned_text(&text);
         self.view_tree_quads = Some(quads);
         self
+    }
+
+    /// Adds a ViewTree's render data to this frame.
+    ///
+    /// Unlike [`view_tree`](Self::view_tree) which replaces, this method accumulates.
+    /// Quads and text are merged, with later trees rendering according to z-index.
+    /// Use this for layered UIs with modals, tooltips, or overlays.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// renderer.frame(clear, time)?
+    ///     .add_view_tree(&main_tree)
+    ///     .add_view_tree(&modal_tree)  // Renders on top based on z-index
+    ///     .present()?;
+    /// ```
+    ///
+    /// # Panics (debug builds)
+    ///
+    /// Panics if mixed with `view_tree()` or `animated_view_tree()` on the same frame.
+    ///
+    /// Requires the `text` feature.
+    #[must_use]
+    #[cfg(feature = "text")]
+    pub fn add_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+        debug_assert!(
+            !self.used_view_tree,
+            "Cannot mix add_view_tree() and view_tree() on the same frame. \
+             Use add_view_tree() for all trees, or view_tree() for a single tree."
+        );
+        self.used_add_view_tree = true;
+        let (quads, text) = tree.generate_render_data();
+        self.renderer.compositor.queue_positioned_text(&text);
+        self.extend_quads(quads);
+        self
+    }
+
+    /// Adds a ViewTree with animated interactive styles to this frame.
+    ///
+    /// Like [`add_view_tree`](Self::add_view_tree), but applies interactive style
+    /// transitions (hover, focus, pressed, selected, disabled) to elements.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// renderer.frame(clear, time)?
+    ///     .add_animated_view_tree(&main_tree)
+    ///     .add_animated_view_tree(&modal_tree)
+    ///     .present()?;
+    /// ```
+    ///
+    /// # Panics (debug builds)
+    ///
+    /// Panics if mixed with `view_tree()` or `animated_view_tree()` on the same frame.
+    ///
+    /// Requires the `text` feature.
+    #[must_use]
+    #[cfg(feature = "text")]
+    pub fn add_animated_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+        debug_assert!(
+            !self.used_view_tree,
+            "Cannot mix add_animated_view_tree() and view_tree() on the same frame. \
+             Use add_animated_view_tree() for all trees, or animated_view_tree() for a single tree."
+        );
+        self.used_add_view_tree = true;
+        let (quads, text) = tree.generate_animated_render_data();
+        self.renderer.compositor.queue_positioned_text(&text);
+        self.extend_quads(quads);
+        self
+    }
+
+    /// Extends accumulated quads with a new batch.
+    #[cfg(feature = "text")]
+    fn extend_quads(&mut self, quads: Vec<Quad>) {
+        if let Some(ref mut existing) = self.accumulated_quads {
+            existing.extend(quads);
+        } else {
+            self.accumulated_quads = Some(quads);
+        }
     }
 
     /// Adds pre-rendered text instances to the frame.
@@ -959,7 +1137,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// # Errors
     /// Returns an error if rendering fails.
-    pub fn present(self) -> Result<(), RenderError> {
+    pub fn present(mut self) -> Result<(), RenderError> {
         use crate::compositor::AutoBackdropRequest;
 
         // Create command encoder
@@ -970,9 +1148,18 @@ impl<'r, 'window> Frame<'r, 'window> {
                 label: Some("Renderer Frame Encoder"),
             });
 
-        // Get effective quads (prefer view_tree_quads if set)
+        // Get effective quads (priority: accumulated > view_tree > explicit quads)
+        // Accumulated quads from multiple sources must be sorted by z-index
         #[cfg(feature = "text")]
-        let quads = if let Some(ref vt_quads) = self.view_tree_quads {
+        let quads = if let Some(ref mut accumulated) = self.accumulated_quads {
+            // Sort by z-index (stable sort preserves tree order for equal z values)
+            accumulated.sort_by(|a, b| {
+                a.position[2]
+                    .partial_cmp(&b.position[2])
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            accumulated.as_slice()
+        } else if let Some(ref vt_quads) = self.view_tree_quads {
             vt_quads.as_slice()
         } else {
             self.quads.unwrap_or(&[])

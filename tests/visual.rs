@@ -29,6 +29,7 @@
 //! - `tests/golden/shapes/` - Shape primitives (ellipse, triangles, polygons, lines)
 //! - `tests/golden/optical/` - Optical material effects (specular, inset, presets)
 //! - `tests/golden/interactive/` - Interactive states (hover, focus, pressed, etc.)
+//! - `tests/golden/vibrant_text/` - Vibrant (backdrop-adaptive) text
 
 mod common;
 
@@ -64,3 +65,9 @@ mod optical;
 
 #[path = "visual/interactive_states.rs"]
 mod interactive_states;
+
+#[path = "visual/multi_viewtree.rs"]
+mod multi_viewtree;
+
+#[path = "visual/vibrant_text.rs"]
+mod vibrant_text;

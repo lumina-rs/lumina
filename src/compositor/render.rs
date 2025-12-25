@@ -439,6 +439,11 @@ impl Compositor {
                 occlusion_query_set: None,
             });
 
+            // CRITICAL: Set viewport to match logical size, not bucketed texture size.
+            // The scene texture is larger (bucketed to 64px), but shaders use viewport_size
+            // from push constants. Without this, quads render stretched/offset.
+            render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+
             if count > 0 {
                 let tex_bind_group = request
                     .texture
