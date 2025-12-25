@@ -605,9 +605,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 WindowEvent::CursorMoved { position, .. } => {
-                    // Convert physical to logical coordinates using compositor's scale factor
-                    let scale = self.compositor.as_ref().map(|c| c.scale_factor()).unwrap_or(1.0);
-                    let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
+                    // Convert physical to logical coordinates
+                    let (x, y) = self
+                        .compositor
+                        .as_ref()
+                        .map(|c| c.to_logical(position.x as f32, position.y as f32))
+                        .unwrap_or((position.x as f32, position.y as f32));
                     self.cursor_pos = (x, y);
 
                     // If we're dragging, update the window position

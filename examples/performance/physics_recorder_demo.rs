@@ -624,12 +624,11 @@ impl ApplicationHandler for PhysicsRecorderApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self
+                self.mouse_pos = self
                     .compositor
                     .as_ref()
-                    .map(|c| c.scale_factor())
-                    .unwrap_or(1.0);
-                self.mouse_pos = (position.x as f32 / scale, position.y as f32 / scale);
+                    .map(|c| c.to_logical(position.x as f32, position.y as f32))
+                    .unwrap_or((position.x as f32, position.y as f32));
 
                 if self.mouse_down && self.timeline.is_dragging() {
                     self.timeline.handle_mouse_move(self.mouse_pos.0, self.mouse_pos.1, &mut self.recorder);

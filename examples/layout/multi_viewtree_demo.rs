@@ -469,7 +469,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor_pos = (position.x as f32, position.y as f32);
+                // Use renderer's to_logical() for physical→logical conversion
+                if let Some(renderer) = &self.renderer {
+                    self.cursor_pos = renderer.to_logical(position.x as f32, position.y as f32);
+                }
                 self.update_hover();
 
                 if let Some(window) = &self.window {

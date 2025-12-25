@@ -1006,9 +1006,8 @@ impl ApplicationHandler for MaterialGalleryApp {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(window) = &self.window {
-                    let scale = window.scale_factor() as f32;
-                    self.mouse_pos = (position.x as f32 / scale, position.y as f32 / scale);
+                if let Some(compositor) = &self.compositor {
+                    self.mouse_pos = compositor.to_logical(position.x as f32, position.y as f32);
                     self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
                 }
             }

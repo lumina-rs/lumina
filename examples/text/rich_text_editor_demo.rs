@@ -1233,8 +1233,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(renderer) = &self.renderer {
-                    let scale = renderer.scale_factor();
-                    self.cursor_pos = (position.x as f32 / scale, position.y as f32 / scale);
+                    self.cursor_pos = renderer.to_logical(position.x as f32, position.y as f32);
 
                     // Handle drag selection
                     if self.state.is_dragging {
