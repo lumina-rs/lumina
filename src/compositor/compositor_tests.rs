@@ -412,6 +412,7 @@ fn compositor_queue_positioned_text() {
             text: "Hello World".to_string(),
             x: 10.0,
             y: 20.0,
+            z_index: 0.0,
             width: 200.0,
             height: 30.0,
             font_size: 16.0,
@@ -421,12 +422,14 @@ fn compositor_queue_positioned_text() {
             clip_bounds: None,
             shadow: None,
             outline: None,
+            vibrant: None,
         },
         PositionedText {
             view_id: view2.id(),
             text: "Second line".to_string(),
             x: 10.0,
             y: 50.0,
+            z_index: 0.0,
             width: 200.0,
             height: 30.0,
             font_size: 14.0,
@@ -436,6 +439,7 @@ fn compositor_queue_positioned_text() {
             clip_bounds: None,
             shadow: None,
             outline: None,
+            vibrant: None,
         },
     ];
 
@@ -497,6 +501,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         text: "New".to_string(),
         x: 100.0,
         y: 100.0,
+        z_index: 0.0,
         width: 50.0,
         height: 20.0,
         font_size: 12.0,
@@ -506,6 +511,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         clip_bounds: None,
         shadow: None,
         outline: None,
+        vibrant: None,
     }];
 
     compositor.queue_positioned_text(&positioned_text);

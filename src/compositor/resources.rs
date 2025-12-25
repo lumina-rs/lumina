@@ -12,7 +12,7 @@ use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
     MaterialPipeline, Pipeline, SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
-use crate::backend::render_targets::RenderTargetManager;
+use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
 use crate::compositor::region_blur_pool::RegionBlurPool;
 
 #[cfg(feature = "text")]
@@ -320,6 +320,18 @@ pub struct CompositorResources {
 
     /// View for feedback texture B.
     pub feedback_view_b: Option<wgpu::TextureView>,
+
+    // === Depth buffer for z-index ordering ===
+
+    /// Depth buffer for z-index ordering across quads and text.
+    ///
+    /// When present, enables proper z-index ordering where higher z-index
+    /// elements appear on top. Without this, text renders after all quads
+    /// regardless of z-index.
+    ///
+    /// Created by `CompositorBuilder::with_depth_buffer()` or when using
+    /// multi-ViewTree features.
+    pub depth_buffer: Option<DepthStencilBuffer>,
 }
 
 impl CompositorResources {
@@ -393,5 +405,32 @@ impl CompositorResources {
         self.feedback_pipeline.is_some()
             && self.feedback_texture_a.is_some()
             && self.feedback_texture_b.is_some()
+    }
+
+    /// Returns the depth attachment for a render pass, if depth buffer exists.
+    ///
+    /// # Arguments
+    ///
+    /// * `clear` - If true, clears the depth buffer to 0.0 (for first pass).
+    ///             If false, loads existing depth values (for subsequent passes).
+    ///
+    /// Note: We clear to 0.0 and use `CompareFunction::GreaterEqual` because our
+    /// z-index convention is "higher z = on top". This is inverted from typical
+    /// depth buffer usage where "smaller z = closer".
+    pub fn depth_attachment(&self, clear: bool) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
+        self.depth_buffer.as_ref().map(|db| {
+            wgpu::RenderPassDepthStencilAttachment {
+                view: &db.view,
+                depth_ops: Some(wgpu::Operations {
+                    load: if clear {
+                        wgpu::LoadOp::Clear(0.0) // Clear to 0.0 for Greater comparison
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }
+        })
     }
 }

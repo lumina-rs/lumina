@@ -29,6 +29,10 @@ pub struct TextInstance {
     /// Allows transforms around text baseline or center.
     /// Padded to vec4 for GPU alignment.
     pub origin: [f32; 4],
+    /// Z-index for depth ordering [z_index, _, _, _]
+    /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
+    /// Padded to vec4 for GPU alignment.
+    pub z_index: [f32; 4],
 }
 
 /// Instance data for a styled text glyph quad with outline and shadow effects.
@@ -70,6 +74,10 @@ pub struct StyledTextInstance {
     /// Original glyph UV bounds [u0, v0, u1, v1] for sampling bounds
     /// This is the actual glyph region in the atlas (before any expansion for outline/shadow).
     pub glyph_uv_bounds: [f32; 4],
+    /// Z-index for depth ordering [z_index, _, _, _]
+    /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
+    /// Padded to vec4 for GPU alignment.
+    pub z_index: [f32; 4],
 }
 
 impl StyledTextInstance {
@@ -144,6 +152,12 @@ impl StyledTextInstance {
                 offset: 144,
                 shader_location: 12,
             },
+            // z_index - location 13
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 160,
+                shader_location: 13,
+            },
         ],
     };
 
@@ -166,6 +180,7 @@ impl StyledTextInstance {
             shadow_color: [0.0, 0.0, 0.0, 0.0],
             shadow_params: [0.0, 0.0, 0.0, 0.0],
             glyph_uv_bounds: uv, // Same as uv when no expansion
+            z_index: [0.0, 0.0, 0.0, 0.0],
         }
     }
 
@@ -196,7 +211,15 @@ impl StyledTextInstance {
             shadow_color,
             shadow_params: [shadow_offset[0], shadow_offset[1], shadow_blur, 0.0],
             glyph_uv_bounds: uv, // Same as uv initially, prepare_buffer_styled will expand
+            z_index: [0.0, 0.0, 0.0, 0.0],
         }
+    }
+
+    /// Sets the z-index for depth ordering.
+    #[inline]
+    pub const fn z(mut self, z: f32) -> Self {
+        self.z_index[0] = z;
+        self
     }
 
     // =========================================================================
@@ -283,6 +306,7 @@ impl StyledTextInstance {
                 0.0,
             ],
             glyph_uv_bounds: self.glyph_uv_bounds, // UV bounds don't scale
+            z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
         }
     }
 }
@@ -329,6 +353,12 @@ impl TextInstance {
                 offset: 64,
                 shader_location: 7,
             },
+            // z_index - location 8
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 80,
+                shader_location: 8,
+            },
         ],
     };
 
@@ -346,6 +376,7 @@ impl TextInstance {
             color,
             transform: [0.0, 0.0, 1.0, 1.0], // no skew, no rotation, scale 1:1
             origin: [0.0, 0.0, 0.0, 0.0],
+            z_index: [0.0, 0.0, 0.0, 0.0],
         }
     }
 
@@ -365,7 +396,15 @@ impl TextInstance {
             color,
             transform,
             origin: [origin[0], origin[1], 0.0, 0.0],
+            z_index: [0.0, 0.0, 0.0, 0.0],
         }
+    }
+
+    /// Sets the z-index for depth ordering.
+    #[inline]
+    pub const fn z(mut self, z: f32) -> Self {
+        self.z_index[0] = z;
+        self
     }
 
     // =========================================================================
@@ -412,7 +451,7 @@ impl TextInstance {
     ///
     /// Used internally by the compositor for HiDPI rendering. Scales position,
     /// size, and transform origin from logical to physical coordinates.
-    /// UV coordinates, color, and transform angles/factors are preserved.
+    /// UV coordinates, color, transform angles/factors, and z_index are preserved.
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
@@ -427,6 +466,7 @@ impl TextInstance {
                 0.0,
                 0.0,
             ],
+            z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
         }
     }
 }
@@ -1051,6 +1091,10 @@ pub struct SdfTextInstance {
     pub shadow_params: [f32; 4],
     /// Original glyph UV bounds [u0, v0, u1, v1] for sampling bounds
     pub glyph_uv_bounds: [f32; 4],
+    /// Z-index for depth ordering [z_index, _, _, _]
+    /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
+    /// Padded to vec4 for GPU alignment.
+    pub z_index: [f32; 4],
 }
 
 impl SdfTextInstance {
@@ -1125,6 +1169,12 @@ impl SdfTextInstance {
                 offset: 144,
                 shader_location: 12,
             },
+            // z_index - location 13
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 160,
+                shader_location: 13,
+            },
         ],
     };
 
@@ -1148,6 +1198,7 @@ impl SdfTextInstance {
             shadow_color: [0.0, 0.0, 0.0, 0.0],
             shadow_params: [0.0, 0.0, 0.0, 0.0],
             glyph_uv_bounds: uv,
+            z_index: [0.0, 0.0, 0.0, 0.0],
         }
     }
 
@@ -1178,7 +1229,15 @@ impl SdfTextInstance {
             shadow_color,
             shadow_params: [shadow_offset[0], shadow_offset[1], 0.0, 0.0],
             glyph_uv_bounds: uv,
+            z_index: [0.0, 0.0, 0.0, 0.0],
         }
+    }
+
+    /// Sets the z-index for depth ordering.
+    #[inline]
+    pub const fn z(mut self, z: f32) -> Self {
+        self.z_index[0] = z;
+        self
     }
 
     /// Sets the outline/stroke color and width.
@@ -1252,6 +1311,7 @@ impl SdfTextInstance {
                 0.0,
             ],
             glyph_uv_bounds: self.glyph_uv_bounds,
+            z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
         }
     }
 }
@@ -1350,5 +1410,190 @@ mod tests {
     fn quad_instance_polygon_id_accessor() {
         let instance = QuadInstance::new().with_polygon(42);
         assert_eq!(instance.polygon_id, 42);
+    }
+
+    // ==========================================================================
+    // TextInstance Z-Index Tests
+    // ==========================================================================
+
+    #[test]
+    fn text_instance_size_matches_expected() {
+        // TextInstance: position(2) + size(2) + uv(4) + color(4) + transform(4) + origin(4) + z_index(4) = 24 f32 = 96 bytes
+        assert_eq!(std::mem::size_of::<TextInstance>(), 96);
+    }
+
+    #[test]
+    fn text_instance_default_z_index() {
+        let instance = TextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]);
+        assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn text_instance_z_builder() {
+        let instance = TextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]).z(500.0);
+        assert_eq!(instance.z_index[0], 500.0);
+        assert_eq!(instance.z_index[1], 0.0); // padding unchanged
+    }
+
+    #[test]
+    fn text_instance_z_builder_chain() {
+        let instance = TextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0, 0.0, 0.0, 1.0])
+            .skew(-0.3)
+            .z(1000.0)
+            .rotation(0.1);
+
+        assert_eq!(instance.z_index[0], 1000.0);
+        assert_eq!(instance.position, [100.0, 200.0]);
+        assert_eq!(instance.transform[0], -0.3); // skew
+        assert_eq!(instance.transform[1], 0.1);  // rotation
+    }
+
+    #[test]
+    fn text_instance_scaled_preserves_z_index() {
+        let instance = TextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4]).z(500.0);
+        let scaled = instance.scaled(2.0);
+
+        // Position and size should scale
+        assert_eq!(scaled.position, [200.0, 400.0]);
+        assert_eq!(scaled.size, [100.0, 100.0]);
+        // z_index should NOT scale (depth ordering, not pixels)
+        assert_eq!(scaled.z_index[0], 500.0);
+    }
+
+    #[test]
+    fn text_instance_layout_z_index_offset() {
+        // z_index is at offset 80 (after origin at 64 + vec4 = 80)
+        let layout = &TextInstance::LAYOUT;
+        let z_attr = layout.attributes.iter().find(|a| a.shader_location == 8).unwrap();
+        assert_eq!(z_attr.offset, 80);
+        assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
+    }
+
+    // ==========================================================================
+    // StyledTextInstance Z-Index Tests
+    // ==========================================================================
+
+    #[test]
+    fn styled_text_instance_size_matches_expected() {
+        // StyledTextInstance: 11 vec4 + 2 vec2 = 176 bytes
+        // position(2) + size(2) + uv(4) + color(4) + transform(4) + origin(4) +
+        // outline_color(4) + outline_params(4) + shadow_color(4) + shadow_params(4) +
+        // glyph_uv_bounds(4) + z_index(4) = 48 f32 = 192 bytes
+        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 176);
+    }
+
+    #[test]
+    fn styled_text_instance_default_z_index() {
+        let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]);
+        assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn styled_text_instance_z_builder() {
+        let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]).z(500.0);
+        assert_eq!(instance.z_index[0], 500.0);
+    }
+
+    #[test]
+    fn styled_text_instance_z_builder_chain() {
+        let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4])
+            .outline([0.0, 0.0, 0.0, 1.0], 2.0)
+            .z(1000.0)
+            .shadow([0.0, 0.0, 0.0, 0.5], [2.0, 2.0], 4.0);
+
+        assert_eq!(instance.z_index[0], 1000.0);
+        assert_eq!(instance.outline_params[0], 2.0);
+        assert_eq!(instance.shadow_params[2], 4.0); // blur
+    }
+
+    #[test]
+    fn styled_text_instance_scaled_preserves_z_index() {
+        let instance = StyledTextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4]).z(500.0);
+        let scaled = instance.scaled(2.0);
+
+        assert_eq!(scaled.position, [200.0, 400.0]);
+        assert_eq!(scaled.size, [100.0, 100.0]);
+        assert_eq!(scaled.z_index[0], 500.0); // NOT scaled
+    }
+
+    #[test]
+    fn styled_text_instance_layout_z_index_offset() {
+        // z_index is at offset 160 (after glyph_uv_bounds at 144 + vec4 = 160)
+        let layout = &StyledTextInstance::LAYOUT;
+        let z_attr = layout.attributes.iter().find(|a| a.shader_location == 13).unwrap();
+        assert_eq!(z_attr.offset, 160);
+        assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
+    }
+
+    // ==========================================================================
+    // SdfTextInstance Z-Index Tests
+    // ==========================================================================
+
+    #[test]
+    fn sdf_text_instance_size_matches_expected() {
+        // SdfTextInstance: same layout as StyledTextInstance = 176 bytes
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 176);
+    }
+
+    #[test]
+    fn sdf_text_instance_default_z_index() {
+        let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4], 2.0);
+        assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn sdf_text_instance_z_builder() {
+        let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4], 2.0).z(500.0);
+        assert_eq!(instance.z_index[0], 500.0);
+    }
+
+    #[test]
+    fn sdf_text_instance_z_builder_chain() {
+        let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4], 2.0)
+            .outline([0.0, 0.0, 0.0, 1.0], 0.1)
+            .z(1000.0)
+            .skew(-0.2);
+
+        assert_eq!(instance.z_index[0], 1000.0);
+        assert_eq!(instance.outline_params[0], 0.1);
+        assert_eq!(instance.transform[0], -0.2); // skew
+    }
+
+    #[test]
+    fn sdf_text_instance_scaled_preserves_z_index() {
+        let instance = SdfTextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4], 2.0).z(500.0);
+        let scaled = instance.scaled(2.0);
+
+        assert_eq!(scaled.position, [200.0, 400.0]);
+        assert_eq!(scaled.size, [100.0, 100.0]);
+        assert_eq!(scaled.z_index[0], 500.0); // NOT scaled
+    }
+
+    #[test]
+    fn sdf_text_instance_layout_z_index_offset() {
+        // z_index is at offset 160 (same as StyledTextInstance)
+        let layout = &SdfTextInstance::LAYOUT;
+        let z_attr = layout.attributes.iter().find(|a| a.shader_location == 13).unwrap();
+        assert_eq!(z_attr.offset, 160);
+        assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
+    }
+
+    #[test]
+    fn sdf_text_instance_with_style_z_index() {
+        let instance = SdfTextInstance::with_style(
+            [0.0, 0.0],
+            [10.0, 10.0],
+            [0.0; 4],
+            [1.0; 4],
+            2.0,
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 0.0],
+            [0.0; 4],
+            0.0,
+            [0.0; 4],
+            [0.0, 0.0],
+        );
+        // with_style should also initialize z_index to 0
+        assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
     }
 }

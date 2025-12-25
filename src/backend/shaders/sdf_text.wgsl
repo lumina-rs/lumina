@@ -48,6 +48,7 @@ struct InstanceInput {
     @location(10) inst_shadow_color: vec4<f32>,
     @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, _, _] (UV units)
     @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1]
+    @location(13) inst_z_index: vec4<f32>,        // [z_index, _, _, _]
 }
 
 // Vertex outputs
@@ -140,7 +141,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         1.0 - (pixel_pos.y / uniforms.viewport_atlas.xy.y) * 2.0
     );
 
-    out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
+    // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
+    out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
 
     // Interpolate UV coordinates
     out.uv = mix(

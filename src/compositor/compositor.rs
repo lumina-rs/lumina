@@ -29,7 +29,7 @@ use crate::text::{GlyphAtlas, TextRenderer};
 use crate::text::{SdfAtlas, SdfGenerator};
 #[cfg(feature = "text-sdf")]
 use crate::backend::pipelines::SdfTextPipeline;
-use crate::backend::render_targets::RenderTargetManager;
+use crate::backend::render_targets::{DepthStencilBuffer, DepthStencilMode, RenderTargetManager};
 use crate::compositor::builder::CompositorBuilder;
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::feedback::FeedbackConfig;
@@ -410,6 +410,15 @@ impl Compositor {
                 polygons.gpu_buffer(),
             );
 
+            // Create depth buffer for z-index ordering across quads and text
+            let depth_buffer = DepthStencilBuffer::new(
+                &device,
+                width,
+                height,
+                DepthStencilMode::DepthOnly,
+                Some("Lumina Depth Buffer"),
+            ).ok();
+
             Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
@@ -452,6 +461,7 @@ impl Compositor {
                 feedback_texture_b,
                 feedback_view_a,
                 feedback_view_b,
+                depth_buffer,
             })
         } else {
             None
@@ -523,6 +533,15 @@ impl Compositor {
                 polygons.gpu_buffer(),
             );
 
+            // Create depth buffer for z-index ordering across quads and text
+            let depth_buffer = DepthStencilBuffer::new(
+                device,
+                width,
+                height,
+                DepthStencilMode::DepthOnly,
+                Some("Lumina Depth Buffer"),
+            ).ok();
+
             self.resources = Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
@@ -568,6 +587,7 @@ impl Compositor {
                 feedback_texture_b: None,
                 feedback_view_a: None,
                 feedback_view_b: None,
+                depth_buffer,
             });
         }
 
@@ -783,6 +803,15 @@ impl Compositor {
             polygons.gpu_buffer(),
         );
 
+        // Create depth buffer for z-index ordering across quads and text
+        let depth_buffer = DepthStencilBuffer::new(
+            &device,
+            width,
+            height,
+            DepthStencilMode::DepthOnly,
+            Some("Lumina Depth Buffer"),
+        ).ok();
+
         let resources = CompositorResources {
             sdf_pipeline,
             blit_pipeline,
@@ -829,6 +858,7 @@ impl Compositor {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
+            depth_buffer,
         };
 
         Ok(Self {
@@ -1020,6 +1050,15 @@ impl Compositor {
             polygons.gpu_buffer(),
         );
 
+        // Create depth buffer for z-index ordering across quads and text
+        let depth_buffer = DepthStencilBuffer::new(
+            device,
+            width,
+            height,
+            DepthStencilMode::DepthOnly,
+            Some("Lumina Depth Buffer"),
+        ).ok();
+
         self.resources = Some(CompositorResources {
             sdf_pipeline,
             blit_pipeline,
@@ -1066,6 +1105,7 @@ impl Compositor {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
+            depth_buffer,
         });
 
         Ok(())
@@ -1093,6 +1133,10 @@ impl Compositor {
             if let Some(ref mut pool) = resources.region_blur_pool {
                 let (blur_w, blur_h) = resources.render_targets.blur_size();
                 pool.resize(device, blur_w, blur_h);
+            }
+            // Resize depth buffer to match new output dimensions
+            if let Some(ref mut depth_buffer) = resources.depth_buffer {
+                depth_buffer.resize(device, width, height);
             }
         }
         // Clear bind group caches since texture views have changed

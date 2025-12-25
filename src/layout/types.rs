@@ -10,6 +10,7 @@ use taffy::NodeId;
 
 use crate::api::text_content::{TextOutline, TextOverflow, TextShadow};
 use crate::api::{Quad, ViewId};
+use crate::compositor::VibrantTextConfig;
 
 /// A group of quads that share the same clip rect.
 ///
@@ -148,6 +149,11 @@ pub struct PositionedText {
     pub x: f32,
     /// Y position in logical pixels
     pub y: f32,
+    /// Z-index for depth ordering (cumulative from view hierarchy).
+    ///
+    /// Text respects the same z-ordering as quads, enabling proper layering
+    /// for modals, tooltips, and other overlay UI that contains text.
+    pub z_index: f32,
     /// Available width for rendering (may be less than text width if clipped)
     pub width: f32,
     /// Available height for rendering
@@ -166,6 +172,8 @@ pub struct PositionedText {
     pub shadow: Option<TextShadow>,
     /// Optional outline/stroke effect
     pub outline: Option<TextOutline>,
+    /// Optional vibrant text configuration for backdrop-adaptive rendering.
+    pub vibrant: Option<VibrantTextConfig>,
 }
 
 impl PositionedText {

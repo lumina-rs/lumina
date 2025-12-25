@@ -33,6 +33,7 @@ struct InstanceInput {
     @location(5) inst_color: vec4<f32>,
     @location(6) inst_transform: vec4<f32>,    // [skew_x, rotation, scale_x, scale_y]
     @location(7) inst_origin: vec4<f32>,       // [origin_x, origin_y, _, _]
+    @location(8) inst_z_index: vec4<f32>,      // [z_index, _, _, _]
 }
 
 // Vertex outputs
@@ -115,7 +116,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         1.0 - (pixel_pos.y / uniforms.viewport_size.y) * 2.0
     );
 
-    out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
+    // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
+    out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
 
     // Interpolate UV coordinates within the glyph's atlas region
     out.uv = mix(

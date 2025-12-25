@@ -474,7 +474,8 @@ impl Compositor {
                     },
                     depth_slice: None,
                 })],
-                depth_stencil_attachment: None,
+                // Clear depth buffer to 0.0 for z-index ordering (higher z = on top)
+                depth_stencil_attachment: resources.depth_attachment(true),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -522,7 +523,8 @@ impl Compositor {
                     },
                     depth_slice: None,
                 })],
-                depth_stencil_attachment: None,
+                // Load existing depth values for z-index ordering
+                depth_stencil_attachment: resources.depth_attachment(false),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -1900,6 +1902,7 @@ impl Compositor {
         let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
 
         // Single render pass for all text
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Plain Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1911,7 +1914,8 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            depth_stencil_attachment: None,
+            // Load existing depth values for z-index ordering
+            depth_stencil_attachment: resources.depth_attachment(false),
             timestamp_writes: None,
             occlusion_query_set: None,
         });
@@ -2103,6 +2107,7 @@ impl Compositor {
         let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
 
         // Single render pass for all styled text
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Styled Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2114,7 +2119,8 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            depth_stencil_attachment: None,
+            // Load existing depth values for z-index ordering
+            depth_stencil_attachment: resources.depth_attachment(false),
             timestamp_writes: None,
             occlusion_query_set: None,
         });
@@ -2312,6 +2318,7 @@ impl Compositor {
         let atlas_bind_group = sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
 
         // Render pass for SDF text
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina SDF Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2323,7 +2330,8 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            depth_stencil_attachment: None,
+            // Load existing depth values for z-index ordering
+            depth_stencil_attachment: resources.depth_attachment(false),
             timestamp_writes: None,
             occlusion_query_set: None,
         });
@@ -2504,6 +2512,7 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
 
         // Render pass
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Vibrant Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2515,7 +2524,8 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            depth_stencil_attachment: None,
+            // Load existing depth values for z-index ordering
+            depth_stencil_attachment: resources.depth_attachment(false),
             timestamp_writes: None,
             occlusion_query_set: None,
         });

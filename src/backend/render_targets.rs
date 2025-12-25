@@ -203,6 +203,40 @@ impl DepthStencilBuffer {
             },
         }
     }
+
+    /// Resizes the depth/stencil buffer to new dimensions.
+    ///
+    /// This recreates the underlying texture and view.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `width` - New width in pixels
+    /// * `height` - New height in pixels
+    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if self.width == width && self.height == height {
+            return;
+        }
+
+        self.texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Lumina Depth Buffer"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+
+        self.view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.width = width;
+        self.height = height;
+    }
 }
 
 // ============================================================================

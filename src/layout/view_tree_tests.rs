@@ -606,8 +606,8 @@ fn view_tree_generate_render_data_multiple_quads() {
 #[test]
 fn view_tree_generate_quads_with_outline() {
     // View with outline (focus ring) should generate 2 quads:
-    // 1. Outline quad (border only, behind)
-    // 2. Main element quad
+    // 1. Main element quad (lower z)
+    // 2. Outline quad (border only, slightly higher z to avoid being covered by parent backgrounds)
     let root = View::new()
         .style(
             Style::new()
@@ -622,12 +622,17 @@ fn view_tree_generate_quads_with_outline() {
     let quads = tree.generate_quads();
     assert_eq!(quads.len(), 2, "should have outline + main quad");
 
-    // First quad should be the outline (lower z-index)
-    let outline_quad = &quads[0];
+    // After sorting by z-index: main element (z=0.0), then outline (z=0.001)
+    let main_quad = &quads[0];
+    let outline_quad = &quads[1];
     assert!(
-        outline_quad.position[2] < quads[1].position[2],
-        "outline should be behind main element"
+        main_quad.position[2] < outline_quad.position[2],
+        "outline should have slightly higher z to avoid being covered by parent backgrounds"
     );
+
+    // Verify main quad is the element
+    assert_eq!(main_quad.size[0], 100.0);
+    assert_eq!(main_quad.size[1], 100.0);
 
     // Outline should be larger than main element (expanded by offset + width/2)
     let default_offset = 2.0; // Style::new() defaults outline_offset to 2.0
@@ -705,7 +710,8 @@ fn view_tree_outline_respects_corner_radii() {
     let quads = tree.generate_quads();
     assert_eq!(quads.len(), 2);
 
-    let outline_quad = &quads[0];
+    // After sorting: main quad (z=0.0), outline quad (z=0.001)
+    let outline_quad = &quads[1];
     // Outline radii should be expanded by total_offset (4.0 + 2.0/2.0 = 5.0)
     let expected_radius = 8.0 + 5.0;
     assert_eq!(outline_quad.style.corner_radii[0], expected_radius);
@@ -1292,4 +1298,97 @@ fn navigate_in_group_moves_focus_horizontally() {
     let moved4 = tree.navigate_in_group(FocusDirection::Left);
     assert!(moved4);
     assert_eq!(tree.focused(), Some(btn2_id));
+}
+
+// === Merge Render Data Tests ===
+
+#[test]
+fn view_tree_merge_render_data_combines_quads() {
+    let tree1 = ViewTree::new(
+        View::new()
+            .style(Style::new().width(100.0).height(100.0).background(Color::RED)),
+    )
+    .unwrap();
+
+    let tree2 = ViewTree::new(
+        View::new()
+            .style(Style::new().width(100.0).height(100.0).background(Color::BLUE)),
+    )
+    .unwrap();
+
+    let (quads, _text) = ViewTree::merge_render_data(&[&tree1, &tree2]);
+
+    // Should have 2 quads (one from each tree)
+    assert_eq!(quads.len(), 2);
+}
+
+#[test]
+fn view_tree_merge_render_data_sorts_by_z_index() {
+    // Tree1 has z_index 100
+    let tree1 = ViewTree::new(
+        View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::RED)
+                .z_index(100.0),
+        ),
+    )
+    .unwrap();
+
+    // Tree2 has z_index 50 (lower, should come first after sorting)
+    let tree2 = ViewTree::new(
+        View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::BLUE)
+                .z_index(50.0),
+        ),
+    )
+    .unwrap();
+
+    let (quads, _text) = ViewTree::merge_render_data(&[&tree1, &tree2]);
+
+    assert_eq!(quads.len(), 2);
+    // After sorting, tree2's quad (z=50) should come before tree1's quad (z=100)
+    assert_eq!(quads[0].position[2], 50.0);
+    assert_eq!(quads[1].position[2], 100.0);
+}
+
+#[test]
+fn view_tree_merge_render_data_empty_trees() {
+    // Tree with transparent background generates no quads
+    let tree1 = ViewTree::new(View::new().style(Style::new().width(100.0).height(100.0))).unwrap();
+
+    let tree2 = ViewTree::new(View::new().style(Style::new().width(100.0).height(100.0))).unwrap();
+
+    let (quads, text) = ViewTree::merge_render_data(&[&tree1, &tree2]);
+
+    assert!(quads.is_empty());
+    assert!(text.is_empty());
+}
+
+#[test]
+fn view_tree_merge_render_data_preserves_tree_order_for_equal_z() {
+    // Both trees have z_index 0 (default)
+    let tree1 = ViewTree::new(
+        View::new()
+            .style(Style::new().width(100.0).height(100.0).background(Color::RED)),
+    )
+    .unwrap();
+
+    let tree2 = ViewTree::new(
+        View::new()
+            .style(Style::new().width(100.0).height(100.0).background(Color::BLUE)),
+    )
+    .unwrap();
+
+    let (quads, _text) = ViewTree::merge_render_data(&[&tree1, &tree2]);
+
+    assert_eq!(quads.len(), 2);
+    // Stable sort should preserve input order for equal z values
+    // tree1 (RED) should come before tree2 (BLUE)
+    assert_eq!(quads[0].style.background, Color::RED);
+    assert_eq!(quads[1].style.background, Color::BLUE);
 }

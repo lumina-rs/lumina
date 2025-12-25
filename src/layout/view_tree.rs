@@ -240,10 +240,15 @@ impl ViewTree {
     ///
     /// Returns a vector of Quads positioned according to the computed layout.
     /// Pass these to `compositor.render()` for rendering.
+    ///
+    /// Z-indices are cumulative: a child's effective z-index is its own z_index
+    /// plus its parent's effective z-index. This ensures that all descendants of
+    /// a high-z container render above lower layers without requiring explicit
+    /// z_index on each nested element.
     pub fn generate_quads(&self) -> Vec<Quad> {
         let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
         if self.root_node.is_some() {
-            self.generate_quads_recursive(&self.root, 0.0, 0.0, &mut quads_with_z);
+            self.generate_quads_recursive(&self.root, 0.0, 0.0, 0.0, &mut quads_with_z);
         }
         // Sort by z_index using stable sort to maintain tree order for equal z values
         quads_with_z.sort_by(|a, b| {
@@ -254,11 +259,15 @@ impl ViewTree {
     }
 
     /// Recursively generates quads for a view and its children.
+    ///
+    /// The `parent_z` parameter accumulates z-indices from ancestor views,
+    /// ensuring children of high-z containers render above lower layers.
     fn generate_quads_recursive(
         &self,
         view: &View,
         parent_x: f32,
         parent_y: f32,
+        parent_z: f32,
         quads: &mut Vec<(f32, Quad)>,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
@@ -275,6 +284,9 @@ impl ViewTree {
 
         let style = &view.style;
 
+        // Effective z is this view's z_index plus all ancestors' z_indices
+        let effective_z = parent_z + style.z_index;
+
         // Generate outline quad FIRST (renders behind the main element)
         // Uses SDF border rendering for efficient stroke-only rendering.
         // Requires material registration via Quad::to_instance(compositor).
@@ -289,7 +301,7 @@ impl ViewTree {
             // Outline renders slightly in front to avoid being covered by parent backgrounds.
             // Since the outline is physically outside the element bounds (due to offset),
             // it will still appear as a ring around the element, not on top of it.
-            let outline_z = style.z_index + 0.001;
+            let outline_z = effective_z + 0.001;
 
             quads.push((
                 outline_z,
@@ -306,18 +318,18 @@ impl ViewTree {
         // Only generate a quad if the view has visible content
         if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
             quads.push((
-                style.z_index,
+                effective_z,
                 Quad {
-                    position: [x, y, style.z_index],
+                    position: [x, y, effective_z],
                     size: [width, height],
                     style: style.clone(),
                 },
             ));
         }
 
-        // Recurse into children
+        // Recurse into children with accumulated z
         for child in &view.children {
-            self.generate_quads_recursive(child, x, y, quads);
+            self.generate_quads_recursive(child, x, y, effective_z, quads);
         }
     }
 
@@ -325,11 +337,20 @@ impl ViewTree {
     ///
     /// This method respects the `overflow` property on views. Views with
     /// `Overflow::Hidden` will clip their children to their bounds.
+    ///
+    /// Z-indices are cumulative (see [`generate_quads`](Self::generate_quads)).
     pub fn generate_clipped_quads(&self) -> Vec<ClippedQuadGroup> {
         let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
 
         if self.root_node.is_some() {
-            self.generate_clipped_quads_recursive(&self.root, 0.0, 0.0, None, &mut quads_with_z);
+            self.generate_clipped_quads_recursive(
+                &self.root,
+                0.0,
+                0.0,
+                0.0,
+                None,
+                &mut quads_with_z,
+            );
         }
 
         // Sort by z_index (stable sort maintains tree order for equal z values)
@@ -353,6 +374,7 @@ impl ViewTree {
         view: &View,
         parent_x: f32,
         parent_y: f32,
+        parent_z: f32,
         current_clip: Option<[f32; 4]>,
         quads: &mut Vec<(f32, Option<[f32; 4]>, Quad)>,
     ) {
@@ -368,16 +390,18 @@ impl ViewTree {
         let width = layout.size.width;
         let height = layout.size.height;
 
-        // Generate quad for this view if it has visible content
         let style = &view.style;
+        let effective_z = parent_z + style.z_index;
+
+        // Generate quad for this view if it has visible content
         if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
             let quad = Quad {
-                position: [x, y, style.z_index],
+                position: [x, y, effective_z],
                 size: [width, height],
                 style: style.clone(),
             };
 
-            quads.push((style.z_index, current_clip, quad));
+            quads.push((effective_z, current_clip, quad));
         }
 
         // Determine clip rect for children
@@ -388,9 +412,9 @@ impl ViewTree {
             current_clip
         };
 
-        // Recurse into children with potentially new clip rect
+        // Recurse into children with accumulated z and potentially new clip rect
         for child in &view.children {
-            self.generate_clipped_quads_recursive(child, x, y, child_clip, quads);
+            self.generate_clipped_quads_recursive(child, x, y, effective_z, child_clip, quads);
         }
     }
 
@@ -466,17 +490,21 @@ impl ViewTree {
     pub fn generate_positioned_text(&self) -> Vec<PositionedText> {
         let mut text_items = Vec::new();
         if self.root_node.is_some() {
-            self.generate_text_recursive(&self.root, 0.0, 0.0, &mut text_items);
+            self.generate_text_recursive(&self.root, 0.0, 0.0, 0.0, &mut text_items);
         }
         text_items
     }
 
     /// Recursively generates positioned text for views with text content.
+    ///
+    /// The `parent_z` parameter accumulates z-indices from ancestor views,
+    /// ensuring text from high-z containers renders above lower layers.
     fn generate_text_recursive(
         &self,
         view: &View,
         parent_x: f32,
         parent_y: f32,
+        parent_z: f32,
         text_items: &mut Vec<PositionedText>,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
@@ -491,6 +519,9 @@ impl ViewTree {
         let y = parent_y + layout.location.y;
         let view_width = layout.size.width;
         let view_height = layout.size.height;
+
+        // Effective z is this view's z_index plus all ancestors' z_indices
+        let effective_z = parent_z + view.style.z_index;
 
         // Get padding for content area
         let padding = [
@@ -553,6 +584,7 @@ impl ViewTree {
                 text: tc.text.clone(),
                 x: text_x,
                 y: text_y,
+                z_index: effective_z,
                 width: effective_width,
                 height: text_height.min(content_height),
                 font_size: tc.font_size,
@@ -562,11 +594,13 @@ impl ViewTree {
                 clip_bounds,
                 shadow: tc.shadow,
                 outline: tc.outline,
+                // Vibrant text is configured through compositor.text() API
+                vibrant: None,
             });
         }
 
         for child in &view.children {
-            self.generate_text_recursive(child, x, y, text_items);
+            self.generate_text_recursive(child, x, y, effective_z, text_items);
         }
     }
 
@@ -582,6 +616,77 @@ impl ViewTree {
     /// Use this when your UI has interactive elements with style overrides.
     pub fn generate_animated_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
         (self.generate_animated_quads(), self.generate_positioned_text())
+    }
+
+    /// Merges render data from multiple trees into a single batch.
+    ///
+    /// Quads and text are combined and sorted by z-index. Later trees in the slice
+    /// have higher implicit z-order for equal z-indices (stable sort preserves order).
+    ///
+    /// Use this when you need explicit control over z-ordering or want to pre-merge
+    /// trees before rendering. For simple layer stacking, prefer
+    /// [`Frame::add_view_tree`](crate::Renderer::frame) instead.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let (quads, text) = ViewTree::merge_render_data(&[&main_tree, &modal_tree]);
+    /// renderer.frame(clear, time)?
+    ///     .quads(&quads)
+    ///     .present()?;
+    /// ```
+    pub fn merge_render_data(trees: &[&ViewTree]) -> (Vec<Quad>, Vec<PositionedText>) {
+        let mut all_quads = Vec::new();
+        let mut all_text = Vec::new();
+
+        for tree in trees {
+            let (quads, text) = tree.generate_render_data();
+            all_quads.extend(quads);
+            all_text.extend(text);
+        }
+
+        // Stable sort by z-index preserves tree order for equal z values
+        all_quads.sort_by(|a, b| {
+            a.position[2]
+                .partial_cmp(&b.position[2])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        (all_quads, all_text)
+    }
+
+    /// Merges animated render data from multiple trees into a single batch.
+    ///
+    /// Like [`merge_render_data`](Self::merge_render_data), but applies interactive
+    /// style transitions (hover, focus, pressed, etc.) to the quads.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let (quads, text) = ViewTree::merge_animated_render_data(&[&main_tree, &modal_tree]);
+    /// compositor.queue_positioned_text(&text);
+    /// renderer.frame(clear, time)?
+    ///     .quads(&quads)
+    ///     .present()?;
+    /// ```
+    pub fn merge_animated_render_data(trees: &[&ViewTree]) -> (Vec<Quad>, Vec<PositionedText>) {
+        let mut all_quads = Vec::new();
+        let mut all_text = Vec::new();
+
+        for tree in trees {
+            let (quads, text) = tree.generate_animated_render_data();
+            all_quads.extend(quads);
+            all_text.extend(text);
+        }
+
+        // Stable sort by z-index preserves tree order for equal z values
+        all_quads.sort_by(|a, b| {
+            a.position[2]
+                .partial_cmp(&b.position[2])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        (all_quads, all_text)
     }
 
     /// Generates GPU-ready QuadInstances with materials auto-registered.
@@ -1901,6 +2006,8 @@ impl ViewTree {
     /// style interpolation based on current animation state for hover, focus,
     /// selected, pressed, and disabled states.
     ///
+    /// Z-indices are cumulative (see [`generate_quads`](Self::generate_quads)).
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -1917,7 +2024,7 @@ impl ViewTree {
     pub fn generate_animated_quads(&self) -> Vec<Quad> {
         let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
         if self.root_node.is_some() {
-            self.generate_animated_quads_recursive(&self.root, 0.0, 0.0, &mut quads_with_z);
+            self.generate_animated_quads_recursive(&self.root, 0.0, 0.0, 0.0, &mut quads_with_z);
         }
         // Sort by z_index using stable sort to maintain tree order for equal z values
         quads_with_z.sort_by(|a, b| {
@@ -1933,6 +2040,7 @@ impl ViewTree {
         view: &View,
         parent_x: f32,
         parent_y: f32,
+        parent_z: f32,
         quads: &mut Vec<(f32, Quad)>,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
@@ -1949,6 +2057,9 @@ impl ViewTree {
 
         // Compute effective style with animations applied
         let effective_style = self.compute_effective_style(view);
+
+        // Effective z is this view's z_index plus all ancestors' z_indices
+        let effective_z = parent_z + effective_style.z_index;
 
         // Generate outline quad FIRST (renders behind the main element)
         // Outlines are used for focus rings and render outside the element bounds.
@@ -1969,7 +2080,7 @@ impl ViewTree {
             // Outline renders slightly in front to avoid being covered by parent backgrounds.
             // Since the outline is physically outside the element bounds (due to offset),
             // it will still appear as a ring around the element, not on top of it.
-            let outline_z = effective_style.z_index + 0.001;
+            let outline_z = effective_z + 0.001;
 
             quads.push((
                 outline_z,
@@ -1989,18 +2100,18 @@ impl ViewTree {
             || effective_style.inline_material.is_some()
         {
             quads.push((
-                effective_style.z_index,
+                effective_z,
                 Quad {
-                    position: [x, y, effective_style.z_index],
+                    position: [x, y, effective_z],
                     size: [width, height],
                     style: effective_style,
                 },
             ));
         }
 
-        // Recurse into children
+        // Recurse into children with accumulated z
         for child in &view.children {
-            self.generate_animated_quads_recursive(child, x, y, quads);
+            self.generate_animated_quads_recursive(child, x, y, effective_z, quads);
         }
     }
 
