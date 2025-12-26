@@ -1392,3 +1392,138 @@ fn view_tree_merge_render_data_preserves_tree_order_for_equal_z() {
     assert_eq!(quads[0].style.background, Color::RED);
     assert_eq!(quads[1].style.background, Color::BLUE);
 }
+
+// ==========================================================================
+// RenderTransform Integration Tests
+// ==========================================================================
+
+#[test]
+fn view_tree_transform_initially_none() {
+    let tree = ViewTree::new(View::new()).unwrap();
+    assert!(tree.transform().is_none());
+}
+
+#[test]
+fn view_tree_set_transform() {
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_transform(RenderTransform::with_offset(100.0, 200.0));
+
+    let transform = tree.transform().unwrap();
+    assert_eq!(transform.offset, (100.0, 200.0));
+}
+
+#[test]
+fn view_tree_clear_transform() {
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_transform(RenderTransform::with_offset(100.0, 200.0));
+    assert!(tree.transform().is_some());
+
+    tree.clear_transform();
+    assert!(tree.transform().is_none());
+}
+
+#[test]
+fn view_tree_cached_bounds_after_layout() {
+    let view = View::new().style(Style::new().width(200.0).height(150.0));
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let bounds = tree.cached_bounds().unwrap();
+    assert_eq!(bounds.width, 200.0);
+    assert_eq!(bounds.height, 150.0);
+}
+
+#[test]
+fn view_tree_generate_quads_with_offset_transform() {
+    let view = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Apply offset transform
+    tree.set_transform(RenderTransform::with_offset(50.0, 50.0));
+
+    let quads = tree.generate_quads();
+    assert_eq!(quads.len(), 1);
+    // Quad should be offset
+    assert_eq!(quads[0].position[0], 50.0);
+    assert_eq!(quads[0].position[1], 50.0);
+}
+
+#[test]
+fn view_tree_generate_quads_with_scale_transform() {
+    let view = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Apply scale transform (0.5x around center)
+    tree.set_transform(RenderTransform::new().scale(0.5));
+
+    let quads = tree.generate_quads();
+    assert_eq!(quads.len(), 1);
+    // Size should be halved
+    assert_eq!(quads[0].size[0], 50.0);
+    assert_eq!(quads[0].size[1], 50.0);
+}
+
+#[test]
+fn view_tree_generate_quads_with_opacity_transform() {
+    let view = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::from_rgba(1.0, 0.0, 0.0, 1.0)),
+    );
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Apply opacity transform
+    tree.set_transform(RenderTransform::new().opacity(0.5));
+
+    let quads = tree.generate_quads();
+    assert_eq!(quads.len(), 1);
+    // Alpha should be halved
+    assert_eq!(quads[0].style.background.a, 0.5);
+}
+
+#[test]
+fn view_tree_node_at_with_offset_transform() {
+    let view = View::new().style(Style::new().width(100.0).height(100.0));
+    let view_id = view.id();
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Without transform, (50, 50) hits the view
+    assert_eq!(tree.node_at(50.0, 50.0), Some(view_id));
+
+    // Apply offset of (100, 100)
+    tree.set_transform(RenderTransform::with_offset(100.0, 100.0));
+
+    // Now (50, 50) should NOT hit (element is at 100-200)
+    assert_eq!(tree.node_at(50.0, 50.0), None);
+
+    // But (150, 150) should hit (inverse transforms to 50, 50)
+    assert_eq!(tree.node_at(150.0, 150.0), Some(view_id));
+}
+
+#[test]
+fn view_tree_node_at_with_zero_scale_returns_none() {
+    let view = View::new().style(Style::new().width(100.0).height(100.0));
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Apply zero scale (element is invisible/unhittable)
+    tree.set_transform(RenderTransform::new().scale(0.0));
+
+    // Nothing should be hittable
+    assert!(tree.node_at(50.0, 50.0).is_none());
+}

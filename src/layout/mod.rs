@@ -45,7 +45,7 @@ pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use taffy_layout::Layout;
 pub use text_measurer::TextMeasurer;
-pub use types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect};
+pub use types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
 pub use view_tree::ViewTree;
 
 #[cfg(test)]

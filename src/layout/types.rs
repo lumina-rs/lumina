@@ -135,6 +135,154 @@ impl Default for Rect {
     }
 }
 
+/// Transform applied during render data generation.
+///
+/// Used to offset, scale, and fade ViewTree render output without modifying
+/// the underlying layout. This is useful for:
+/// - Modal overlays that animate in with scale/fade
+/// - Tooltip positioning
+/// - Sub-tree rendering at specific offsets
+///
+/// The transform is applied in this order:
+/// 1. Scale around pivot point (default: center of tree bounds)
+/// 2. Apply offset
+/// 3. Apply opacity multiplier
+///
+/// # Example
+///
+/// ```ignore
+/// // Modal open animation
+/// modal_tree.set_transform(RenderTransform {
+///     offset: (screen_center_x, screen_center_y),
+///     scale: 0.95 + 0.05 * progress,  // 0.95 → 1.0
+///     opacity: progress,               // 0.0 → 1.0
+///     pivot: None,                     // Center (default)
+/// });
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderTransform {
+    /// Position offset applied after scaling (in logical pixels).
+    pub offset: (f32, f32),
+    /// Uniform scale factor (1.0 = no scale).
+    pub scale: f32,
+    /// Opacity multiplier (1.0 = fully opaque, 0.0 = invisible).
+    pub opacity: f32,
+    /// Scale pivot point in logical pixels. `None` = center of tree bounds.
+    pub pivot: Option<(f32, f32)>,
+}
+
+impl Default for RenderTransform {
+    fn default() -> Self {
+        Self {
+            offset: (0.0, 0.0),
+            scale: 1.0,
+            opacity: 1.0,
+            pivot: None,
+        }
+    }
+}
+
+impl RenderTransform {
+    /// Creates a new transform with default values (no transformation).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a transform with only an offset.
+    pub fn with_offset(x: f32, y: f32) -> Self {
+        Self {
+            offset: (x, y),
+            ..Default::default()
+        }
+    }
+
+    /// Creates a transform with offset, scale, and opacity.
+    pub fn with_all(offset: (f32, f32), scale: f32, opacity: f32) -> Self {
+        Self {
+            offset,
+            scale,
+            opacity,
+            pivot: None,
+        }
+    }
+
+    /// Sets the offset.
+    pub fn offset(mut self, x: f32, y: f32) -> Self {
+        self.offset = (x, y);
+        self
+    }
+
+    /// Sets the scale factor.
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Sets the opacity multiplier.
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    /// Sets the pivot point for scaling.
+    pub fn pivot(mut self, x: f32, y: f32) -> Self {
+        self.pivot = Some((x, y));
+        self
+    }
+
+    /// Returns true if this transform has no effect (identity transform).
+    pub fn is_identity(&self) -> bool {
+        self.offset == (0.0, 0.0)
+            && (self.scale - 1.0).abs() < f32::EPSILON
+            && (self.opacity - 1.0).abs() < f32::EPSILON
+    }
+
+    /// Applies the scale transformation to a point, using the given bounds
+    /// to determine the default pivot (center).
+    pub fn apply_scale(&self, x: f32, y: f32, bounds: &Rect) -> (f32, f32) {
+        if (self.scale - 1.0).abs() < f32::EPSILON && self.offset == (0.0, 0.0) {
+            return (x, y);
+        }
+
+        let pivot = self.pivot.unwrap_or((
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        ));
+
+        // Scale around pivot, then apply offset
+        let scaled_x = pivot.0 + (x - pivot.0) * self.scale + self.offset.0;
+        let scaled_y = pivot.1 + (y - pivot.1) * self.scale + self.offset.1;
+        (scaled_x, scaled_y)
+    }
+
+    /// Applies the inverse transformation to a point (for hit testing).
+    ///
+    /// Returns `None` if scale is zero (element not hittable).
+    pub fn inverse_transform(&self, x: f32, y: f32, bounds: &Rect) -> Option<(f32, f32)> {
+        if self.scale.abs() < f32::EPSILON {
+            return None; // Zero scale = not hittable
+        }
+
+        if self.is_identity() {
+            return Some((x, y));
+        }
+
+        let pivot = self.pivot.unwrap_or((
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        ));
+
+        // Reverse: remove offset, then inverse-scale around pivot
+        let x_no_offset = x - self.offset.0;
+        let y_no_offset = y - self.offset.1;
+        let inv_scale = 1.0 / self.scale;
+
+        let test_x = pivot.0 + (x_no_offset - pivot.0) * inv_scale;
+        let test_y = pivot.1 + (y_no_offset - pivot.1) * inv_scale;
+        Some((test_x, test_y))
+    }
+}
+
 /// Positioned text data for rendering.
 ///
 /// Contains all information needed to render text at its computed position
@@ -406,5 +554,138 @@ mod tests {
         let error = LayoutError::TextMeasurerNotAvailable;
         let debug = format!("{:?}", error);
         assert!(debug.contains("TextMeasurerNotAvailable"));
+    }
+
+    // ==========================================================================
+    // RenderTransform Tests
+    // ==========================================================================
+
+    #[test]
+    fn render_transform_default_is_identity() {
+        let t = RenderTransform::default();
+        assert_eq!(t.offset, (0.0, 0.0));
+        assert_eq!(t.scale, 1.0);
+        assert_eq!(t.opacity, 1.0);
+        assert!(t.pivot.is_none());
+        assert!(t.is_identity());
+    }
+
+    #[test]
+    fn render_transform_with_offset() {
+        let t = RenderTransform::with_offset(100.0, 200.0);
+        assert_eq!(t.offset, (100.0, 200.0));
+        assert_eq!(t.scale, 1.0);
+        assert_eq!(t.opacity, 1.0);
+        assert!(!t.is_identity());
+    }
+
+    #[test]
+    fn render_transform_with_all() {
+        let t = RenderTransform::with_all((50.0, 50.0), 0.5, 0.8);
+        assert_eq!(t.offset, (50.0, 50.0));
+        assert_eq!(t.scale, 0.5);
+        assert_eq!(t.opacity, 0.8);
+    }
+
+    #[test]
+    fn render_transform_builder_methods() {
+        let t = RenderTransform::new()
+            .offset(10.0, 20.0)
+            .scale(2.0)
+            .opacity(0.5)
+            .pivot(100.0, 100.0);
+
+        assert_eq!(t.offset, (10.0, 20.0));
+        assert_eq!(t.scale, 2.0);
+        assert_eq!(t.opacity, 0.5);
+        assert_eq!(t.pivot, Some((100.0, 100.0)));
+    }
+
+    #[test]
+    fn render_transform_apply_scale_identity() {
+        let t = RenderTransform::default();
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let (x, y) = t.apply_scale(50.0, 50.0, &bounds);
+        assert_eq!((x, y), (50.0, 50.0));
+    }
+
+    #[test]
+    fn render_transform_apply_scale_with_offset() {
+        let t = RenderTransform::with_offset(100.0, 200.0);
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let (x, y) = t.apply_scale(50.0, 50.0, &bounds);
+        assert_eq!((x, y), (150.0, 250.0));
+    }
+
+    #[test]
+    fn render_transform_apply_scale_half_scale() {
+        // Scale 0.5 around center (50, 50)
+        let t = RenderTransform::new().scale(0.5);
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+
+        // Point at (0, 0) should move toward center
+        let (x, y) = t.apply_scale(0.0, 0.0, &bounds);
+        assert_eq!((x, y), (25.0, 25.0)); // halfway from (0,0) to (50,50)
+
+        // Point at center should stay at center
+        let (x, y) = t.apply_scale(50.0, 50.0, &bounds);
+        assert_eq!((x, y), (50.0, 50.0));
+    }
+
+    #[test]
+    fn render_transform_apply_scale_with_pivot() {
+        // Scale 0.5 around pivot at (0, 0)
+        let t = RenderTransform::new().scale(0.5).pivot(0.0, 0.0);
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+
+        // Point at (100, 100) should scale toward (0, 0)
+        let (x, y) = t.apply_scale(100.0, 100.0, &bounds);
+        assert_eq!((x, y), (50.0, 50.0));
+
+        // Pivot point should stay fixed
+        let (x, y) = t.apply_scale(0.0, 0.0, &bounds);
+        assert_eq!((x, y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn render_transform_inverse_identity() {
+        let t = RenderTransform::default();
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let result = t.inverse_transform(50.0, 50.0, &bounds);
+        assert_eq!(result, Some((50.0, 50.0)));
+    }
+
+    #[test]
+    fn render_transform_inverse_with_offset() {
+        let t = RenderTransform::with_offset(100.0, 200.0);
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        // Point at (150, 250) in transformed space should be (50, 50) in layout space
+        let result = t.inverse_transform(150.0, 250.0, &bounds);
+        assert_eq!(result, Some((50.0, 50.0)));
+    }
+
+    #[test]
+    fn render_transform_inverse_with_scale() {
+        let t = RenderTransform::new().scale(2.0);
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        // Center stays at center with scale
+        let result = t.inverse_transform(50.0, 50.0, &bounds);
+        assert_eq!(result, Some((50.0, 50.0)));
+    }
+
+    #[test]
+    fn render_transform_inverse_zero_scale_returns_none() {
+        let t = RenderTransform::new().scale(0.0);
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let result = t.inverse_transform(50.0, 50.0, &bounds);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn render_transform_is_identity_checks_all_fields() {
+        assert!(RenderTransform::default().is_identity());
+        assert!(!RenderTransform::with_offset(1.0, 0.0).is_identity());
+        assert!(!RenderTransform::new().scale(0.99).is_identity());
+        assert!(!RenderTransform::new().opacity(0.99).is_identity());
     }
 }

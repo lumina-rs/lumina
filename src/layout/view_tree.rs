@@ -19,7 +19,7 @@ use super::animation::ViewAnimationState;
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive};
-use super::types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect};
+use super::types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
 
 /// A tree of views with computed layout and event handling.
 ///
@@ -69,6 +69,12 @@ pub struct ViewTree {
     /// Animation state for views with interactive styles
     animation_states: HashMap<ViewId, ViewAnimationState>,
 
+    // === Render Transform ===
+    /// Transform applied during render data generation (for overlays, modals, etc.)
+    render_transform: Option<RenderTransform>,
+    /// Cached bounds of the root view (computed during layout)
+    cached_root_bounds: Option<Rect>,
+
     // === Double-click Tracking ===
     /// When the last click occurred
     last_click_time: Instant,
@@ -113,6 +119,9 @@ impl ViewTree {
             disabled_views: HashSet::new(),
             // Animation state
             animation_states: HashMap::new(),
+            // Render transform
+            render_transform: None,
+            cached_root_bounds: None,
             // Double-click tracking
             last_click_time: now,
             last_click_pos: (0.0, 0.0),
@@ -170,6 +179,7 @@ impl ViewTree {
                 },
             )?;
         }
+        self.update_cached_bounds();
         Ok(())
     }
 
@@ -216,6 +226,7 @@ impl ViewTree {
                 },
             )?;
         }
+        self.update_cached_bounds();
         Ok(())
     }
 
@@ -230,6 +241,70 @@ impl ViewTree {
         )?;
         self.root_node = Some(root_node);
         Ok(())
+    }
+
+    // ==========================================================================
+    // Render Transform
+    // ==========================================================================
+
+    /// Sets a transform to apply when generating render data.
+    ///
+    /// The transform affects all output from [`generate_quads`], [`generate_positioned_text`],
+    /// [`generate_clipped_quads`], and their animated variants. It also affects hit testing
+    /// via [`node_at`] (pointer coordinates are inverse-transformed).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Animate a modal opening
+    /// let progress = animation.value(); // 0.0 → 1.0
+    ///
+    /// modal_tree.set_transform(RenderTransform {
+    ///     offset: (center_x, center_y),
+    ///     scale: 0.95 + 0.05 * progress,
+    ///     opacity: progress,
+    ///     pivot: None, // Scale from center
+    /// });
+    ///
+    /// renderer.frame(clear, time)?
+    ///     .add_view_tree(&main_tree)
+    ///     .add_view_tree(&modal_tree) // Transform applied automatically
+    ///     .present()?;
+    /// ```
+    pub fn set_transform(&mut self, transform: RenderTransform) {
+        self.render_transform = Some(transform);
+    }
+
+    /// Clears any render transform, returning to identity.
+    pub fn clear_transform(&mut self) {
+        self.render_transform = None;
+    }
+
+    /// Returns the current render transform, if any.
+    pub fn transform(&self) -> Option<&RenderTransform> {
+        self.render_transform.as_ref()
+    }
+
+    /// Returns the cached bounds of the root view.
+    ///
+    /// This is computed during layout and used as the default pivot point
+    /// for scaling transforms. Returns `None` if layout hasn't been computed.
+    pub fn cached_bounds(&self) -> Option<Rect> {
+        self.cached_root_bounds
+    }
+
+    /// Updates the cached root bounds from the current layout.
+    fn update_cached_bounds(&mut self) {
+        if let Some(root_node) = self.root_node {
+            if let Ok(layout) = self.layout.get_layout(root_node) {
+                self.cached_root_bounds = Some(Rect::new(
+                    layout.location.x,
+                    layout.location.y,
+                    layout.size.width,
+                    layout.size.height,
+                ));
+            }
+        }
     }
 
     // ==========================================================================
@@ -277,10 +352,21 @@ impl ViewTree {
         let Ok(layout) = self.layout.get_layout(node) else {
             return;
         };
-        let x = parent_x + layout.location.x;
-        let y = parent_y + layout.location.y;
-        let width = layout.size.width;
-        let height = layout.size.height;
+
+        // Base coordinates in layout space
+        let base_x = parent_x + layout.location.x;
+        let base_y = parent_y + layout.location.y;
+        let base_width = layout.size.width;
+        let base_height = layout.size.height;
+
+        // Apply render transform if present
+        let (x, y, width, height, opacity_mult) = if let Some(transform) = &self.render_transform {
+            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+            (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity)
+        } else {
+            (base_x, base_y, base_width, base_height, 1.0)
+        };
 
         let style = &view.style;
 
@@ -291,17 +377,23 @@ impl ViewTree {
         // Uses SDF border rendering for efficient stroke-only rendering.
         // Requires material registration via Quad::to_instance(compositor).
         if style.outline_width > 0.0 && style.outline_color.a > 0.0 {
-            let total_offset = style.outline_offset + style.outline_width / 2.0;
+            let scale = self.render_transform.as_ref().map_or(1.0, |t| t.scale);
+            let scaled_outline_width = style.outline_width * scale;
+            let scaled_outline_offset = style.outline_offset * scale;
+            let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
             let outline_radii = [
-                (style.corner_radii[0] + total_offset).max(0.0),
-                (style.corner_radii[1] + total_offset).max(0.0),
-                (style.corner_radii[2] + total_offset).max(0.0),
-                (style.corner_radii[3] + total_offset).max(0.0),
+                (style.corner_radii[0] * scale + total_offset).max(0.0),
+                (style.corner_radii[1] * scale + total_offset).max(0.0),
+                (style.corner_radii[2] * scale + total_offset).max(0.0),
+                (style.corner_radii[3] * scale + total_offset).max(0.0),
             ];
             // Outline renders slightly in front to avoid being covered by parent backgrounds.
             // Since the outline is physically outside the element bounds (due to offset),
             // it will still appear as a ring around the element, not on top of it.
             let outline_z = effective_z + 0.001;
+
+            let mut outline_color = style.outline_color;
+            outline_color.a *= opacity_mult;
 
             quads.push((
                 outline_z,
@@ -309,7 +401,7 @@ impl ViewTree {
                     position: [x - total_offset, y - total_offset, outline_z],
                     size: [width + total_offset * 2.0, height + total_offset * 2.0],
                     style: Style::new()
-                        .border(style.outline_width, style.outline_color)
+                        .border(scaled_outline_width, outline_color)
                         .corner_radii(outline_radii),
                 },
             ));
@@ -317,19 +409,30 @@ impl ViewTree {
 
         // Only generate a quad if the view has visible content
         if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
+            let mut quad_style = style.clone();
+            // Apply opacity transform
+            quad_style.background.a *= opacity_mult;
+            quad_style.border_color.a *= opacity_mult;
+            // Scale corner radii
+            if let Some(transform) = &self.render_transform {
+                for radius in &mut quad_style.corner_radii {
+                    *radius *= transform.scale;
+                }
+            }
+
             quads.push((
                 effective_z,
                 Quad {
                     position: [x, y, effective_z],
                     size: [width, height],
-                    style: style.clone(),
+                    style: quad_style,
                 },
             ));
         }
 
-        // Recurse into children with accumulated z
+        // Recurse into children with accumulated z (using base coordinates for layout)
         for child in &view.children {
-            self.generate_quads_recursive(child, x, y, effective_z, quads);
+            self.generate_quads_recursive(child, base_x, base_y, effective_z, quads);
         }
     }
 
@@ -385,26 +488,48 @@ impl ViewTree {
         let Ok(layout) = self.layout.get_layout(node) else {
             return;
         };
-        let x = parent_x + layout.location.x;
-        let y = parent_y + layout.location.y;
-        let width = layout.size.width;
-        let height = layout.size.height;
+
+        // Base coordinates in layout space
+        let base_x = parent_x + layout.location.x;
+        let base_y = parent_y + layout.location.y;
+        let base_width = layout.size.width;
+        let base_height = layout.size.height;
+
+        // Apply render transform if present
+        let (x, y, width, height, opacity_mult) = if let Some(transform) = &self.render_transform {
+            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+            (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity)
+        } else {
+            (base_x, base_y, base_width, base_height, 1.0)
+        };
 
         let style = &view.style;
         let effective_z = parent_z + style.z_index;
 
         // Generate quad for this view if it has visible content
         if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
+            let mut quad_style = style.clone();
+            // Apply opacity transform
+            quad_style.background.a *= opacity_mult;
+            quad_style.border_color.a *= opacity_mult;
+            // Scale corner radii
+            if let Some(transform) = &self.render_transform {
+                for radius in &mut quad_style.corner_radii {
+                    *radius *= transform.scale;
+                }
+            }
+
             let quad = Quad {
                 position: [x, y, effective_z],
                 size: [width, height],
-                style: style.clone(),
+                style: quad_style,
             };
 
             quads.push((effective_z, current_clip, quad));
         }
 
-        // Determine clip rect for children
+        // Determine clip rect for children (in transformed space)
         let child_clip = if style.overflow == Overflow::Hidden {
             let view_bounds = [x, y, width, height];
             Some(Self::intersect_clip_rects(current_clip, view_bounds))
@@ -413,8 +538,9 @@ impl ViewTree {
         };
 
         // Recurse into children with accumulated z and potentially new clip rect
+        // (using base coordinates for layout traversal)
         for child in &view.children {
-            self.generate_clipped_quads_recursive(child, x, y, effective_z, child_clip, quads);
+            self.generate_clipped_quads_recursive(child, base_x, base_y, effective_z, child_clip, quads);
         }
     }
 
@@ -515,8 +641,9 @@ impl ViewTree {
             return;
         };
 
-        let x = parent_x + layout.location.x;
-        let y = parent_y + layout.location.y;
+        // Base coordinates in layout space
+        let base_x = parent_x + layout.location.x;
+        let base_y = parent_y + layout.location.y;
         let view_width = layout.size.width;
         let view_height = layout.size.height;
 
@@ -531,9 +658,9 @@ impl ViewTree {
             layout.padding.left,
         ];
 
-        // Content area after padding
-        let content_x = x + padding[3];
-        let content_y = y + padding[0];
+        // Content area after padding (in layout space)
+        let content_x = base_x + padding[3];
+        let content_y = base_y + padding[0];
         let content_width = view_width - padding[1] - padding[3];
         let content_height = view_height - padding[0] - padding[2];
 
@@ -546,16 +673,26 @@ impl ViewTree {
                 .copied()
                 .unwrap_or((0.0, tc.line_height));
 
-            let text_x = match tc.align {
+            // Compute text position in layout space
+            let layout_text_x = match tc.align {
                 TextAlign::Start => content_x,
                 TextAlign::Center => content_x + (content_width - text_width) / 2.0,
                 TextAlign::End => content_x + content_width - text_width,
             };
 
-            let text_y = match tc.valign {
+            let layout_text_y = match tc.valign {
                 TextValign::Top => content_y,
                 TextValign::Center => content_y + (content_height - text_height) / 2.0,
                 TextValign::Bottom => content_y + content_height - text_height,
+            };
+
+            // Apply render transform if present
+            let (final_text_x, final_text_y, scale, opacity_mult) = if let Some(transform) = &self.render_transform {
+                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                let (tx, ty) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
+                (tx, ty, transform.scale, transform.opacity)
+            } else {
+                (layout_text_x, layout_text_y, 1.0, 1.0)
             };
 
             // For Clip/Ellipsis/MiddleEllipsis modes, use measured text_width to prevent unwanted wrapping.
@@ -573,23 +710,41 @@ impl ViewTree {
                 tc.overflow,
                 TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
             );
+
+            // Transform clip bounds if present
             let clip_bounds = if needs_clipping {
-                Some([content_x, content_y, content_width, content_height])
+                if let Some(transform) = &self.render_transform {
+                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                    let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
+                    Some([clip_x, clip_y, content_width * scale, content_height * scale])
+                } else {
+                    Some([content_x, content_y, content_width, content_height])
+                }
             } else {
                 None
             };
 
+            // Apply opacity to color
+            let color = [
+                tc.color.r,
+                tc.color.g,
+                tc.color.b,
+                tc.color.a * opacity_mult,
+            ];
+
+            // Note: font_size is NOT scaled - we scale positions and bounds instead
+            // This keeps text crisp (fonts are hinted for specific sizes)
             text_items.push(PositionedText {
                 view_id: view.id(),
                 text: tc.text.clone(),
-                x: text_x,
-                y: text_y,
+                x: final_text_x,
+                y: final_text_y,
                 z_index: effective_z,
-                width: effective_width,
-                height: text_height.min(content_height),
+                width: effective_width * scale,
+                height: text_height.min(content_height) * scale,
                 font_size: tc.font_size,
                 line_height: tc.line_height,
-                color: [tc.color.r, tc.color.g, tc.color.b, tc.color.a],
+                color,
                 overflow: tc.overflow,
                 clip_bounds,
                 shadow: tc.shadow,
@@ -599,8 +754,9 @@ impl ViewTree {
             });
         }
 
+        // Recurse with base coordinates for layout traversal
         for child in &view.children {
-            self.generate_text_recursive(child, x, y, effective_z, text_items);
+            self.generate_text_recursive(child, base_x, base_y, effective_z, text_items);
         }
     }
 
@@ -744,8 +900,19 @@ impl ViewTree {
     ///
     /// Returns the `ViewId` of the deepest (most nested) view that contains
     /// the point, or `None` if no view is at that location.
+    ///
+    /// If a render transform is set, the input coordinates are inverse-transformed
+    /// before hit testing, so clicks on a scaled/offset tree work correctly.
     pub fn node_at(&self, x: f32, y: f32) -> Option<ViewId> {
-        self.node_at_recursive(&self.root, 0.0, 0.0, x, y)
+        // Inverse-transform the test point if we have a render transform
+        let (test_x, test_y) = if let Some(transform) = &self.render_transform {
+            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0));
+            transform.inverse_transform(x, y, &bounds)?
+        } else {
+            (x, y)
+        };
+
+        self.node_at_recursive(&self.root, 0.0, 0.0, test_x, test_y)
     }
 
     /// Finds the deepest view at the given point (Vec2 variant).
@@ -2050,13 +2217,33 @@ impl ViewTree {
         let Ok(layout) = self.layout.get_layout(node) else {
             return;
         };
-        let x = parent_x + layout.location.x;
-        let y = parent_y + layout.location.y;
-        let width = layout.size.width;
-        let height = layout.size.height;
+
+        // Base coordinates in layout space
+        let base_x = parent_x + layout.location.x;
+        let base_y = parent_y + layout.location.y;
+        let base_width = layout.size.width;
+        let base_height = layout.size.height;
+
+        // Apply render transform if present
+        let (x, y, width, height, opacity_mult) = if let Some(transform) = &self.render_transform {
+            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+            (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity)
+        } else {
+            (base_x, base_y, base_width, base_height, 1.0)
+        };
 
         // Compute effective style with animations applied
-        let effective_style = self.compute_effective_style(view);
+        let mut effective_style = self.compute_effective_style(view);
+
+        // Apply render transform to style
+        effective_style.background.a *= opacity_mult;
+        effective_style.border_color.a *= opacity_mult;
+        if let Some(transform) = &self.render_transform {
+            for radius in &mut effective_style.corner_radii {
+                *radius *= transform.scale;
+            }
+        }
 
         // Effective z is this view's z_index plus all ancestors' z_indices
         let effective_z = parent_z + effective_style.z_index;
@@ -2066,8 +2253,10 @@ impl ViewTree {
         // Uses SDF border rendering for efficient stroke-only rendering.
         // Requires material registration via Quad::to_instance(compositor).
         if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
-            // Total offset from element edge to outline center
-            let total_offset = effective_style.outline_offset + effective_style.outline_width / 2.0;
+            let scale = self.render_transform.as_ref().map_or(1.0, |t| t.scale);
+            let scaled_outline_width = effective_style.outline_width * scale;
+            let scaled_outline_offset = effective_style.outline_offset * scale;
+            let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
 
             // Expand corner radii to maintain consistent gap around corners
             let outline_radii = [
@@ -2082,13 +2271,16 @@ impl ViewTree {
             // it will still appear as a ring around the element, not on top of it.
             let outline_z = effective_z + 0.001;
 
+            let mut outline_color = effective_style.outline_color;
+            outline_color.a *= opacity_mult;
+
             quads.push((
                 outline_z,
                 Quad {
                     position: [x - total_offset, y - total_offset, outline_z],
                     size: [width + total_offset * 2.0, height + total_offset * 2.0],
                     style: Style::new()
-                        .border(effective_style.outline_width, effective_style.outline_color)
+                        .border(scaled_outline_width, outline_color)
                         .corner_radii(outline_radii),
                 },
             ));
@@ -2109,9 +2301,9 @@ impl ViewTree {
             ));
         }
 
-        // Recurse into children with accumulated z
+        // Recurse into children with accumulated z (using base coordinates for layout)
         for child in &view.children {
-            self.generate_animated_quads_recursive(child, x, y, effective_z, quads);
+            self.generate_animated_quads_recursive(child, base_x, base_y, effective_z, quads);
         }
     }
 
