@@ -10,6 +10,135 @@ use std::sync::Arc;
 use crate::api::Color;
 use crate::backend::buffers::QuadInstance;
 
+/// A render item for the unified render queue.
+///
+/// The compositor uses painter's algorithm for correct transparency: all render
+/// items (quads and text) are sorted by z-index and rendered back-to-front.
+/// This ensures that semi-transparent quads correctly blend with content behind them.
+#[cfg(feature = "text")]
+#[derive(Clone)]
+pub enum RenderItem {
+    /// A quad instance to render.
+    Quad(QuadInstance),
+    /// A text item to render (will be shaped into glyphs during rendering).
+    Text(QueuedText),
+}
+
+#[cfg(feature = "text")]
+impl RenderItem {
+    /// Returns the z-index for sorting.
+    pub fn z_index(&self) -> f32 {
+        match self {
+            RenderItem::Quad(q) => q.position[2],
+            RenderItem::Text(t) => t.z_index,
+        }
+    }
+}
+
+/// A batch of consecutive render items of the same type.
+///
+/// Items are grouped into batches to minimize pipeline switches during rendering.
+/// For example, `[Quad(z=10), Quad(z=20), Text(z=30), Quad(z=50)]` becomes:
+/// - `QuadBatch { start: 0, count: 2 }` (indices into sorted_quads)
+/// - `TextBatch([Text(z=30)])`
+/// - `QuadBatch { start: 2, count: 1 }`
+#[cfg(feature = "text")]
+pub enum RenderBatch {
+    /// Range of consecutive quads in the sorted buffer.
+    /// Uses instance ranges for efficient GPU rendering without multiple uploads.
+    Quads {
+        /// Start index in the sorted quad buffer.
+        start: u32,
+        /// Number of quads in this batch.
+        count: u32,
+    },
+    /// A batch of consecutive text items.
+    Text(Vec<QueuedText>),
+}
+
+/// Result of sorting render items by z-index.
+///
+/// Contains all quads in a single sorted buffer (for one GPU upload) plus
+/// batches that reference ranges into that buffer or own text items.
+#[cfg(feature = "text")]
+pub struct SortedRenderData {
+    /// All quads sorted by z-index, ready for single buffer upload.
+    pub sorted_quads: Vec<QuadInstance>,
+    /// Batches in z-sorted order. Quad batches reference ranges in `sorted_quads`.
+    pub batches: Vec<RenderBatch>,
+}
+
+#[cfg(feature = "text")]
+impl SortedRenderData {
+    /// Creates sorted render data from quads and text items using painter's algorithm.
+    ///
+    /// Items are sorted by z-index (back-to-front) and grouped into consecutive batches
+    /// of the same type. All quads are collected into a single sorted buffer for
+    /// efficient GPU upload, with batches referencing ranges into that buffer.
+    ///
+    /// # Arguments
+    /// * `quads` - Quad instances to include
+    /// * `text` - Text items to include (excluding vibrant text which renders separately)
+    ///
+    /// # Returns
+    /// Sorted render data with quads buffer and batch list.
+    pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>) -> Self {
+        // Collect all items with their z-indices
+        let mut items: Vec<RenderItem> = Vec::with_capacity(quads.len() + text.len());
+
+        for quad in quads {
+            items.push(RenderItem::Quad(*quad));
+        }
+        for t in text {
+            items.push(RenderItem::Text(t));
+        }
+
+        // Sort by z-index (back-to-front for painter's algorithm)
+        items.sort_by(|a, b| {
+            a.z_index()
+                .partial_cmp(&b.z_index())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        // Build sorted_quads buffer and batches with ranges
+        let mut sorted_quads: Vec<QuadInstance> = Vec::with_capacity(quads.len());
+        let mut batches: Vec<RenderBatch> = Vec::new();
+
+        for item in items {
+            match item {
+                RenderItem::Quad(q) => {
+                    let quad_index = sorted_quads.len() as u32;
+                    sorted_quads.push(q);
+
+                    // Try to extend existing quad batch
+                    if let Some(RenderBatch::Quads { count, .. }) = batches.last_mut() {
+                        *count += 1;
+                    } else {
+                        batches.push(RenderBatch::Quads {
+                            start: quad_index,
+                            count: 1,
+                        });
+                    }
+                }
+                RenderItem::Text(t) => {
+                    // Try to extend existing text batch
+                    if let Some(RenderBatch::Text(texts)) = batches.last_mut() {
+                        texts.push(t);
+                    } else {
+                        batches.push(RenderBatch::Text(vec![t]));
+                    }
+                }
+            }
+        }
+
+        Self {
+            sorted_quads,
+            batches,
+        }
+    }
+
+}
+
 /// Configuration for vibrant (backdrop-adaptive) text rendering.
 ///
 /// Vibrant text automatically adjusts its color based on the luminance

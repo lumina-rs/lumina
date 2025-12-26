@@ -1478,12 +1478,16 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f32,
     ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
-
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
-        let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+        // Convert clear_color to wgpu::Color
+        let wgpu_clear_color = clear_color.map(|c| wgpu::Color {
+            r: c.r as f64,
+            g: c.g as f64,
+            b: c.b as f64,
+            a: c.a as f64,
+        }).unwrap_or(wgpu::Color::TRANSPARENT);
 
         // Prepare push constants
         let push_constants = SdfPushConstants::without_cursor(
@@ -1491,38 +1495,180 @@ impl Compositor {
             time,
         );
 
-        // Scale and upload instance data (no z-normalization needed - using painter's algorithm)
-        let count = quads.len();
-        if count > 0 {
-            self.state.scaled_quad_buffer.clear();
-            self.state.scaled_quad_buffer.extend(quads.iter().map(|q| {
-                if needs_scaling {
-                    q.scaled(scale)
-                } else {
-                    *q
-                }
-            }));
+        // =========================================================================
+        // Unified rendering: interleave quads and text by z-index (painter's algorithm)
+        // =========================================================================
+        #[cfg(feature = "text")]
+        {
+            use crate::compositor::state::{RenderBatch, SortedRenderData};
 
-            queue.write_buffer(
-                resources.background_buffer.raw_buffer(),
-                0,
-                bytemuck::cast_slice(&self.state.scaled_quad_buffer),
-            );
+            // Partition text into vibrant vs non-vibrant
+            let (vibrant_text, non_vibrant_text): (Vec<_>, Vec<_>) = {
+                let queued = std::mem::take(&mut self.state.queued_text);
+                queued.into_iter().partition(|t| t.vibrant.is_some())
+            };
+
+            // Sort all items by z-index and group into batches
+            let render_data = SortedRenderData::from_items(quads, non_vibrant_text);
+
+            // Upload ALL sorted quads to GPU buffer ONCE
+            if !render_data.sorted_quads.is_empty() {
+                let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                self.state.scale_and_upload_to_buffer(
+                    &queue,
+                    &mut resources.background_buffer,
+                    &render_data.sorted_quads,
+                );
+            }
+
+            // Track if we've rendered anything yet (first batch clears, rest load)
+            let mut first_batch = true;
+
+            for batch in render_data.batches {
+                match batch {
+                    RenderBatch::Quads { start, count } => {
+                        self.render_quad_batch_to_view(
+                            encoder,
+                            target,
+                            start,
+                            count,
+                            wgpu_clear_color,
+                            &push_constants,
+                            first_batch,
+                        )?;
+                        first_batch = false;
+                    }
+                    RenderBatch::Text(text_items) => {
+                        let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+                        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+                        self.render_text_batch_to_view(
+                            &device,
+                            &queue,
+                            encoder,
+                            target,
+                            text_items,
+                            wgpu_clear_color,
+                            first_batch,
+                            width,
+                            height,
+                            scale,
+                        )?;
+                        first_batch = false;
+                    }
+                }
+            }
+
+            // If no batches were rendered, clear the screen
+            if first_batch {
+                let _render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Clear Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu_clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
+
+            // Render vibrant text last (needs scene texture for backdrop sampling)
+            if !vibrant_text.is_empty() {
+                self.state.queued_text = vibrant_text;
+                let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+                let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+                self.render_queued_text(&device, &queue, encoder, target)?;
+            }
         }
 
-        // Create render pass with optional clear
-        let load_op = match clear_color {
-            Some(color) => wgpu::LoadOp::Clear(wgpu::Color {
-                r: color.r as f64,
-                g: color.g as f64,
-                b: color.b as f64,
-                a: color.a as f64,
-            }),
-            None => wgpu::LoadOp::Load,
+        // Non-text feature: just render quads sequentially
+        #[cfg(not(feature = "text"))]
+        {
+            let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let needs_scaling = (scale - 1.0).abs() >= 0.001;
+
+            let count = quads.len();
+            if count > 0 {
+                self.state.scaled_quad_buffer.clear();
+                self.state.scaled_quad_buffer.extend(quads.iter().map(|q| {
+                    if needs_scaling { q.scaled(scale) } else { *q }
+                }));
+                queue.write_buffer(
+                    resources.background_buffer.raw_buffer(),
+                    0,
+                    bytemuck::cast_slice(&self.state.scaled_quad_buffer),
+                );
+            }
+
+            let load_op = if clear_color.is_some() {
+                wgpu::LoadOp::Clear(wgpu_clear_color)
+            } else {
+                wgpu::LoadOp::Load
+            };
+
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Overlay Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: load_op,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            if count > 0 {
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                render_pass.draw(0..6, 0..count as u32);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Renders a range of quads to a view (helper for render_to_view unified batching).
+    #[cfg(feature = "text")]
+    fn render_quad_batch_to_view(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        start: u32,
+        count: u32,
+        clear_color: wgpu::Color,
+        push_constants: &SdfPushConstants,
+        is_first: bool,
+    ) -> Result<(), CompositorError> {
+        if count == 0 {
+            return Ok(());
+        }
+
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+        let load_op = if is_first {
+            wgpu::LoadOp::Clear(clear_color)
+        } else {
+            wgpu::LoadOp::Load
         };
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Overlay Pass"),
+            label: Some("Lumina Quad Batch Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 resolve_target: None,
@@ -1537,24 +1683,61 @@ impl Compositor {
             occlusion_query_set: None,
         });
 
-        if count > 0 {
-            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-            render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-            render_pass.draw(0..6, 0..count as u32);
+        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+        render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+        render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+        render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+        render_pass.draw(0..6, start..start + count);
+
+        Ok(())
+    }
+
+    /// Renders a batch of text items to a view (helper for render_to_view unified batching).
+    ///
+    /// If is_first is true, clears the target first before rendering text.
+    #[cfg(feature = "text")]
+    fn render_text_batch_to_view(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        text_items: Vec<crate::compositor::state::QueuedText>,
+        clear_color: wgpu::Color,
+        is_first: bool,
+        _width: u32,
+        _height: u32,
+        _scale: f32,
+    ) -> Result<(), CompositorError> {
+        if text_items.is_empty() {
+            return Ok(());
         }
 
-        // Drop render_pass before using encoder again
-        drop(render_pass);
+        // If this is the first batch, we need to clear the target first
+        // (the existing text rendering methods always use LoadOp::Load)
+        if is_first {
+            let _render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Clear Before Text"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
 
-        // Render queued text (high-level text API)
-        // Clone Arcs to avoid borrow conflict with self
-        let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
-        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
-        self.render_queued_text(&device, &queue, encoder, target)?;
+        // Put text items in queue and use existing rendering infrastructure
+        self.state.queued_text = text_items;
+        self.render_queued_text(device, queue, encoder, target)?;
 
         Ok(())
     }

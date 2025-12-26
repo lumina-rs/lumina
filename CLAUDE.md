@@ -118,6 +118,25 @@ Don't stop at "update the struct"—follow data to where it's used.
 - Don't create abstractions for one-time operations
 - Don't design for hypothetical future requirements
 
+### Decision Making
+
+When choosing between implementation approaches:
+
+1. **Write pseudocode for ALL viable approaches before implementing any.** "30 seconds of analysis" is not analysis.
+2. **"More complex" is not a valid dismissal.** Quantify the difference: lines of code, concepts introduced, maintenance burden. If you can't quantify it, you haven't analyzed it.
+3. **Don't optimize for task completion speed over correctness.** Showing quick progress with a worse approach wastes more time than doing it right.
+4. **Standard patterns are not over-engineering.** GPU: single upload + instance ranges. Data structures: appropriate for access patterns. These are correct, not complex.
+5. **Follow the money (data).** Trace where data flows. If approach A writes to GPU 5 times and approach B writes once, B is probably better regardless of "bookkeeping."
+
+### Completion Criteria
+
+A task is **not complete** until:
+
+1. **All code paths are updated.** If a feature has multiple render paths (simple, feedback, backdrop), updating one is not "done."
+2. **User stories are satisfied.** Check `docs/reference/user_stories.md`. "Most use cases" is meaningless—which specific user stories work?
+3. **Tests pass.** Not just "the tests I ran" but the relevant test suite.
+4. **You can state what's incomplete.** If you're tempted to say "could be updated later for consistency," that's a sign it's not done—either finish it or explicitly list it as remaining work with specific user impact.
+
 ### Refactoring
 
 **A refactor changes structure, not behavior.** Copy first, adapt second. Run tests before AND after—output should be identical. If old code is complex, understand why before simplifying.
