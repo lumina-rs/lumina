@@ -138,7 +138,7 @@ pub use compositor::{
     OverlayConfig, RenderRequest, VibrancyBlendMode, WarpMode,
 };
 #[cfg(feature = "text")]
-pub use compositor::TextBuilder;
+pub use compositor::{TextBuilder, VibrantTextConfig};
 
 // Pipeline pre-warming (always available)
 pub use backend::pipelines::{Pipeline, PipelineSet, PipelineSetBuilder};

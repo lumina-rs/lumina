@@ -169,6 +169,18 @@ impl GoldenTest {
             return Err(GoldenTestError::GoldenNotFound(golden_path));
         }
 
+        // UPDATE_GOLDEN mode: overwrite existing golden with new render
+        if self.create_if_missing {
+            self.save_image(&golden_path, rendered, width, height)?;
+            return Ok(ComparisonResult {
+                matches: true,
+                mean_error: 0.0,
+                max_error: 0,
+                differing_pixels: 0,
+                total_pixels: (width * height) as usize,
+            });
+        }
+
         // Load golden image
         let golden_img = image::open(&golden_path)
             .map_err(|e| GoldenTestError::ImageError(e.to_string()))?

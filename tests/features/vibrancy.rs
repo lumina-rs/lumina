@@ -1,4 +1,4 @@
-//! Integration tests for Phase 15 Adaptive Vibrancy system.
+//! Integration tests for Adaptive Vibrancy system.
 
 use lumina::compositor::{AdaptiveVibrancyConfig, MaterialQuality, VibrancyBlendMode};
 

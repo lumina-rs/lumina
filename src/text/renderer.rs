@@ -2003,8 +2003,9 @@ mod tests {
 
     #[test]
     fn text_instance_size() {
-        // TextInstance should be exactly 80 bytes for GPU alignment
-        assert_eq!(std::mem::size_of::<TextInstance>(), 80);
+        // TextInstance should be exactly 96 bytes for GPU alignment
+        // (includes z_index field added for depth ordering)
+        assert_eq!(std::mem::size_of::<TextInstance>(), 96);
     }
 
     #[test]

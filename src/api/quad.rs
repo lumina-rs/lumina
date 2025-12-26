@@ -113,6 +113,22 @@ impl Quad {
         self
     }
 
+    /// Returns a new Quad with position offset applied.
+    ///
+    /// Useful for positioning sub-trees or overlays relative to a parent coordinate.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let offset_quad = quad.with_offset(100.0, 50.0);
+    /// ```
+    #[inline]
+    pub fn with_offset(mut self, offset_x: f32, offset_y: f32) -> Self {
+        self.position[0] += offset_x;
+        self.position[1] += offset_y;
+        self
+    }
+
     /// Sets the size in pixels.
     #[inline]
     pub fn size(mut self, width: f32, height: f32) -> Self {
@@ -694,6 +710,20 @@ mod tests {
     fn test_quad_bounds() {
         let quad = Quad::new().at(50.0, 100.0).size(200.0, 150.0);
         assert_eq!(quad.bounds(), [50.0, 100.0, 200.0, 150.0]);
+    }
+
+    #[test]
+    fn test_quad_with_offset() {
+        let quad = Quad::new().at(100.0, 200.0).z(10.0);
+        let offset = quad.with_offset(50.0, 25.0);
+        assert_eq!(offset.position, [150.0, 225.0, 10.0]); // z unchanged
+    }
+
+    #[test]
+    fn test_quad_with_offset_negative() {
+        let quad = Quad::new().at(100.0, 200.0);
+        let offset = quad.with_offset(-30.0, -50.0);
+        assert_eq!(offset.position, [70.0, 150.0, 0.0]);
     }
 
     // ==========================================================================

@@ -64,6 +64,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 use crate::api::Quad;
+use crate::backend::textures::TextureManager;
 use crate::compositor::{
     Compositor, CompositorBuilder, CompositorError, FeedbackConfig,
 };
@@ -207,6 +208,9 @@ pub struct Renderer<'window> {
 
     // Delegate all rendering to Compositor
     compositor: Compositor,
+
+    // Texture management
+    textures: TextureManager,
 
     // Renderer-specific state
     presentation_mode: PresentationMode,
@@ -356,6 +360,9 @@ impl<'window> Renderer<'window> {
 
         let compositor = builder.build(device.clone(), queue.clone(), surface_format)?;
 
+        // Create texture manager
+        let textures = TextureManager::new(&device);
+
         Ok(Self {
             instance,
             adapter,
@@ -365,6 +372,7 @@ impl<'window> Renderer<'window> {
             surface_config,
             surface_caps,
             compositor,
+            textures,
             presentation_mode,
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
@@ -403,6 +411,15 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    /// Returns a clone of the device Arc.
+    ///
+    /// Useful when you need to hold a device reference while also borrowing
+    /// other parts of the renderer mutably (e.g., textures).
+    #[inline]
+    pub fn device_arc(&self) -> std::sync::Arc<wgpu::Device> {
+        self.device.clone()
     }
 
     /// Returns a reference to the command queue.
@@ -586,6 +603,138 @@ impl<'window> Renderer<'window> {
         &mut self.compositor
     }
 
+    /// Returns a reference to the texture manager.
+    ///
+    /// Use this to query texture information without needing mutable access.
+    #[inline]
+    pub fn textures(&self) -> &TextureManager {
+        &self.textures
+    }
+
+    /// Returns a mutable reference to the texture manager.
+    ///
+    /// Use this for:
+    /// - Loading textures: `renderer.textures_mut().load_png(...)`
+    /// - Updating textures: `renderer.textures_mut().update(...)`
+    /// - Creating procedural textures: `renderer.textures_mut().create_procedural(...)`
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Load a texture
+    /// let layout = renderer.compositor().texture_bind_group_layout().unwrap();
+    /// let tex_id = renderer.textures_mut().load_png(
+    ///     renderer.device(),
+    ///     renderer.queue(),
+    ///     layout,
+    ///     include_bytes!("assets/icon.png"),
+    ///     Some("Icon"),
+    /// )?;
+    ///
+    /// // Use in a quad
+    /// let quad = Quad::new()
+    ///     .at(100.0, 100.0)
+    ///     .size(64.0, 64.0)
+    ///     .with_texture(tex_id, 1.0);
+    /// ```
+    #[inline]
+    pub fn textures_mut(&mut self) -> &mut TextureManager {
+        &mut self.textures
+    }
+
+    /// Returns the texture bind group layout from the compositor.
+    ///
+    /// This is a convenience method equivalent to
+    /// `renderer.compositor().texture_bind_group_layout()`.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized yet.
+    #[inline]
+    pub fn texture_bind_group_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.compositor.texture_bind_group_layout()
+    }
+
+    /// Creates a procedural texture using a generator function.
+    ///
+    /// This is a convenience method that avoids borrow conflicts when loading
+    /// textures. Equivalent to calling `textures_mut().create_procedural()`
+    /// with the device, queue, and layout.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    pub fn create_procedural_texture<F>(
+        &mut self,
+        width: u32,
+        height: u32,
+        generator: F,
+        label: Option<&str>,
+    ) -> Option<crate::api::TextureId>
+    where
+        F: Fn(u32, u32) -> [u8; 4],
+    {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(self.textures.create_procedural(
+            &self.device,
+            &self.queue,
+            layout,
+            width,
+            height,
+            generator,
+            label,
+        ))
+    }
+
+    /// Loads a texture from raw RGBA pixel data.
+    ///
+    /// This is a convenience method that avoids borrow conflicts when loading
+    /// textures. Equivalent to calling `textures_mut().load_rgba()` with the
+    /// device, queue, and layout.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    pub fn load_rgba_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        label: Option<&str>,
+    ) -> Option<crate::api::TextureId> {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(self.textures.load_rgba(
+            &self.device,
+            &self.queue,
+            layout,
+            width,
+            height,
+            pixels,
+            label,
+        ))
+    }
+
+    /// Loads a texture from raw RGBA pixel data with options.
+    ///
+    /// This is a convenience method that avoids borrow conflicts when loading
+    /// textures. Use this for mipmapped textures.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    pub fn load_rgba_texture_with_options(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        label: Option<&str>,
+        options: crate::backend::textures::TextureOptions,
+    ) -> Option<crate::api::TextureId> {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(self.textures.load_rgba_with_options(
+            &self.device,
+            &self.queue,
+            layout,
+            width,
+            height,
+            pixels,
+            label,
+            options,
+        ))
+    }
+
     /// Begins a new frame for rendering.
     ///
     /// Returns a [`Frame`] builder that collects draw commands. Call `.present()`
@@ -627,6 +776,8 @@ impl<'window> Renderer<'window> {
             time,
             quads: None,
             cursor: None, // None means use renderer's internal cursor
+            texture: None,
+            texture_id: None,
             #[cfg(feature = "text")]
             view_tree_quads: None,
             #[cfg(feature = "text")]
@@ -884,6 +1035,10 @@ pub struct Frame<'r, 'window> {
     time: f32,
     quads: Option<&'r [Quad]>,
     cursor: Option<&'r CursorPosition>,
+    /// Texture bind group for quads that use textures
+    texture: Option<&'r wgpu::BindGroup>,
+    /// Texture ID for deferred bind group lookup (avoids borrow conflicts)
+    texture_id: Option<crate::api::TextureId>,
     /// Owned quads from ViewTree (feature-gated to avoid allocation when not used)
     #[cfg(feature = "text")]
     view_tree_quads: Option<Vec<Quad>>,
@@ -950,6 +1105,62 @@ impl<'r, 'window> Frame<'r, 'window> {
     #[inline]
     pub fn cursor(mut self, cursor: &'r CursorPosition) -> Self {
         self.cursor = Some(cursor);
+        self
+    }
+
+    /// Binds a texture for quads that use textures.
+    ///
+    /// When quads have `with_texture(texture_id, blend)` set, the compositor
+    /// samples from this bound texture. Only one texture can be bound per frame.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Load texture once
+    /// let layout = renderer.texture_bind_group_layout().unwrap();
+    /// let tex_id = renderer.textures_mut().load_png(
+    ///     renderer.device(),
+    ///     renderer.queue(),
+    ///     layout,
+    ///     include_bytes!("assets/icon.png"),
+    ///     Some("Icon"),
+    /// )?;
+    ///
+    /// // Each frame
+    /// let bind_group = renderer.textures().bind_group(tex_id).unwrap();
+    /// renderer.frame(clear, time)?
+    ///     .with_texture(bind_group)
+    ///     .quads(&[
+    ///         Quad::new()
+    ///             .at(100.0, 100.0)
+    ///             .size(64.0, 64.0)
+    ///             .with_texture(tex_id, 1.0)
+    ///     ])
+    ///     .present()?;
+    /// ```
+    #[inline]
+    pub fn with_texture(mut self, bind_group: &'r wgpu::BindGroup) -> Self {
+        self.texture = Some(bind_group);
+        self
+    }
+
+    /// Sets a texture by ID for deferred bind group lookup.
+    ///
+    /// This avoids borrow checker conflicts when the texture bind group
+    /// lookup would conflict with mutable borrows of the renderer.
+    /// The bind group is looked up during `present()`.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let texture_id = renderer.load_rgba_texture(64, 64, &pixels, None)?;
+    /// renderer.frame(clear, time)?
+    ///     .with_texture_id(texture_id)
+    ///     .quads(&quads)
+    ///     .present()?;
+    /// ```
+    #[inline]
+    pub fn with_texture_id(mut self, id: crate::api::TextureId) -> Self {
+        self.texture_id = Some(id);
         self
     }
 
@@ -1167,6 +1378,16 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(not(feature = "text"))]
         let quads = self.quads.unwrap_or(&[]);
 
+        // Resolve texture - prefer direct bind group, fall back to ID lookup
+        // Note: Avoid closure to prevent borrow conflict with compositor
+        let texture = if let Some(t) = self.texture {
+            Some(t)
+        } else if let Some(id) = self.texture_id {
+            self.renderer.textures.bind_group(id)
+        } else {
+            None
+        };
+
         // Use auto-backdrop rendering which automatically detects materials
         // with backdrop blur and handles them correctly
         // Use internal cursor if none explicitly set (late-latching)
@@ -1180,7 +1401,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 quads,
                 clear_color: self.clear_color,
                 time: self.time,
-                texture: None,
+                texture,
                 cursor: Some(cursor),
             },
         )?;

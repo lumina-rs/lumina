@@ -11,6 +11,9 @@
 //!    as the single source of truth. This is the recommended pattern for most UIs as it
 //!    enables the visual inspector without maintaining parallel representations.
 //!
+//! This demo uses `Renderer::frame().quads().present()` which handles backdrop blur
+//! automatically via the style's `backdrop` and `backdrop_blur` properties.
+//!
 //! Controls:
 //! - Space: Toggle blur on/off
 //! - Up/Down: Adjust blur strength
@@ -21,9 +24,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::backend::RenderError;
 use lumina::Quad;
-use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, RenderRequest};
+use lumina::Renderer;
 
 // ViewTree is always used for foreground rendering, inspector is optional
 use lumina::{
@@ -31,7 +34,7 @@ use lumina::{
 };
 
 #[cfg(feature = "dev-tools")]
-use lumina::{Inspector, Key, Quad};
+use lumina::{Inspector, Key};
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -41,94 +44,21 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 const FPS_SAMPLE_COUNT: usize = 120;
 
-/// GPU state for rendering.
-struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&surface_caps),
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
-        surface.configure(&device, &surface_config);
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_config,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-}
-
 struct BackdropApp {
     window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
+    renderer: Option<Renderer<'static>>,
     start_time: Instant,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     blur_radius: f32,
+    blur_enabled: bool,
     /// ViewTree is the single source of truth for foreground panel layout.
     /// This is used both for rendering (via generate_quads()) and for inspector hit-testing.
     view_tree: Option<ViewTree>,
     /// Inspector for debugging layout (only available with dev-tools feature)
     #[cfg(feature = "dev-tools")]
     inspector: Inspector,
+    #[allow(dead_code)]
     mouse_pos: (f32, f32),
 }
 
@@ -136,36 +66,17 @@ impl BackdropApp {
     fn new() -> Self {
         Self {
             window: None,
-            gpu: None,
-            compositor: None,
+            renderer: None,
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             blur_radius: 16.0,
+            blur_enabled: true,
             view_tree: None,
             #[cfg(feature = "dev-tools")]
             inspector: Inspector::new(),
             mouse_pos: (0.0, 0.0),
         }
-    }
-
-    fn create_compositor(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        width: u32,
-        height: u32,
-        format: wgpu::TextureFormat,
-        scale_factor: f32,
-    ) -> Compositor {
-        let mut compositor = Compositor::new(device, queue, width, height, format, scale_factor)
-            .expect("Failed to create compositor");
-        compositor.set_backdrop_config(BackdropConfig {
-            blur_radius: 16.0,
-            downsample_factor: 0.5,
-            tint: Color::new(1.0, 1.0, 1.0, 0.9),
-            ..Default::default()
-        });
-        compositor
     }
 
     fn avg_fps(&self) -> f64 {
@@ -178,6 +89,15 @@ impl BackdropApp {
             1.0 / avg_frame_time
         } else {
             0.0
+        }
+    }
+
+    /// Rebuilds the ViewTree with current blur settings.
+    fn rebuild_view_tree(&mut self) {
+        if let Some(renderer) = &self.renderer {
+            let (w, h) = renderer.size();
+            let blur = if self.blur_enabled { self.blur_radius } else { 0.0 };
+            self.view_tree = Some(create_panel_view_tree(w, h, blur));
         }
     }
 }
@@ -245,44 +165,28 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 
 /// Creates the ViewTree for foreground panels.
 ///
-/// This is the **single source of truth** for foreground panel layout. The ViewTree:
-/// 1. Defines the UI structure using proper flexbox layout
-/// 2. Generates Quads for rendering via `generate_quads()`
-/// 3. Enables inspector hit-testing when dev-tools feature is enabled
-///
-/// This approach eliminates the need to maintain parallel representations
-/// (manual Quads + ViewTree) and ensures they stay in sync.
-///
-/// ## Layout Structure
-/// - Root: Full viewport, centers its content
-/// - Central Panel: 400x300, column layout with padding and gap
-///   - 3 Inner Panels: 100% width, 60px height each
-/// - Status Indicator: Absolutely positioned top-right corner
-fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
+/// When `blur_radius > 0`, the central panel will have backdrop blur enabled,
+/// which causes the Renderer's auto-detection to blur the background behind it.
+fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree {
     let panel_width = 400.0;
     let panel_height = 300.0;
 
-    // Inner content panels using proper flexbox layout.
-    // No margin needed - the parent's padding and gap handle all spacing.
+    // Inner content panels using proper flexbox layout
     let inner_views: Vec<View> = (0..3)
         .map(|i| {
             View::new()
                 .with_style(|mut s| {
                     s.background = Color::from_rgba(1.0, 1.0, 1.0, 0.1);
-                    // Use percentage width to fill parent's content area
                     s.width = Dimension::Percent(100.0);
                     s.height = Dimension::Px(60.0);
                     s.corner_radii = [12.0, 12.0, 12.0, 12.0];
-                    // No margin - gap handles inter-element spacing
                     s
                 })
                 .label(format!("Inner Panel {}", i + 1))
         })
         .collect();
 
-    // Central panel uses column flexbox with padding and gap.
-    // Padding creates space between the panel edge and content.
-    // Gap creates space between child elements.
+    // Central panel with flexbox layout and optional backdrop blur
     let central_panel = View::new()
         .with_style(|mut s| {
             s.background = Color::from_rgba(1.0, 1.0, 1.0, 0.15);
@@ -291,19 +195,20 @@ fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
             s.corner_radii = [24.0, 24.0, 24.0, 24.0];
             s.border_width = 1.0;
             s.border_color = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
-            // Column layout for vertical stacking
             s.flex_direction = FlexDirection::Column;
-            // Padding: 40px top/bottom, 30px left/right (matches create_foreground_panels)
             s.padding = [40.0, 30.0, 40.0, 30.0];
-            // Gap between inner panels (replaces the margin-based spacing)
             s.gap = 20.0;
+            // Enable backdrop blur when blur_radius > 0
+            if blur_radius > 0.0 {
+                s.backdrop = true;
+                s.backdrop_blur = blur_radius;
+            }
             s
         })
         .label("Central Panel")
         .children(inner_views);
 
-    // Status indicator using absolute positioning.
-    // Positioned in top-right corner: 20px from top, 20px from right.
+    // Status indicator - absolutely positioned
     let status_indicator = View::new()
         .with_style(|mut s| {
             s.position = Position::Absolute;
@@ -319,14 +224,12 @@ fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
         })
         .label("Status Indicator");
 
-    // Root view centers its children using flexbox.
-    // This is the proper way to center content - not margin hacks.
+    // Root view centers its children
     let root = View::new()
         .label("Root")
         .with_style(|mut s| {
             s.width = Dimension::Px(width);
             s.height = Dimension::Px(height);
-            // Center children both horizontally and vertically
             s.justify_content = JustifyContent::Center;
             s.align_items = AlignItems::Center;
             s
@@ -339,7 +242,6 @@ fn create_panel_view_tree(width: f32, height: f32) -> ViewTree {
     tree
 }
 
-/// Converts winit KeyCode to lumina Key
 #[cfg(feature = "dev-tools")]
 fn keycode_to_key(keycode: KeyCode) -> Option<Key> {
     match keycode {
@@ -364,32 +266,27 @@ impl ApplicationHandler for BackdropApp {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
 
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
+        // Create renderer - it handles all GPU setup internally
+        let mut renderer =
+            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+                .expect("Failed to create renderer");
 
-        // Initialize compositor with GPU resources and pre-warmed pipelines
-        let compositor = Self::create_compositor(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        );
+        // Configure global backdrop settings
+        renderer.compositor_mut().set_backdrop_config(lumina::compositor::BackdropConfig {
+            blur_radius: self.blur_radius,
+            downsample_factor: 0.5,
+            tint: Color::new(1.0, 1.0, 1.0, 0.9),
+            ..Default::default()
+        });
 
-        // Initialize ViewTree - this is the single source of truth for foreground panels.
-        // Used for both rendering (via generate_quads()) and inspector hit-testing.
-        let (w, h) = (
-            size.width as f32 / scale_factor,
-            size.height as f32 / scale_factor,
-        );
-        self.view_tree = Some(create_panel_view_tree(w, h));
+        // Initialize ViewTree
+        let (w, h) = renderer.size();
+        let blur = if self.blur_enabled { self.blur_radius } else { 0.0 };
+        self.view_tree = Some(create_panel_view_tree(w, h, blur));
 
         self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.compositor = Some(compositor);
+        self.renderer = Some(renderer);
         self.start_time = Instant::now();
 
         println!("Lumina Backdrop Blur Demo");
@@ -411,6 +308,11 @@ impl ApplicationHandler for BackdropApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Let renderer handle resize, scale factor, and cursor events
+        if let Some(renderer) = &mut self.renderer {
+            renderer.handle_window_event(&event);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -423,7 +325,6 @@ impl ApplicationHandler for BackdropApp {
                         if let Some(key) = keycode_to_key(keycode) {
                             let was_enabled = self.inspector.is_enabled();
                             if self.inspector.handle_key(key) {
-                                // Key was consumed by inspector
                                 if self.inspector.is_enabled() != was_enabled {
                                     println!(
                                         "Inspector: {}",
@@ -447,44 +348,44 @@ impl ApplicationHandler for BackdropApp {
                             event_loop.exit();
                         }
                         PhysicalKey::Code(KeyCode::Space) => {
-                            if let Some(compositor) = &mut self.compositor {
-                                let enabled = !compositor.backdrop_enabled();
-                                compositor.set_backdrop_enabled(enabled);
-                                println!(
-                                    "Backdrop blur: {}",
-                                    if enabled { "ENABLED" } else { "DISABLED" }
-                                );
-                            }
+                            self.blur_enabled = !self.blur_enabled;
+                            self.rebuild_view_tree();
+                            println!(
+                                "Backdrop blur: {}",
+                                if self.blur_enabled { "ENABLED" } else { "DISABLED" }
+                            );
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            if let Some(compositor) = &mut self.compositor {
-                                self.blur_radius = (self.blur_radius + 2.0).min(50.0);
-                                let mut config = *compositor.backdrop_config();
+                            self.blur_radius = (self.blur_radius + 2.0).min(50.0);
+                            self.rebuild_view_tree();
+                            // Also update global config for tint/downsample
+                            if let Some(renderer) = &mut self.renderer {
+                                let mut config = *renderer.compositor().backdrop_config();
                                 config.blur_radius = self.blur_radius;
-                                compositor.set_backdrop_config(config);
-                                println!("Blur radius: {:.1}", self.blur_radius);
+                                renderer.compositor_mut().set_backdrop_config(config);
                             }
+                            println!("Blur radius: {:.1}", self.blur_radius);
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            if let Some(compositor) = &mut self.compositor {
-                                self.blur_radius = (self.blur_radius - 2.0).max(1.0);
-                                let mut config = *compositor.backdrop_config();
+                            self.blur_radius = (self.blur_radius - 2.0).max(1.0);
+                            self.rebuild_view_tree();
+                            // Also update global config for tint/downsample
+                            if let Some(renderer) = &mut self.renderer {
+                                let mut config = *renderer.compositor().backdrop_config();
                                 config.blur_radius = self.blur_radius;
-                                compositor.set_backdrop_config(config);
-                                println!("Blur radius: {:.1}", self.blur_radius);
+                                renderer.compositor_mut().set_backdrop_config(config);
                             }
+                            println!("Blur radius: {:.1}", self.blur_radius);
                         }
                         _ => {}
                     }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                // Convert to logical coordinates
-                if let Some(compositor) = &self.compositor {
-                    let (x, y) = compositor.to_logical(position.x as f32, position.y as f32);
+                if let Some(renderer) = &self.renderer {
+                    let (x, y) = renderer.to_logical(position.x as f32, position.y as f32);
                     self.mouse_pos = (x, y);
 
-                    // Update inspector hover
                     #[cfg(feature = "dev-tools")]
                     if let Some(view_tree) = &self.view_tree {
                         self.inspector.update_hover(x, y, view_tree);
@@ -493,24 +394,20 @@ impl ApplicationHandler for BackdropApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if state.is_pressed() && button == winit::event::MouseButton::Left {
-                    // Handle inspector click - select element and print info
                     #[cfg(feature = "dev-tools")]
                     if self.inspector.is_enabled() {
                         if let Some(view_tree) = &self.view_tree {
                             self.inspector.handle_click(view_tree);
-                            // Print element info directly (in addition to log output)
                             if let Some(data) = self.inspector.inspect_selected(view_tree) {
                                 println!("--- Selected: {} ---", data.display_label);
                                 println!(
                                     "  Position: ({:.0}, {:.0})  Size: {:.0}×{:.0}",
-                                    data.bounds.x, data.bounds.y,
-                                    data.bounds.width, data.bounds.height
+                                    data.bounds.x, data.bounds.y, data.bounds.width, data.bounds.height
                                 );
                                 if data.padding.iter().any(|&p| p > 0.0) {
                                     println!(
                                         "  Padding: [{:.0}, {:.0}, {:.0}, {:.0}]",
-                                        data.padding[0], data.padding[1],
-                                        data.padding[2], data.padding[3]
+                                        data.padding[0], data.padding[1], data.padding[2], data.padding[3]
                                     );
                                 }
                             }
@@ -518,57 +415,40 @@ impl ApplicationHandler for BackdropApp {
                     }
                 }
             }
-            WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
-
-                    // Rebuild ViewTree on resize - it's the source of truth for panel layout
-                    let (w, h) = compositor.logical_size();
-                    self.view_tree = Some(create_panel_view_tree(w, h));
-                }
+            WindowEvent::Resized(_) => {
+                // Renderer already handled resize above
+                self.rebuild_view_tree();
             }
             WindowEvent::RedrawRequested => {
                 let frame_start = Instant::now();
 
-                let Some(gpu) = &mut self.gpu else {
-                    return;
-                };
-                let Some(compositor) = &mut self.compositor else {
+                let Some(renderer) = &mut self.renderer else {
                     return;
                 };
 
                 let time = self.start_time.elapsed().as_secs_f32();
-                // Use logical size for layout - compositor will scale to physical
-                let (width, height) = compositor.logical_size();
+                let (width, height) = renderer.size();
 
-                // Background: Procedural animated content (manual Quad creation)
-                // This is the appropriate pattern for animated/procedural content.
+                // Background: Procedural animated content
                 let background = create_background_instances(width, height, time);
 
-                // Foreground: Static panels from ViewTree (single source of truth)
-                // This is the recommended pattern for most UI - enables inspector support.
+                // Foreground: Static panels from ViewTree (with backdrop blur in style)
                 let foreground = self
                     .view_tree
                     .as_ref()
                     .map(|tree| tree.generate_quads())
                     .unwrap_or_default();
 
-                // Add inspector overlay quads to foreground if enabled
+                // Add inspector overlay if enabled
                 #[cfg(feature = "dev-tools")]
                 let foreground = {
                     let mut fg = foreground;
                     if let Some(view_tree) = &self.view_tree {
                         if self.inspector.is_enabled() {
-                            // Add inspector visualizations (bounds, padding, margin)
                             fg.extend(self.inspector.render(view_tree));
-
-                            // Add badge
                             if let Some(badge) = self.inspector.render_badge(10.0, 10.0) {
                                 fg.push(badge);
                             }
-
-                            // Add help panel
                             let (hx, hy, hw, hh) = self.inspector.help_panel_bounds(height);
                             if let Some(panel) = self.inspector.render_help_panel(hx, hy, hw, hh) {
                                 fg.push(panel);
@@ -578,34 +458,9 @@ impl ApplicationHandler for BackdropApp {
                     fg
                 };
 
-                // Get surface texture
-                let output = match gpu.surface.get_current_texture() {
-                    Ok(tex) => tex,
-                    Err(wgpu::SurfaceError::Lost) => {
-                        let (pw, ph) = (gpu.surface_config.width, gpu.surface_config.height);
-                        gpu.resize(pw, ph);
-                        return;
-                    }
-                    Err(wgpu::SurfaceError::OutOfMemory) => {
-                        eprintln!("Out of GPU memory!");
-                        event_loop.exit();
-                        return;
-                    }
-                    Err(e) => {
-                        eprintln!("Surface error: {e}");
-                        return;
-                    }
-                };
-
-                let view = output
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
-
-                let mut encoder = gpu
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Render Encoder"),
-                    });
+                // Combine background and foreground - auto-backdrop detection
+                // will see the backdrop flag on foreground quads and apply blur
+                let all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
 
                 let clear_color = wgpu::Color {
                     r: 0.05,
@@ -614,58 +469,26 @@ impl ApplicationHandler for BackdropApp {
                     a: 1.0,
                 };
 
-                if compositor.backdrop_enabled() && compositor.is_initialized() {
-                    // Multi-pass rendering with blur
-                    let backdrop_config = *compositor.backdrop_config();
-                    let region = BackdropRegion::new(0.0, 0.0, width, height, backdrop_config);
-
-                    compositor
-                        .render(
-                            &gpu.device,
-                            &gpu.queue,
-                            RenderRequest {
-                                encoder: &mut encoder,
-                                output: &view,
-                                quads: &background,
-                                clear_color,
-                                time,
-                                damage: None,
-                                texture: None,
-                                backdrop: Some(BackdropRequest {
-                                    regions: &[region],
-                                    foreground: &foreground,
-                                }),
-                                cursor: None,
-                            },
-                        )
-                        .expect("render_with_backdrop failed");
-                } else {
-                    // Single-pass rendering (no backdrop blur)
-                    let all_instances: Vec<_> = background
-                        .into_iter()
-                        .chain(foreground)
-                        .collect();
-                    compositor
-                        .render(
-                            &gpu.device,
-                            &gpu.queue,
-                            RenderRequest {
-                                encoder: &mut encoder,
-                                output: &view,
-                                quads: &all_instances,
-                                clear_color,
-                                time,
-                                damage: None,
-                                texture: None,
-                                backdrop: None,
-                                cursor: None,
-                            },
-                        )
-                        .expect("render failed");
+                // Renderer handles everything: surface, encoding, backdrop detection, present
+                if let Err(e) = renderer.frame(clear_color, time)
+                    .unwrap()
+                    .quads(&all_quads)
+                    .present()
+                {
+                    match e {
+                        RenderError::Surface(wgpu::SurfaceError::OutOfMemory) => {
+                            eprintln!("Out of GPU memory!");
+                            event_loop.exit();
+                            return;
+                        }
+                        RenderError::Surface(wgpu::SurfaceError::Lost) => {
+                            // Surface lost, renderer will reconfigure on next frame
+                        }
+                        e => {
+                            eprintln!("Render error: {e}");
+                        }
+                    }
                 }
-
-                gpu.queue.submit(std::iter::once(encoder.finish()));
-                output.present();
 
                 // Track frame time
                 let frame_time = frame_start.elapsed().as_secs_f64();
@@ -677,11 +500,10 @@ impl ApplicationHandler for BackdropApp {
 
                 // Print stats every 120 frames
                 if self.frame_count.is_multiple_of(120) {
-                    let backdrop_enabled = compositor.backdrop_enabled();
                     println!(
                         "FPS: {:.1} | Backdrop blur: {}",
                         self.avg_fps(),
-                        backdrop_enabled
+                        self.blur_enabled
                     );
                 }
 

@@ -71,8 +71,8 @@ notify = { version = "8.0.0", optional = true }
 unicode-segmentation = "1.12.0"
 
 [dev-dependencies]
-# Testing utilities
 pollster = "0.4.0"
+# Testing utilities
 # Temporary files for hot-reload tests
 tempfile = "3.10"
 # Logging for examples
@@ -287,6 +287,10 @@ name = "text_transform_demo"
 path = "examples/text/text_transform_demo.rs"
 
 [[example]]
+name = "vibrant_text_demo"
+path = "examples/text/vibrant_text_demo.rs"
+
+[[example]]
 name = "compositor_text_demo"
 path = "examples/text/compositor_text_demo.rs"
 
@@ -331,6 +335,10 @@ path = "examples/layout/layout_demo.rs"
 [[example]]
 name = "view_demo"
 path = "examples/layout/view_demo.rs"
+
+[[example]]
+name = "multi_viewtree_demo"
+path = "examples/layout/multi_viewtree_demo.rs"
 
 # --- State ---
 [[example]]

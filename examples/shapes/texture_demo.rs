@@ -9,6 +9,9 @@
 //! - **Mipmapping**: Quality at varying scales
 //! - **Lifecycle**: Resize and remove textures
 //!
+//! This demo uses `Renderer` which provides integrated texture management via
+//! `renderer.textures_mut()` and `frame.with_texture()`.
+//!
 //! Controls:
 //! - Space: Toggle animation
 //! - 1-4: Switch demo mode
@@ -18,90 +21,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::RenderRequest;
-use lumina::{Compositor, Quad, TextureId, TextureManager, TextureOptions};
+use lumina::backend::RenderError;
+use lumina::{Quad, Renderer, TextureId, TextureOptions};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-
-// ============================================================================
-// GPU State
-// ============================================================================
-
-struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let surface = instance.create_surface(window)?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&caps),
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
-        surface.configure(&device, &surface_config);
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_config,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-}
 
 // ============================================================================
 // Demo Mode
@@ -136,9 +62,7 @@ impl DemoMode {
 
 struct App {
     window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
-    textures: Option<TextureManager>,
+    renderer: Option<Renderer<'static>>,
     start_time: Instant,
     demo_mode: DemoMode,
     animated: bool,
@@ -156,9 +80,7 @@ impl App {
     fn new() -> Self {
         Self {
             window: None,
-            gpu: None,
-            compositor: None,
-            textures: None,
+            renderer: None,
             start_time: Instant::now(),
             demo_mode: DemoMode::BlendLevels,
             animated: true,
@@ -172,19 +94,12 @@ impl App {
     }
 
     fn create_textures(&mut self) {
-        let Some(ref gpu) = self.gpu else { return };
-        let Some(ref compositor) = self.compositor else { return };
-        let Some(ref mut textures) = self.textures else { return };
-
-        let Some(layout) = compositor.texture_bind_group_layout() else {
+        let Some(ref mut renderer) = self.renderer else {
             return;
         };
 
         // Checkerboard pattern (64x64)
-        self.checkerboard = Some(textures.create_procedural(
-            &gpu.device,
-            &gpu.queue,
-            layout,
+        self.checkerboard = renderer.create_procedural_texture(
             64,
             64,
             |x, y| {
@@ -195,13 +110,10 @@ impl App {
                 }
             },
             Some("Checkerboard"),
-        ));
+        );
 
         // Animated noise texture (128x128)
-        self.noise = Some(textures.create_procedural(
-            &gpu.device,
-            &gpu.queue,
-            layout,
+        self.noise = renderer.create_procedural_texture(
             128,
             128,
             |x, y| {
@@ -210,19 +122,16 @@ impl App {
                 [v, v, v, 255]
             },
             Some("Noise"),
-        ));
+        );
 
         // Spectrogram texture (256 wide, 128 tall)
         let spec_pixels = [20u8, 20, 30, 255].repeat(256 * 128);
-        self.spectrogram = Some(textures.load_rgba(
-            &gpu.device,
-            &gpu.queue,
-            layout,
+        self.spectrogram = renderer.load_rgba_texture(
             256,
             128,
             &spec_pixels,
             Some("Spectrogram"),
-        ));
+        );
 
         // Mipmapped texture (256x256)
         let gradient_pixels: Vec<u8> = (0..256)
@@ -236,36 +145,29 @@ impl App {
             })
             .collect();
 
-        self.mipmap_tex = Some(textures.load_rgba_with_options(
-            &gpu.device,
-            &gpu.queue,
-            layout,
+        self.mipmap_tex = renderer.load_rgba_texture_with_options(
             256,
             256,
             &gradient_pixels,
             Some("Mipmapped Gradient"),
             TextureOptions { mipmaps: true },
-        ));
+        );
 
         // Non-mipmapped version for comparison
-        self.no_mipmap_tex = Some(textures.load_rgba(
-            &gpu.device,
-            &gpu.queue,
-            layout,
+        self.no_mipmap_tex = renderer.load_rgba_texture(
             256,
             256,
             &gradient_pixels,
             Some("Non-Mipmapped Gradient"),
-        ));
+        );
     }
 
     fn update_noise(&self, time: f32) {
-        let Some(ref gpu) = self.gpu else { return };
-        let Some(ref textures) = self.textures else { return };
+        let Some(ref renderer) = self.renderer else { return };
         let Some(noise_id) = self.noise else { return };
 
         // Animated plasma-like noise
-        let _ = textures.update_procedural(&gpu.queue, noise_id, |x, y| {
+        let _ = renderer.textures().update_procedural(renderer.queue(), noise_id, |x, y| {
             let fx = x as f32 * 0.05;
             let fy = y as f32 * 0.05;
             let t = time * 2.0;
@@ -283,9 +185,10 @@ impl App {
     }
 
     fn update_spectrogram(&mut self, time: f32) {
-        let Some(ref gpu) = self.gpu else { return };
-        let Some(ref textures) = self.textures else { return };
-        let Some(spec_id) = self.spectrogram else { return };
+        let Some(ref renderer) = self.renderer else { return };
+        let Some(spec_id) = self.spectrogram else {
+            return;
+        };
 
         // Update one column at a time (scrolling spectrogram)
         let column = self.spectrogram_column;
@@ -315,7 +218,7 @@ impl App {
             .collect();
 
         // Update single column (1 pixel wide, 128 tall)
-        let _ = textures.update_region(&gpu.queue, spec_id, column, 0, 1, 128, &column_data);
+        let _ = renderer.textures().update_region(renderer.queue(), spec_id, column, 0, 1, 128, &column_data);
 
         // Advance to next column
         self.spectrogram_column = (column + 1) % 256;
@@ -447,13 +350,13 @@ impl App {
             }
         }
 
-        // Get logical size first (immutable borrow)
-        let (w, h) = match self.compositor.as_ref() {
-            Some(c) => c.logical_size(),
+        // Get logical size first (short borrow of renderer)
+        let (w, h) = match self.renderer {
+            Some(ref renderer) => renderer.size(),
             None => return Ok(()),
         };
 
-        // Create quads based on mode (immutable borrows of self)
+        // Create quads based on mode (borrows self immutably - no renderer conflict)
         let mut quads = match self.demo_mode {
             DemoMode::BlendLevels => self.create_blend_quads(w, h),
             DemoMode::AnimatedNoise => self.create_noise_quads(time),
@@ -479,27 +382,6 @@ impl App {
             DemoMode::Mipmaps => self.mipmap_tex,
         };
 
-        let texture_bind_group = texture_id
-            .and_then(|id| self.textures.as_ref().and_then(|t| t.bind_group(id)));
-
-        // Now do rendering (needs mutable borrow of compositor)
-        let Some(ref gpu) = self.gpu else {
-            return Ok(());
-        };
-        let Some(ref mut compositor) = self.compositor else {
-            return Ok(());
-        };
-
-        let output = gpu.surface.get_current_texture()?;
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
-
         let clear_color = wgpu::Color {
             r: 0.08,
             g: 0.08,
@@ -507,28 +389,15 @@ impl App {
             a: 1.0,
         };
 
-        compositor
-            .render(
-                &gpu.device,
-                &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &quads,
-                    clear_color,
-                    time,
-                    damage: None,
-                    texture: texture_bind_group,
-                    backdrop: None,
-                cursor: None,
-                },
-            )
-            .expect("render failed");
+        // Now borrow renderer mutably for rendering
+        let renderer = self.renderer.as_mut().unwrap();
 
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
-
-        Ok(())
+        // Use with_texture_id for deferred bind group lookup (avoids borrow conflict)
+        let mut frame = renderer.frame(clear_color, time)?;
+        if let Some(id) = texture_id {
+            frame = frame.with_texture_id(id);
+        }
+        frame.quads(&quads).present()
     }
 }
 
@@ -544,27 +413,14 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
 
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
-
-        let compositor = Compositor::new(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        )
-        .expect("Failed to create compositor");
-
-        let textures = TextureManager::new(&gpu.device);
+        // Create renderer - it handles GPU setup and texture management
+        let renderer =
+            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+                .expect("Failed to create renderer");
 
         self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.compositor = Some(compositor);
-        self.textures = Some(textures);
+        self.renderer = Some(renderer);
         self.start_time = Instant::now();
 
         // Create all demo textures
@@ -628,20 +484,13 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.resize(size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
                 match self.render() {
                     Ok(()) => {}
-                    Err(RenderError::Surface(wgpu::SurfaceError::Lost)) => {
-                        if let Some(ref mut gpu) = self.gpu {
-                            let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
-                            gpu.resize(w, h);
-                        }
-                    }
                     Err(RenderError::Surface(wgpu::SurfaceError::OutOfMemory)) => {
                         event_loop.exit();
                     }
