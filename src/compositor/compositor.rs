@@ -1511,50 +1511,219 @@ impl Compositor {
             // Sort all items by z-index and group into batches
             let render_data = SortedRenderData::from_items(quads, non_vibrant_text);
 
+            // Store global max_z for text rendering functions to use
+            self.state.current_max_z = Some(render_data.max_z);
+
             // Upload ALL sorted quads to GPU buffer ONCE
+            // Use global max_z for consistent normalization between quads and text
             if !render_data.sorted_quads.is_empty() {
                 let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(
+                self.state.scale_and_upload_to_buffer_with_max_z(
                     &queue,
                     &mut resources.background_buffer,
                     &render_data.sorted_quads,
+                    Some(render_data.max_z),
                 );
             }
 
+            // =========================================================================
+            // PRE-PASS: Accumulate ALL text glyph instances BEFORE any render passes
+            // =========================================================================
+            // This is critical because buffer writes are immediate but render passes
+            // are deferred. Without this pre-pass, each text batch would overwrite the
+            // previous batch's data in the instance buffer.
+            let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+            let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+
+            // Collect text batch ranges: (batch_index, plain_start, plain_count, styled_start, styled_count)
+            // A batch may have both plain and styled text, tracked separately
+            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
+            self.state.scaled_text_buffer.clear();
+            self.state.scaled_styled_text_buffer.clear();
+
+            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
+                if let RenderBatch::Text(text_items) = batch {
+                    let plain_start = self.state.scaled_text_buffer.len() as u32;
+                    let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
+
+                    // Accumulate glyph instances for this batch, separating plain from styled
+                    for text in text_items {
+                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+                        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+
+                        let buffer = if let Some(max_width) = text.max_width {
+                            text_renderer.create_buffer_with_width(
+                                &text.content,
+                                text.font_size,
+                                text.line_height,
+                                max_width,
+                            )
+                        } else {
+                            text_renderer.create_buffer(
+                                &text.content,
+                                text.font_size,
+                                text.line_height,
+                            )
+                        };
+
+                        let z = text.z_index;
+
+                        if let Some(style) = text.style {
+                            // Styled text - uses different buffer and pipeline
+                            let instances = text_renderer.prepare_buffer_styled(
+                                &buffer,
+                                glyph_atlas,
+                                &queue,
+                                text.position,
+                                style,
+                            );
+
+                            if (scale - 1.0).abs() >= 0.001 {
+                                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
+                                    let mut scaled = i.scaled(scale);
+                                    scaled.z_index[0] = z;
+                                    scaled
+                                }));
+                            } else {
+                                self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                                    i.z_index[0] = z;
+                                    i
+                                }));
+                            }
+                        } else {
+                            // Plain text
+                            let instances = text_renderer.prepare_buffer(
+                                &buffer,
+                                glyph_atlas,
+                                &queue,
+                                text.position,
+                                text.color.into(),
+                            );
+
+                            if (scale - 1.0).abs() >= 0.001 {
+                                self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
+                                    let mut scaled = i.scaled(scale);
+                                    scaled.z_index[0] = z;
+                                    scaled
+                                }));
+                            } else {
+                                self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                                    i.z_index[0] = z;
+                                    i
+                                }));
+                            }
+                        }
+                    }
+
+                    let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
+                    let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
+                    if plain_count > 0 || styled_count > 0 {
+                        text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
+                    }
+                }
+            }
+
+            // Normalize z_index values and upload ALL text instances ONCE
+            let max_z = render_data.max_z;
+            let z_scale = if max_z > 0.0 { 0.999 / max_z } else { 1.0 };
+
+            // Upload plain text instances
+            if !self.state.scaled_text_buffer.is_empty() {
+                for inst in &mut self.state.scaled_text_buffer {
+                    inst.z_index[0] *= z_scale;
+                }
+
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                let buffer_capacity = self.state.buffer_capacity;
+                let total_instances = self.state.scaled_text_buffer.len().min(buffer_capacity);
+
+                queue.write_buffer(
+                    text_instance_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]),
+                );
+            }
+
+            // Upload styled text instances
+            if !self.state.scaled_styled_text_buffer.is_empty() {
+                for inst in &mut self.state.scaled_styled_text_buffer {
+                    inst.z_index[0] *= z_scale;
+                }
+
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                let buffer_capacity = self.state.buffer_capacity;
+                let total_instances = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
+
+                queue.write_buffer(
+                    styled_text_instance_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]),
+                );
+            }
+
+            // =========================================================================
+            // RENDER PASS: Interleave quad and text batches in z-order
+            // =========================================================================
             // Track if we've rendered anything yet (first batch clears, rest load)
             let mut first_batch = true;
+            let mut text_range_idx = 0;
 
-            for batch in render_data.batches {
+            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
                     RenderBatch::Quads { start, count } => {
                         self.render_quad_batch_to_view(
                             encoder,
                             target,
-                            start,
-                            count,
+                            *start,
+                            *count,
                             wgpu_clear_color,
                             &push_constants,
                             first_batch,
                         )?;
                         first_batch = false;
                     }
-                    RenderBatch::Text(text_items) => {
-                        let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
-                        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
-                        self.render_text_batch_to_view(
-                            &device,
-                            &queue,
-                            encoder,
-                            target,
-                            text_items,
-                            wgpu_clear_color,
-                            first_batch,
-                            width,
-                            height,
-                            scale,
-                        )?;
-                        first_batch = false;
+                    RenderBatch::Text(_) => {
+                        // Find the pre-computed ranges for this text batch
+                        if text_range_idx < text_batch_ranges.len() {
+                            let (range_batch_idx, plain_start, plain_count, styled_start, styled_count) = text_batch_ranges[text_range_idx];
+                            if range_batch_idx == batch_idx {
+                                // Render plain text instances
+                                if plain_count > 0 {
+                                    self.render_text_instance_range(
+                                        &device,
+                                        encoder,
+                                        target,
+                                        plain_start,
+                                        plain_count,
+                                        wgpu_clear_color,
+                                        first_batch,
+                                        width,
+                                        height,
+                                    )?;
+                                    first_batch = false;
+                                }
+                                // Render styled text instances
+                                if styled_count > 0 {
+                                    self.render_styled_text_instance_range(
+                                        &device,
+                                        encoder,
+                                        target,
+                                        styled_start,
+                                        styled_count,
+                                        wgpu_clear_color,
+                                        first_batch,
+                                        width,
+                                        height,
+                                    )?;
+                                    first_batch = false;
+                                }
+                            }
+                            text_range_idx += 1;
+                        }
                     }
                 }
             }
@@ -1694,50 +1863,168 @@ impl Compositor {
         Ok(())
     }
 
-    /// Renders a batch of text items to a view (helper for render_to_view unified batching).
+    /// Renders a range of pre-uploaded text instances.
     ///
-    /// If is_first is true, clears the target first before rendering text.
+    /// This method is used by the unified render_to_view batching system where all
+    /// text glyph instances are pre-accumulated and uploaded once before any render
+    /// passes. Each text batch then renders its corresponding instance range.
+    ///
+    /// # Arguments
+    /// * `device` - The GPU device
+    /// * `encoder` - Command encoder for GPU commands
+    /// * `target` - Target texture view to render to
+    /// * `start` - Starting instance index in the text instance buffer
+    /// * `count` - Number of instances to render
+    /// * `clear_color` - Background clear color (used if is_first)
+    /// * `is_first` - Whether this is the first render pass (clears target)
+    /// * `width` - Target width in pixels
+    /// * `height` - Target height in pixels
     #[cfg(feature = "text")]
-    fn render_text_batch_to_view(
+    fn render_text_instance_range(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        text_items: Vec<crate::compositor::state::QueuedText>,
+        start: u32,
+        count: u32,
         clear_color: wgpu::Color,
         is_first: bool,
-        _width: u32,
-        _height: u32,
-        _scale: f32,
+        width: u32,
+        height: u32,
     ) -> Result<(), CompositorError> {
-        if text_items.is_empty() {
+        use crate::TextUniforms;
+
+        if count == 0 {
             return Ok(());
         }
 
-        // If this is the first batch, we need to clear the target first
-        // (the existing text rendering methods always use LoadOp::Load)
-        if is_first {
-            let _render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Clear Before Text"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let text_pipeline = resources.text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+
+        // Update uniforms
+        let text_uniforms = TextUniforms {
+            viewport_size: [width as f32, height as f32],
+            _padding: [0.0, 0.0],
+        };
+        text_pipeline.update_uniforms(&queue, &text_uniforms);
+
+        // Ensure atlas bind group is ready
+        let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
+            device,
+            glyph_atlas.texture_view(),
+        );
+        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+
+        // Create render pass
+        let load_op = if is_first {
+            wgpu::LoadOp::Clear(clear_color)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Text Instance Range Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(text_pipeline.pipeline());
+        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+        render_pass.draw(0..6, start..start + count);
+
+        Ok(())
+    }
+
+    /// Renders a range of pre-uploaded styled text instances.
+    ///
+    /// Similar to `render_text_instance_range` but for styled text (with shadow/outline effects).
+    /// Uses the StyledTextPipeline and styled_text_instance_buffer.
+    #[cfg(feature = "text")]
+    fn render_styled_text_instance_range(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        start: u32,
+        count: u32,
+        clear_color: wgpu::Color,
+        is_first: bool,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        use crate::TextUniforms;
+
+        if count == 0 {
+            return Ok(());
         }
 
-        // Put text items in queue and use existing rendering infrastructure
-        self.state.queued_text = text_items;
-        self.render_queued_text(device, queue, encoder, target)?;
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let styled_pipeline = resources.styled_text_pipeline.as_ref()
+            .ok_or(CompositorError::RenderFailed("StyledTextPipeline not initialized".to_string()))?;
+        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        let styled_instance_buffer = resources.styled_text_instance_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+
+        // Update uniforms
+        let text_uniforms = TextUniforms {
+            viewport_size: [width as f32, height as f32],
+            _padding: [0.0, 0.0],
+        };
+        styled_pipeline.update_uniforms(&queue, &text_uniforms);
+
+        // Ensure atlas bind group is ready
+        let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(
+            device,
+            glyph_atlas.texture_view(),
+        );
+        let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+
+        // Create render pass
+        let load_op = if is_first {
+            wgpu::LoadOp::Clear(clear_color)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Styled Text Instance Range Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(styled_pipeline.pipeline());
+        render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+        render_pass.draw(0..6, start..start + count);
 
         Ok(())
     }

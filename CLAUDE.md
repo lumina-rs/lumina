@@ -136,6 +136,7 @@ A task is **not complete** until:
 2. **User stories are satisfied.** Check `docs/reference/user_stories.md`. "Most use cases" is meaningless—which specific user stories work?
 3. **Tests pass.** Not just "the tests I ran" but the relevant test suite.
 4. **You can state what's incomplete.** If you're tempted to say "could be updated later for consistency," that's a sign it's not done—either finish it or explicitly list it as remaining work with specific user impact.
+5. **Competitor parity means capability parity.** Match what competitors can do, not just their demo screenshots. A compositor primitive that can't be layered arbitrarily isn't a primitive—it's a special-cased hack. "It renders" ≠ "it's done."
 
 ### Refactoring
 

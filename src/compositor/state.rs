@@ -66,6 +66,8 @@ pub struct SortedRenderData {
     pub sorted_quads: Vec<QuadInstance>,
     /// Batches in z-sorted order. Quad batches reference ranges in `sorted_quads`.
     pub batches: Vec<RenderBatch>,
+    /// Maximum z-index across ALL items (quads and text) for consistent normalization.
+    pub max_z: f32,
 }
 
 #[cfg(feature = "text")]
@@ -83,6 +85,13 @@ impl SortedRenderData {
     /// # Returns
     /// Sorted render data with quads buffer and batch list.
     pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>) -> Self {
+        // Compute global max z-index across ALL items for consistent normalization
+        let max_z = {
+            let quad_max = quads.iter().map(|q| q.position[2]).fold(1.0_f32, |a, b| a.max(b));
+            let text_max = text.iter().map(|t| t.z_index).fold(1.0_f32, |a, b| a.max(b));
+            quad_max.max(text_max)
+        };
+
         // Collect all items with their z-indices
         let mut items: Vec<RenderItem> = Vec::with_capacity(quads.len() + text.len());
 
@@ -134,6 +143,7 @@ impl SortedRenderData {
         Self {
             sorted_quads,
             batches,
+            max_z,
         }
     }
 
@@ -333,6 +343,10 @@ pub struct CompositorState {
     /// This stores the configured value so lazy init uses the right capacity.
     pub max_backdrop_regions: usize,
 
+    /// Global max z-index for consistent normalization between quads and text.
+    /// Set before rendering interleaved quads/text, used by text rendering functions.
+    pub current_max_z: Option<f32>,
+
     /// Feedback effect configuration.
     /// When Some, feedback effects are enabled.
     pub feedback_config: Option<FeedbackConfig>,
@@ -373,6 +387,7 @@ impl CompositorState {
             #[cfg(feature = "text")]
             queued_text: Vec::new(),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,
+            current_max_z: None,
             feedback_config: None,
             feedback_buffer_index: 0,
             feedback_needs_clear: true,
@@ -396,16 +411,29 @@ impl CompositorState {
         buffer: &mut InstanceBuffer,
         quads: &[QuadInstance],
     ) -> usize {
+        self.scale_and_upload_to_buffer_with_max_z(queue, buffer, quads, None)
+    }
+
+    /// Same as `scale_and_upload_to_buffer` but with explicit max_z for consistent normalization.
+    ///
+    /// When quads and text are interleaved, pass the global max_z from `SortedRenderData`
+    /// to ensure both use the same z-normalization scale.
+    pub fn scale_and_upload_to_buffer_with_max_z(
+        &mut self,
+        queue: &wgpu::Queue,
+        buffer: &mut InstanceBuffer,
+        quads: &[QuadInstance],
+        global_max_z: Option<f32>,
+    ) -> usize {
         if quads.is_empty() {
             buffer.clear();
             return 0;
         }
 
-        // Find max z for normalization (GPU clip space is [0, 1])
-        let max_z = quads
-            .iter()
-            .map(|q| q.position[2])
-            .fold(1.0_f32, |acc, z| acc.max(z));
+        // Use provided max_z or compute from quads alone
+        let max_z = global_max_z.unwrap_or_else(|| {
+            quads.iter().map(|q| q.position[2]).fold(1.0_f32, |acc, z| acc.max(z))
+        });
 
         // Cache values before closure
         let needs_scaling = self.needs_scaling();

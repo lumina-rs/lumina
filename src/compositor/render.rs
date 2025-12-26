@@ -1824,8 +1824,7 @@ impl Compositor {
                 text.color.into(),
             );
 
-            // Apply z_index to each glyph instance
-            // z_index will be normalized later when we know the max z across all text
+            // Apply z_index to each glyph instance (normalized later before GPU upload)
             let z = text.z_index;
             if (scale - 1.0).abs() >= 0.001 {
                 self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
@@ -1865,6 +1864,23 @@ impl Compositor {
 
         if self.state.scaled_text_buffer.is_empty() {
             return Ok(());
+        }
+
+        // Normalize z_index values to [0, 1] range for NDC depth
+        // Use global max_z if available (for consistent quad/text interleaving)
+        let max_z = self.state.current_max_z.unwrap_or_else(|| {
+            self.state.scaled_text_buffer.iter()
+                .map(|i| i.z_index[0])
+                .fold(1.0_f32, |a, b| a.max(b))
+        });
+
+        if max_z > 0.0 {
+            // Normalize: map [0, max_z] -> [0, 1]
+            // Using 0.999 as max to avoid z-fighting at far plane
+            let scale = 0.999 / max_z;
+            for inst in &mut self.state.scaled_text_buffer {
+                inst.z_index[0] *= scale;
+            }
         }
 
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -2018,8 +2034,7 @@ impl Compositor {
                 style,
             );
 
-            // Apply z_index to each glyph instance
-            // z_index will be normalized later when we know the max z across all text
+            // Apply z_index to each glyph instance (normalized later before GPU upload)
             let z = text.z_index;
             if (scale - 1.0).abs() >= 0.001 {
                 self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
@@ -2059,6 +2074,21 @@ impl Compositor {
 
         if self.state.scaled_styled_text_buffer.is_empty() {
             return Ok(());
+        }
+
+        // Normalize z_index values to [0, 1] range for NDC depth
+        // Use global max_z if available (for consistent quad/text interleaving)
+        let max_z = self.state.current_max_z.unwrap_or_else(|| {
+            self.state.scaled_styled_text_buffer.iter()
+                .map(|i| i.z_index[0])
+                .fold(1.0_f32, |a, b| a.max(b))
+        });
+
+        if max_z > 0.0 {
+            let scale = 0.999 / max_z;
+            for inst in &mut self.state.scaled_styled_text_buffer {
+                inst.z_index[0] *= scale;
+            }
         }
 
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -2236,10 +2266,8 @@ impl Compositor {
                 text.font_size, // Target render size
             );
 
-            // Apply z_index to each glyph instance
-            // z_index will be normalized later when we know the max z across all text
+            // Apply z_index to each glyph instance (normalized later before GPU upload)
             let z = text.z_index;
-            // Scale to physical coordinates
             if (scale - 1.0).abs() >= 0.001 {
                 sdf_instances.extend(instances.iter().map(|i| {
                     let mut scaled = i.scaled(scale);
@@ -2257,6 +2285,21 @@ impl Compositor {
         // Early exit if no instances
         if sdf_instances.is_empty() {
             return Ok(());
+        }
+
+        // Normalize z_index values to [0, 1] range for NDC depth
+        // Use global max_z if available (for consistent quad/text interleaving)
+        let max_z = self.state.current_max_z.unwrap_or_else(|| {
+            sdf_instances.iter()
+                .map(|i| i.z_index[0])
+                .fold(1.0_f32, |a, b| a.max(b))
+        });
+
+        if max_z > 0.0 {
+            let scale = 0.999 / max_z;
+            for inst in &mut sdf_instances {
+                inst.z_index[0] *= scale;
+            }
         }
 
         // Get resources for rendering
@@ -2414,6 +2457,21 @@ impl Compositor {
 
         if instances.is_empty() {
             return Ok(());
+        }
+
+        // Normalize z_index values to [0, 1] range for NDC depth
+        // Use global max_z if available (for consistent quad/text interleaving)
+        let max_z = self.state.current_max_z.unwrap_or_else(|| {
+            instances.iter()
+                .map(|i| i.z_index[0])
+                .fold(1.0_f32, |a, b| a.max(b))
+        });
+
+        if max_z > 0.0 {
+            let scale_z = 0.999 / max_z;
+            for inst in &mut instances {
+                inst.z_index[0] *= scale_z;
+            }
         }
 
         // Get the first vibrant config (all items should have one since we partitioned by vibrant)
