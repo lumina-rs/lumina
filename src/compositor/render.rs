@@ -97,7 +97,7 @@ impl Compositor {
             backdrop: None,
             cursor,
         };
-        self.render_simple_impl(device, queue, request, instances)
+        self.render_simple(device, queue, request, instances)
     }
 
     /// Renders a frame using the unified render API.
@@ -177,7 +177,7 @@ impl Compositor {
 
         // Fast path: no backdrop effects
         if request.is_simple() {
-            return self.render_simple_impl(device, queue, request, &instances);
+            return self.render_simple(device, queue, request, &instances);
         }
 
         // Backdrop path: multi-pass rendering with blur
@@ -380,7 +380,7 @@ impl Compositor {
     /// Fast-path rendering without backdrop effects.
     ///
     /// This is the internal implementation that works with pre-converted QuadInstances.
-    fn render_simple_impl(
+    fn render_simple(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -389,7 +389,7 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         // Check if feedback is enabled and route to feedback path
         if self.state.feedback_config.is_some() {
-            return self.render_with_feedback_impl(device, queue, request, instances);
+            return self.render_with_feedback(device, queue, request, instances);
         }
 
         let (width, height) = self.state.physical_size;
@@ -550,7 +550,7 @@ impl Compositor {
     /// 3. Render current frame quads on top
     /// 4. Copy scene to output
     /// 5. Copy scene to feedback buffer for next frame
-    fn render_with_feedback_impl(
+    fn render_with_feedback(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -561,7 +561,7 @@ impl Compositor {
 
         // Debug: Log that feedback path is being taken
         log::debug!(
-            "[lumina::feedback] render_with_feedback_impl called: {}x{}, {} instances, needs_clear={}, format={:?}",
+            "[lumina::feedback] render_with_feedback called: {}x{}, {} instances, needs_clear={}, format={:?}",
             width, height, instances.len(), self.state.feedback_needs_clear,
             self.state.surface_format
         );
@@ -761,7 +761,7 @@ impl Compositor {
             // Combine foreground and background for feedback path
             let mut all_instances = instances.to_vec();
             all_instances.extend_from_slice(foreground_instances);
-            return self.render_with_feedback_impl(device, queue, request, &all_instances);
+            return self.render_with_feedback(device, queue, request, &all_instances);
         }
 
         let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -775,7 +775,7 @@ impl Compositor {
             .any(|r| r.config.reduced_transparency);
 
         if any_reduced_transparency {
-            return self.render_with_solid_backdrop_impl(device, queue, request, instances, foreground_instances);
+            return self.render_with_solid_backdrop(device, queue, request, instances, foreground_instances);
         }
 
         // Validate blur pipeline availability
@@ -1256,7 +1256,7 @@ impl Compositor {
     ///
     /// Instead of blur effects, each region is rendered as a solid color quad using
     /// the region's `solid_fallback_color`.
-    fn render_with_solid_backdrop_impl(
+    fn render_with_solid_backdrop(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -2405,7 +2405,7 @@ impl Compositor {
             return self.render_raster_text(device, queue, encoder, output, text_items, width, height, scale);
         }
 
-        // Scene texture is already populated by render_simple_impl when vibrant text is queued.
+        // Scene texture is already populated by render_simple when vibrant text is queued.
         // This avoids trying to blit from the swap chain which may not be readable.
 
         // Prepare glyph instances (requires mutable access)

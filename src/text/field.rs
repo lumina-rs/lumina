@@ -359,7 +359,7 @@ impl TextField {
         if self.is_composing() {
             return;
         }
-        self.insert_text_impl(&ch.to_string());
+        self.do_insert_text(&ch.to_string());
     }
 
     /// Inserts text at the cursor position.
@@ -372,11 +372,11 @@ impl TextField {
         if self.is_composing() {
             return;
         }
-        self.insert_text_impl(text);
+        self.do_insert_text(text);
     }
 
-    /// Internal implementation for text insertion with undo support.
-    fn insert_text_impl(&mut self, text: &str) {
+    /// Performs text insertion with undo support (does not check IME composing state).
+    fn do_insert_text(&mut self, text: &str) {
         let sel = self.buffer.selection();
 
         if sel.is_selection() {
@@ -421,7 +421,7 @@ impl TextField {
         }
 
         if self.buffer.has_selection() {
-            self.delete_selection_impl();
+            self.do_delete_selection();
         } else {
             let cursor = self.buffer.cursor();
             if cursor > 0 {
@@ -458,7 +458,7 @@ impl TextField {
         }
 
         if self.buffer.has_selection() {
-            self.delete_selection_impl();
+            self.do_delete_selection();
         } else {
             let cursor = self.buffer.cursor();
             let text = self.buffer.text();
@@ -490,11 +490,11 @@ impl TextField {
         if self.is_composing() {
             return false;
         }
-        self.delete_selection_impl()
+        self.do_delete_selection()
     }
 
-    /// Internal implementation for selection deletion with undo support.
-    fn delete_selection_impl(&mut self) -> bool {
+    /// Performs selection deletion with undo support (does not check IME composing state).
+    fn do_delete_selection(&mut self) -> bool {
         let sel = self.buffer.selection();
         if !sel.is_selection() {
             return false;
