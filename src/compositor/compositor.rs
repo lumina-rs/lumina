@@ -29,7 +29,7 @@ use crate::text::{GlyphAtlas, TextRenderer};
 use crate::text::{SdfAtlas, SdfGenerator};
 #[cfg(feature = "text-sdf")]
 use crate::backend::pipelines::SdfTextPipeline;
-use crate::backend::render_targets::{DepthStencilBuffer, DepthStencilMode, RenderTargetManager};
+use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::builder::CompositorBuilder;
 use crate::compositor::config::BackdropConfig;
 use crate::compositor::feedback::FeedbackConfig;
@@ -410,15 +410,6 @@ impl Compositor {
                 polygons.gpu_buffer(),
             );
 
-            // Create depth buffer for z-index ordering across quads and text
-            let depth_buffer = DepthStencilBuffer::new(
-                &device,
-                width,
-                height,
-                DepthStencilMode::DepthOnly,
-                Some("Lumina Depth Buffer"),
-            ).ok();
-
             Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
@@ -461,7 +452,6 @@ impl Compositor {
                 feedback_texture_b,
                 feedback_view_a,
                 feedback_view_b,
-                depth_buffer,
             })
         } else {
             None
@@ -533,15 +523,6 @@ impl Compositor {
                 polygons.gpu_buffer(),
             );
 
-            // Create depth buffer for z-index ordering across quads and text
-            let depth_buffer = DepthStencilBuffer::new(
-                device,
-                width,
-                height,
-                DepthStencilMode::DepthOnly,
-                Some("Lumina Depth Buffer"),
-            ).ok();
-
             self.resources = Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
@@ -587,7 +568,6 @@ impl Compositor {
                 feedback_texture_b: None,
                 feedback_view_a: None,
                 feedback_view_b: None,
-                depth_buffer,
             });
         }
 
@@ -803,15 +783,6 @@ impl Compositor {
             polygons.gpu_buffer(),
         );
 
-        // Create depth buffer for z-index ordering across quads and text
-        let depth_buffer = DepthStencilBuffer::new(
-            &device,
-            width,
-            height,
-            DepthStencilMode::DepthOnly,
-            Some("Lumina Depth Buffer"),
-        ).ok();
-
         let resources = CompositorResources {
             sdf_pipeline,
             blit_pipeline,
@@ -858,7 +829,6 @@ impl Compositor {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
-            depth_buffer,
         };
 
         Ok(Self {
@@ -1050,15 +1020,6 @@ impl Compositor {
             polygons.gpu_buffer(),
         );
 
-        // Create depth buffer for z-index ordering across quads and text
-        let depth_buffer = DepthStencilBuffer::new(
-            device,
-            width,
-            height,
-            DepthStencilMode::DepthOnly,
-            Some("Lumina Depth Buffer"),
-        ).ok();
-
         self.resources = Some(CompositorResources {
             sdf_pipeline,
             blit_pipeline,
@@ -1105,7 +1066,6 @@ impl Compositor {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
-            depth_buffer,
         });
 
         Ok(())
@@ -1133,10 +1093,6 @@ impl Compositor {
             if let Some(ref mut pool) = resources.region_blur_pool {
                 let (blur_w, blur_h) = resources.render_targets.blur_size();
                 pool.resize(device, blur_w, blur_h);
-            }
-            // Resize depth buffer to match new output dimensions
-            if let Some(ref mut depth_buffer) = resources.depth_buffer {
-                depth_buffer.resize(device, width, height);
             }
         }
         // Clear bind group caches since texture views have changed
@@ -1535,44 +1491,16 @@ impl Compositor {
             time,
         );
 
-        // Compute shared max_z from BOTH quads AND queued text for unified depth normalization.
-        // This ensures text and quads interleave correctly by z-index.
-        let quad_max_z = quads
-            .iter()
-            .map(|q| q.position[2])
-            .fold(1.0_f32, |acc, z| acc.max(z));
-
-        #[cfg(feature = "text")]
-        let text_max_z = self
-            .state
-            .queued_text
-            .iter()
-            .map(|t| t.z_index)
-            .fold(1.0_f32, |acc, z| acc.max(z));
-        #[cfg(not(feature = "text"))]
-        let text_max_z = 1.0_f32;
-
-        let shared_max_z = quad_max_z.max(text_max_z);
-        self.state.shared_max_z = shared_max_z;
-
-        // Scale and upload instance data with z-normalization
-        // Z-values must be normalized to [0,1] for GPU depth buffer
+        // Scale and upload instance data (no z-normalization needed - using painter's algorithm)
         let count = quads.len();
         if count > 0 {
             self.state.scaled_quad_buffer.clear();
             self.state.scaled_quad_buffer.extend(quads.iter().map(|q| {
-                let mut scaled = if needs_scaling {
+                if needs_scaling {
                     q.scaled(scale)
                 } else {
                     *q
-                };
-                // Normalize z to [0, 1] range for depth buffer using shared max
-                scaled.position[2] = if shared_max_z > 0.0 {
-                    (q.position[2] / shared_max_z) * 0.999 + 0.0005
-                } else {
-                    0.5
-                };
-                scaled
+                }
             }));
 
             queue.write_buffer(
@@ -1583,7 +1511,6 @@ impl Compositor {
         }
 
         // Create render pass with optional clear
-        let should_clear = clear_color.is_some();
         let load_op = match clear_color {
             Some(color) => wgpu::LoadOp::Clear(wgpu::Color {
                 r: color.r as f64,
@@ -1605,8 +1532,7 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            // Use depth buffer for z-index ordering
-            depth_stencil_attachment: resources.depth_attachment(should_clear),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
         });

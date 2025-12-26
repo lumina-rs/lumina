@@ -474,8 +474,7 @@ impl Compositor {
                     },
                     depth_slice: None,
                 })],
-                // Clear depth buffer to 0.0 for z-index ordering (higher z = on top)
-                depth_stencil_attachment: resources.depth_attachment(true),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -521,8 +520,7 @@ impl Compositor {
                     },
                     depth_slice: None,
                 })],
-                // Load existing depth values for z-index ordering
-                depth_stencil_attachment: resources.depth_attachment(false),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -1891,16 +1889,7 @@ impl Compositor {
             );
         }
 
-        // Normalize z_index values to [0, 1] range for GPU depth buffer
-        // Use shared_max_z computed from BOTH quads AND text for proper z-interleaving
-        let max_z = self.state.shared_max_z;
-        if max_z > 0.0 {
-            for instance in &mut self.state.scaled_text_buffer[..total_instances] {
-                instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
-            }
-        }
-
-        // Write ALL instances to GPU buffer once
+        // Write ALL instances to GPU buffer
         queue.write_buffer(
             text_instance_buffer,
             0,
@@ -1914,7 +1903,6 @@ impl Compositor {
         let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
 
         // Single render pass for all text
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Plain Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1926,8 +1914,7 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            // Load existing depth values for z-index ordering
-            depth_stencil_attachment: resources.depth_attachment(false),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
         });
@@ -2098,16 +2085,7 @@ impl Compositor {
             );
         }
 
-        // Normalize z_index values to [0, 1] range for GPU depth buffer
-        // Use shared_max_z computed from BOTH quads AND text for proper z-interleaving
-        let max_z = self.state.shared_max_z;
-        if max_z > 0.0 {
-            for instance in &mut self.state.scaled_styled_text_buffer[..total_instances] {
-                instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
-            }
-        }
-
-        // Write ALL instances to GPU buffer once
+        // Write ALL instances to GPU buffer
         queue.write_buffer(
             styled_instance_buffer,
             0,
@@ -2121,7 +2099,6 @@ impl Compositor {
         let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
 
         // Single render pass for all styled text
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Styled Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2133,8 +2110,7 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            // Load existing depth values for z-index ordering
-            depth_stencil_attachment: resources.depth_attachment(false),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
         });
@@ -2310,15 +2286,6 @@ impl Compositor {
             );
         }
 
-        // Normalize z_index values to [0, 1] range for GPU depth buffer
-        // Use shared_max_z computed from BOTH quads AND text for proper z-interleaving
-        let max_z = self.state.shared_max_z;
-        if max_z > 0.0 {
-            for instance in &mut sdf_instances[..instance_count] {
-                instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
-            }
-        }
-
         // Upload instances to dedicated SDF GPU buffer
         queue.write_buffer(
             sdf_instance_buffer,
@@ -2346,8 +2313,7 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            // Load existing depth values for z-index ordering
-            depth_stencil_attachment: resources.depth_attachment(false),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
         });
@@ -2456,7 +2422,7 @@ impl Compositor {
         let config = text_items[0].vibrant.as_ref()
             .expect("vibrant text must have vibrant config");
 
-        // Normalize z_index values to [0, 1] range for GPU depth buffer
+        // Check buffer capacity
         let buffer_capacity = self.state.buffer_capacity;
         let total_instances = instances.len().min(buffer_capacity);
 
@@ -2466,14 +2432,6 @@ impl Compositor {
                 instances.len(),
                 buffer_capacity
             );
-        }
-
-        // Use shared_max_z computed from BOTH quads AND text for proper z-interleaving
-        let max_z = self.state.shared_max_z;
-        if max_z > 0.0 {
-            for instance in &mut instances[..total_instances] {
-                instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
-            }
         }
 
         // Now get immutable resources for rendering
@@ -2526,7 +2484,6 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
 
         // Render pass
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Vibrant Text Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2538,8 +2495,7 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            // Load existing depth values for z-index ordering
-            depth_stencil_attachment: resources.depth_attachment(false),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
         });
