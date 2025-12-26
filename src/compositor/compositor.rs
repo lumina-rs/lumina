@@ -1880,7 +1880,7 @@ impl Compositor {
     /// * `width` - Target width in pixels
     /// * `height` - Target height in pixels
     #[cfg(feature = "text")]
-    fn render_text_instance_range(
+    pub(crate) fn render_text_instance_range(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -1956,7 +1956,7 @@ impl Compositor {
     /// Similar to `render_text_instance_range` but for styled text (with shadow/outline effects).
     /// Uses the StyledTextPipeline and styled_text_instance_buffer.
     #[cfg(feature = "text")]
-    fn render_styled_text_instance_range(
+    pub(crate) fn render_styled_text_instance_range(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
