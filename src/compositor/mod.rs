@@ -71,4 +71,164 @@ pub use request::{
     RenderRequest,
 };
 #[cfg(feature = "text")]
+pub use state::VibrantTextConfig;
+#[cfg(feature = "text")]
 pub use text_builder::TextBuilder;
+
+/// Clamps a scissor rect to viewport bounds.
+///
+/// Returns `None` if the rect is fully outside the viewport (should skip draw).
+/// Returns `Some((x, y, w, h))` with clamped values otherwise.
+///
+/// # Arguments
+///
+/// * `x, y` - Top-left corner in physical pixels
+/// * `w, h` - Size in physical pixels
+/// * `viewport_width, viewport_height` - Render target dimensions
+#[inline]
+pub fn clamp_scissor_rect(
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    viewport_width: u32,
+    viewport_height: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    // If origin is already outside viewport, rect is fully clipped
+    if x >= viewport_width || y >= viewport_height {
+        return None;
+    }
+
+    // Clamp size to remaining viewport space
+    let clamped_w = w.min(viewport_width - x);
+    let clamped_h = h.min(viewport_height - y);
+
+    // If clamped to zero size, skip
+    if clamped_w == 0 || clamped_h == 0 {
+        return None;
+    }
+
+    Some((x, y, clamped_w, clamped_h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_scissor_rect;
+
+    // Viewport: 1600x1200 for all tests (matches bug report)
+    const VP_W: u32 = 1600;
+    const VP_H: u32 = 1200;
+
+    #[test]
+    fn fully_inside_viewport() {
+        // Normal case: rect fully inside viewport
+        let result = clamp_scissor_rect(100, 100, 200, 150, VP_W, VP_H);
+        assert_eq!(result, Some((100, 100, 200, 150)));
+    }
+
+    #[test]
+    fn exactly_at_viewport_edge() {
+        // Rect touching right edge exactly
+        let result = clamp_scissor_rect(1400, 100, 200, 150, VP_W, VP_H);
+        assert_eq!(result, Some((1400, 100, 200, 150)));
+
+        // Rect touching bottom edge exactly
+        let result = clamp_scissor_rect(100, 1050, 200, 150, VP_W, VP_H);
+        assert_eq!(result, Some((100, 1050, 200, 150)));
+
+        // Rect touching both edges exactly
+        let result = clamp_scissor_rect(1400, 1050, 200, 150, VP_W, VP_H);
+        assert_eq!(result, Some((1400, 1050, 200, 150)));
+    }
+
+    #[test]
+    fn partially_overlapping_right() {
+        // Rect extends 100px past right edge
+        let result = clamp_scissor_rect(1500, 100, 200, 150, VP_W, VP_H);
+        assert_eq!(result, Some((1500, 100, 100, 150))); // w clamped to 100
+    }
+
+    #[test]
+    fn partially_overlapping_bottom() {
+        // Rect extends 50px past bottom edge
+        let result = clamp_scissor_rect(100, 1100, 200, 150, VP_W, VP_H);
+        assert_eq!(result, Some((100, 1100, 200, 100))); // h clamped to 100
+    }
+
+    #[test]
+    fn partially_overlapping_both() {
+        // Rect extends past both right and bottom
+        let result = clamp_scissor_rect(1500, 1100, 200, 150, VP_W, VP_H);
+        assert_eq!(result, Some((1500, 1100, 100, 100))); // both clamped
+    }
+
+    #[test]
+    fn fully_outside_right() {
+        // Bug case: x >= viewport_width (from bug report: x=1736, viewport=1600)
+        let result = clamp_scissor_rect(1736, 324, 0, 40, VP_W, VP_H);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn fully_outside_bottom() {
+        // y >= viewport_height
+        let result = clamp_scissor_rect(100, 1300, 200, 150, VP_W, VP_H);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn fully_outside_both() {
+        // Both x and y outside
+        let result = clamp_scissor_rect(1700, 1300, 200, 150, VP_W, VP_H);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn zero_width_input() {
+        // Zero width should return None
+        let result = clamp_scissor_rect(100, 100, 0, 150, VP_W, VP_H);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn zero_height_input() {
+        // Zero height should return None
+        let result = clamp_scissor_rect(100, 100, 200, 0, VP_W, VP_H);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn clamped_to_zero_width() {
+        // x at exact edge, any width would overflow
+        let result = clamp_scissor_rect(1600, 100, 200, 150, VP_W, VP_H);
+        assert_eq!(result, None); // x >= viewport_width
+    }
+
+    #[test]
+    fn clamped_to_zero_height() {
+        // y at exact edge
+        let result = clamp_scissor_rect(100, 1200, 200, 150, VP_W, VP_H);
+        assert_eq!(result, None); // y >= viewport_height
+    }
+
+    #[test]
+    fn full_viewport_rect() {
+        // Rect covers entire viewport
+        let result = clamp_scissor_rect(0, 0, VP_W, VP_H, VP_W, VP_H);
+        assert_eq!(result, Some((0, 0, VP_W, VP_H)));
+    }
+
+    #[test]
+    fn origin_at_zero() {
+        // Origin at (0,0) with partial overlap
+        let result = clamp_scissor_rect(0, 0, 2000, 1500, VP_W, VP_H);
+        assert_eq!(result, Some((0, 0, VP_W, VP_H))); // Clamped to viewport
+    }
+
+    #[test]
+    fn one_pixel_visible() {
+        // Just barely visible: 1px inside viewport
+        let result = clamp_scissor_rect(1599, 1199, 100, 100, VP_W, VP_H);
+        assert_eq!(result, Some((1599, 1199, 1, 1))); // 1x1 visible
+    }
+}

@@ -27,7 +27,7 @@ use std::num::NonZeroU64;
 use bytemuck::{Pod, Zeroable};
 
 use crate::backend::blue_noise;
-use crate::compositor::{AdaptiveVibrancyConfig, VibrancyBlendMode};
+use crate::compositor::{clamp_scissor_rect, AdaptiveVibrancyConfig, VibrancyBlendMode};
 
 /// Uniform buffer offset alignment (256 bytes is the common minimum).
 /// wgpu requires dynamic offsets to be aligned to `min_uniform_buffer_offset_alignment`.
@@ -240,6 +240,10 @@ pub struct MaterialCompositeParams<'a> {
     pub source: &'a wgpu::TextureView,
     /// Target texture view to write to.
     pub target: &'a wgpu::TextureView,
+    /// Viewport width in physical pixels (required for scissor rect validation).
+    pub viewport_width: u32,
+    /// Viewport height in physical pixels (required for scissor rect validation).
+    pub viewport_height: u32,
     /// Tint color multiplied with source texture.
     pub tint: [f32; 4],
     /// Whether to clear the target before compositing.
@@ -1020,7 +1024,12 @@ impl MaterialPipeline {
 
         // Set scissor rect if provided (for per-element backdrop rendering)
         if let Some(rect) = params.scissor_rect {
-            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                // Scissor rect fully outside viewport, skip rendering
+                return;
+            }
         }
 
         // Select pipeline based on whether effects are needed
@@ -1094,7 +1103,12 @@ impl MaterialPipeline {
         });
 
         if let Some(rect) = params.scissor_rect {
-            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                // Scissor rect fully outside viewport, skip rendering
+                return;
+            }
         }
 
         let pipeline = if Self::needs_material_effects(params) {
@@ -1184,7 +1198,12 @@ impl MaterialPipeline {
 
         // Set scissor rect if provided
         if let Some(rect) = base.scissor_rect {
-            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], base.viewport_width, base.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                // Scissor rect fully outside viewport, skip rendering
+                return;
+            }
         }
 
         render_pass.set_pipeline(&self.temporal_pipeline);
@@ -1263,7 +1282,12 @@ impl MaterialPipeline {
 
         // Set scissor rect if provided
         if let Some(rect) = base.scissor_rect {
-            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], base.viewport_width, base.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                // Scissor rect fully outside viewport, skip rendering
+                return;
+            }
         }
 
         render_pass.set_pipeline(&self.temporal_pipeline);
@@ -1353,7 +1377,12 @@ impl MaterialPipeline {
         });
 
         if let Some(rect) = params.scissor_rect {
-            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                // Scissor rect fully outside viewport, skip rendering
+                return;
+            }
         }
 
         // Select pipeline based on whether effects are needed
@@ -1424,7 +1453,12 @@ impl MaterialPipeline {
 
         // Set scissor rect if provided
         if let Some(rect) = base.scissor_rect {
-            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], base.viewport_width, base.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                // Scissor rect fully outside viewport, skip rendering
+                return;
+            }
         }
 
         // Calculate dynamic offset for this region

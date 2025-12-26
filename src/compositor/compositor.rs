@@ -1709,10 +1709,12 @@ impl Compositor {
                 let ph = (h * scale).ceil() as u32;
 
                 // Clamp to viewport bounds
-                let pw = pw.min(width.saturating_sub(px));
-                let ph = ph.min(height.saturating_sub(py));
-
-                render_pass.set_scissor_rect(px, py, pw, ph);
+                if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                    render_pass.set_scissor_rect(cx, cy, cw, ch);
+                } else {
+                    // Scissor rect fully outside viewport, skip this draw
+                    continue;
+                }
             } else {
                 // Reset to full viewport
                 render_pass.set_scissor_rect(0, 0, width, height);
@@ -2076,10 +2078,8 @@ impl Compositor {
             let physical_damage = dmg.to_physical(scale);
             if !physical_damage.is_full_viewport(width, height) {
                 let (x, y, w, h) = physical_damage.as_scissor_rect();
-                let w = w.min(width.saturating_sub(x));
-                let h = h.min(height.saturating_sub(y));
-                if w > 0 && h > 0 {
-                    render_pass.set_scissor_rect(x, y, w, h);
+                if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(x, y, w, h, width, height) {
+                    render_pass.set_scissor_rect(cx, cy, cw, ch);
                 }
             }
         }

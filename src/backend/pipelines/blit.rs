@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::compositor::clamp_scissor_rect;
+
 /// Uniform data for blit operations.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -41,6 +43,10 @@ pub struct BlitCopyParams<'a> {
     pub source: &'a wgpu::TextureView,
     /// Target texture view to write to.
     pub target: &'a wgpu::TextureView,
+    /// Viewport width in physical pixels (required for scissor rect validation).
+    pub viewport_width: u32,
+    /// Viewport height in physical pixels (required for scissor rect validation).
+    pub viewport_height: u32,
     /// Tint color multiplied with source texture.
     pub tint: [f32; 4],
     /// Whether to clear the target before blitting.
@@ -356,7 +362,12 @@ impl BlitPipeline {
 
         // Set scissor rect if provided (for region-specific blitting)
         if let Some(rect) = params.scissor_rect {
-            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                // Scissor rect fully outside viewport, skip rendering
+                return;
+            }
         }
 
         render_pass.set_pipeline(&self.copy_pipeline);
@@ -441,7 +452,12 @@ impl BlitPipeline {
 
         // Set scissor rect if provided
         if let Some(rect) = params.scissor_rect {
-            render_pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                // Scissor rect fully outside viewport, skip rendering
+                return;
+            }
         }
 
         render_pass.set_pipeline(&self.copy_pipeline);

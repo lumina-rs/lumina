@@ -485,10 +485,8 @@ impl Compositor {
                 let physical_damage = damage.to_physical(scale);
                 if !physical_damage.is_full_viewport(width, height) {
                     let (x, y, w, h) = physical_damage.as_scissor_rect();
-                    let w = w.min(width.saturating_sub(x));
-                    let h = h.min(height.saturating_sub(y));
-                    if w > 0 && h > 0 {
-                        render_pass.set_scissor_rect(x, y, w, h);
+                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(x, y, w, h, width, height) {
+                        render_pass.set_scissor_rect(cx, cy, cw, ch);
                     }
                 }
             }
@@ -719,6 +717,8 @@ impl Compositor {
             &BlitCopyParams {
                 source: target_view,
                 target: request.output,
+                viewport_width: width,
+                viewport_height: height,
                 tint: [1.0, 1.0, 1.0, 1.0],
                 clear: true, // Clear first to avoid blending with garbage
                 scissor_rect: None,
@@ -957,6 +957,7 @@ impl Compositor {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let scene_view = &resources.render_targets.scene.view;
             let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let (pool_w, pool_h) = pool.size();
 
             resources.blit_pipeline.encode_copy_isolated(
                 request.encoder,
@@ -965,6 +966,8 @@ impl Compositor {
                 &BlitCopyParams {
                     source: scene_view,
                     target: pool.blur_a_view(i),
+                    viewport_width: pool_w,
+                    viewport_height: pool_h,
                     tint: [1.0, 1.0, 1.0, 1.0],
                     clear: true,
                     scissor_rect: None,
@@ -1456,6 +1459,8 @@ impl Compositor {
             || config.noise_intensity > 0.001
             || config.displacement_shape > 0;
 
+        let (width, height) = self.state.physical_size;
+
         if has_material_effects {
             if let Some(ref material_pipeline) = resources.material_pipeline {
                 // Use dynamic uniform method to avoid race condition
@@ -1467,6 +1472,8 @@ impl Compositor {
                     &MaterialCompositeParams {
                         source: blur_result_view,
                         target: output,
+                        viewport_width: width,
+                        viewport_height: height,
                         tint: config.tint.into(),
                         clear: false,
                         vibrancy: config.vibrancy,
@@ -1492,6 +1499,8 @@ impl Compositor {
                 &BlitCopyParams {
                     source: blur_result_view,
                     target: output,
+                    viewport_width: width,
+                    viewport_height: height,
                     tint: config.tint.into(),
                     clear: false,
                     scissor_rect: Some(physical_rect),
@@ -1564,6 +1573,7 @@ impl Compositor {
 
         // Use temporal composite pipeline with dynamic uniform method
         // Uniforms were prepared via prepare_region_uniforms() before this loop
+        let (width, height) = self.state.physical_size;
         if let Some(ref material_pipeline) = resources.material_pipeline {
             material_pipeline.encode_composite_temporal_with_region_index(
                 encoder,
@@ -1574,6 +1584,8 @@ impl Compositor {
                     base: MaterialCompositeParams {
                         source: blur_result_view,
                         target: output,
+                        viewport_width: width,
+                        viewport_height: height,
                         tint: config.tint.into(),
                         clear: false,
                         vibrancy: config.vibrancy,
@@ -1599,6 +1611,7 @@ impl Compositor {
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let (pool_w, pool_h) = pool.size();
 
             // Re-acquire blur_result_view in this scope
             let blur_result_view = if blur_result_in_a {
@@ -1615,6 +1628,8 @@ impl Compositor {
                     &BlitCopyParams {
                         source: blur_result_view,
                         target: history_view,
+                        viewport_width: pool_w,
+                        viewport_height: pool_h,
                         tint: [1.0, 1.0, 1.0, 1.0],
                         clear: true,
                         scissor_rect: None,
@@ -1940,9 +1955,14 @@ impl Compositor {
                 // Convert logical to physical pixels and clamp to viewport
                 let phys_x = (x * scale).round() as u32;
                 let phys_y = (y * scale).round() as u32;
-                let phys_w = ((w * scale).round() as u32).min(width.saturating_sub(phys_x));
-                let phys_h = ((h * scale).round() as u32).min(height.saturating_sub(phys_y));
-                render_pass.set_scissor_rect(phys_x, phys_y, phys_w, phys_h);
+                let phys_w = (w * scale).round() as u32;
+                let phys_h = (h * scale).round() as u32;
+                if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(phys_x, phys_y, phys_w, phys_h, width, height) {
+                    render_pass.set_scissor_rect(cx, cy, cw, ch);
+                } else {
+                    // Scissor rect fully outside viewport, skip this draw
+                    continue;
+                }
             } else {
                 // Reset to full viewport for unclipped text
                 render_pass.set_scissor_rect(0, 0, width, height);
@@ -2145,9 +2165,14 @@ impl Compositor {
                 // Convert logical to physical pixels and clamp to viewport
                 let phys_x = (x * scale).round() as u32;
                 let phys_y = (y * scale).round() as u32;
-                let phys_w = ((w * scale).round() as u32).min(width.saturating_sub(phys_x));
-                let phys_h = ((h * scale).round() as u32).min(height.saturating_sub(phys_y));
-                render_pass.set_scissor_rect(phys_x, phys_y, phys_w, phys_h);
+                let phys_w = (w * scale).round() as u32;
+                let phys_h = (h * scale).round() as u32;
+                if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(phys_x, phys_y, phys_w, phys_h, width, height) {
+                    render_pass.set_scissor_rect(cx, cy, cw, ch);
+                } else {
+                    // Scissor rect fully outside viewport, skip this draw
+                    continue;
+                }
             } else {
                 // Reset to full viewport for unclipped text
                 render_pass.set_scissor_rect(0, 0, width, height);
