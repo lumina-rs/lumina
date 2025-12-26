@@ -732,8 +732,19 @@ impl ViewTree {
                 tc.color.a * opacity_mult,
             ];
 
-            // Note: font_size is NOT scaled - we scale positions and bounds instead
-            // This keeps text crisp (fonts are hinted for specific sizes)
+            // Scale font_size and line_height along with bounds.
+            //
+            // When RenderTransform applies scale (e.g., 0.98 for modal animations),
+            // text must scale proportionally to fit within the scaled container.
+            // If we only scaled width/height but not font_size, text that exactly
+            // fits at 100% would overflow and wrap at 98% scale.
+            //
+            // Trade-off: Scaling font_size may cause minor hinting artifacts at
+            // non-integer sizes, but this is imperceptible during animations
+            // (0.95→1.0 over ~200ms) and far better than incorrect text wrapping.
+            //
+            // Long-term: Render-to-texture (like Core Animation) renders at 100%
+            // then scales the texture, avoiding this trade-off entirely.
             text_items.push(PositionedText {
                 view_id: view.id(),
                 text: tc.text.clone(),
@@ -742,8 +753,8 @@ impl ViewTree {
                 z_index: effective_z,
                 width: effective_width * scale,
                 height: text_height.min(content_height) * scale,
-                font_size: tc.font_size,
-                line_height: tc.line_height,
+                font_size: tc.font_size * scale,
+                line_height: tc.line_height * scale,
                 color,
                 overflow: tc.overflow,
                 clip_bounds,
