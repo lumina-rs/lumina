@@ -33,3 +33,6 @@ mod texture;
 
 #[path = "features/vibrancy.rs"]
 mod vibrancy;
+
+#[path = "features/frame_api.rs"]
+mod frame_api;

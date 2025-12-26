@@ -1341,6 +1341,83 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
+    /// Queues positioned text for rendering.
+    ///
+    /// Use this when you have text that doesn't come from a ViewTree
+    /// (e.g., window titles in a compositor, floating damage numbers
+    /// in a game HUD).
+    ///
+    /// Text is rendered in z-index order along with quads.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let title_text = PositionedText {
+    ///     text: window.title.clone(),
+    ///     x: titlebar_x + 12.0,
+    ///     y: titlebar_y + 4.0,
+    ///     // ...
+    /// };
+    ///
+    /// renderer.frame(clear, time)?
+    ///     .quads(&decoration_quads)
+    ///     .positioned_text(&[title_text])
+    ///     .present()?;
+    /// ```
+    #[must_use]
+    #[cfg(feature = "text")]
+    pub fn positioned_text(self, text: &[crate::layout::PositionedText]) -> Self {
+        self.renderer.compositor.queue_positioned_text(text);
+        self
+    }
+
+    /// Adds render data (quads + text) to the frame.
+    ///
+    /// Use this when you have pre-generated render data that doesn't
+    /// come from a ViewTree. Keeps quads and text together, avoiding
+    /// the awkward ordering of separate API calls.
+    ///
+    /// # Example (OS Compositor)
+    ///
+    /// ```ignore
+    /// // Generate window chrome for each window
+    /// let mut all_quads = Vec::new();
+    /// let mut all_text = Vec::new();
+    ///
+    /// for window in windows {
+    ///     all_quads.push(shadow_quad(window));
+    ///     all_quads.push(titlebar_quad(window));
+    ///     all_text.push(title_text(window));
+    /// }
+    ///
+    /// renderer.frame(clear, time)?
+    ///     .add_render_data(&all_quads, &all_text)
+    ///     .present()?;
+    /// ```
+    ///
+    /// # Example (Game HUD)
+    ///
+    /// ```ignore
+    /// // Floating damage numbers from combat system
+    /// let (damage_quads, damage_text) = generate_damage_popups(&combat_log);
+    ///
+    /// renderer.frame(clear, time)?
+    ///     .add_view_tree(&hud_tree)           // Static HUD elements
+    ///     .add_render_data(&damage_quads, &damage_text)  // Dynamic elements
+    ///     .present()?;
+    /// ```
+    #[must_use]
+    #[cfg(feature = "text")]
+    pub fn add_render_data(
+        mut self,
+        quads: &[Quad],
+        text: &[crate::layout::PositionedText],
+    ) -> Self {
+        self.renderer.compositor.queue_positioned_text(text);
+        self.extend_quads(quads.to_vec());
+        self
+    }
+
     /// Executes all draw commands and presents the frame.
     ///
     /// Automatically detects quads with backdrop blur materials and renders them
