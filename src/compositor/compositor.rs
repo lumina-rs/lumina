@@ -1535,24 +1535,55 @@ impl Compositor {
             time,
         );
 
-        // Scale and upload instance data
+        // Compute shared max_z from BOTH quads AND queued text for unified depth normalization.
+        // This ensures text and quads interleave correctly by z-index.
+        let quad_max_z = quads
+            .iter()
+            .map(|q| q.position[2])
+            .fold(1.0_f32, |acc, z| acc.max(z));
+
+        #[cfg(feature = "text")]
+        let text_max_z = self
+            .state
+            .queued_text
+            .iter()
+            .map(|t| t.z_index)
+            .fold(1.0_f32, |acc, z| acc.max(z));
+        #[cfg(not(feature = "text"))]
+        let text_max_z = 1.0_f32;
+
+        let shared_max_z = quad_max_z.max(text_max_z);
+        self.state.shared_max_z = shared_max_z;
+
+        // Scale and upload instance data with z-normalization
+        // Z-values must be normalized to [0,1] for GPU depth buffer
         let count = quads.len();
         if count > 0 {
-            if needs_scaling {
-                self.state.scaled_quad_buffer.clear();
-                self.state.scaled_quad_buffer
-                    .extend(quads.iter().map(|i| i.scaled(scale)));
-                queue.write_buffer(
-                    resources.background_buffer.raw_buffer(),
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_quad_buffer),
-                );
-            } else {
-                queue.write_buffer(resources.background_buffer.raw_buffer(), 0, bytemuck::cast_slice(quads));
-            }
+            self.state.scaled_quad_buffer.clear();
+            self.state.scaled_quad_buffer.extend(quads.iter().map(|q| {
+                let mut scaled = if needs_scaling {
+                    q.scaled(scale)
+                } else {
+                    *q
+                };
+                // Normalize z to [0, 1] range for depth buffer using shared max
+                scaled.position[2] = if shared_max_z > 0.0 {
+                    (q.position[2] / shared_max_z) * 0.999 + 0.0005
+                } else {
+                    0.5
+                };
+                scaled
+            }));
+
+            queue.write_buffer(
+                resources.background_buffer.raw_buffer(),
+                0,
+                bytemuck::cast_slice(&self.state.scaled_quad_buffer),
+            );
         }
 
         // Create render pass with optional clear
+        let should_clear = clear_color.is_some();
         let load_op = match clear_color {
             Some(color) => wgpu::LoadOp::Clear(wgpu::Color {
                 r: color.r as f64,
@@ -1574,7 +1605,8 @@ impl Compositor {
                 },
                 depth_slice: None,
             })],
-            depth_stencil_attachment: None,
+            // Use depth buffer for z-index ordering
+            depth_stencil_attachment: resources.depth_attachment(should_clear),
             timestamp_writes: None,
             occlusion_query_set: None,
         });

@@ -36,3 +36,6 @@ mod vibrancy;
 
 #[path = "features/frame_api.rs"]
 mod frame_api;
+
+#[path = "features/text_quad_z_ordering.rs"]
+mod text_quad_z_ordering;

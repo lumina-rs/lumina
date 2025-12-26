@@ -1892,11 +1892,8 @@ impl Compositor {
         }
 
         // Normalize z_index values to [0, 1] range for GPU depth buffer
-        // This matches the normalization done for quads in scale_and_upload_to_buffer
-        let max_z = self.state.scaled_text_buffer[..total_instances]
-            .iter()
-            .map(|i| i.z_index[0])
-            .fold(1.0_f32, |acc, z| acc.max(z));
+        // Use shared_max_z computed from BOTH quads AND text for proper z-interleaving
+        let max_z = self.state.shared_max_z;
         if max_z > 0.0 {
             for instance in &mut self.state.scaled_text_buffer[..total_instances] {
                 instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
@@ -2102,11 +2099,8 @@ impl Compositor {
         }
 
         // Normalize z_index values to [0, 1] range for GPU depth buffer
-        // This matches the normalization done for quads in scale_and_upload_to_buffer
-        let max_z = self.state.scaled_styled_text_buffer[..total_instances]
-            .iter()
-            .map(|i| i.z_index[0])
-            .fold(1.0_f32, |acc, z| acc.max(z));
+        // Use shared_max_z computed from BOTH quads AND text for proper z-interleaving
+        let max_z = self.state.shared_max_z;
         if max_z > 0.0 {
             for instance in &mut self.state.scaled_styled_text_buffer[..total_instances] {
                 instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
@@ -2317,11 +2311,8 @@ impl Compositor {
         }
 
         // Normalize z_index values to [0, 1] range for GPU depth buffer
-        // This matches the normalization done for quads in scale_and_upload_to_buffer
-        let max_z = sdf_instances[..instance_count]
-            .iter()
-            .map(|i| i.z_index[0])
-            .fold(1.0_f32, |acc, z| acc.max(z));
+        // Use shared_max_z computed from BOTH quads AND text for proper z-interleaving
+        let max_z = self.state.shared_max_z;
         if max_z > 0.0 {
             for instance in &mut sdf_instances[..instance_count] {
                 instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;
@@ -2477,10 +2468,8 @@ impl Compositor {
             );
         }
 
-        let max_z = instances[..total_instances]
-            .iter()
-            .map(|i| i.z_index[0])
-            .fold(1.0_f32, |acc, z| acc.max(z));
+        // Use shared_max_z computed from BOTH quads AND text for proper z-interleaving
+        let max_z = self.state.shared_max_z;
         if max_z > 0.0 {
             for instance in &mut instances[..total_instances] {
                 instance.z_index[0] = (instance.z_index[0] / max_z) * 0.999 + 0.0005;

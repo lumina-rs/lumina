@@ -214,6 +214,11 @@ pub struct CompositorState {
 
     /// Whether feedback textures need to be cleared (first frame or reset).
     pub feedback_needs_clear: bool,
+
+    /// Shared max z-index for unified depth normalization.
+    /// Computed from both quads AND text to ensure proper z-interleaving.
+    /// Set during quad upload and used by text rendering.
+    pub shared_max_z: f32,
 }
 
 impl CompositorState {
@@ -246,6 +251,7 @@ impl CompositorState {
             feedback_config: None,
             feedback_buffer_index: 0,
             feedback_needs_clear: true,
+            shared_max_z: 1.0,
         }
     }
 
