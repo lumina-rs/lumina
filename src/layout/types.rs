@@ -169,6 +169,15 @@ pub struct RenderTransform {
     pub opacity: f32,
     /// Scale pivot point in logical pixels. `None` = center of tree bounds.
     pub pivot: Option<(f32, f32)>,
+    /// When true, forces render-to-texture for the entire animation duration.
+    ///
+    /// This is set automatically when an animation starts with scale != 1.0 or
+    /// opacity < 1.0, and prevents mid-animation switching between RTT and
+    /// direct rendering (which causes visual glitches).
+    ///
+    /// Matches Apple/browser behavior: commit to a rendering strategy at
+    /// animation start, don't re-evaluate every frame.
+    pub force_rtt: bool,
 }
 
 impl Default for RenderTransform {
@@ -178,6 +187,7 @@ impl Default for RenderTransform {
             scale: 1.0,
             opacity: 1.0,
             pivot: None,
+            force_rtt: false,
         }
     }
 }
@@ -203,6 +213,7 @@ impl RenderTransform {
             scale,
             opacity,
             pivot: None,
+            force_rtt: false,
         }
     }
 
@@ -280,6 +291,19 @@ impl RenderTransform {
         let test_x = pivot.0 + (x_no_offset - pivot.0) * inv_scale;
         let test_y = pivot.1 + (y_no_offset - pivot.1) * inv_scale;
         Some((test_x, test_y))
+    }
+
+    /// Applies the transform to a bounding Rect, returning the transformed bounds.
+    ///
+    /// This is used by RTT compositing to compute the destination rectangle
+    /// where the offscreen texture will be drawn.
+    pub fn apply_to_bounds(&self, bounds: Rect) -> Rect {
+        // Get the top-left corner after transformation
+        let (x, y) = self.apply_scale(bounds.x, bounds.y, &bounds);
+        // Scale the dimensions
+        let width = bounds.width * self.scale;
+        let height = bounds.height * self.scale;
+        Rect::new(x, y, width, height)
     }
 }
 

@@ -15,6 +15,14 @@ struct BlitUniforms {
     clip_rect: vec4<f32>,
     // Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left]
     corner_radii: vec4<f32>,
+    // Destination rect in pixels: (x, y, width, height).
+    // Set width <= 0 for fullscreen mode (uses 3-vertex triangle).
+    // Set width > 0 for positioned mode (uses 6-vertex quad).
+    dest_rect: vec4<f32>,
+    // Viewport size in pixels for NDC conversion in positioned mode.
+    viewport_size: vec2<f32>,
+    // Padding for alignment
+    _padding: vec2<f32>,
 }
 
 @group(0) @binding(0)
@@ -31,20 +39,47 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
 }
 
-// Full-screen triangle
+// Vertex shader supporting both fullscreen triangle and positioned quad modes.
+// Mode is determined by dest_rect.z (width): <= 0 = fullscreen, > 0 = positioned.
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     var out: VertexOutput;
 
-    // Generate full-screen triangle vertices
-    let x = f32(i32(vertex_index) / 2) * 4.0 - 1.0;
-    let y = f32(i32(vertex_index) % 2) * 4.0 - 1.0;
+    // Check if positioned mode (dest_rect has non-zero width)
+    let is_positioned = uniforms.dest_rect.z > 0.0;
 
-    out.position = vec4<f32>(x, y, 0.0, 1.0);
+    if is_positioned {
+        // Positioned quad mode: 6 vertices (2 triangles)
+        // Vertex order: 0-1-2, 3-4-5 forming a quad
+        //   0---1
+        //   | / |
+        //   2---4 (vertex 3 = 1, vertex 5 = 2)
+        let quad_uvs = array<vec2<f32>, 6>(
+            vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+            vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0)
+        );
+        let uv = quad_uvs[vertex_index];
 
-    // UV coordinates with source rect transformation
-    let base_uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-    out.uv = uniforms.source_rect.xy + base_uv * uniforms.source_rect.zw;
+        // Convert dest_rect (pixel coords) to NDC
+        let px = uniforms.dest_rect.x + uv.x * uniforms.dest_rect.z;
+        let py = uniforms.dest_rect.y + uv.y * uniforms.dest_rect.w;
+        let ndc_x = (px / uniforms.viewport_size.x) * 2.0 - 1.0;
+        let ndc_y = 1.0 - (py / uniforms.viewport_size.y) * 2.0;
+
+        out.position = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
+        // Sample full source texture, transformed by source_rect
+        out.uv = uniforms.source_rect.xy + uv * uniforms.source_rect.zw;
+    } else {
+        // Fullscreen triangle mode: 3 vertices covering entire screen
+        let x = f32(i32(vertex_index) / 2) * 4.0 - 1.0;
+        let y = f32(i32(vertex_index) % 2) * 4.0 - 1.0;
+
+        out.position = vec4<f32>(x, y, 0.0, 1.0);
+
+        // UV coordinates with source rect transformation
+        let base_uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+        out.uv = uniforms.source_rect.xy + base_uv * uniforms.source_rect.zw;
+    }
 
     return out;
 }

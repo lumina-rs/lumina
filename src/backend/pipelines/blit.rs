@@ -24,6 +24,14 @@ pub struct BlitUniforms {
     /// Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left].
     /// Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
+    /// Destination rect in pixels: (x, y, width, height).
+    /// Set width <= 0 for fullscreen mode (uses fullscreen triangle).
+    /// Set width > 0 for positioned mode (uses 6-vertex quad).
+    pub dest_rect: [f32; 4],
+    /// Viewport size in pixels for positioned mode NDC conversion.
+    pub viewport_size: [f32; 2],
+    /// Padding for 16-byte alignment.
+    pub _padding: [f32; 2],
 }
 
 impl Default for BlitUniforms {
@@ -33,6 +41,9 @@ impl Default for BlitUniforms {
             source_rect: [0.0, 0.0, 1.0, 1.0],
             clip_rect: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [0.0; 4],
+            dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
+            viewport_size: [0.0, 0.0],
+            _padding: [0.0; 2],
         }
     }
 }
@@ -60,6 +71,34 @@ pub struct BlitCopyParams<'a> {
     /// Corner radii for SDF masking in physical pixels: [top-left, top-right, bottom-right, bottom-left].
     /// Only used when scissor_rect is Some. Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
+}
+
+/// Parameters for a positioned blit operation.
+///
+/// Unlike `BlitCopyParams`, this renders the source texture to a specific
+/// destination rectangle rather than fullscreen. Used for compositing
+/// render-to-texture ViewTrees with transforms applied.
+pub struct BlitPositionedParams<'a> {
+    /// Source texture view to read from.
+    pub source: &'a wgpu::TextureView,
+    /// Target texture view to write to.
+    pub target: &'a wgpu::TextureView,
+    /// Source UV rect: (u_min, v_min, u_max, v_max) in 0.0-1.0 range.
+    /// Use `[0.0, 0.0, 1.0, 1.0]` to sample the entire texture.
+    /// For RTT textures that are larger than the content (power-of-2 sizes),
+    /// set this to `[0.0, 0.0, content_w/texture_w, content_h/texture_h]`.
+    pub source_rect: [f32; 4],
+    /// Destination rect in physical pixels: (x, y, width, height).
+    pub dest_rect: [f32; 4],
+    /// Target viewport size in physical pixels for NDC conversion.
+    pub viewport_size: [f32; 2],
+    /// Opacity multiplied with source alpha.
+    pub opacity: f32,
+    /// Corner radii for SDF masking in physical pixels.
+    /// Set to [0.0; 4] for sharp corners.
+    pub corner_radii: [f32; 4],
+    /// Whether to clear the target before blitting.
+    pub clear: bool,
 }
 
 /// Pipeline for blitting textures.
@@ -332,6 +371,9 @@ impl BlitPipeline {
             source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
             clip_rect,
             corner_radii,
+            dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
+            viewport_size: [0.0, 0.0],
+            _padding: [0.0; 2],
         };
         self.update_uniforms(queue, &uniforms);
 
@@ -405,6 +447,9 @@ impl BlitPipeline {
             source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
             clip_rect,
             corner_radii,
+            dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
+            viewport_size: [0.0, 0.0],
+            _padding: [0.0; 2],
         };
 
         // Create a temporary uniform buffer for this specific blit
@@ -465,6 +510,85 @@ impl BlitPipeline {
         render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
+
+    /// Encodes a positioned blit pass.
+    ///
+    /// Renders the source texture to a specific destination rectangle on the target,
+    /// rather than fullscreen. Used for compositing render-to-texture ViewTrees
+    /// with scale/position transforms applied.
+    ///
+    /// This method uses isolated uniforms to avoid GPU race conditions when multiple
+    /// positioned blits are encoded into the same command encoder.
+    pub fn encode_positioned(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &BlitPositionedParams<'_>,
+    ) {
+        // Build clip rect from dest_rect for SDF corner masking
+        let clip_rect = if params.corner_radii != [0.0; 4] {
+            params.dest_rect
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
+
+        let uniforms = BlitUniforms {
+            tint: [1.0, 1.0, 1.0, params.opacity],
+            source_rect: params.source_rect,
+            clip_rect,
+            corner_radii: params.corner_radii,
+            dest_rect: params.dest_rect,
+            viewport_size: params.viewport_size,
+            _padding: [0.0; 2],
+        };
+
+        // Create isolated uniform buffer for this blit
+        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Blit Positioned Uniform Buffer"),
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        let uniform_bind_group_layout = self.copy_pipeline.get_bind_group_layout(0);
+        let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blit Positioned Uniform Bind Group"),
+            layout: &uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: temp_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        let bind_group = self.get_or_create_bind_group(device, params.source);
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Blit Positioned Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(&self.copy_pipeline);
+        render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
+        // 6 vertices for positioned quad (vs 3 for fullscreen triangle)
+        render_pass.draw(0..6, 0..1);
+    }
 }
 
 #[cfg(test)]
@@ -480,9 +604,28 @@ mod tests {
 
     #[test]
     fn blit_uniforms_size() {
-        // Verify uniform struct is 64 bytes (16 x f32)
-        // tint(4) + source_rect(4) + clip_rect(4) + corner_radii(4)
-        assert_eq!(std::mem::size_of::<BlitUniforms>(), 64);
+        // Verify uniform struct is 96 bytes (24 x f32)
+        // tint(4) + source_rect(4) + clip_rect(4) + corner_radii(4) + dest_rect(4) + viewport_size(2) + padding(2)
+        assert_eq!(std::mem::size_of::<BlitUniforms>(), 96);
+    }
+
+    #[test]
+    fn blit_uniforms_default_dest_rect_fullscreen() {
+        let uniforms = BlitUniforms::default();
+        // width=0 means fullscreen mode
+        assert_eq!(uniforms.dest_rect[2], 0.0);
+    }
+
+    #[test]
+    fn blit_uniforms_positioned_mode() {
+        let uniforms = BlitUniforms {
+            dest_rect: [100.0, 50.0, 400.0, 300.0],
+            viewport_size: [1920.0, 1080.0],
+            ..Default::default()
+        };
+        // width > 0 means positioned mode
+        assert!(uniforms.dest_rect[2] > 0.0);
+        assert_eq!(uniforms.viewport_size, [1920.0, 1080.0]);
     }
 
     #[test]
@@ -574,5 +717,61 @@ mod tests {
         let zeroed: BlitUniforms = bytemuck::Zeroable::zeroed();
         assert_eq!(zeroed.tint, [0.0, 0.0, 0.0, 0.0]);
         assert_eq!(zeroed.source_rect, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    // NDC conversion math tests (verifying shader logic)
+    // Formula: ndc_x = (px / viewport_w) * 2.0 - 1.0
+    //          ndc_y = 1.0 - (py / viewport_h) * 2.0
+
+    fn pixel_to_ndc(px: f32, py: f32, viewport_w: f32, viewport_h: f32) -> (f32, f32) {
+        let ndc_x = (px / viewport_w) * 2.0 - 1.0;
+        let ndc_y = 1.0 - (py / viewport_h) * 2.0;
+        (ndc_x, ndc_y)
+    }
+
+    #[test]
+    fn ndc_conversion_top_left() {
+        let (ndc_x, ndc_y) = pixel_to_ndc(0.0, 0.0, 1920.0, 1080.0);
+        assert!((ndc_x - (-1.0)).abs() < 0.001);
+        assert!((ndc_y - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn ndc_conversion_top_right() {
+        let (ndc_x, ndc_y) = pixel_to_ndc(1920.0, 0.0, 1920.0, 1080.0);
+        assert!((ndc_x - 1.0).abs() < 0.001);
+        assert!((ndc_y - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn ndc_conversion_bottom_left() {
+        let (ndc_x, ndc_y) = pixel_to_ndc(0.0, 1080.0, 1920.0, 1080.0);
+        assert!((ndc_x - (-1.0)).abs() < 0.001);
+        assert!((ndc_y - (-1.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn ndc_conversion_bottom_right() {
+        let (ndc_x, ndc_y) = pixel_to_ndc(1920.0, 1080.0, 1920.0, 1080.0);
+        assert!((ndc_x - 1.0).abs() < 0.001);
+        assert!((ndc_y - (-1.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn ndc_conversion_center() {
+        let (ndc_x, ndc_y) = pixel_to_ndc(960.0, 540.0, 1920.0, 1080.0);
+        assert!((ndc_x - 0.0).abs() < 0.001);
+        assert!((ndc_y - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn ndc_conversion_quarter_rect() {
+        // A 480x270 rect at (240, 135) should map to (-0.75, 0.75) to (-0.25, 0.5)
+        let (x0, y0) = pixel_to_ndc(240.0, 135.0, 1920.0, 1080.0);
+        let (x1, y1) = pixel_to_ndc(720.0, 405.0, 1920.0, 1080.0);
+        assert!((x0 - (-0.75)).abs() < 0.001);
+        assert!((y0 - 0.75).abs() < 0.001);
+        assert!((x1 - (-0.25)).abs() < 0.001);
+        assert!((y1 - 0.25).abs() < 0.001);
     }
 }

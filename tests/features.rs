@@ -39,3 +39,6 @@ mod frame_api;
 
 #[path = "features/text_quad_z_ordering.rs"]
 mod text_quad_z_ordering;
+
+#[path = "features/rtt.rs"]
+mod rtt;

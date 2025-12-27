@@ -38,7 +38,8 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::text_builder::TextBuilder;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{RegionBlurPool, DEFAULT_MAX_REGIONS};
-use crate::compositor::resources::{CompositorResources, InstanceBuffer};
+use crate::compositor::request::RttComposite;
+use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
 use crate::compositor::state::CompositorState;
 use crate::engine::DamageRegion;
 #[cfg(feature = "text")]
@@ -223,6 +224,7 @@ impl Compositor {
             let background_buffer = InstanceBuffer::new(&device, buffer_capacity, "lumina_background");
             let foreground_buffer = InstanceBuffer::new(&device, buffer_capacity, "lumina_foreground");
             let solid_region_buffer = InstanceBuffer::new(&device, state.solid_region_capacity, "lumina_solid_regions");
+            let rtt_buffer = InstanceBuffer::new(&device, buffer_capacity, "lumina_rtt");
 
             // Render targets for backdrop blur
             let render_targets = RenderTargetManager::new(
@@ -417,6 +419,7 @@ impl Compositor {
                 background_buffer,
                 foreground_buffer,
                 solid_region_buffer,
+                rtt_buffer,
                 materials,
                 gradients,
                 polygons,
@@ -452,6 +455,7 @@ impl Compositor {
                 feedback_texture_b,
                 feedback_view_a,
                 feedback_view_b,
+                view_tree_targets: ViewTreeTargetPool::new(surface_format),
             })
         } else {
             None
@@ -497,6 +501,7 @@ impl Compositor {
             let background_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_background");
             let foreground_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_foreground");
             let solid_region_buffer = InstanceBuffer::new(device, self.state.solid_region_capacity, "lumina_solid_regions");
+            let rtt_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_rtt");
 
             let render_targets = RenderTargetManager::new(
                 device,
@@ -530,6 +535,7 @@ impl Compositor {
                 background_buffer,
                 foreground_buffer,
                 solid_region_buffer,
+                rtt_buffer,
                 materials,
                 gradients,
                 polygons,
@@ -568,6 +574,7 @@ impl Compositor {
                 feedback_texture_b: None,
                 feedback_view_a: None,
                 feedback_view_b: None,
+                view_tree_targets: ViewTreeTargetPool::new(format),
             });
         }
 
@@ -750,6 +757,7 @@ impl Compositor {
         let background_buffer = InstanceBuffer::new(&device, state.buffer_capacity, "lumina_background");
         let foreground_buffer = InstanceBuffer::new(&device, state.buffer_capacity, "lumina_foreground");
         let solid_region_buffer = InstanceBuffer::new(&device, state.solid_region_capacity, "lumina_solid_regions");
+        let rtt_buffer = InstanceBuffer::new(&device, state.buffer_capacity, "lumina_rtt");
 
         let render_targets = RenderTargetManager::new(
             &device,
@@ -790,6 +798,7 @@ impl Compositor {
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
+            rtt_buffer,
             materials,
             gradients,
             polygons,
@@ -829,6 +838,7 @@ impl Compositor {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
+            view_tree_targets: ViewTreeTargetPool::new(format),
         };
 
         Ok(Self {
@@ -994,6 +1004,7 @@ impl Compositor {
         let background_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_background");
         let foreground_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_foreground");
         let solid_region_buffer = InstanceBuffer::new(device, self.state.solid_region_capacity, "lumina_solid_regions");
+        let rtt_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_rtt");
 
         let render_targets = RenderTargetManager::new(
             device,
@@ -1027,6 +1038,7 @@ impl Compositor {
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
+            rtt_buffer,
             materials,
             gradients,
             polygons,
@@ -1066,6 +1078,7 @@ impl Compositor {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
+            view_tree_targets: ViewTreeTargetPool::new(surface_format),
         });
 
         Ok(())
@@ -1507,7 +1520,19 @@ impl Compositor {
 
             // Sort all items by z-index and group into batches
             // Vibrant text will be separated into VibrantText batches by from_items()
-            let render_data = SortedRenderData::from_items(quads, all_text);
+            let mut render_data = SortedRenderData::from_items(quads, all_text);
+
+            // Inject any pending RTT composites (from render_to_view_with_rtt)
+            for composite in std::mem::take(&mut self.state.pending_rtt_composites) {
+                render_data.insert_texture_quad(
+                    composite.target_index,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.corner_radii,
+                    composite.z_index,
+                    composite.content_size,
+                );
+            }
 
             // Store global max_z for text rendering functions to use
             self.state.current_max_z = Some(render_data.max_z);
@@ -1624,6 +1649,9 @@ impl Compositor {
                         if plain_count > 0 || styled_count > 0 {
                             text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
                         }
+                    }
+                    RenderBatch::TextureQuad { .. } => {
+                        // TextureQuad has no text to accumulate - rendered via blit in the render loop
                     }
                     RenderBatch::VibrantText(text_items) => {
                         let vibrant_start = self.state.scaled_vibrant_text_buffer.len() as u32;
@@ -1830,6 +1858,37 @@ impl Compositor {
                             vibrant_range_idx += 1;
                         }
                     }
+                    RenderBatch::TextureQuad { target_index, dest_rect, opacity, corner_radii, content_size, .. } => {
+                        // Blit offscreen ViewTree texture to output
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        if *target_index < resources.view_tree_targets.active_count() {
+                            let rtt_target = resources.view_tree_targets.get(*target_index);
+                            // Compute source UV rect based on content size vs actual texture size
+                            let source_rect = [
+                                0.0,
+                                0.0,
+                                content_size[0] / rtt_target.width as f32,
+                                content_size[1] / rtt_target.height as f32,
+                            ];
+                            resources.blit_pipeline.encode_positioned(
+                                encoder,
+                                &device,
+                                &crate::backend::pipelines::BlitPositionedParams {
+                                    source: &rtt_target.view,
+                                    target,
+                                    source_rect,
+                                    dest_rect: *dest_rect,
+                                    viewport_size: [width as f32, height as f32],
+                                    opacity: *opacity,
+                                    corner_radii: *corner_radii,
+                                    clear: first_batch,
+                                },
+                            );
+                            first_batch = false;
+                        } else {
+                            log::warn!("TextureQuad references invalid target_index: {}", target_index);
+                        }
+                    }
                 }
             }
 
@@ -1909,6 +1968,38 @@ impl Compositor {
         Ok(())
     }
 
+    /// Renders quads and RTT composites to a view.
+    ///
+    /// This method is used when rendering ViewTrees with RenderTransform.
+    /// RTT composites are texture quads that contain pre-rendered ViewTree content.
+    ///
+    /// # Arguments
+    /// * `encoder` - Command encoder
+    /// * `target` - Target texture view
+    /// * `quads` - Quads to render directly
+    /// * `rtt_composites` - Pre-rendered ViewTree textures to composite
+    /// * `clear_color` - Optional clear color
+    /// * `time` - Animation time
+    #[cfg(feature = "text")]
+    pub fn render_to_view_with_rtt(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        quads: &[QuadInstance],
+        rtt_composites: &[RttComposite],
+        clear_color: Option<Color>,
+        time: f32,
+    ) -> Result<(), CompositorError> {
+        // Inject RTT composites as TextureQuad batches into the sorted render data
+        // This ensures proper z-ordering with other content
+        for composite in rtt_composites {
+            self.state.pending_rtt_composites.push(*composite);
+        }
+
+        // Render using the standard method (which will pick up pending_rtt_composites)
+        self.render_to_view(encoder, target, quads, clear_color, time)
+    }
+
     /// Renders a range of quads to a view (helper for render_to_view unified batching).
     #[cfg(feature = "text")]
     fn render_quad_batch_to_view(
@@ -1948,6 +2039,16 @@ impl Compositor {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
+
+        // Set viewport from push_constants - important for RTT where texture may be larger
+        render_pass.set_viewport(
+            0.0,
+            0.0,
+            push_constants.viewport_size[0],
+            push_constants.viewport_size[1],
+            0.0,
+            1.0,
+        );
 
         render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
         render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
@@ -2976,6 +3077,538 @@ impl Compositor {
     pub fn clear_occlusion(&mut self) {
         if let Some(tracker) = &mut self.state.occlusion_tracker {
             tracker.clear();
+        }
+    }
+
+    // ==========================================================================
+    // Render-to-Texture API
+    // ==========================================================================
+
+    /// Renders a ViewTree to an offscreen texture without applying its RenderTransform.
+    ///
+    /// This is used for ViewTrees that have non-identity transforms (scale != 1.0 or
+    /// opacity < 1.0). The ViewTree is rendered at 100% scale to an offscreen texture,
+    /// then composited with the transform applied via `add_texture_quad_batch()`.
+    ///
+    /// This approach avoids font atlas exhaustion during scale animations by caching
+    /// glyphs at a single size rather than every animated scale value.
+    ///
+    /// # Arguments
+    /// * `device` - WGPU device for texture allocation
+    /// * `queue` - WGPU queue for buffer uploads
+    /// * `encoder` - Command encoder to record render commands
+    /// * `tree` - The ViewTree to render (uses untransformed generation)
+    ///
+    /// # Returns
+    /// Target index into the ViewTreeTargetPool for use in `add_texture_quad_batch()`,
+    /// or an error if the pool is exhausted or layout hasn't been computed.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Render ViewTree with scale animation to texture
+    /// let target_idx = compositor.render_view_tree_to_texture(
+    ///     &device, &queue, &mut encoder, &tree
+    /// )?;
+    ///
+    /// // Composite with transform applied
+    /// let transform = tree.render_transform().unwrap();
+    /// let bounds = tree.cached_bounds().unwrap();
+    /// let dest_rect = transform.apply_to_bounds(bounds);
+    /// render_data.insert_texture_quad(
+    ///     target_idx, dest_rect, transform.opacity, [0.0; 4], tree.base_z_index()
+    /// );
+    /// ```
+    #[cfg(feature = "text")]
+    pub fn render_view_tree_to_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        tree: &crate::layout::ViewTree,
+    ) -> Result<usize, CompositorError> {
+        use crate::backend::pipelines::SdfPushConstants;
+        use crate::compositor::state::{QueuedText, SortedRenderData};
+
+        // Get bounds - layout must be computed
+        let bounds = tree.cached_bounds().ok_or(CompositorError::LayoutNotComputed)?;
+        let (width, height) = (bounds.width.ceil() as u32, bounds.height.ceil() as u32);
+
+        // Need at least 1x1
+        let width = width.max(1);
+        let height = height.max(1);
+
+        // Acquire target from pool
+        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+        let target_index = resources.view_tree_targets.acquire(device, width, height)
+            .ok_or(CompositorError::ResourcePoolExhausted)?;
+
+        // Generate untransformed render data (Quad, PositionedText)
+        let (quads, positioned_text) = tree.generate_render_data_untransformed();
+
+        // Convert Quad -> QuadInstance
+        // Note: We need mutable access to register materials
+        let quad_instances: Vec<_> = quads.iter().map(|q| q.to_instance(self)).collect();
+
+        // Convert PositionedText -> QueuedText with full TextStyle support
+        use crate::text::{TextStyle, TextTransform};
+        let queued_text: Vec<QueuedText> = positioned_text.iter().map(|p| {
+            let style = if p.shadow.is_some() || p.outline.is_some() {
+                Some(TextStyle {
+                    fill: p.color,
+                    shadow_color: p.shadow.as_ref().map(|s| s.color.into()).unwrap_or_default(),
+                    shadow_offset: p.shadow.as_ref().map(|s| s.offset).unwrap_or_default(),
+                    shadow_blur: p.shadow.as_ref().map(|s| s.blur).unwrap_or_default(),
+                    outline_color: p.outline.as_ref().map(|o| o.color.into()).unwrap_or_default(),
+                    outline_width: p.outline.as_ref().map(|o| o.width).unwrap_or_default(),
+                    transform: TextTransform::default(),
+                })
+            } else {
+                None
+            };
+            QueuedText {
+                content: p.text.clone(),
+                position: [p.x, p.y],
+                z_index: p.z_index,
+                font_size: p.font_size,
+                line_height: p.line_height,
+                color: p.color.into(),
+                max_width: Some(p.width),
+                scalable: false,
+                style,
+                clip_bounds: p.clip_bounds,
+                vibrant: p.vibrant,
+            }
+        }).collect();
+
+        // Build sorted render data
+        let render_data = SortedRenderData::from_items(&quad_instances, queued_text);
+
+        // Store queue reference for text rendering
+        self.state.stored_queue = Some(Arc::new(queue.clone()));
+
+        // Upload quads to buffer
+        if !render_data.sorted_quads.is_empty() {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            queue.write_buffer(
+                resources.background_buffer.raw_buffer(),
+                0,
+                bytemuck::cast_slice(&render_data.sorted_quads),
+            );
+        }
+
+        // Push constants for the offscreen target size
+        let push_constants = SdfPushConstants::without_cursor(
+            [width as f32, height as f32],
+            0.0, // time not used for RTT
+        );
+
+        // Clear color (transparent)
+        let clear_color = wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+
+        // Render batches - get target view fresh for each batch to avoid borrow issues
+        let mut first_batch = true;
+        for batch in &render_data.batches {
+            match batch {
+                crate::compositor::state::RenderBatch::Quads { start, count } => {
+                    let target_view = {
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        &resources.view_tree_targets.get(target_index).view
+                    };
+                    self.render_quad_batch_to_view(
+                        encoder,
+                        target_view,
+                        *start,
+                        *count,
+                        clear_color,
+                        &push_constants,
+                        first_batch,
+                    )?;
+                    first_batch = false;
+                }
+                crate::compositor::state::RenderBatch::Text(texts) => {
+                    // Render text batch - get target view inside to allow mutable self borrow
+                    self.render_rtt_text_batch(
+                        encoder,
+                        target_index,
+                        texts,
+                        width,
+                        height,
+                        first_batch,
+                    )?;
+                    first_batch = false;
+                }
+                crate::compositor::state::RenderBatch::VibrantText(_) => {
+                    // Vibrant text not supported in RTT - would need scene texture
+                    log::debug!("VibrantText batch skipped in RTT render");
+                }
+                crate::compositor::state::RenderBatch::TextureQuad { .. } => {
+                    // Nested TextureQuad not supported in RTT
+                    log::debug!("Nested TextureQuad skipped in RTT render");
+                }
+            }
+        }
+
+        Ok(target_index)
+    }
+
+    /// Renders quads and text directly to an offscreen texture.
+    ///
+    /// This is the Frame API's version of `render_view_tree_to_texture` - it takes
+    /// pre-generated quads and text instead of a ViewTree reference.
+    ///
+    /// # Arguments
+    /// * `device` - GPU device for resource creation
+    /// * `queue` - GPU queue for buffer uploads
+    /// * `encoder` - Command encoder for render commands
+    /// * `quads` - Quads to render (in untransformed coordinates)
+    /// * `text` - Positioned text to render (in untransformed coordinates)
+    /// * `bounds` - Bounds of the content for target sizing
+    ///
+    /// # Returns
+    /// Target index for use in TextureQuad compositing, or error if pool exhausted.
+    #[cfg(feature = "text")]
+    pub fn render_quads_and_text_to_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        quads: &[crate::api::Quad],
+        text: &[crate::layout::PositionedText],
+        bounds: crate::layout::Rect,
+    ) -> Result<usize, CompositorError> {
+        use crate::backend::pipelines::SdfPushConstants;
+        use crate::compositor::state::{QueuedText, SortedRenderData};
+
+        // Calculate size from bounds
+        let (width, height) = (bounds.width.ceil() as u32, bounds.height.ceil() as u32);
+        let width = width.max(1);
+        let height = height.max(1);
+
+        // Acquire target from pool
+        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+        let target_index = resources.view_tree_targets.acquire(device, width, height)
+            .ok_or(CompositorError::ResourcePoolExhausted)?;
+
+        // Convert Quad -> QuadInstance, translating to RTT texture coordinates.
+        // The quads have positions in ViewTree's coordinate space (starting at bounds.x, bounds.y),
+        // but the RTT texture viewport is (0, 0, width, height). We translate by -bounds.x/y.
+        let offset_x = bounds.x;
+        let offset_y = bounds.y;
+        let quad_instances: Vec<_> = quads.iter().map(|q| {
+            let mut instance = q.to_instance(self);
+            instance.position[0] -= offset_x;
+            instance.position[1] -= offset_y;
+            instance
+        }).collect();
+
+        // Convert PositionedText -> QueuedText with full TextStyle support
+        // Also translate text positions to RTT texture coordinates
+        use crate::text::{TextStyle, TextTransform};
+        let queued_text: Vec<QueuedText> = text.iter().map(|p| {
+            let style = if p.shadow.is_some() || p.outline.is_some() {
+                Some(TextStyle {
+                    fill: p.color,
+                    shadow_color: p.shadow.as_ref().map(|s| s.color.into()).unwrap_or_default(),
+                    shadow_offset: p.shadow.as_ref().map(|s| s.offset).unwrap_or_default(),
+                    shadow_blur: p.shadow.as_ref().map(|s| s.blur).unwrap_or_default(),
+                    outline_color: p.outline.as_ref().map(|o| o.color.into()).unwrap_or_default(),
+                    outline_width: p.outline.as_ref().map(|o| o.width).unwrap_or_default(),
+                    transform: TextTransform::default(),
+                })
+            } else {
+                None
+            };
+            // Translate text position and clip bounds to RTT texture coordinates
+            let clip_bounds = p.clip_bounds.map(|[x, y, w, h]| [x - offset_x, y - offset_y, w, h]);
+            QueuedText {
+                content: p.text.clone(),
+                position: [p.x - offset_x, p.y - offset_y],
+                z_index: p.z_index,
+                font_size: p.font_size,
+                line_height: p.line_height,
+                color: p.color.into(),
+                max_width: Some(p.width),
+                scalable: false,
+                style,
+                clip_bounds,
+                vibrant: p.vibrant,
+            }
+        }).collect();
+
+        // Build sorted render data
+        let render_data = SortedRenderData::from_items(&quad_instances, queued_text);
+
+        // Store queue reference for text rendering
+        self.state.stored_queue = Some(Arc::new(queue.clone()));
+
+        // Upload quads to buffer
+        if !render_data.sorted_quads.is_empty() {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            queue.write_buffer(
+                resources.rtt_buffer.raw_buffer(),
+                0,
+                bytemuck::cast_slice(&render_data.sorted_quads),
+            );
+        }
+
+        // Push constants for the offscreen target size
+        let push_constants = SdfPushConstants::without_cursor(
+            [width as f32, height as f32],
+            0.0,
+        );
+
+        // Render batches to offscreen target
+        use crate::compositor::state::RenderBatch;
+        let mut is_first = true;
+        for batch in &render_data.batches {
+            match batch {
+                RenderBatch::Quads { start, count } => {
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let target_view = &resources.view_tree_targets.get(target_index).view;
+                    let load_op = if is_first {
+                        wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+                    } else {
+                        wgpu::LoadOp::Load
+                    };
+
+                    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("RTT Quads Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: load_op,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+
+                    // Set viewport to content region - the texture may be larger (power-of-2)
+                    // but we only render to the content area so NDC maps correctly
+                    render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+
+                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    render_pass.set_push_constants(
+                        wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        0,
+                        bytemuck::bytes_of(&push_constants),
+                    );
+                    render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    render_pass.set_vertex_buffer(1, resources.rtt_buffer.raw_buffer().slice(..));
+                    render_pass.draw(0..6, *start..(*start + *count));
+                    is_first = false;
+                }
+                RenderBatch::Text(texts) => {
+                    // texts is already Vec<QueuedText>, pass directly
+                    self.render_rtt_text_batch(encoder, target_index, texts, width, height, is_first)?;
+                    is_first = false;
+                }
+                RenderBatch::VibrantText(_) | RenderBatch::TextureQuad { .. } => {
+                    // Skip vibrant text and nested texture quads in RTT
+                }
+            }
+        }
+
+        Ok(target_index)
+    }
+
+    /// Helper to render a text batch to an RTT target.
+    #[cfg(feature = "text")]
+    fn render_rtt_text_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_index: usize,
+        texts: &[crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        is_first: bool,
+    ) -> Result<(), CompositorError> {
+        if texts.is_empty() {
+            return Ok(());
+        }
+
+        let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+        // Prepare text instances using existing infrastructure
+        let mut text_instances = Vec::new();
+        for text in texts {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+
+            let buffer = if let Some(max_width) = text.max_width {
+                text_renderer.create_buffer_with_width(
+                    &text.content,
+                    text.font_size,
+                    text.line_height,
+                    max_width,
+                )
+            } else {
+                text_renderer.create_buffer(
+                    &text.content,
+                    text.font_size,
+                    text.line_height,
+                )
+            };
+
+            let instances = text_renderer.prepare_buffer(
+                &buffer,
+                glyph_atlas,
+                &queue,
+                text.position,
+                text.color.into(),
+            );
+
+            // Set z_index on instances
+            text_instances.extend(instances.into_iter().map(|mut i| {
+                i.z_index[0] = text.z_index;
+                i
+            }));
+        }
+
+        if text_instances.is_empty() {
+            return Ok(());
+        }
+
+        let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let text_pipeline = resources.text_pipeline.as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let glyph_atlas = resources.glyph_atlas.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let text_instance_buffer = resources.text_instance_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        // Upload text instances
+        queue.write_buffer(
+            text_instance_buffer,
+            0,
+            bytemuck::cast_slice(&text_instances),
+        );
+
+        // Update uniforms
+        let uniforms = TextUniforms {
+            viewport_size: [width as f32, height as f32],
+            _padding: [0.0, 0.0],
+        };
+        text_pipeline.update_uniforms(&queue, &uniforms);
+
+        // Ensure atlas bind group is ready
+        let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
+            &device,
+            glyph_atlas.texture_view(),
+        );
+
+        let load_op = if is_first {
+            wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        // Get target view from resources
+        let target_view = &resources.view_tree_targets.get(target_index).view;
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("RTT Text Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        // Set viewport to content region - the texture may be larger (power-of-2)
+        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+
+        render_pass.set_pipeline(text_pipeline.pipeline());
+        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+        render_pass.draw(0..6, 0..text_instances.len() as u32);
+
+        Ok(())
+    }
+
+    /// Adds a TextureQuad batch to the render data for later compositing.
+    ///
+    /// Call after `render_view_tree_to_texture()` to composite the offscreen
+    /// texture into the final output at the specified position and transform.
+    ///
+    /// # Arguments
+    /// * `render_data` - The render data to insert the batch into
+    /// * `target_index` - Index from `render_view_tree_to_texture()`
+    /// * `dest_rect` - Destination in logical pixels [x, y, width, height]
+    /// * `opacity` - Opacity (0.0 to 1.0)
+    /// * `corner_radii` - Corner radii for rounded clipping
+    /// * `z_index` - Z-index for batch ordering
+    /// * `content_size` - Content size in logical pixels for source UV calculation
+    #[cfg(feature = "text")]
+    pub fn add_texture_quad_batch(
+        render_data: &mut crate::compositor::state::SortedRenderData,
+        target_index: usize,
+        dest_rect: [f32; 4],
+        opacity: f32,
+        corner_radii: [f32; 4],
+        z_index: f32,
+        content_size: [f32; 2],
+    ) {
+        render_data.insert_texture_quad(target_index, dest_rect, opacity, corner_radii, z_index, content_size);
+    }
+
+    /// Sets the maximum number of concurrent ViewTree render targets.
+    ///
+    /// The default is 4, which is sufficient for most UIs with modals and
+    /// overlays. Increase this if you have many ViewTrees with active
+    /// render transforms (scale animations, opacity fades) visible simultaneously.
+    ///
+    /// # Memory Impact
+    ///
+    /// Each target uses approximately `width × height × 4` bytes. At 1080p,
+    /// that's ~8MB per target. Setting this to 8 would allow ~64MB of RTT memory.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Allow up to 8 concurrent RTT ViewTrees
+    /// compositor.set_max_view_tree_targets(8);
+    /// ```
+    pub fn set_max_view_tree_targets(&mut self, max: usize) {
+        if let Some(resources) = self.resources.as_mut() {
+            resources.view_tree_targets.set_max_active(max);
+        }
+    }
+
+    /// Returns the current maximum number of concurrent ViewTree render targets.
+    pub fn max_view_tree_targets(&self) -> usize {
+        self.resources
+            .as_ref()
+            .map(|r| r.view_tree_targets.max_active())
+            .unwrap_or(crate::compositor::resources::DEFAULT_MAX_ACTIVE_TARGETS)
+    }
+
+    /// Resets the ViewTree target pool for the next frame.
+    ///
+    /// Call at the end of each frame to return all acquired targets to the pool.
+    /// This must be called after all rendering is complete but before starting
+    /// the next frame.
+    pub fn reset_view_tree_targets(&mut self) {
+        if let Some(resources) = self.resources.as_mut() {
+            resources.view_tree_targets.reset();
         }
     }
 }

@@ -68,7 +68,7 @@ pub use overlay::OverlayCompositor;
 pub use region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};
 pub use request::{
     AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
-    RenderRequest,
+    RenderRequest, RttComposite,
 };
 #[cfg(feature = "text")]
 pub use state::VibrantTextConfig;

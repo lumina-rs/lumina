@@ -788,6 +788,8 @@ impl<'window> Renderer<'window> {
             used_add_view_tree: false,
             #[cfg(feature = "text")]
             extra_text_instances: None,
+            #[cfg(feature = "text")]
+            rtt_trees: Vec::new(),
         })
     }
 
@@ -1055,6 +1057,28 @@ pub struct Frame<'r, 'window> {
     /// Additional text instances (e.g., from IME preedit rendering)
     #[cfg(feature = "text")]
     extra_text_instances: Option<&'r [crate::TextInstance]>,
+    /// ViewTrees that need render-to-texture due to active RenderTransform.
+    #[cfg(feature = "text")]
+    rtt_trees: Vec<RttTree>,
+}
+
+/// Stores data for a ViewTree that needs render-to-texture.
+///
+/// When a ViewTree has an active `RenderTransform` (scale != 1.0 or opacity < 1.0),
+/// it's rendered to an offscreen texture first, then composited with the transform
+/// applied. This prevents font atlas exhaustion during scale animations.
+#[cfg(feature = "text")]
+struct RttTree {
+    /// Untransformed quads to render to the offscreen texture
+    quads: Vec<Quad>,
+    /// Untransformed positioned text to render to the offscreen texture
+    text: Vec<crate::layout::PositionedText>,
+    /// Bounds of the ViewTree (x, y, width, height)
+    bounds: crate::layout::Rect,
+    /// The render transform to apply during compositing
+    transform: crate::layout::RenderTransform,
+    /// Base z-index for z-ordering with other content
+    base_z: f32,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
@@ -1262,9 +1286,30 @@ impl<'r, 'window> Frame<'r, 'window> {
              Use add_view_tree() for all trees, or view_tree() for a single tree."
         );
         self.used_add_view_tree = true;
-        let (quads, text) = tree.generate_render_data();
-        self.renderer.compositor.queue_positioned_text(&text);
-        self.extend_quads(quads);
+
+        // Check if this tree needs render-to-texture (has active RenderTransform)
+        if tree.needs_rtt() {
+            // Generate untransformed data and store for deferred RTT rendering
+            let bounds = tree.cached_bounds().unwrap_or_default();
+            let transform = tree.transform().cloned().unwrap_or_default();
+            let (quads, text) = tree.generate_render_data_untransformed();
+            let base_z = quads.iter()
+                .map(|q| q.position[2])
+                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(0.0);
+            self.rtt_trees.push(RttTree {
+                quads,
+                text,
+                bounds,
+                transform,
+                base_z,
+            });
+        } else {
+            // Direct rendering path (no transform)
+            let (quads, text) = tree.generate_render_data();
+            self.renderer.compositor.queue_positioned_text(&text);
+            self.extend_quads(quads);
+        }
         self
     }
 
@@ -1296,9 +1341,30 @@ impl<'r, 'window> Frame<'r, 'window> {
              Use add_animated_view_tree() for all trees, or animated_view_tree() for a single tree."
         );
         self.used_add_view_tree = true;
-        let (quads, text) = tree.generate_animated_render_data();
-        self.renderer.compositor.queue_positioned_text(&text);
-        self.extend_quads(quads);
+
+        // Check if this tree needs render-to-texture (has active RenderTransform)
+        if tree.needs_rtt() {
+            // Generate untransformed animated data and store for deferred RTT rendering
+            let bounds = tree.cached_bounds().unwrap_or_default();
+            let transform = tree.transform().cloned().unwrap_or_default();
+            let (quads, text) = tree.generate_animated_render_data_untransformed();
+            let base_z = quads.iter()
+                .map(|q| q.position[2])
+                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(0.0);
+            self.rtt_trees.push(RttTree {
+                quads,
+                text,
+                bounds,
+                transform,
+                base_z,
+            });
+        } else {
+            // Direct rendering path (no transform)
+            let (quads, text) = tree.generate_animated_render_data();
+            self.renderer.compositor.queue_positioned_text(&text);
+            self.extend_quads(quads);
+        }
         self
     }
 
@@ -1465,6 +1531,47 @@ impl<'r, 'window> Frame<'r, 'window> {
             None
         };
 
+        // =================================================================
+        // Render RTT trees to offscreen textures (Phase 5B)
+        // =================================================================
+        #[cfg(feature = "text")]
+        let rtt_composites: Vec<crate::compositor::RttComposite> = {
+            use crate::compositor::RttComposite;
+
+            let mut composites = Vec::with_capacity(self.rtt_trees.len());
+
+            for rtt in std::mem::take(&mut self.rtt_trees) {
+                // Render stored quads/text to offscreen texture
+                let target_index = self.renderer.compositor.render_quads_and_text_to_texture(
+                    &self.renderer.device,
+                    &self.renderer.queue,
+                    &mut encoder,
+                    &rtt.quads,
+                    &rtt.text,
+                    rtt.bounds,
+                )?;
+
+                // Compute destination rect with transform applied
+                let dest_rect = rtt.transform.apply_to_bounds(rtt.bounds);
+
+                composites.push(RttComposite {
+                    target_index,
+                    dest_rect: [dest_rect.x, dest_rect.y, dest_rect.width, dest_rect.height],
+                    opacity: rtt.transform.opacity,
+                    corner_radii: [0.0; 4],
+                    z_index: rtt.base_z,
+                    // Content size is the original bounds dimensions (before transform)
+                    // Used for calculating source UV rect in the blit shader
+                    content_size: [rtt.bounds.width, rtt.bounds.height],
+                });
+            }
+
+            composites
+        };
+
+        #[cfg(not(feature = "text"))]
+        let rtt_composites: Vec<crate::compositor::request::RttComposite> = Vec::new();
+
         // Use auto-backdrop rendering which automatically detects materials
         // with backdrop blur and handles them correctly
         // Use internal cursor if none explicitly set (late-latching)
@@ -1480,6 +1587,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 time: self.time,
                 texture,
                 cursor: Some(cursor),
+                rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
             },
         )?;
 
@@ -1500,6 +1608,9 @@ impl<'r, 'window> Frame<'r, 'window> {
             .queue
             .submit(std::iter::once(encoder.finish()));
         self.output.present();
+
+        // Reset RTT target pool for next frame
+        self.renderer.compositor.reset_view_tree_targets();
 
         Ok(())
     }

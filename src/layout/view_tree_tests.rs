@@ -1527,3 +1527,146 @@ fn view_tree_node_at_with_zero_scale_returns_none() {
     // Nothing should be hittable
     assert!(tree.node_at(50.0, 50.0).is_none());
 }
+
+// === RTT (Render-to-Texture) Tests ===
+
+#[test]
+fn view_tree_needs_rtt_false_without_transform() {
+    let view = View::new().background(Color::WHITE);
+    let tree = ViewTree::new(view).unwrap();
+
+    // No transform means no RTT needed
+    assert!(!tree.needs_rtt());
+}
+
+#[test]
+fn view_tree_needs_rtt_false_for_identity_transform() {
+    let view = View::new().background(Color::WHITE);
+    let mut tree = ViewTree::new(view).unwrap();
+
+    // Identity transform (scale=1.0, opacity=1.0) doesn't need RTT
+    tree.set_transform(RenderTransform::new());
+    assert!(!tree.needs_rtt());
+}
+
+#[test]
+fn view_tree_needs_rtt_true_for_scale() {
+    let view = View::new().background(Color::WHITE);
+    let mut tree = ViewTree::new(view).unwrap();
+
+    // Scale != 1.0 needs RTT
+    tree.set_transform(RenderTransform::new().scale(0.98));
+    assert!(tree.needs_rtt());
+
+    tree.set_transform(RenderTransform::new().scale(1.05));
+    assert!(tree.needs_rtt());
+}
+
+#[test]
+fn view_tree_needs_rtt_true_for_opacity() {
+    let view = View::new().background(Color::WHITE);
+    let mut tree = ViewTree::new(view).unwrap();
+
+    // Opacity < 1.0 needs RTT
+    tree.set_transform(RenderTransform::new().opacity(0.8));
+    assert!(tree.needs_rtt());
+}
+
+#[test]
+fn view_tree_needs_rtt_threshold_scale() {
+    let view = View::new().background(Color::WHITE);
+    let mut tree = ViewTree::new(view).unwrap();
+
+    // Very small scale difference below threshold doesn't need RTT
+    tree.set_transform(RenderTransform::new().scale(1.0005));
+    assert!(!tree.needs_rtt());
+
+    // Scale difference above threshold needs RTT
+    tree.set_transform(RenderTransform::new().scale(1.002));
+    assert!(tree.needs_rtt());
+}
+
+#[test]
+fn view_tree_needs_rtt_threshold_opacity() {
+    let view = View::new().background(Color::WHITE);
+    let mut tree = ViewTree::new(view).unwrap();
+
+    // Opacity very close to 1.0 doesn't need RTT
+    tree.set_transform(RenderTransform::new().opacity(0.9995));
+    assert!(!tree.needs_rtt());
+
+    // Opacity below threshold needs RTT
+    tree.set_transform(RenderTransform::new().opacity(0.998));
+    assert!(tree.needs_rtt());
+}
+
+#[test]
+fn view_tree_needs_rtt_locks_at_animation_start() {
+    let view = View::new().background(Color::WHITE);
+    let mut tree = ViewTree::new(view).unwrap();
+
+    // Start animation with scale that needs RTT
+    tree.set_transform(RenderTransform::new().scale(0.95).opacity(0.5));
+    assert!(tree.needs_rtt());
+
+    // Verify force_rtt was locked
+    let force_rtt = tree.transform().unwrap().force_rtt;
+    assert!(force_rtt, "force_rtt should be locked at animation start");
+
+    // Simulate animation progress: scale approaches 1.0, opacity approaches 1.0
+    // set_transform automatically preserves force_rtt from previous transform
+    tree.set_transform(RenderTransform::new().scale(0.999).opacity(0.999));
+    assert!(tree.needs_rtt(), "RTT should stay locked even as values approach identity");
+    assert!(tree.transform().unwrap().force_rtt, "force_rtt should be preserved");
+
+    // Even at identity values, RTT stays locked
+    tree.set_transform(RenderTransform::new().scale(1.0).opacity(1.0));
+    assert!(tree.needs_rtt(), "RTT should stay locked at identity values");
+
+    // Animation complete: clear transform entirely to release the lock
+    tree.clear_transform();
+    assert!(!tree.needs_rtt(), "RTT should be off after animation ends");
+
+    // Starting a new animation without RTT needs stays without RTT
+    tree.set_transform(RenderTransform::new().offset(10.0, 20.0));
+    assert!(!tree.needs_rtt(), "Offset-only transform should not need RTT");
+}
+
+#[test]
+fn view_tree_generate_quads_untransformed_ignores_scale() {
+    let view = View::new()
+        .style(Style::new().width(100.0).height(50.0))
+        .background(Color::RED);
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Apply a scale transform
+    tree.set_transform(RenderTransform::new().scale(0.5));
+
+    // Transformed quads should have scaled size
+    let transformed = tree.generate_quads();
+    assert_eq!(transformed.len(), 1);
+    assert_eq!(transformed[0].size, [50.0, 25.0]); // 100*0.5, 50*0.5
+
+    // Untransformed quads should have original size
+    let untransformed = tree.generate_quads_untransformed();
+    assert_eq!(untransformed.len(), 1);
+    assert_eq!(untransformed[0].size, [100.0, 50.0]); // Original size
+}
+
+#[test]
+fn view_tree_generate_render_data_untransformed() {
+    let view = View::new()
+        .style(Style::new().width(100.0).height(50.0))
+        .background(Color::RED);
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Apply a scale transform
+    tree.set_transform(RenderTransform::new().scale(0.5));
+
+    // Untransformed should have original size
+    let (quads, _text) = tree.generate_render_data_untransformed();
+    assert_eq!(quads.len(), 1);
+    assert_eq!(quads[0].size, [100.0, 50.0]);
+}

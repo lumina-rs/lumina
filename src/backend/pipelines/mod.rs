@@ -43,7 +43,7 @@ mod vibrant_text;
 mod sdf_text;
 
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
-pub use blit::{BlitCopyParams, BlitPipeline, BlitUniforms};
+pub use blit::{BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms};
 pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};

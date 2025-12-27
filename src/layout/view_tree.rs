@@ -272,6 +272,22 @@ impl ViewTree {
     ///     .present()?;
     /// ```
     pub fn set_transform(&mut self, transform: RenderTransform) {
+        // Lock RTT mode at animation start if the transform needs it.
+        // This prevents mid-animation switching between RTT and direct rendering.
+        //
+        // If a previous transform already had force_rtt locked, preserve it.
+        // This handles animation updates where each frame creates a new transform.
+        let mut transform = transform;
+        let previous_force_rtt = self.render_transform.as_ref().map(|t| t.force_rtt).unwrap_or(false);
+
+        if !transform.force_rtt && !previous_force_rtt {
+            // No lock yet - check if we need to lock now
+            let would_need_rtt = (transform.scale - 1.0).abs() > 0.001 || transform.opacity < 0.999;
+            transform.force_rtt = would_need_rtt;
+        } else {
+            // Preserve existing lock
+            transform.force_rtt = transform.force_rtt || previous_force_rtt;
+        }
         self.render_transform = Some(transform);
     }
 
@@ -291,6 +307,28 @@ impl ViewTree {
     /// for scaling transforms. Returns `None` if layout hasn't been computed.
     pub fn cached_bounds(&self) -> Option<Rect> {
         self.cached_root_bounds
+    }
+
+    /// Returns true if this ViewTree should use render-to-texture.
+    ///
+    /// RTT is needed when the transform would cause font atlas exhaustion
+    /// (scale animations) or opacity changes. We skip RTT for transforms
+    /// very close to identity to avoid overhead for negligible differences.
+    ///
+    /// # Thresholds
+    ///
+    /// - Scale: RTT if `|scale - 1.0| > 0.001`
+    /// - Opacity: RTT if `opacity < 0.999`
+    /// - Force: RTT if `force_rtt` is set (locked at animation start)
+    ///
+    /// The `force_rtt` flag is set automatically when `set_transform()` is
+    /// called with a transform that needs RTT. This locks the rendering mode
+    /// for the entire animation, matching Apple/browser behavior.
+    pub fn needs_rtt(&self) -> bool {
+        self.render_transform
+            .as_ref()
+            .map(|t| t.force_rtt || (t.scale - 1.0).abs() > 0.001 || t.opacity < 0.999)
+            .unwrap_or(false)
     }
 
     /// Updates the cached root bounds from the current layout.
@@ -321,9 +359,23 @@ impl ViewTree {
     /// a high-z container render above lower layers without requiring explicit
     /// z_index on each nested element.
     pub fn generate_quads(&self) -> Vec<Quad> {
+        self.generate_quads_internal(true)
+    }
+
+    /// Generates quads ignoring any render transform.
+    ///
+    /// Used for render-to-texture where the ViewTree is rendered at 100% scale
+    /// to an offscreen texture, then the transform is applied during compositing.
+    /// This avoids font atlas exhaustion during scale animations.
+    pub fn generate_quads_untransformed(&self) -> Vec<Quad> {
+        self.generate_quads_internal(false)
+    }
+
+    /// Internal quad generation with optional transform application.
+    fn generate_quads_internal(&self, apply_transform: bool) -> Vec<Quad> {
         let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
         if self.root_node.is_some() {
-            self.generate_quads_recursive(&self.root, 0.0, 0.0, 0.0, &mut quads_with_z);
+            self.generate_quads_recursive(&self.root, 0.0, 0.0, 0.0, &mut quads_with_z, apply_transform);
         }
         // Sort by z_index using stable sort to maintain tree order for equal z values
         quads_with_z.sort_by(|a, b| {
@@ -337,6 +389,9 @@ impl ViewTree {
     ///
     /// The `parent_z` parameter accumulates z-indices from ancestor views,
     /// ensuring children of high-z containers render above lower layers.
+    ///
+    /// When `apply_transform` is false, the render transform is ignored,
+    /// generating quads at 100% scale for render-to-texture.
     fn generate_quads_recursive(
         &self,
         view: &View,
@@ -344,6 +399,7 @@ impl ViewTree {
         parent_y: f32,
         parent_z: f32,
         quads: &mut Vec<(f32, Quad)>,
+        apply_transform: bool,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -359,13 +415,17 @@ impl ViewTree {
         let base_width = layout.size.width;
         let base_height = layout.size.height;
 
-        // Apply render transform if present
-        let (x, y, width, height, opacity_mult) = if let Some(transform) = &self.render_transform {
-            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
-            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-            (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity)
+        // Apply render transform if present AND requested
+        let (x, y, width, height, opacity_mult, scale) = if apply_transform {
+            if let Some(transform) = &self.render_transform {
+                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+                let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+                (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity, transform.scale)
+            } else {
+                (base_x, base_y, base_width, base_height, 1.0, 1.0)
+            }
         } else {
-            (base_x, base_y, base_width, base_height, 1.0)
+            (base_x, base_y, base_width, base_height, 1.0, 1.0)
         };
 
         let style = &view.style;
@@ -377,7 +437,6 @@ impl ViewTree {
         // Uses SDF border rendering for efficient stroke-only rendering.
         // Requires material registration via Quad::to_instance(compositor).
         if style.outline_width > 0.0 && style.outline_color.a > 0.0 {
-            let scale = self.render_transform.as_ref().map_or(1.0, |t| t.scale);
             let scaled_outline_width = style.outline_width * scale;
             let scaled_outline_offset = style.outline_offset * scale;
             let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
@@ -414,10 +473,8 @@ impl ViewTree {
             quad_style.background.a *= opacity_mult;
             quad_style.border_color.a *= opacity_mult;
             // Scale corner radii
-            if let Some(transform) = &self.render_transform {
-                for radius in &mut quad_style.corner_radii {
-                    *radius *= transform.scale;
-                }
+            for radius in &mut quad_style.corner_radii {
+                *radius *= scale;
             }
 
             quads.push((
@@ -432,7 +489,7 @@ impl ViewTree {
 
         // Recurse into children with accumulated z (using base coordinates for layout)
         for child in &view.children {
-            self.generate_quads_recursive(child, base_x, base_y, effective_z, quads);
+            self.generate_quads_recursive(child, base_x, base_y, effective_z, quads, apply_transform);
         }
     }
 
@@ -614,9 +671,22 @@ impl ViewTree {
     /// Call this after [`compute_layout_with_text`](Self::compute_layout_with_text)
     /// to get text positioning information.
     pub fn generate_positioned_text(&self) -> Vec<PositionedText> {
+        self.generate_positioned_text_internal(true)
+    }
+
+    /// Generates positioned text ignoring any render transform.
+    ///
+    /// Used for render-to-texture where text is rendered at 100% scale
+    /// to an offscreen texture, then the transform is applied during compositing.
+    pub fn generate_positioned_text_untransformed(&self) -> Vec<PositionedText> {
+        self.generate_positioned_text_internal(false)
+    }
+
+    /// Internal text generation with optional transform application.
+    fn generate_positioned_text_internal(&self, apply_transform: bool) -> Vec<PositionedText> {
         let mut text_items = Vec::new();
         if self.root_node.is_some() {
-            self.generate_text_recursive(&self.root, 0.0, 0.0, 0.0, &mut text_items);
+            self.generate_text_recursive(&self.root, 0.0, 0.0, 0.0, &mut text_items, apply_transform);
         }
         text_items
     }
@@ -625,6 +695,9 @@ impl ViewTree {
     ///
     /// The `parent_z` parameter accumulates z-indices from ancestor views,
     /// ensuring text from high-z containers renders above lower layers.
+    ///
+    /// When `apply_transform` is false, the render transform is ignored,
+    /// generating text at 100% scale for render-to-texture.
     fn generate_text_recursive(
         &self,
         view: &View,
@@ -632,6 +705,7 @@ impl ViewTree {
         parent_y: f32,
         parent_z: f32,
         text_items: &mut Vec<PositionedText>,
+        apply_transform: bool,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -686,11 +760,15 @@ impl ViewTree {
                 TextValign::Bottom => content_y + content_height - text_height,
             };
 
-            // Apply render transform if present
-            let (final_text_x, final_text_y, scale, opacity_mult) = if let Some(transform) = &self.render_transform {
-                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
-                let (tx, ty) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
-                (tx, ty, transform.scale, transform.opacity)
+            // Apply render transform if present AND requested
+            let (final_text_x, final_text_y, scale, opacity_mult) = if apply_transform {
+                if let Some(transform) = &self.render_transform {
+                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                    let (tx, ty) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
+                    (tx, ty, transform.scale, transform.opacity)
+                } else {
+                    (layout_text_x, layout_text_y, 1.0, 1.0)
+                }
             } else {
                 (layout_text_x, layout_text_y, 1.0, 1.0)
             };
@@ -711,12 +789,16 @@ impl ViewTree {
                 TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
             );
 
-            // Transform clip bounds if present
+            // Transform clip bounds if requested
             let clip_bounds = if needs_clipping {
-                if let Some(transform) = &self.render_transform {
-                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
-                    let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                    Some([clip_x, clip_y, content_width * scale, content_height * scale])
+                if apply_transform {
+                    if let Some(transform) = &self.render_transform {
+                        let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                        let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
+                        Some([clip_x, clip_y, content_width * scale, content_height * scale])
+                    } else {
+                        Some([content_x, content_y, content_width, content_height])
+                    }
                 } else {
                     Some([content_x, content_y, content_width, content_height])
                 }
@@ -732,19 +814,9 @@ impl ViewTree {
                 tc.color.a * opacity_mult,
             ];
 
-            // Scale font_size and line_height along with bounds.
-            //
-            // When RenderTransform applies scale (e.g., 0.98 for modal animations),
-            // text must scale proportionally to fit within the scaled container.
-            // If we only scaled width/height but not font_size, text that exactly
-            // fits at 100% would overflow and wrap at 98% scale.
-            //
-            // Trade-off: Scaling font_size may cause minor hinting artifacts at
-            // non-integer sizes, but this is imperceptible during animations
-            // (0.95→1.0 over ~200ms) and far better than incorrect text wrapping.
-            //
-            // Long-term: Render-to-texture (like Core Animation) renders at 100%
-            // then scales the texture, avoiding this trade-off entirely.
+            // When apply_transform is false (RTT mode), scale = 1.0 and all values
+            // stay at their original sizes. The transform is applied later during
+            // compositing via the blit pipeline, avoiding font atlas exhaustion.
             text_items.push(PositionedText {
                 view_id: view.id(),
                 text: tc.text.clone(),
@@ -767,13 +839,21 @@ impl ViewTree {
 
         // Recurse with base coordinates for layout traversal
         for child in &view.children {
-            self.generate_text_recursive(child, base_x, base_y, effective_z, text_items);
+            self.generate_text_recursive(child, base_x, base_y, effective_z, text_items, apply_transform);
         }
     }
 
     /// Convenience method to generate both quads and positioned text.
     pub fn generate_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
         (self.generate_quads(), self.generate_positioned_text())
+    }
+
+    /// Generates quads and text ignoring any render transform.
+    ///
+    /// Used for render-to-texture where the ViewTree is rendered at 100% scale
+    /// to an offscreen texture, then the transform is applied during compositing.
+    pub fn generate_render_data_untransformed(&self) -> (Vec<Quad>, Vec<PositionedText>) {
+        (self.generate_quads_untransformed(), self.generate_positioned_text_untransformed())
     }
 
     /// Convenience method to generate animated quads and positioned text.
@@ -783,6 +863,13 @@ impl ViewTree {
     /// Use this when your UI has interactive elements with style overrides.
     pub fn generate_animated_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
         (self.generate_animated_quads(), self.generate_positioned_text())
+    }
+
+    /// Generates animated quads and text ignoring any render transform.
+    ///
+    /// Used for render-to-texture with animated styles.
+    pub fn generate_animated_render_data_untransformed(&self) -> (Vec<Quad>, Vec<PositionedText>) {
+        (self.generate_animated_quads_untransformed(), self.generate_positioned_text_untransformed())
     }
 
     /// Merges render data from multiple trees into a single batch.
@@ -2200,9 +2287,22 @@ impl ViewTree {
     /// })?;
     /// ```
     pub fn generate_animated_quads(&self) -> Vec<Quad> {
+        self.generate_animated_quads_internal(true)
+    }
+
+    /// Generates animated quads ignoring any render transform.
+    ///
+    /// Used for render-to-texture where the ViewTree is rendered at 100% scale
+    /// to an offscreen texture, then the transform is applied during compositing.
+    pub fn generate_animated_quads_untransformed(&self) -> Vec<Quad> {
+        self.generate_animated_quads_internal(false)
+    }
+
+    /// Internal animated quad generation with optional transform application.
+    fn generate_animated_quads_internal(&self, apply_transform: bool) -> Vec<Quad> {
         let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
         if self.root_node.is_some() {
-            self.generate_animated_quads_recursive(&self.root, 0.0, 0.0, 0.0, &mut quads_with_z);
+            self.generate_animated_quads_recursive(&self.root, 0.0, 0.0, 0.0, &mut quads_with_z, apply_transform);
         }
         // Sort by z_index using stable sort to maintain tree order for equal z values
         quads_with_z.sort_by(|a, b| {
@@ -2213,6 +2313,9 @@ impl ViewTree {
     }
 
     /// Recursively generates animated quads for a view and its children.
+    ///
+    /// When `apply_transform` is false, the render transform is ignored,
+    /// generating quads at 100% scale for render-to-texture.
     fn generate_animated_quads_recursive(
         &self,
         view: &View,
@@ -2220,6 +2323,7 @@ impl ViewTree {
         parent_y: f32,
         parent_z: f32,
         quads: &mut Vec<(f32, Quad)>,
+        apply_transform: bool,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -2235,13 +2339,17 @@ impl ViewTree {
         let base_width = layout.size.width;
         let base_height = layout.size.height;
 
-        // Apply render transform if present
-        let (x, y, width, height, opacity_mult) = if let Some(transform) = &self.render_transform {
-            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
-            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-            (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity)
+        // Apply render transform if present AND requested
+        let (x, y, width, height, opacity_mult, scale) = if apply_transform {
+            if let Some(transform) = &self.render_transform {
+                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+                let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+                (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity, transform.scale)
+            } else {
+                (base_x, base_y, base_width, base_height, 1.0, 1.0)
+            }
         } else {
-            (base_x, base_y, base_width, base_height, 1.0)
+            (base_x, base_y, base_width, base_height, 1.0, 1.0)
         };
 
         // Compute effective style with animations applied
@@ -2250,10 +2358,8 @@ impl ViewTree {
         // Apply render transform to style
         effective_style.background.a *= opacity_mult;
         effective_style.border_color.a *= opacity_mult;
-        if let Some(transform) = &self.render_transform {
-            for radius in &mut effective_style.corner_radii {
-                *radius *= transform.scale;
-            }
+        for radius in &mut effective_style.corner_radii {
+            *radius *= scale;
         }
 
         // Effective z is this view's z_index plus all ancestors' z_indices
@@ -2264,7 +2370,6 @@ impl ViewTree {
         // Uses SDF border rendering for efficient stroke-only rendering.
         // Requires material registration via Quad::to_instance(compositor).
         if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
-            let scale = self.render_transform.as_ref().map_or(1.0, |t| t.scale);
             let scaled_outline_width = effective_style.outline_width * scale;
             let scaled_outline_offset = effective_style.outline_offset * scale;
             let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
@@ -2314,7 +2419,7 @@ impl ViewTree {
 
         // Recurse into children with accumulated z (using base coordinates for layout)
         for child in &view.children {
-            self.generate_animated_quads_recursive(child, base_x, base_y, effective_z, quads);
+            self.generate_animated_quads_recursive(child, base_x, base_y, effective_z, quads, apply_transform);
         }
     }
 

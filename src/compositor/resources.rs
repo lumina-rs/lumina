@@ -5,6 +5,255 @@
 //! clean borrowing patterns in the unified render API.
 
 use crate::backend::buffers::QuadInstance;
+
+// ============================================================================
+// ViewTreeTargetPool - Offscreen render targets for RTT ViewTrees
+// ============================================================================
+
+/// An offscreen render target for render-to-texture ViewTrees.
+pub struct ViewTreeTarget {
+    /// The underlying texture.
+    pub texture: wgpu::Texture,
+    /// View for reading/sampling from this target.
+    pub view: wgpu::TextureView,
+    /// Width in physical pixels.
+    pub width: u32,
+    /// Height in physical pixels.
+    pub height: u32,
+}
+
+impl ViewTreeTarget {
+    /// Creates a new render target with the given dimensions.
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ViewTree RTT Target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        Self {
+            texture,
+            view,
+            width,
+            height,
+        }
+    }
+
+    /// Returns true if this target can accommodate the requested dimensions.
+    fn fits(&self, width: u32, height: u32) -> bool {
+        self.width >= width && self.height >= height
+    }
+}
+
+/// Pool of reusable offscreen render targets for RTT ViewTrees.
+///
+/// ViewTrees with non-identity transforms are rendered to offscreen textures
+/// at 100% scale, then composited with the transform applied. This avoids
+/// font atlas exhaustion during scale animations.
+///
+/// # Sizing Strategy
+///
+/// Targets are sized to powers of 2 to improve reuse across different ViewTrees.
+/// A 380×290 modal gets a 512×512 target. The blit source rect handles actual bounds.
+///
+/// # Memory Budget
+///
+/// Each target: width × height × 4 bytes (RGBA8).
+/// Pool caps active targets at MAX_ACTIVE_TARGETS to bound memory usage.
+pub struct ViewTreeTargetPool {
+    /// Available targets returned from previous frames.
+    available: Vec<ViewTreeTarget>,
+    /// Targets acquired this frame (indices into internal storage).
+    active: Vec<ViewTreeTarget>,
+    /// Target format (matches swapchain).
+    format: wgpu::TextureFormat,
+    /// Maximum number of active RTT targets per frame.
+    max_active: usize,
+}
+
+/// Default maximum number of active RTT targets per frame.
+/// 4 targets × ~2MB each = ~8MB max for typical modals.
+pub const DEFAULT_MAX_ACTIVE_TARGETS: usize = 4;
+
+impl ViewTreeTargetPool {
+    /// Creates a new empty pool with the default capacity.
+    pub fn new(format: wgpu::TextureFormat) -> Self {
+        Self::with_capacity(format, DEFAULT_MAX_ACTIVE_TARGETS)
+    }
+
+    /// Creates a new empty pool with the specified maximum active targets.
+    ///
+    /// # Arguments
+    /// * `format` - Texture format for render targets
+    /// * `max_active` - Maximum number of concurrent RTT targets per frame
+    pub fn with_capacity(format: wgpu::TextureFormat, max_active: usize) -> Self {
+        Self {
+            available: Vec::new(),
+            active: Vec::new(),
+            format,
+            max_active,
+        }
+    }
+
+    /// Returns the maximum number of active targets allowed.
+    pub fn max_active(&self) -> usize {
+        self.max_active
+    }
+
+    /// Sets the maximum number of active targets.
+    ///
+    /// This only affects future `acquire()` calls. Existing active targets
+    /// are not affected.
+    pub fn set_max_active(&mut self, max: usize) {
+        self.max_active = max;
+    }
+
+    /// Rounds up to the next power of 2, with a minimum of 64.
+    fn next_power_of_2(n: u32) -> u32 {
+        let n = n.max(64);
+        if n.is_power_of_two() {
+            n
+        } else {
+            n.next_power_of_two()
+        }
+    }
+
+    /// Acquires a render target for a ViewTree with the given dimensions.
+    ///
+    /// Reuses existing targets when possible, creates new ones as needed.
+    /// Returns the index into the active targets array.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - wgpu device for texture creation
+    /// * `width` - Required width in physical pixels
+    /// * `height` - Required height in physical pixels
+    ///
+    /// # Returns
+    ///
+    /// Index into active targets, or `None` if max_active limit reached.
+    pub fn acquire(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
+        if self.active.len() >= self.max_active {
+            log::warn!(
+                "[lumina::compositor] ViewTreeTargetPool: max active targets ({}) reached, skipping RTT",
+                self.max_active
+            );
+            return None;
+        }
+
+        // Round up to power of 2 for reuse
+        let target_width = Self::next_power_of_2(width);
+        let target_height = Self::next_power_of_2(height);
+
+        // Try to find a suitable target in the available pool
+        let target = if let Some(idx) = self
+            .available
+            .iter()
+            .position(|t| t.fits(target_width, target_height))
+        {
+            self.available.swap_remove(idx)
+        } else {
+            // Create a new target
+            ViewTreeTarget::new(device, self.format, target_width, target_height)
+        };
+
+        let index = self.active.len();
+        self.active.push(target);
+        Some(index)
+    }
+
+    /// Returns all active targets to the available pool.
+    ///
+    /// Call this at the end of each frame to reset for the next frame.
+    pub fn reset(&mut self) {
+        self.available.append(&mut self.active);
+    }
+
+    /// Gets the texture view for an active target.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is out of bounds.
+    pub fn get_view(&self, index: usize) -> &wgpu::TextureView {
+        &self.active[index].view
+    }
+
+    /// Gets the full target info for an active target.
+    pub fn get(&self, index: usize) -> &ViewTreeTarget {
+        &self.active[index]
+    }
+
+    /// Returns the number of active targets this frame.
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+
+    /// Returns the number of available (pooled) targets.
+    pub fn available_count(&self) -> usize {
+        self.available.len()
+    }
+
+    /// Clears all targets from the pool.
+    ///
+    /// Call when resizing the viewport or recreating the swapchain.
+    pub fn clear(&mut self) {
+        self.available.clear();
+        self.active.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_power_of_2_minimum() {
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(1), 64);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(32), 64);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(63), 64);
+    }
+
+    #[test]
+    fn next_power_of_2_exact() {
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(64), 64);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(128), 128);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(256), 256);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(512), 512);
+    }
+
+    #[test]
+    fn next_power_of_2_rounds_up() {
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(65), 128);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(100), 128);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(200), 256);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(380), 512);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(513), 1024);
+    }
+
+    #[test]
+    fn pool_starts_empty() {
+        let pool = ViewTreeTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(pool.active_count(), 0);
+        assert_eq!(pool.available_count(), 0);
+    }
+
+    #[test]
+    fn max_active_targets_constant() {
+        // Verify constant for documentation
+        assert_eq!(DEFAULT_MAX_ACTIVE_TARGETS, 4);
+    }
+}
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::polygon_buffer::PolygonBuffer;
@@ -204,6 +453,13 @@ pub struct CompositorResources {
     /// Used when accessibility settings request no blur effects.
     pub solid_region_buffer: InstanceBuffer,
 
+    /// Instance buffer for render-to-texture passes (RTT).
+    ///
+    /// Separate from background/foreground to prevent buffer overwrites.
+    /// RTT render passes are recorded before main scene passes, but if they
+    /// share a buffer, the main scene write overwrites RTT data before GPU reads it.
+    pub rtt_buffer: InstanceBuffer,
+
     /// Material cache for shared visual properties (gradients, borders, shadows).
     ///
     /// Materials are stored in a GPU buffer and referenced by ID from quads.
@@ -321,6 +577,15 @@ pub struct CompositorResources {
     /// View for feedback texture B.
     pub feedback_view_b: Option<wgpu::TextureView>,
 
+    // === Render-to-Texture resources ===
+
+    /// Pool of offscreen render targets for RTT ViewTrees.
+    ///
+    /// ViewTrees with non-identity transforms (scale != 1.0, opacity < 1.0)
+    /// are rendered to offscreen textures at 100% scale, then composited
+    /// with the transform applied. This avoids font atlas exhaustion
+    /// during scale animations.
+    pub view_tree_targets: ViewTreeTargetPool,
 }
 
 impl CompositorResources {

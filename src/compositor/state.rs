@@ -60,6 +60,45 @@ pub enum RenderBatch {
     /// the current output must be blitted to the scene texture so the shader
     /// can sample the correct backdrop for luminance-adaptive coloring.
     VibrantText(Vec<QueuedText>),
+    /// An offscreen-rendered ViewTree texture to composite.
+    ///
+    /// Used for render-to-texture ViewTrees that have non-identity transforms
+    /// (scale != 1.0 or opacity < 1.0). The ViewTree is rendered at 100% scale
+    /// to an offscreen texture, then composited here with the transform applied.
+    /// This avoids font atlas exhaustion during scale animations.
+    TextureQuad {
+        /// Index into ViewTreeTargetPool.active
+        target_index: usize,
+        /// Destination rect in logical pixels (x, y, width, height).
+        /// Computed from ViewTree bounds + RenderTransform.
+        dest_rect: [f32; 4],
+        /// Opacity from RenderTransform (0.0 to 1.0).
+        opacity: f32,
+        /// Corner radii for rounded clipping (logical pixels).
+        corner_radii: [f32; 4],
+        /// Z-index for batch ordering (typically the ViewTree's base z-index).
+        z_index: f32,
+        /// Content size [width, height] in logical pixels.
+        /// Used to calculate source UV rect since the texture may be larger (power-of-2).
+        content_size: [f32; 2],
+    },
+}
+
+#[cfg(feature = "text")]
+impl RenderBatch {
+    /// Returns the minimum z-index for this batch.
+    ///
+    /// For `Quads` batches, this requires access to the sorted quad buffer
+    /// and is computed separately. Use `SortedRenderData::batch_min_z()` instead.
+    /// This method returns `f32::MAX` for `Quads` as a sentinel.
+    pub fn min_z(&self) -> f32 {
+        match self {
+            RenderBatch::Quads { .. } => f32::MAX, // Use batch_min_z for quads
+            RenderBatch::Text(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
+            RenderBatch::VibrantText(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
+            RenderBatch::TextureQuad { z_index, .. } => *z_index,
+        }
+    }
 }
 
 /// Result of sorting render items by z-index.
@@ -166,6 +205,64 @@ impl SortedRenderData {
         }
     }
 
+    /// Returns the minimum z-index for a batch at the given index.
+    ///
+    /// For `Quads` batches, looks up the first quad's z in `sorted_quads`.
+    fn batch_min_z(&self, batch_idx: usize) -> f32 {
+        match &self.batches[batch_idx] {
+            RenderBatch::Quads { start, .. } => {
+                self.sorted_quads.get(*start as usize)
+                    .map(|q| q.position[2])
+                    .unwrap_or(f32::MAX)
+            }
+            other => other.min_z(),
+        }
+    }
+
+    /// Inserts a TextureQuad batch at the appropriate z-position.
+    ///
+    /// The batch is inserted to maintain z-sorted order among all batches.
+    /// Use this after `render_view_tree_to_texture()` to composite an offscreen
+    /// ViewTree at its proper z-position relative to other content.
+    ///
+    /// # Arguments
+    /// * `target_index` - Index from `render_view_tree_to_texture()`
+    /// * `dest_rect` - Destination in logical pixels [x, y, width, height]
+    /// * `opacity` - Opacity from RenderTransform (0.0 to 1.0)
+    /// * `corner_radii` - Corner radii for rounded clipping
+    /// * `z_index` - Z-index for batch ordering
+    /// * `content_size` - Content size in logical pixels for source UV calculation
+    pub fn insert_texture_quad(
+        &mut self,
+        target_index: usize,
+        dest_rect: [f32; 4],
+        opacity: f32,
+        corner_radii: [f32; 4],
+        z_index: f32,
+        content_size: [f32; 2],
+    ) {
+        let batch = RenderBatch::TextureQuad {
+            target_index,
+            dest_rect,
+            opacity,
+            corner_radii,
+            z_index,
+            content_size,
+        };
+
+        // Find insertion position to maintain z-order
+        let pos = self.batches.iter()
+            .enumerate()
+            .position(|(i, _)| self.batch_min_z(i) > z_index)
+            .unwrap_or(self.batches.len());
+
+        self.batches.insert(pos, batch);
+
+        // Update max_z if needed
+        if z_index > self.max_z {
+            self.max_z = z_index;
+        }
+    }
 }
 
 /// Configuration for vibrant (backdrop-adaptive) text rendering.
@@ -381,6 +478,9 @@ pub struct CompositorState {
     /// Whether feedback textures need to be cleared (first frame or reset).
     pub feedback_needs_clear: bool,
 
+    /// Pending RTT composites to inject into SortedRenderData.
+    /// Set by render_with_auto_backdrop, consumed by render_simple.
+    pub pending_rtt_composites: Vec<crate::compositor::request::RttComposite>,
 }
 
 impl CompositorState {
@@ -416,6 +516,7 @@ impl CompositorState {
             feedback_config: None,
             feedback_buffer_index: 0,
             feedback_needs_clear: true,
+            pending_rtt_composites: Vec::new(),
         }
     }
 

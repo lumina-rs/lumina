@@ -18,7 +18,8 @@ mod feedback;
 use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline, SdfPushConstants,
+    BlitCopyParams, BlitPositionedParams, BlurPassParams, FeedbackPassParams, KawasePipeline,
+    SdfPushConstants,
 };
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
@@ -317,6 +318,12 @@ impl Compositor {
         // NOTE: We do NOT clear materials here. MaterialCache has proper deduplication
         // via content hashing - identical materials return the same ID across frames.
 
+        // Store RTT composites for injection into SortedRenderData in render_simple
+        self.state.pending_rtt_composites.clear();
+        if let Some(composites) = request.rtt_composites {
+            self.state.pending_rtt_composites.extend_from_slice(composites);
+        }
+
         // Convert Quads to QuadInstances, auto-registering materials
         let instances = self.convert_quads(request.quads);
 
@@ -425,7 +432,20 @@ impl Compositor {
 
             // Sort all items by z-index and group into batches
             // Vibrant text will be separated into VibrantText batches by from_items()
-            let render_data = SortedRenderData::from_items(instances, all_text);
+            let mut render_data = SortedRenderData::from_items(instances, all_text);
+
+            // Inject pending RTT composites as TextureQuad batches (from Frame API)
+            let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
+            for composite in pending_composites {
+                render_data.insert_texture_quad(
+                    composite.target_index,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.corner_radii,
+                    composite.z_index,
+                    composite.content_size,
+                );
+            }
 
             // Store global max_z for text rendering functions to use
             self.state.current_max_z = Some(render_data.max_z);
@@ -731,6 +751,43 @@ impl Compositor {
                             vibrant_range_idx += 1;
                         }
                     }
+                    RenderBatch::TextureQuad { target_index, dest_rect, opacity, corner_radii, content_size, .. } => {
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        let target = resources.view_tree_targets.get(*target_index);
+                        // Compute source UV rect based on content size vs actual texture size
+                        // Both are in logical pixels (RTT textures are rendered at 1x)
+                        let source_rect = [
+                            0.0,
+                            0.0,
+                            content_size[0] / target.width as f32,
+                            content_size[1] / target.height as f32,
+                        ];
+                        resources.blit_pipeline.encode_positioned(
+                            request.encoder,
+                            device,
+                            &BlitPositionedParams {
+                                source: &target.view,
+                                target: request.output,
+                                source_rect,
+                                dest_rect: [
+                                    dest_rect[0] * scale,
+                                    dest_rect[1] * scale,
+                                    dest_rect[2] * scale,
+                                    dest_rect[3] * scale,
+                                ],
+                                viewport_size: [width as f32, height as f32],
+                                opacity: *opacity,
+                                corner_radii: [
+                                    corner_radii[0] * scale,
+                                    corner_radii[1] * scale,
+                                    corner_radii[2] * scale,
+                                    corner_radii[3] * scale,
+                                ],
+                                clear: first_batch,
+                            },
+                        );
+                        first_batch = false;
+                    }
                 }
             }
 
@@ -858,7 +915,20 @@ impl Compositor {
 
             // Sort all items by z-index and group into batches
             // Vibrant text will be separated into VibrantText batches by from_items()
-            let render_data = SortedRenderData::from_items(instances, all_text);
+            let mut render_data = SortedRenderData::from_items(instances, all_text);
+
+            // Inject pending RTT composites as TextureQuad batches (from Frame API)
+            let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
+            for composite in pending_composites {
+                render_data.insert_texture_quad(
+                    composite.target_index,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.corner_radii,
+                    composite.z_index,
+                    composite.content_size,
+                );
+            }
 
             // Store global max_z for text rendering functions to use
             self.state.current_max_z = Some(render_data.max_z);
@@ -1140,6 +1210,10 @@ impl Compositor {
                             }
                             vibrant_range_idx += 1;
                         }
+                    }
+                    RenderBatch::TextureQuad { .. } => {
+                        // TextureQuad in feedback path not yet implemented
+                        log::debug!("TextureQuad batch skipped in feedback render path");
                     }
                 }
             }
@@ -1439,6 +1513,7 @@ impl Compositor {
                         }
                     }
                     RenderBatch::Quads { .. } => {}
+                    RenderBatch::TextureQuad { .. } => {} // No text accumulation needed
                 }
             }
 
@@ -1469,6 +1544,7 @@ impl Compositor {
                         }
                     }
                     RenderBatch::Quads { .. } => {}
+                    RenderBatch::TextureQuad { .. } => {} // No text accumulation needed
                 }
             }
 
@@ -1640,6 +1716,10 @@ impl Compositor {
                         // Vibrant text z-interleaving in backdrop path not yet implemented
                         log::debug!("VibrantText batch skipped in render_with_backdrop_internal bg pass");
                     }
+                    RenderBatch::TextureQuad { .. } => {
+                        // TextureQuad in backdrop bg pass not yet implemented
+                        log::debug!("TextureQuad batch skipped in render_with_backdrop_internal bg pass");
+                    }
                 }
             }
 
@@ -1748,6 +1828,10 @@ impl Compositor {
                     RenderBatch::VibrantText(_) => {
                         // Vibrant text z-interleaving in backdrop scene pass not yet implemented
                         log::debug!("VibrantText batch skipped in render_with_backdrop_internal scene pass");
+                    }
+                    RenderBatch::TextureQuad { .. } => {
+                        // TextureQuad in backdrop scene pass not yet implemented
+                        log::debug!("TextureQuad batch skipped in render_with_backdrop_internal scene pass");
                     }
                 }
             }
@@ -2135,6 +2219,10 @@ impl Compositor {
                             vibrant_batch_idx += 1;
                         }
                     }
+                    RenderBatch::TextureQuad { .. } => {
+                        // TextureQuad in backdrop fg pass not yet implemented
+                        log::debug!("TextureQuad batch skipped in render_with_backdrop_internal fg pass");
+                    }
                 }
             }
         }
@@ -2283,6 +2371,7 @@ impl Compositor {
                         }
                     }
                     RenderBatch::Quads { .. } => {}
+                    RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
@@ -2315,6 +2404,7 @@ impl Compositor {
                         }
                     }
                     RenderBatch::Quads { .. } => {}
+                    RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
@@ -2387,6 +2477,10 @@ impl Compositor {
                     RenderBatch::VibrantText(_) => {
                         // Vibrant text z-interleaving in solid backdrop path not yet implemented
                         log::debug!("VibrantText batch skipped in render_with_solid_backdrop bg pass");
+                    }
+                    RenderBatch::TextureQuad { .. } => {
+                        // TextureQuad in solid backdrop bg pass not yet implemented
+                        log::debug!("TextureQuad batch skipped in render_with_solid_backdrop bg pass");
                     }
                 }
             }
@@ -2499,6 +2593,10 @@ impl Compositor {
                             }
                             fg_vibrant_idx += 1;
                         }
+                    }
+                    RenderBatch::TextureQuad { .. } => {
+                        // TextureQuad in solid backdrop fg pass not yet implemented
+                        log::debug!("TextureQuad batch skipped in render_with_solid_backdrop fg pass");
                     }
                 }
             }

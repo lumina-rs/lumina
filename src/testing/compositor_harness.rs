@@ -397,6 +397,7 @@ impl CompositorTestHarness {
                 time,
                 texture: None,
                 cursor: None,
+                rtt_composites: None,
             },
         )?;
 
