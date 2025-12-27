@@ -696,3 +696,177 @@ fn golden_complex_z_interleaving() {
         result.diff_percentage()
     );
 }
+
+// =============================================================================
+// Vibrant Text Z-Interleaving Tests
+// =============================================================================
+
+/// Test that vibrant text respects z-index ordering with quads.
+///
+/// Scenario: Vibrant text at z=50 should render between quads at z=10 and z=100.
+/// The vibrant text samples backdrop from content at z < 50 only.
+///
+/// This verifies the fix for vibrant text always rendering last.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_vibrant_text_interleaved_with_quads() {
+    use lumina::VibrantTextConfig;
+
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    // Vibrant text at z=50 - should render between the two quads
+    let text = vec![PositionedText {
+        view_id: dummy_view_id(),
+        text: "Vibrant Menu".to_string(),
+        x: 100.0,
+        y: 120.0,
+        z_index: 50.0, // Between z=10 and z=100
+        width: 200.0,
+        height: 40.0,
+        font_size: 24.0,
+        line_height: 1.2,
+        color: [1.0, 1.0, 1.0, 1.0], // Base color (vibrant overrides)
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: Some(VibrantTextConfig::default()),
+    }];
+
+    let quads = vec![
+        // Background quad at z=10 - vibrant text should sample this
+        QuadInstance::new()
+            .at(50.0, 50.0)
+            .z(10.0)
+            .size(300.0, 200.0)
+            .color(Color::new(0.8, 0.2, 0.2, 1.0)), // Red background
+        // Overlay quad at z=100 - should render on top of vibrant text
+        QuadInstance::new()
+            .at(150.0, 100.0)
+            .z(100.0)
+            .size(100.0, 100.0)
+            .color(Color::new(0.0, 0.0, 0.0, 0.5)), // Semi-transparent scrim
+    ];
+
+    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.render(&quads, BG_COLOR);
+
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
+
+    let golden = create_golden_test();
+    let result = golden
+        .compare("vibrant_text_interleaved", &pixels, width, height)
+        .expect("Golden comparison failed");
+
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)\n\
+         Expected: Vibrant text rendered at z=50, between red bg (z=10) and scrim (z=100)\n\
+         Part of text should be occluded by the scrim overlay.",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
+}
+
+/// Test vibrant text behind a modal scrim (previously broken case).
+///
+/// Scenario:
+/// - Vibrant menu text at z=10 (should be dimmed by scrim)
+/// - Scrim quad at z=500
+/// - Modal at z=900, modal title at z=1000 (should be bright)
+///
+/// This tests the real-world case where vibrant text in the main UI
+/// should be occluded by a modal scrim.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_vibrant_text_modal_layering() {
+    use lumina::VibrantTextConfig;
+
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    let text = vec![
+        // Main UI vibrant text at z=10 - should be occluded by scrim
+        PositionedText {
+            view_id: dummy_view_id(),
+            text: "Main Menu".to_string(),
+            x: 20.0,
+            y: 50.0,
+            z_index: 10.0,
+            width: 150.0,
+            height: 40.0,
+            font_size: 20.0,
+            line_height: 1.2,
+            color: [1.0, 1.0, 1.0, 1.0],
+            overflow: TextOverflow::Clip,
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: Some(VibrantTextConfig::default()),
+        },
+        // Modal title at z=1000 - should be fully visible
+        PositionedText {
+            view_id: dummy_view_id(),
+            text: "Confirm Action".to_string(),
+            x: 120.0,
+            y: 110.0,
+            z_index: 1000.0,
+            width: 180.0,
+            height: 40.0,
+            font_size: 22.0,
+            line_height: 1.2,
+            color: [1.0, 1.0, 1.0, 1.0],
+            overflow: TextOverflow::Clip,
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None, // Regular text for modal title
+        },
+    ];
+
+    let quads = vec![
+        // Background gradient for vibrant text sampling
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .z(0.0)
+            .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
+            .color(Color::new(0.1, 0.2, 0.4, 1.0)),
+        // Scrim at z=500
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .z(500.0)
+            .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
+            .color(Color::new(0.0, 0.0, 0.0, 0.7)),
+        // Modal card at z=900
+        QuadInstance::new()
+            .at(100.0, 80.0)
+            .z(900.0)
+            .size(200.0, 140.0)
+            .color(Color::new(0.2, 0.2, 0.25, 1.0))
+            .corner_radius(16.0),
+    ];
+
+    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.render(&quads, BG_COLOR);
+
+    let pixels = ctx.read_pixels();
+    let (width, height) = ctx.dimensions();
+
+    let golden = create_golden_test();
+    let result = golden
+        .compare("vibrant_text_modal_layering", &pixels, width, height)
+        .expect("Golden comparison failed");
+
+    assert!(
+        result.matches,
+        "Golden image mismatch: {} differing pixels ({:.2}%)\n\
+         Expected: 'Main Menu' (z=10) dimmed by scrim, 'Confirm Action' (z=1000) fully visible.\n\
+         If 'Main Menu' is bright or on top of scrim, vibrant text z-ordering is broken.",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
+}

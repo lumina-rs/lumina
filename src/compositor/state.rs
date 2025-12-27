@@ -52,8 +52,14 @@ pub enum RenderBatch {
         /// Number of quads in this batch.
         count: u32,
     },
-    /// A batch of consecutive text items.
+    /// A batch of consecutive non-vibrant text items.
     Text(Vec<QueuedText>),
+    /// A batch of consecutive vibrant (backdrop-adaptive) text items.
+    ///
+    /// Vibrant text requires special handling: before rendering each batch,
+    /// the current output must be blitted to the scene texture so the shader
+    /// can sample the correct backdrop for luminance-adaptive coloring.
+    VibrantText(Vec<QueuedText>),
 }
 
 /// Result of sorting render items by z-index.
@@ -78,9 +84,13 @@ impl SortedRenderData {
     /// of the same type. All quads are collected into a single sorted buffer for
     /// efficient GPU upload, with batches referencing ranges into that buffer.
     ///
+    /// Text items are sorted into `Text` (plain/styled) or `VibrantText` batches
+    /// based on whether they have vibrant configuration. Vibrant text requires
+    /// special handling (scene texture blit before each batch).
+    ///
     /// # Arguments
     /// * `quads` - Quad instances to include
-    /// * `text` - Text items to include (excluding vibrant text which renders separately)
+    /// * `text` - All text items to include (both vibrant and non-vibrant)
     ///
     /// # Returns
     /// Sorted render data with quads buffer and batch list.
@@ -130,11 +140,20 @@ impl SortedRenderData {
                     }
                 }
                 RenderItem::Text(t) => {
-                    // Try to extend existing text batch
-                    if let Some(RenderBatch::Text(texts)) = batches.last_mut() {
-                        texts.push(t);
+                    if t.vibrant.is_some() {
+                        // Vibrant text - separate batch type
+                        if let Some(RenderBatch::VibrantText(texts)) = batches.last_mut() {
+                            texts.push(t);
+                        } else {
+                            batches.push(RenderBatch::VibrantText(vec![t]));
+                        }
                     } else {
-                        batches.push(RenderBatch::Text(vec![t]));
+                        // Plain/styled text
+                        if let Some(RenderBatch::Text(texts)) = batches.last_mut() {
+                            texts.push(t);
+                        } else {
+                            batches.push(RenderBatch::Text(vec![t]));
+                        }
                     }
                 }
             }
@@ -325,6 +344,10 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub scaled_styled_text_buffer: Vec<crate::backend::buffers::StyledTextInstance>,
 
+    /// Reusable buffer for scaled vibrant text instances (backdrop-adaptive)
+    #[cfg(feature = "text")]
+    pub scaled_vibrant_text_buffer: Vec<TextInstance>,
+
     /// Stored device reference (for game engine integration)
     pub stored_device: Option<Arc<wgpu::Device>>,
 
@@ -381,6 +404,8 @@ impl CompositorState {
             scaled_text_buffer: Vec::with_capacity(256),
             #[cfg(feature = "text")]
             scaled_styled_text_buffer: Vec::with_capacity(256),
+            #[cfg(feature = "text")]
+            scaled_vibrant_text_buffer: Vec::with_capacity(256),
             stored_device: None,
             stored_queue: None,
             occlusion_tracker: None,

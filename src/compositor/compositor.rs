@@ -1502,14 +1502,12 @@ impl Compositor {
         {
             use crate::compositor::state::{RenderBatch, SortedRenderData};
 
-            // Partition text into vibrant vs non-vibrant
-            let (vibrant_text, non_vibrant_text): (Vec<_>, Vec<_>) = {
-                let queued = std::mem::take(&mut self.state.queued_text);
-                queued.into_iter().partition(|t| t.vibrant.is_some())
-            };
+            // Include ALL text (vibrant and non-vibrant) in z-sorted batches
+            let all_text = std::mem::take(&mut self.state.queued_text);
 
             // Sort all items by z-index and group into batches
-            let render_data = SortedRenderData::from_items(quads, non_vibrant_text);
+            // Vibrant text will be separated into VibrantText batches by from_items()
+            let render_data = SortedRenderData::from_items(quads, all_text);
 
             // Store global max_z for text rendering functions to use
             self.state.current_max_z = Some(render_data.max_z);
@@ -1539,61 +1537,121 @@ impl Compositor {
             // Collect text batch ranges: (batch_index, plain_start, plain_count, styled_start, styled_count)
             // A batch may have both plain and styled text, tracked separately
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
+            // Collect vibrant text batch ranges: (batch_index, start, count, config)
+            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
+            self.state.scaled_vibrant_text_buffer.clear();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                if let RenderBatch::Text(text_items) = batch {
-                    let plain_start = self.state.scaled_text_buffer.len() as u32;
-                    let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
+                match batch {
+                    RenderBatch::Text(text_items) => {
+                        let plain_start = self.state.scaled_text_buffer.len() as u32;
+                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
 
-                    // Accumulate glyph instances for this batch, separating plain from styled
-                    for text in text_items {
-                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-                        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+                        // Accumulate glyph instances for this batch, separating plain from styled
+                        for text in text_items {
+                            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+                            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
-                        let buffer = if let Some(max_width) = text.max_width {
-                            text_renderer.create_buffer_with_width(
-                                &text.content,
-                                text.font_size,
-                                text.line_height,
-                                max_width,
-                            )
-                        } else {
-                            text_renderer.create_buffer(
-                                &text.content,
-                                text.font_size,
-                                text.line_height,
-                            )
-                        };
-
-                        let z = text.z_index;
-
-                        if let Some(style) = text.style {
-                            // Styled text - uses different buffer and pipeline
-                            let instances = text_renderer.prepare_buffer_styled(
-                                &buffer,
-                                glyph_atlas,
-                                &queue,
-                                text.position,
-                                style,
-                            );
-
-                            if (scale - 1.0).abs() >= 0.001 {
-                                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
-                                    let mut scaled = i.scaled(scale);
-                                    scaled.z_index[0] = z;
-                                    scaled
-                                }));
+                            let buffer = if let Some(max_width) = text.max_width {
+                                text_renderer.create_buffer_with_width(
+                                    &text.content,
+                                    text.font_size,
+                                    text.line_height,
+                                    max_width,
+                                )
                             } else {
-                                self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                                    i.z_index[0] = z;
-                                    i
-                                }));
+                                text_renderer.create_buffer(
+                                    &text.content,
+                                    text.font_size,
+                                    text.line_height,
+                                )
+                            };
+
+                            let z = text.z_index;
+
+                            if let Some(style) = text.style {
+                                // Styled text - uses different buffer and pipeline
+                                let instances = text_renderer.prepare_buffer_styled(
+                                    &buffer,
+                                    glyph_atlas,
+                                    &queue,
+                                    text.position,
+                                    style,
+                                );
+
+                                if (scale - 1.0).abs() >= 0.001 {
+                                    self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
+                                        let mut scaled = i.scaled(scale);
+                                        scaled.z_index[0] = z;
+                                        scaled
+                                    }));
+                                } else {
+                                    self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                                        i.z_index[0] = z;
+                                        i
+                                    }));
+                                }
+                            } else {
+                                // Plain text
+                                let instances = text_renderer.prepare_buffer(
+                                    &buffer,
+                                    glyph_atlas,
+                                    &queue,
+                                    text.position,
+                                    text.color.into(),
+                                );
+
+                                if (scale - 1.0).abs() >= 0.001 {
+                                    self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
+                                        let mut scaled = i.scaled(scale);
+                                        scaled.z_index[0] = z;
+                                        scaled
+                                    }));
+                                } else {
+                                    self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                                        i.z_index[0] = z;
+                                        i
+                                    }));
+                                }
                             }
-                        } else {
-                            // Plain text
+                        }
+
+                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
+                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
+                        if plain_count > 0 || styled_count > 0 {
+                            text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
+                        }
+                    }
+                    RenderBatch::VibrantText(text_items) => {
+                        let vibrant_start = self.state.scaled_vibrant_text_buffer.len() as u32;
+                        // Use the first item's config for this batch (consecutive vibrant texts share config)
+                        let config = text_items.first()
+                            .and_then(|t| t.vibrant)
+                            .unwrap_or_default();
+
+                        for text in text_items {
+                            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+                            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+
+                            let buffer = if let Some(max_width) = text.max_width {
+                                text_renderer.create_buffer_with_width(
+                                    &text.content,
+                                    text.font_size,
+                                    text.line_height,
+                                    max_width,
+                                )
+                            } else {
+                                text_renderer.create_buffer(
+                                    &text.content,
+                                    text.font_size,
+                                    text.line_height,
+                                )
+                            };
+
                             let instances = text_renderer.prepare_buffer(
                                 &buffer,
                                 glyph_atlas,
@@ -1602,25 +1660,28 @@ impl Compositor {
                                 text.color.into(),
                             );
 
+                            let z = text.z_index;
                             if (scale - 1.0).abs() >= 0.001 {
-                                self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
+                                self.state.scaled_vibrant_text_buffer.extend(instances.iter().map(|i| {
                                     let mut scaled = i.scaled(scale);
                                     scaled.z_index[0] = z;
                                     scaled
                                 }));
                             } else {
-                                self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                                self.state.scaled_vibrant_text_buffer.extend(instances.into_iter().map(|mut i| {
                                     i.z_index[0] = z;
                                     i
                                 }));
                             }
                         }
-                    }
 
-                    let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                    let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                    if plain_count > 0 || styled_count > 0 {
-                        text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
+                        let vibrant_count = self.state.scaled_vibrant_text_buffer.len() as u32 - vibrant_start;
+                        if vibrant_count > 0 {
+                            vibrant_batch_ranges.push((batch_idx, vibrant_start, vibrant_count, config));
+                        }
+                    }
+                    RenderBatch::Quads { .. } => {
+                        // Quads are handled separately - already uploaded to GPU
                     }
                 }
             }
@@ -1665,12 +1726,31 @@ impl Compositor {
                 );
             }
 
+            // Upload vibrant text instances
+            if !self.state.scaled_vibrant_text_buffer.is_empty() {
+                for inst in &mut self.state.scaled_vibrant_text_buffer {
+                    inst.z_index[0] *= z_scale;
+                }
+
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                let buffer_capacity = self.state.buffer_capacity;
+                let total_instances = self.state.scaled_vibrant_text_buffer.len().min(buffer_capacity);
+
+                queue.write_buffer(
+                    vibrant_instance_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]),
+                );
+            }
+
             // =========================================================================
-            // RENDER PASS: Interleave quad and text batches in z-order
+            // RENDER PASS: Interleave quad, text, and vibrant text batches in z-order
             // =========================================================================
             // Track if we've rendered anything yet (first batch clears, rest load)
             let mut first_batch = true;
             let mut text_range_idx = 0;
+            let mut vibrant_range_idx = 0;
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
@@ -1725,6 +1805,31 @@ impl Compositor {
                             text_range_idx += 1;
                         }
                     }
+                    RenderBatch::VibrantText(_) => {
+                        // Find the pre-computed ranges for this vibrant text batch
+                        if vibrant_range_idx < vibrant_batch_ranges.len() {
+                            let (range_batch_idx, start, count, config) = vibrant_batch_ranges[vibrant_range_idx];
+                            if range_batch_idx == batch_idx && count > 0 {
+                                // Blit current output to scene texture for backdrop sampling
+                                self.blit_output_to_scene(&device, &queue, encoder, target, width, height)?;
+
+                                // Render vibrant text instances from pre-accumulated buffer
+                                self.render_vibrant_text_instance_range(
+                                    &device,
+                                    encoder,
+                                    target,
+                                    start,
+                                    count,
+                                    &config,
+                                    first_batch,
+                                    width,
+                                    height,
+                                )?;
+                                first_batch = false;
+                            }
+                            vibrant_range_idx += 1;
+                        }
+                    }
                 }
             }
 
@@ -1745,14 +1850,6 @@ impl Compositor {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-            }
-
-            // Render vibrant text last (needs scene texture for backdrop sampling)
-            if !vibrant_text.is_empty() {
-                self.state.queued_text = vibrant_text;
-                let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
-                let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
-                self.render_queued_text(&device, &queue, encoder, target)?;
             }
         }
 
@@ -2024,6 +2121,155 @@ impl Compositor {
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+        render_pass.draw(0..6, start..start + count);
+
+        Ok(())
+    }
+
+    /// Blits the current output to the scene texture for vibrant text backdrop sampling.
+    ///
+    /// This must be called before each VibrantText batch so the shader can sample
+    /// the correct backdrop (all content rendered so far at lower z-indices).
+    #[cfg(feature = "text")]
+    pub(super) fn blit_output_to_scene(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        use crate::backend::pipelines::BlitCopyParams;
+
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let scene_view = &resources.render_targets.scene.view;
+
+        // Blit output → scene texture using isolated method (avoids uniform buffer conflicts)
+        resources.blit_pipeline.encode_copy_isolated(
+            encoder,
+            queue,
+            device,
+            &BlitCopyParams {
+                source: output,
+                target: scene_view,
+                source_rect: None, // Full texture
+                tint: [1.0, 1.0, 1.0, 1.0],
+                scissor_rect: None,
+                corner_radii: [0.0; 4],
+                clear: false, // Load existing scene content
+                viewport_width: width,
+                viewport_height: height,
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Renders a range of pre-uploaded vibrant text instances.
+    ///
+    /// Vibrant text automatically adapts color based on backdrop luminance.
+    /// The scene texture must be populated with current content before calling this.
+    ///
+    /// # Arguments
+    /// * `device` - GPU device for bind group creation
+    /// * `encoder` - Command encoder for render commands
+    /// * `target` - Output texture view
+    /// * `start` - Start index in vibrant instance buffer
+    /// * `count` - Number of instances to render
+    /// * `config` - Vibrant text configuration (colors, thresholds)
+    /// * `is_first` - Whether this is the first render pass
+    /// * `width` - Target width in pixels
+    /// * `height` - Target height in pixels
+    #[cfg(feature = "text")]
+    pub(super) fn render_vibrant_text_instance_range(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        start: u32,
+        count: u32,
+        config: &crate::compositor::state::VibrantTextConfig,
+        is_first: bool,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        use crate::backend::pipelines::VibrantTextUniforms;
+
+        if count == 0 {
+            return Ok(());
+        }
+
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let vibrant_pipeline = resources.vibrant_text_pipeline.as_ref()
+            .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
+        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let scene_view = &resources.render_targets.scene.view;
+        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+
+        // Compute backdrop scale for texture bucketing
+        let scene_width = resources.render_targets.scene.width as f32;
+        let scene_height = resources.render_targets.scene.height as f32;
+        let backdrop_scale = [
+            width as f32 / scene_width,
+            height as f32 / scene_height,
+        ];
+
+        // Update uniforms with this config
+        let uniforms = VibrantTextUniforms {
+            viewport_size: [width as f32, height as f32],
+            backdrop_scale,
+            primary_color: config.primary_color,
+            secondary_color: config.secondary_color,
+            vibrancy_params: [
+                config.lum_min,
+                config.lum_max,
+                config.contrast_boost,
+                0.0, // reserved
+            ],
+        };
+        vibrant_pipeline.update_uniforms(&queue, &uniforms);
+
+        // Create bind groups for atlas and backdrop
+        let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
+        let atlas_bind_group = vibrant_pipeline.get_cached_atlas_bind_group(atlas_key)
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let backdrop_key = vibrant_pipeline.get_backdrop_bind_group(device, scene_view);
+        let backdrop_bind_group = vibrant_pipeline.get_cached_backdrop_bind_group(backdrop_key)
+            .ok_or(CompositorError::NotInitialized)?;
+
+        // Create render pass
+        let load_op = if is_first {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Vibrant Text Instance Range Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(vibrant_pipeline.pipeline());
+        render_pass.set_bind_group(0, vibrant_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
+        render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
         render_pass.draw(0..6, start..start + count);
 
         Ok(())
