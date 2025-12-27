@@ -4,11 +4,21 @@
 //! legacy render methods (`render`, `render_overlay`, `render_with_backdrop`,
 //! `render_with_backdrop_regions`).
 
+#[cfg(feature = "text")]
+mod text_helpers;
+
+mod composite;
+
+#[cfg(feature = "text")]
+mod text;
+
+mod simple;
+mod feedback;
+
 use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline, MaterialCompositeParams,
-    SdfPushConstants, TemporalCompositeParams, TextUniforms, VibrantTextUniforms,
+    BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline, SdfPushConstants,
 };
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
@@ -642,7 +652,9 @@ impl Compositor {
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
                     RenderBatch::Quads { start, count } => {
-                        self.render_quad_batch_simple(
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        simple::render_quad_batch(
+                            resources,
                             request.encoder,
                             request.output,
                             *start,
@@ -790,73 +802,6 @@ impl Compositor {
                 render_pass.draw(0..6, 0..count as u32);
             }
         }
-
-        Ok(())
-    }
-
-    /// Renders a batch of quads for the simple render path.
-    #[allow(clippy::too_many_arguments)]
-    fn render_quad_batch_simple(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        start: u32,
-        count: u32,
-        clear_color: wgpu::Color,
-        push_constants: &SdfPushConstants,
-        is_first_batch: bool,
-        texture: Option<&wgpu::BindGroup>,
-        damage: Option<crate::engine::DamageRegion>,
-        scale: f32,
-        width: u32,
-        height: u32,
-    ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-
-        let load_op = if is_first_batch {
-            wgpu::LoadOp::Clear(clear_color)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Quad Batch Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        // Apply damage-aware scissor if provided (only on first batch)
-        if is_first_batch {
-            if let Some(damage) = damage {
-                let physical_damage = damage.to_physical(scale);
-                if !physical_damage.is_full_viewport(width, height) {
-                    let (x, y, w, h) = physical_damage.as_scissor_rect();
-                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(x, y, w, h, width, height) {
-                        render_pass.set_scissor_rect(cx, cy, cw, ch);
-                    }
-                }
-            }
-        }
-
-        let tex_bind_group = texture
-            .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
-        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-        render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-        render_pass.set_bind_group(0, tex_bind_group, &[]);
-        render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
 
         Ok(())
     }
@@ -1133,10 +1078,13 @@ impl Compositor {
             // Step 2: Render batches interleaved by z-order (to target buffer)
             let mut text_range_idx = 0;
             let mut vibrant_range_idx = 0;
+            let stored_queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
                     RenderBatch::Quads { start, count } => {
-                        self.render_quad_batch_to_feedback_target(
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        feedback::render_quad_batch_to_feedback_target(
+                            resources,
                             request.encoder,
                             current_buffer,
                             *start,
@@ -1149,11 +1097,12 @@ impl Compositor {
                         if text_range_idx < text_batch_ranges.len() {
                             let (range_batch_idx, plain_start, plain_count, styled_start, styled_count) = text_batch_ranges[text_range_idx];
                             if range_batch_idx == batch_idx {
+                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                                 if plain_count > 0 {
-                                    self.render_text_instance_range_to_feedback_target(device, request.encoder, current_buffer, plain_start, plain_count, width, height)?;
+                                    feedback::render_text_instance_range_to_feedback_target(resources, &stored_queue, device, request.encoder, current_buffer, plain_start, plain_count, width, height)?;
                                 }
                                 if styled_count > 0 {
-                                    self.render_styled_text_instance_range_to_feedback_target(device, request.encoder, current_buffer, styled_start, styled_count, width, height)?;
+                                    feedback::render_styled_text_instance_range_to_feedback_target(resources, &stored_queue, device, request.encoder, current_buffer, styled_start, styled_count, width, height)?;
                                 }
                             }
                             text_range_idx += 1;
@@ -1175,7 +1124,10 @@ impl Compositor {
                                 self.blit_output_to_scene(device, queue, request.encoder, &target_view, width, height)?;
 
                                 // Render vibrant text to feedback target
-                                self.render_vibrant_text_instance_range_to_feedback_target(
+                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                feedback::render_vibrant_text_instance_range_to_feedback_target(
+                                    resources,
+                                    &stored_queue,
                                     device,
                                     request.encoder,
                                     current_buffer,
@@ -1319,282 +1271,6 @@ impl Compositor {
         Ok(())
     }
 
-    /// Renders a batch of quads to feedback target buffer.
-    #[allow(clippy::too_many_arguments)]
-    fn render_quad_batch_to_feedback_target(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        current_buffer: usize,
-        start: u32,
-        count: u32,
-        push_constants: &SdfPushConstants,
-        texture: Option<&wgpu::BindGroup>,
-    ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-
-        // Target is the opposite of current (we write to B when reading from A)
-        let target = if current_buffer == 0 {
-            resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
-        } else {
-            resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Feedback Quad Batch"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        let tex_bind_group = texture.unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
-        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-        render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-        render_pass.set_bind_group(0, tex_bind_group, &[]);
-        render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
-
-        Ok(())
-    }
-
-    /// Renders plain text instances to feedback target buffer.
-    #[cfg(feature = "text")]
-    fn render_text_instance_range_to_feedback_target(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        current_buffer: usize,
-        start: u32,
-        count: u32,
-        width: u32,
-        height: u32,
-    ) -> Result<(), CompositorError> {
-        use crate::TextUniforms;
-
-        if count == 0 {
-            return Ok(());
-        }
-
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let text_pipeline = resources.text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
-
-        // Target is the opposite of current
-        let target = if current_buffer == 0 {
-            resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
-        } else {
-            resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
-        };
-
-        let text_uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
-        };
-        text_pipeline.update_uniforms(&queue, &text_uniforms);
-
-        let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Feedback Text Batch"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
-        render_pass.draw(0..6, start..start + count);
-
-        Ok(())
-    }
-
-    /// Renders styled text instances to feedback target buffer.
-    #[cfg(feature = "text")]
-    fn render_styled_text_instance_range_to_feedback_target(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        current_buffer: usize,
-        start: u32,
-        count: u32,
-        width: u32,
-        height: u32,
-    ) -> Result<(), CompositorError> {
-        use crate::TextUniforms;
-
-        if count == 0 {
-            return Ok(());
-        }
-
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let styled_pipeline = resources.styled_text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        let styled_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
-
-        // Target is the opposite of current
-        let target = if current_buffer == 0 {
-            resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
-        } else {
-            resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
-        };
-
-        let text_uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
-        };
-        styled_pipeline.update_uniforms(&queue, &text_uniforms);
-
-        let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-        let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Feedback Styled Text Batch"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        render_pass.set_pipeline(styled_pipeline.pipeline());
-        render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_buffer.slice(..));
-        render_pass.draw(0..6, start..start + count);
-
-        Ok(())
-    }
-
-    /// Renders vibrant text instances to feedback target buffer.
-    ///
-    /// Vibrant text samples from the scene texture (must be populated before calling).
-    #[cfg(feature = "text")]
-    fn render_vibrant_text_instance_range_to_feedback_target(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        current_buffer: usize,
-        start: u32,
-        count: u32,
-        config: &crate::compositor::state::VibrantTextConfig,
-        width: u32,
-        height: u32,
-    ) -> Result<(), CompositorError> {
-        use crate::backend::pipelines::VibrantTextUniforms;
-
-        if count == 0 {
-            return Ok(());
-        }
-
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let vibrant_pipeline = resources.vibrant_text_pipeline.as_ref()
-            .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
-        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let scene_view = &resources.render_targets.scene.view;
-        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
-
-        // Target is the opposite of current (same as other feedback methods)
-        let target = if current_buffer == 0 {
-            resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
-        } else {
-            resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
-        };
-
-        // Compute backdrop scale for texture bucketing
-        let scene_width = resources.render_targets.scene.width as f32;
-        let scene_height = resources.render_targets.scene.height as f32;
-        let backdrop_scale = [
-            width as f32 / scene_width,
-            height as f32 / scene_height,
-        ];
-
-        // Update uniforms
-        let uniforms = VibrantTextUniforms {
-            viewport_size: [width as f32, height as f32],
-            backdrop_scale,
-            primary_color: config.primary_color,
-            secondary_color: config.secondary_color,
-            vibrancy_params: [
-                config.lum_min,
-                config.lum_max,
-                config.contrast_boost,
-                0.0,
-            ],
-        };
-        vibrant_pipeline.update_uniforms(&queue, &uniforms);
-
-        // Create bind groups
-        let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
-        let atlas_bind_group = vibrant_pipeline.get_cached_atlas_bind_group(atlas_key)
-            .ok_or(CompositorError::NotInitialized)?;
-
-        let backdrop_key = vibrant_pipeline.get_backdrop_bind_group(device, scene_view);
-        let backdrop_bind_group = vibrant_pipeline.get_cached_backdrop_bind_group(backdrop_key)
-            .ok_or(CompositorError::NotInitialized)?;
-
-        // Create render pass to feedback target
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Feedback Vibrant Text Batch"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        render_pass.set_pipeline(vibrant_pipeline.pipeline());
-        render_pass.set_bind_group(0, vibrant_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-        render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-        render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
-        render_pass.draw(0..6, start..start + count);
-
-        Ok(())
-    }
 
     /// Multi-pass rendering with backdrop blur effects.
     ///
@@ -1733,6 +1409,9 @@ impl Compositor {
 
             let scale = self.state.scale_factor;
 
+            // Get mutable resources reference for text accumulation
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+
             // Accumulate background text, track ranges per batch (including vibrant)
             let mut bg_text_ranges: Vec<(u32, u32, u32, u32)> = Vec::new(); // (plain_start, plain_count, styled_start, styled_count)
             let mut bg_vibrant_ranges: Vec<(u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
@@ -1742,7 +1421,7 @@ impl Compositor {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         for text in texts {
-                            self.accumulate_text_instances(queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
                         let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
@@ -1752,7 +1431,7 @@ impl Compositor {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         for text in texts {
-                            self.accumulate_vibrant_text_instances(queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
@@ -1772,7 +1451,7 @@ impl Compositor {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         for text in texts {
-                            self.accumulate_text_instances(queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
                         let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
@@ -1782,7 +1461,7 @@ impl Compositor {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         for text in texts {
-                            self.accumulate_vibrant_text_instances(queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
@@ -2325,6 +2004,7 @@ impl Compositor {
         }
 
         // Now composite each region using the pre-prepared uniforms
+        let physical_size = self.state.physical_size;
         for (i, _region) in backdrop.regions.iter().enumerate() {
             // scissor_rect is expanded for displacement; physical_rect is the original for SDF masking
             let (config, _physical_rect, scissor_rect, adjusted_source_rect, physical_corner_radii, _composite_uv_scale) = region_data[i];
@@ -2332,7 +2012,10 @@ impl Compositor {
             // Check if this region uses adaptive vibrancy
             if let Some(ref adaptive_config) = config.adaptive {
                 // Adaptive path: use temporal composite with history blending
-                self.composite_region_adaptive(
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                composite::composite_region_adaptive(
+                    resources,
+                    physical_size,
                     device,
                     queue,
                     request.encoder,
@@ -2344,11 +2027,13 @@ impl Compositor {
                     adjusted_source_rect,
                     scissor_rect,
                     physical_corner_radii,
-                    time,
                 )?;
             } else {
                 // Standard path: single-sample vibrancy
-                self.composite_region_standard(
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                composite::composite_region_standard(
+                    resources,
+                    physical_size,
                     device,
                     queue,
                     request.encoder,
@@ -2359,7 +2044,6 @@ impl Compositor {
                     adjusted_source_rect,
                     scissor_rect,
                     physical_corner_radii,
-                    time,
                 )?;
             }
         }
@@ -2567,6 +2251,9 @@ impl Compositor {
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
 
+            // Get mutable resources reference for text accumulation
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+
             // Accumulate background text (including vibrant)
             for (batch_idx, batch) in bg_render_data.batches.iter().enumerate() {
                 match batch {
@@ -2575,7 +2262,7 @@ impl Compositor {
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
 
                         for text in text_items {
-                            self.accumulate_text_instances(queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
 
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
@@ -2588,7 +2275,7 @@ impl Compositor {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         for text in texts {
-                            self.accumulate_vibrant_text_instances(queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
@@ -2607,7 +2294,7 @@ impl Compositor {
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
 
                         for text in text_items {
-                            self.accumulate_text_instances(queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
 
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
@@ -2620,7 +2307,7 @@ impl Compositor {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         for text in texts {
-                            self.accumulate_vibrant_text_instances(queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
@@ -2674,7 +2361,9 @@ impl Compositor {
             for (batch_idx, batch) in bg_render_data.batches.iter().enumerate() {
                 match batch {
                     RenderBatch::Quads { start, count } => {
-                        self.render_quad_batch_simple(
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        simple::render_quad_batch(
+                            resources,
                             request.encoder, request.output, *start, *count,
                             request.clear_color, &push_constants, first_batch,
                             request.texture, None, scale, width, height,
@@ -2909,320 +2598,6 @@ impl Compositor {
         Ok(())
     }
 
-    /// Helper to accumulate text instances into scaled buffers.
-    #[cfg(feature = "text")]
-    fn accumulate_text_instances(
-        &mut self,
-        queue: &wgpu::Queue,
-        text: &crate::compositor::state::QueuedText,
-        scale: f32,
-    ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-        let buffer = if let Some(max_width) = text.max_width {
-            text_renderer.create_buffer_with_width(&text.content, text.font_size, text.line_height, max_width)
-        } else {
-            text_renderer.create_buffer(&text.content, text.font_size, text.line_height)
-        };
-
-        let z = text.z_index;
-
-        if let Some(style) = text.style {
-            let instances = text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, text.position, style);
-            if (scale - 1.0).abs() >= 0.001 {
-                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
-                    let mut scaled = i.scaled(scale);
-                    scaled.z_index[0] = z;
-                    scaled
-                }));
-            } else {
-                self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                    i.z_index[0] = z;
-                    i
-                }));
-            }
-        } else {
-            let instances = text_renderer.prepare_buffer(&buffer, glyph_atlas, queue, text.position, text.color.into());
-            if (scale - 1.0).abs() >= 0.001 {
-                self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
-                    let mut scaled = i.scaled(scale);
-                    scaled.z_index[0] = z;
-                    scaled
-                }));
-            } else {
-                self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                    i.z_index[0] = z;
-                    i
-                }));
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Helper to accumulate vibrant text instances into the vibrant buffer.
-    #[cfg(feature = "text")]
-    fn accumulate_vibrant_text_instances(
-        &mut self,
-        queue: &wgpu::Queue,
-        text: &crate::compositor::state::QueuedText,
-        scale: f32,
-    ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-        let buffer = if let Some(max_width) = text.max_width {
-            text_renderer.create_buffer_with_width(&text.content, text.font_size, text.line_height, max_width)
-        } else {
-            text_renderer.create_buffer(&text.content, text.font_size, text.line_height)
-        };
-
-        let instances = text_renderer.prepare_buffer(&buffer, glyph_atlas, queue, text.position, text.color.into());
-
-        let z = text.z_index;
-        if (scale - 1.0).abs() >= 0.001 {
-            self.state.scaled_vibrant_text_buffer.extend(instances.iter().map(|i| {
-                let mut scaled = i.scaled(scale);
-                scaled.z_index[0] = z;
-                scaled
-            }));
-        } else {
-            self.state.scaled_vibrant_text_buffer.extend(instances.into_iter().map(|mut i| {
-                i.z_index[0] = z;
-                i
-            }));
-        }
-
-        Ok(())
-    }
-
-    /// Composites a region using the standard (non-adaptive) path.
-    ///
-    /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
-    #[allow(clippy::too_many_arguments)]
-    fn composite_region_standard(
-        &self,
-        device: &wgpu::Device,
-        _queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        region_index: usize,
-        blur_result_in_a: bool,
-        config: &crate::compositor::BackdropConfig,
-        source_rect: [f32; 4],
-        physical_rect: [u32; 4],
-        physical_corner_radii: [f32; 4],
-        _time: f32,
-    ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
-
-        let blur_result_view = if blur_result_in_a {
-            pool.blur_a_view(region_index)
-        } else {
-            pool.blur_b_view(region_index)
-        };
-
-        // Check if material effects are needed
-        let has_material_effects = (config.vibrancy - 1.0).abs() > 0.001
-            || config.brightness.abs() > 0.001
-            || config.noise_intensity > 0.001
-            || config.displacement_shape > 0;
-
-        let (width, height) = self.state.physical_size;
-
-        if has_material_effects {
-            if let Some(ref material_pipeline) = resources.material_pipeline {
-                // Use dynamic uniform method to avoid race condition
-                // Uniforms were prepared via prepare_region_uniforms() before this loop
-                material_pipeline.encode_composite_with_region_index(
-                    encoder,
-                    device,
-                    region_index,
-                    &MaterialCompositeParams {
-                        source: blur_result_view,
-                        target: output,
-                        viewport_width: width,
-                        viewport_height: height,
-                        tint: config.tint.into(),
-                        clear: false,
-                        vibrancy: config.vibrancy,
-                        brightness: config.brightness,
-                        noise_intensity: config.noise_intensity,
-                        linear_space: config.linear_space,
-                        stable_noise: config.noise_stable,
-                        blue_noise: config.blue_noise,
-                        time: 0.0, // Not used - already baked into uniforms
-                        scissor_rect: Some(physical_rect),
-                        corner_radii: physical_corner_radii,
-                        displacement_shape: config.displacement_shape,
-                    },
-                    source_rect, // Not used - already baked into uniforms
-                );
-            }
-        } else {
-            // Simple blit with scissor rect and adjusted source_rect UV mapping
-            resources.blit_pipeline.encode_copy_isolated(
-                encoder,
-                _queue,
-                device,
-                &BlitCopyParams {
-                    source: blur_result_view,
-                    target: output,
-                    viewport_width: width,
-                    viewport_height: height,
-                    tint: config.tint.into(),
-                    clear: false,
-                    scissor_rect: Some(physical_rect),
-                    source_rect: Some(source_rect),
-                    corner_radii: physical_corner_radii,
-                },
-            );
-        }
-
-        Ok(())
-    }
-
-    /// Composites a region using the adaptive (temporal) path.
-    ///
-    /// This path uses multi-scale sampling and temporal blending for
-    /// flicker-free vibrancy over dynamic backdrops.
-    ///
-    /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
-    #[allow(clippy::too_many_arguments)]
-    fn composite_region_adaptive(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        region_index: usize,
-        blur_result_in_a: bool,
-        config: &crate::compositor::BackdropConfig,
-        adaptive_config: &crate::compositor::AdaptiveVibrancyConfig,
-        source_rect: [f32; 4],
-        physical_rect: [u32; 4],
-        physical_corner_radii: [f32; 4],
-        _time: f32,
-    ) -> Result<(), CompositorError> {
-        // Ensure history texture exists for this region
-        {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_mut().ok_or(CompositorError::NotInitialized)?;
-            pool.ensure_history_texture(device, region_index);
-        }
-
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
-
-        let blur_result_view = if blur_result_in_a {
-            pool.blur_a_view(region_index)
-        } else {
-            pool.blur_b_view(region_index)
-        };
-
-        // Get history view (may be invalid on first frame, that's ok)
-        // Use history_view_unchecked so we always have a texture to bind,
-        // even if the history isn't valid yet (temporal_blend will be 0 effect)
-        let history_view = pool
-            .history_view_unchecked(region_index)
-            .ok_or(CompositorError::NotInitialized)?;
-
-        // Determine effective temporal blend - use 0 if history not valid yet
-        // (User provides AdaptiveVibrancyConfig pre-scaled via scaled_for_quality() if needed)
-        let effective_temporal = if pool.is_history_valid(region_index) {
-            adaptive_config.temporal_blend
-        } else {
-            0.0 // First frame, no history to blend with
-        };
-
-        let effective_adaptive = crate::compositor::AdaptiveVibrancyConfig {
-            temporal_blend: effective_temporal,
-            ..*adaptive_config
-        };
-
-        // Use temporal composite pipeline with dynamic uniform method
-        // Uniforms were prepared via prepare_region_uniforms() before this loop
-        let (width, height) = self.state.physical_size;
-        if let Some(ref material_pipeline) = resources.material_pipeline {
-            material_pipeline.encode_composite_temporal_with_region_index(
-                encoder,
-                queue,
-                device,
-                region_index,
-                &TemporalCompositeParams {
-                    base: MaterialCompositeParams {
-                        source: blur_result_view,
-                        target: output,
-                        viewport_width: width,
-                        viewport_height: height,
-                        tint: config.tint.into(),
-                        clear: false,
-                        vibrancy: config.vibrancy,
-                        brightness: config.brightness,
-                        noise_intensity: config.noise_intensity,
-                        linear_space: config.linear_space,
-                        stable_noise: config.noise_stable,
-                        blue_noise: config.blue_noise,
-                        time: 0.0, // Not used - already baked into uniforms
-                        scissor_rect: Some(physical_rect),
-                        corner_radii: physical_corner_radii,
-                        displacement_shape: config.displacement_shape,
-                    },
-                    previous_frame: history_view,
-                    adaptive_config: &effective_adaptive,
-                },
-                source_rect, // Not used - already baked into uniforms
-            );
-        }
-
-        // Copy the blur result to history for next frame's temporal blending
-        // (separate scope to avoid borrow conflicts)
-        {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let (pool_w, pool_h) = pool.size();
-
-            // Re-acquire blur_result_view in this scope
-            let blur_result_view = if blur_result_in_a {
-                pool.blur_a_view(region_index)
-            } else {
-                pool.blur_b_view(region_index)
-            };
-
-            if let Some(history_view) = pool.history_view_unchecked(region_index) {
-                resources.blit_pipeline.encode_copy_isolated(
-                    encoder,
-                    queue,
-                    device,
-                    &BlitCopyParams {
-                        source: blur_result_view,
-                        target: history_view,
-                        viewport_width: pool_w,
-                        viewport_height: pool_h,
-                        tint: [1.0, 1.0, 1.0, 1.0],
-                        clear: true,
-                        scissor_rect: None,
-                        source_rect: None,
-                        corner_radii: [0.0; 4],
-                    },
-                );
-            }
-        }
-
-        // Mark history as valid (separate mutable scope)
-        {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_mut().ok_or(CompositorError::NotInitialized)?;
-            pool.mark_history_valid(region_index);
-        }
-
-        Ok(())
-    }
-
     /// Renders text queued via the high-level `text()` API.
     ///
     /// This processes all text queued with `compositor.text().queue()` and renders
@@ -3244,906 +2619,8 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
     ) -> Result<(), CompositorError> {
-        // Early exit if no queued text
-        if self.state.queued_text.is_empty() {
-            return Ok(());
-        }
-
-        // Check if high-level text support is enabled
-        let has_text_support = self.resources.as_ref()
-            .is_some_and(|r| r.has_text_support());
-        if !has_text_support {
-            // Text was queued but support not enabled - clear queue and return
-            self.state.queued_text.clear();
-            return Ok(());
-        }
-
-        let (width, height) = self.state.physical_size;
-        let scale = self.state.scale_factor;
-
-        // Take queued text to process (clears the queue)
-        let queued = std::mem::take(&mut self.state.queued_text);
-
-        // First partition: vibrant vs non-vibrant
-        let (vibrant_text, non_vibrant_text): (Vec<_>, Vec<_>) =
-            queued.into_iter().partition(|t| t.vibrant.is_some());
-
-        // Second partition: raster (non-scalable) and SDF (scalable) for non-vibrant
-        let (raster_text, sdf_text): (Vec<_>, Vec<_>) =
-            non_vibrant_text.into_iter().partition(|t| !t.scalable);
-
-        // =========================================================================
-        // Render raster text (non-scalable, non-vibrant)
-        // =========================================================================
-        if !raster_text.is_empty() {
-            self.render_raster_text(device, queue, encoder, output, &raster_text, width, height, scale)?;
-        }
-
-        // =========================================================================
-        // Render SDF text (scalable, non-vibrant)
-        // =========================================================================
-        #[cfg(feature = "text-sdf")]
-        if !sdf_text.is_empty() {
-            self.render_sdf_text(device, queue, encoder, output, &sdf_text, width, height, scale)?;
-        }
-
-        // If text-sdf feature is not enabled, scalable text falls back to raster
-        #[cfg(not(feature = "text-sdf"))]
-        if !sdf_text.is_empty() {
-            self.render_raster_text(device, queue, encoder, output, &sdf_text, width, height, scale)?;
-        }
-
-        // =========================================================================
-        // Render vibrant text (backdrop-adaptive)
-        // =========================================================================
-        if !vibrant_text.is_empty() {
-            self.render_vibrant_text(device, queue, encoder, output, &vibrant_text, width, height, scale)?;
-        }
-
-        Ok(())
+        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+        text::render_queued_text(&mut self.state, resources, device, queue, encoder, output)
     }
 
-    /// Renders raster (non-SDF) text using TextPipeline and StyledTextPipeline.
-    ///
-    /// Text with style effects (shadow, outline) uses StyledTextPipeline.
-    /// Plain text uses the standard TextPipeline.
-    ///
-    /// Requires the `text` feature.
-    #[cfg(feature = "text")]
-    fn render_raster_text(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        text_items: &[crate::compositor::state::QueuedText],
-        width: u32,
-        height: u32,
-        scale: f32,
-    ) -> Result<(), CompositorError> {
-        // Separate plain text from styled text
-        let (plain_items, styled_items): (Vec<_>, Vec<_>) = text_items
-            .iter()
-            .partition(|t| t.style.is_none());
-
-        // Render plain text with TextPipeline
-        if !plain_items.is_empty() {
-            self.render_plain_text(device, queue, encoder, output, &plain_items, width, height, scale)?;
-        }
-
-        // Render styled text with StyledTextPipeline
-        if !styled_items.is_empty() {
-            self.render_styled_text(device, queue, encoder, output, &styled_items, width, height, scale)?;
-        }
-
-        Ok(())
-    }
-
-    /// Renders plain text (no style effects) using TextPipeline.
-    ///
-    /// Text items are grouped by clip_bounds and rendered with per-draw scissor rects
-    /// within a single render pass. All glyph instances are prepared into one buffer,
-    /// then each clip_bounds group is drawn with its appropriate scissor rect.
-    #[cfg(feature = "text")]
-    fn render_plain_text(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        text_items: &[&crate::compositor::state::QueuedText],
-        width: u32,
-        height: u32,
-        scale: f32,
-    ) -> Result<(), CompositorError> {
-        if text_items.is_empty() {
-            return Ok(());
-        }
-
-        self.state.scaled_text_buffer.clear();
-
-        // Group text items by clip_bounds, tracking instance ranges for each group
-        // Each group entry: (clip_bounds, start_instance, instance_count)
-        let mut groups: Vec<(Option<[f32; 4]>, u32, u32)> = Vec::new();
-        let mut current_clip_bounds: Option<Option<[f32; 4]>> = None;
-        let mut group_start: u32 = 0;
-
-        for &text in text_items {
-            let instance_start = self.state.scaled_text_buffer.len() as u32;
-
-            // Prepare glyph instances for this text item
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-            let buffer = if let Some(max_width) = text.max_width {
-                text_renderer.create_buffer_with_width(
-                    &text.content,
-                    text.font_size,
-                    text.line_height,
-                    max_width,
-                )
-            } else {
-                text_renderer.create_buffer(
-                    &text.content,
-                    text.font_size,
-                    text.line_height,
-                )
-            };
-
-            let instances = text_renderer.prepare_buffer(
-                &buffer,
-                glyph_atlas,
-                queue,
-                text.position,
-                text.color.into(),
-            );
-
-            // Apply z_index to each glyph instance (normalized later before GPU upload)
-            let z = text.z_index;
-            if (scale - 1.0).abs() >= 0.001 {
-                self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
-                    let mut scaled = i.scaled(scale);
-                    scaled.z_index[0] = z;
-                    scaled
-                }));
-            } else {
-                self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                    i.z_index[0] = z;
-                    i
-                }));
-            }
-
-            // Track groups by clip_bounds
-            if current_clip_bounds != Some(text.clip_bounds) {
-                // Finalize previous group if it had instances
-                if let Some(prev_bounds) = current_clip_bounds {
-                    let count = instance_start - group_start;
-                    if count > 0 {
-                        groups.push((prev_bounds, group_start, count));
-                    }
-                }
-                // Start new group
-                current_clip_bounds = Some(text.clip_bounds);
-                group_start = instance_start;
-            }
-        }
-
-        // Finalize last group
-        if let Some(bounds) = current_clip_bounds {
-            let count = self.state.scaled_text_buffer.len() as u32 - group_start;
-            if count > 0 {
-                groups.push((bounds, group_start, count));
-            }
-        }
-
-        if self.state.scaled_text_buffer.is_empty() {
-            return Ok(());
-        }
-
-        // Normalize z_index values to [0, 1] range for NDC depth
-        // Use global max_z if available (for consistent quad/text interleaving)
-        let max_z = self.state.current_max_z.unwrap_or_else(|| {
-            self.state.scaled_text_buffer.iter()
-                .map(|i| i.z_index[0])
-                .fold(1.0_f32, |a, b| a.max(b))
-        });
-
-        if max_z > 0.0 {
-            // Normalize: map [0, max_z] -> [0, 1]
-            // Using 0.999 as max to avoid z-fighting at far plane
-            let scale = 0.999 / max_z;
-            for inst in &mut self.state.scaled_text_buffer {
-                inst.z_index[0] *= scale;
-            }
-        }
-
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let text_pipeline = resources.text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-
-        let text_uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
-        };
-        text_pipeline.update_uniforms(queue, &text_uniforms);
-
-        let buffer_capacity = self.state.buffer_capacity;
-        let total_instances = self.state.scaled_text_buffer.len().min(buffer_capacity);
-
-        if self.state.scaled_text_buffer.len() > buffer_capacity {
-            log::warn!(
-                "[lumina::compositor] Text instance buffer overflow: {} instances but only {} capacity.",
-                self.state.scaled_text_buffer.len(),
-                buffer_capacity
-            );
-        }
-
-        // Write ALL instances to GPU buffer
-        queue.write_buffer(
-            text_instance_buffer,
-            0,
-            bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]),
-        );
-
-        let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
-            device,
-            glyph_atlas.texture_view(),
-        );
-        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
-
-        // Single render pass for all text
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Plain Text Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
-
-        // Draw each group with its scissor rect
-        for (clip_bounds, start, count) in groups {
-            // Clamp to buffer capacity
-            let clamped_start = start.min(total_instances as u32);
-            let clamped_count = count.min(total_instances as u32 - clamped_start);
-            if clamped_count == 0 {
-                continue;
-            }
-
-            // Set scissor rect for this group
-            if let Some([x, y, w, h]) = clip_bounds {
-                // Convert logical to physical pixels and clamp to viewport
-                let phys_x = (x * scale).round() as u32;
-                let phys_y = (y * scale).round() as u32;
-                let phys_w = (w * scale).round() as u32;
-                let phys_h = (h * scale).round() as u32;
-                if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(phys_x, phys_y, phys_w, phys_h, width, height) {
-                    render_pass.set_scissor_rect(cx, cy, cw, ch);
-                } else {
-                    // Scissor rect fully outside viewport, skip this draw
-                    continue;
-                }
-            } else {
-                // Reset to full viewport for unclipped text
-                render_pass.set_scissor_rect(0, 0, width, height);
-            }
-
-            // Draw this group's instances
-            render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
-        }
-
-        Ok(())
-    }
-
-    /// Renders styled text (shadow, outline effects) using StyledTextPipeline.
-    ///
-    /// Like `render_plain_text`, styled text items are grouped by clip_bounds and
-    /// rendered with per-draw scissor rects within a single render pass.
-    #[cfg(feature = "text")]
-    fn render_styled_text(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        text_items: &[&crate::compositor::state::QueuedText],
-        width: u32,
-        height: u32,
-        scale: f32,
-    ) -> Result<(), CompositorError> {
-        if text_items.is_empty() {
-            return Ok(());
-        }
-
-        self.state.scaled_styled_text_buffer.clear();
-
-        // Group text items by clip_bounds, tracking instance ranges for each group
-        // Each group entry: (clip_bounds, start_instance, instance_count)
-        let mut groups: Vec<(Option<[f32; 4]>, u32, u32)> = Vec::new();
-        let mut current_clip_bounds: Option<Option<[f32; 4]>> = None;
-        let mut group_start: u32 = 0;
-
-        for &text in text_items {
-            let instance_start = self.state.scaled_styled_text_buffer.len() as u32;
-            let style = text.style.expect("styled text must have style");
-
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-            let buffer = if let Some(max_width) = text.max_width {
-                text_renderer.create_buffer_with_width(
-                    &text.content,
-                    text.font_size,
-                    text.line_height,
-                    max_width,
-                )
-            } else {
-                text_renderer.create_buffer(
-                    &text.content,
-                    text.font_size,
-                    text.line_height,
-                )
-            };
-
-            let instances = text_renderer.prepare_buffer_styled(
-                &buffer,
-                glyph_atlas,
-                queue,
-                text.position,
-                style,
-            );
-
-            // Apply z_index to each glyph instance (normalized later before GPU upload)
-            let z = text.z_index;
-            if (scale - 1.0).abs() >= 0.001 {
-                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
-                    let mut scaled = i.scaled(scale);
-                    scaled.z_index[0] = z;
-                    scaled
-                }));
-            } else {
-                self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                    i.z_index[0] = z;
-                    i
-                }));
-            }
-
-            // Track groups by clip_bounds
-            if current_clip_bounds != Some(text.clip_bounds) {
-                // Finalize previous group if it had instances
-                if let Some(prev_bounds) = current_clip_bounds {
-                    let count = instance_start - group_start;
-                    if count > 0 {
-                        groups.push((prev_bounds, group_start, count));
-                    }
-                }
-                // Start new group
-                current_clip_bounds = Some(text.clip_bounds);
-                group_start = instance_start;
-            }
-        }
-
-        // Finalize last group
-        if let Some(bounds) = current_clip_bounds {
-            let count = self.state.scaled_styled_text_buffer.len() as u32 - group_start;
-            if count > 0 {
-                groups.push((bounds, group_start, count));
-            }
-        }
-
-        if self.state.scaled_styled_text_buffer.is_empty() {
-            return Ok(());
-        }
-
-        // Normalize z_index values to [0, 1] range for NDC depth
-        // Use global max_z if available (for consistent quad/text interleaving)
-        let max_z = self.state.current_max_z.unwrap_or_else(|| {
-            self.state.scaled_styled_text_buffer.iter()
-                .map(|i| i.z_index[0])
-                .fold(1.0_f32, |a, b| a.max(b))
-        });
-
-        if max_z > 0.0 {
-            let scale = 0.999 / max_z;
-            for inst in &mut self.state.scaled_styled_text_buffer {
-                inst.z_index[0] *= scale;
-            }
-        }
-
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let styled_pipeline = resources.styled_text_pipeline.as_ref()
-            .ok_or(CompositorError::RenderFailed("StyledTextPipeline not initialized".to_string()))?;
-        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        let styled_instance_buffer = resources.styled_text_instance_buffer.as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let text_uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
-        };
-        styled_pipeline.update_uniforms(queue, &text_uniforms);
-
-        let buffer_capacity = self.state.buffer_capacity;
-        let total_instances = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
-
-        if self.state.scaled_styled_text_buffer.len() > buffer_capacity {
-            log::warn!(
-                "[lumina::compositor] Styled text instance buffer overflow: {} instances but only {} capacity.",
-                self.state.scaled_styled_text_buffer.len(),
-                buffer_capacity
-            );
-        }
-
-        // Write ALL instances to GPU buffer
-        queue.write_buffer(
-            styled_instance_buffer,
-            0,
-            bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]),
-        );
-
-        let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(
-            device,
-            glyph_atlas.texture_view(),
-        );
-        let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
-
-        // Single render pass for all styled text
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Styled Text Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        render_pass.set_pipeline(styled_pipeline.pipeline());
-        render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
-
-        // Draw each group with its scissor rect
-        for (clip_bounds, start, count) in groups {
-            // Clamp to buffer capacity
-            let clamped_start = start.min(total_instances as u32);
-            let clamped_count = count.min(total_instances as u32 - clamped_start);
-            if clamped_count == 0 {
-                continue;
-            }
-
-            // Set scissor rect for this group
-            if let Some([x, y, w, h]) = clip_bounds {
-                // Convert logical to physical pixels and clamp to viewport
-                let phys_x = (x * scale).round() as u32;
-                let phys_y = (y * scale).round() as u32;
-                let phys_w = (w * scale).round() as u32;
-                let phys_h = (h * scale).round() as u32;
-                if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(phys_x, phys_y, phys_w, phys_h, width, height) {
-                    render_pass.set_scissor_rect(cx, cy, cw, ch);
-                } else {
-                    // Scissor rect fully outside viewport, skip this draw
-                    continue;
-                }
-            } else {
-                // Reset to full viewport for unclipped text
-                render_pass.set_scissor_rect(0, 0, width, height);
-            }
-
-            // Draw this group's instances
-            render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
-        }
-
-        Ok(())
-    }
-
-    /// No-op version of render_queued_text when text feature is disabled.
-    #[cfg(not(feature = "text"))]
-    #[allow(unused_variables)]
-    pub(crate) fn render_queued_text(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-    ) -> Result<(), CompositorError> {
-        Ok(())
-    }
-
-    /// Renders SDF (scalable) text using the SdfTextPipeline.
-    ///
-    /// SDF text is resolution-independent and can scale to any size without
-    /// exhausting the glyph atlas. Each glyph is cached only once regardless
-    /// of the render size.
-    #[cfg(feature = "text-sdf")]
-    fn render_sdf_text(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        text_items: &[crate::compositor::state::QueuedText],
-        width: u32,
-        height: u32,
-        scale: f32,
-    ) -> Result<(), CompositorError> {
-        use crate::backend::buffers::SdfTextInstance;
-        use crate::backend::pipelines::SdfTextUniforms;
-
-        // Check if SDF text support is available
-        let has_sdf_support = self.resources.as_ref()
-            .is_some_and(|r| r.has_sdf_text_support());
-        if !has_sdf_support {
-            // Fall back to raster rendering if SDF not available
-            return self.render_raster_text(device, queue, encoder, output, text_items, width, height, scale);
-        }
-
-        // Collect SDF instances
-        let mut sdf_instances: Vec<SdfTextInstance> = Vec::new();
-
-        for text in text_items {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-            let sdf_atlas = resources.sdf_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-            let sdf_generator = resources.sdf_generator.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-
-            // Create buffer with a base font size (layout size)
-            // The actual render size is passed to prepare_buffer_sdf
-            let base_size = 24.0; // Fixed layout size for metric calculation
-            let buffer = if let Some(max_width) = text.max_width {
-                // Scale max_width to match the layout size ratio
-                let layout_max_width = max_width * (base_size / text.font_size);
-                text_renderer.create_buffer_with_width(
-                    &text.content,
-                    base_size,
-                    base_size * 1.25,
-                    layout_max_width,
-                )
-            } else {
-                text_renderer.create_buffer(
-                    &text.content,
-                    base_size,
-                    base_size * 1.25,
-                )
-            };
-
-            // Prepare SDF instances at the target font size
-            let instances = text_renderer.prepare_buffer_sdf(
-                &buffer,
-                sdf_atlas,
-                sdf_generator,
-                queue,
-                text.position,
-                text.color.into(),
-                text.font_size, // Target render size
-            );
-
-            // Apply z_index to each glyph instance (normalized later before GPU upload)
-            let z = text.z_index;
-            if (scale - 1.0).abs() >= 0.001 {
-                sdf_instances.extend(instances.iter().map(|i| {
-                    let mut scaled = i.scaled(scale);
-                    scaled.z_index[0] = z;
-                    scaled
-                }));
-            } else {
-                sdf_instances.extend(instances.into_iter().map(|mut i| {
-                    i.z_index[0] = z;
-                    i
-                }));
-            }
-        }
-
-        // Early exit if no instances
-        if sdf_instances.is_empty() {
-            return Ok(());
-        }
-
-        // Normalize z_index values to [0, 1] range for NDC depth
-        // Use global max_z if available (for consistent quad/text interleaving)
-        let max_z = self.state.current_max_z.unwrap_or_else(|| {
-            sdf_instances.iter()
-                .map(|i| i.z_index[0])
-                .fold(1.0_f32, |a, b| a.max(b))
-        });
-
-        if max_z > 0.0 {
-            let scale = 0.999 / max_z;
-            for inst in &mut sdf_instances {
-                inst.z_index[0] *= scale;
-            }
-        }
-
-        // Get resources for rendering
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let sdf_text_pipeline = resources.sdf_text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let sdf_atlas = resources.sdf_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        // Use dedicated SDF instance buffer (SdfTextInstance is 160 bytes vs TextInstance's 80)
-        let sdf_instance_buffer = resources.sdf_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-
-        // Update SDF text uniforms
-        let sdf_uniforms = SdfTextUniforms::new(
-            [width as f32, height as f32],
-            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
-            4.0, // SDF range - should match generator config
-        );
-        sdf_text_pipeline.update_uniforms(queue, &sdf_uniforms);
-
-        // Check buffer capacity
-        let buffer_capacity = self.state.buffer_capacity;
-        let instance_count = sdf_instances.len().min(buffer_capacity);
-
-        if sdf_instances.len() > buffer_capacity {
-            log::warn!(
-                "[lumina::compositor] SDF text instance buffer overflow: {} instances but only {} capacity.",
-                sdf_instances.len(),
-                buffer_capacity
-            );
-        }
-
-        // Upload instances to dedicated SDF GPU buffer
-        queue.write_buffer(
-            sdf_instance_buffer,
-            0,
-            bytemuck::cast_slice(&sdf_instances[..instance_count]),
-        );
-
-        // Get or create atlas bind group
-        let atlas_bind_group_key = sdf_text_pipeline.ensure_atlas_bind_group_cached(
-            device,
-            sdf_atlas.texture_view(),
-        );
-        let atlas_bind_group = sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
-
-        // Render pass for SDF text
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina SDF Text Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-        render_pass.set_bind_group(0, sdf_text_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..instance_count as u32);
-
-        Ok(())
-    }
-
-    /// Renders vibrant (backdrop-adaptive) text using the VibrantTextPipeline.
-    ///
-    /// Vibrant text automatically adapts its color based on the luminance of the
-    /// backdrop behind it, similar to Apple's vibrancy effects. Each text item's
-    /// VibrantTextConfig specifies primary/secondary colors and luminance thresholds.
-    ///
-    /// The scene texture is used as the backdrop for luminance sampling.
-    #[cfg(feature = "text")]
-    fn render_vibrant_text(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        text_items: &[crate::compositor::state::QueuedText],
-        width: u32,
-        height: u32,
-        scale: f32,
-    ) -> Result<(), CompositorError> {
-        use crate::backend::buffers::TextInstance;
-
-        if text_items.is_empty() {
-            return Ok(());
-        }
-
-        // Check if vibrant text pipeline is available
-        let has_vibrant_pipeline = self.resources.as_ref()
-            .is_some_and(|r| r.vibrant_text_pipeline.is_some());
-        if !has_vibrant_pipeline {
-            log::warn!(
-                "Vibrant text requested but VibrantText pipeline not enabled. \
-                 Text will render without backdrop adaptation. \
-                 Call renderer.enable_vibrant_text() or add Pipeline::VibrantText to your pipeline set."
-            );
-            return self.render_raster_text(device, queue, encoder, output, text_items, width, height, scale);
-        }
-
-        // Scene texture is already populated by render_simple when vibrant text is queued.
-        // This avoids trying to blit from the swap chain which may not be readable.
-
-        // Prepare glyph instances (requires mutable access)
-        let mut instances: Vec<TextInstance> = Vec::new();
-
-        for text in text_items {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-            let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-            let buffer = if let Some(max_width) = text.max_width {
-                text_renderer.create_buffer_with_width(
-                    &text.content,
-                    text.font_size,
-                    text.line_height,
-                    max_width,
-                )
-            } else {
-                text_renderer.create_buffer(
-                    &text.content,
-                    text.font_size,
-                    text.line_height,
-                )
-            };
-
-            let text_instances = text_renderer.prepare_buffer(
-                &buffer,
-                glyph_atlas,
-                queue,
-                text.position,
-                text.color.into(),
-            );
-
-            // Apply z_index and scaling to each glyph instance
-            let z = text.z_index;
-            if (scale - 1.0).abs() >= 0.001 {
-                instances.extend(text_instances.iter().map(|i| {
-                    let mut scaled = i.scaled(scale);
-                    scaled.z_index[0] = z;
-                    scaled
-                }));
-            } else {
-                instances.extend(text_instances.into_iter().map(|mut i| {
-                    i.z_index[0] = z;
-                    i
-                }));
-            }
-        }
-
-        if instances.is_empty() {
-            return Ok(());
-        }
-
-        // Normalize z_index values to [0, 1] range for NDC depth
-        // Use global max_z if available (for consistent quad/text interleaving)
-        let max_z = self.state.current_max_z.unwrap_or_else(|| {
-            instances.iter()
-                .map(|i| i.z_index[0])
-                .fold(1.0_f32, |a, b| a.max(b))
-        });
-
-        if max_z > 0.0 {
-            let scale_z = 0.999 / max_z;
-            for inst in &mut instances {
-                inst.z_index[0] *= scale_z;
-            }
-        }
-
-        // Get the first vibrant config (all items should have one since we partitioned by vibrant)
-        // For now, use the first item's config for all text in this batch
-        // TODO: Group by config for mixed vibrant configurations
-        let config = text_items[0].vibrant.as_ref()
-            .expect("vibrant text must have vibrant config");
-
-        // Check buffer capacity
-        let buffer_capacity = self.state.buffer_capacity;
-        let total_instances = instances.len().min(buffer_capacity);
-
-        if instances.len() > buffer_capacity {
-            log::warn!(
-                "[lumina::compositor] Vibrant text instance buffer overflow: {} instances but only {} capacity.",
-                instances.len(),
-                buffer_capacity
-            );
-        }
-
-        // Now get immutable resources for rendering
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let vibrant_pipeline = resources.vibrant_text_pipeline.as_ref()
-            .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
-        let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-        let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let scene_view = &resources.render_targets.scene.view;
-
-        // Compute backdrop scale for texture bucketing
-        // Scene texture is bucketed (rounded up to 64px), so we need to scale UVs
-        let scene_width = resources.render_targets.scene.width as f32;
-        let scene_height = resources.render_targets.scene.height as f32;
-        let backdrop_scale = [
-            width as f32 / scene_width,
-            height as f32 / scene_height,
-        ];
-
-        // Update uniforms with this config
-        let uniforms = VibrantTextUniforms {
-            viewport_size: [width as f32, height as f32],
-            backdrop_scale,
-            primary_color: config.primary_color,
-            secondary_color: config.secondary_color,
-            vibrancy_params: [
-                config.lum_min,
-                config.lum_max,
-                config.contrast_boost,
-                0.0, // reserved
-            ],
-        };
-        vibrant_pipeline.update_uniforms(queue, &uniforms);
-
-        // Write instances to GPU buffer
-        queue.write_buffer(
-            vibrant_instance_buffer,
-            0,
-            bytemuck::cast_slice(&instances[..total_instances]),
-        );
-
-        // Create bind groups for atlas and backdrop
-        let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
-        let atlas_bind_group = vibrant_pipeline.get_cached_atlas_bind_group(atlas_key)
-            .ok_or(CompositorError::NotInitialized)?;
-
-        let backdrop_key = vibrant_pipeline.get_backdrop_bind_group(device, scene_view);
-        let backdrop_bind_group = vibrant_pipeline.get_cached_backdrop_bind_group(backdrop_key)
-            .ok_or(CompositorError::NotInitialized)?;
-
-        // Render pass
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Vibrant Text Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        render_pass.set_pipeline(vibrant_pipeline.pipeline());
-        render_pass.set_bind_group(0, vibrant_pipeline.uniform_bind_group(), &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-        render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-        render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..total_instances as u32);
-
-        Ok(())
-    }
 }

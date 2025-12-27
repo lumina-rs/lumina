@@ -1,0 +1,78 @@
+//! Simple render path (no backdrop effects).
+//!
+//! This module contains the fast-path rendering implementation for frames
+//! without backdrop blur effects. It handles z-sorted interleaving of quads
+//! and text using the painter's algorithm.
+
+use crate::backend::pipelines::SdfPushConstants;
+use crate::compositor::error::CompositorError;
+use crate::compositor::resources::CompositorResources;
+use crate::engine::DamageRegion;
+
+/// Renders a batch of quads for the simple render path.
+///
+/// This is a standalone function that can be called from render_simple to render
+/// a batch of quads at a specific instance range.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_quad_batch(
+    resources: &CompositorResources,
+    encoder: &mut wgpu::CommandEncoder,
+    output: &wgpu::TextureView,
+    start: u32,
+    count: u32,
+    clear_color: wgpu::Color,
+    push_constants: &SdfPushConstants,
+    is_first_batch: bool,
+    texture: Option<&wgpu::BindGroup>,
+    damage: Option<DamageRegion>,
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> Result<(), CompositorError> {
+    let load_op = if is_first_batch {
+        wgpu::LoadOp::Clear(clear_color)
+    } else {
+        wgpu::LoadOp::Load
+    };
+
+    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Lumina Quad Batch Pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: output,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: load_op,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+
+    // Apply damage-aware scissor if provided (only on first batch)
+    if is_first_batch {
+        if let Some(damage) = damage {
+            let physical_damage = damage.to_physical(scale);
+            if !physical_damage.is_full_viewport(width, height) {
+                let (x, y, w, h) = physical_damage.as_scissor_rect();
+                if let Some((cx, cy, cw, ch)) = crate::compositor::clamp_scissor_rect(x, y, w, h, width, height) {
+                    render_pass.set_scissor_rect(cx, cy, cw, ch);
+                }
+            }
+        }
+    }
+
+    let tex_bind_group = texture
+        .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
+    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+    render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
+    render_pass.set_bind_group(0, tex_bind_group, &[]);
+    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+    render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+    render_pass.draw(0..6, start..start + count);
+
+    Ok(())
+}
