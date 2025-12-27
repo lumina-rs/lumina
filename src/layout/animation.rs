@@ -214,18 +214,18 @@ mod tests {
     #[test]
     fn per_state_transitions_configure_differently() {
         let state = ViewAnimationState::new(
-            Transition::SMOOTH,  // 180, 1.0
-            Transition::SNAPPY,  // 300, 1.0
-            Transition::BOUNCY,  // 200, 0.7
-            Transition::INSTANT, // 10000, 1.0
-            Transition::GENTLE,  // 100, 1.0
+            Transition::SMOOTH,  // ~250ms response
+            Transition::SNAPPY,  // ~150ms response
+            Transition::BOUNCY,  // ~300ms response
+            Transition::INSTANT, // ~50ms response
+            Transition::GENTLE,  // ~400ms response
         );
 
-        assert_eq!(state.hover.stiffness, 180.0);
-        assert_eq!(state.focused.stiffness, 300.0);
-        assert_eq!(state.selected.stiffness, 200.0);
-        assert_eq!(state.pressed.stiffness, 10000.0);
-        assert_eq!(state.disabled.stiffness, 100.0);
+        assert_eq!(state.hover.stiffness, 630.0);
+        assert_eq!(state.focused.stiffness, 1750.0);
+        assert_eq!(state.selected.stiffness, 440.0);
+        assert_eq!(state.pressed.stiffness, 15800.0);
+        assert_eq!(state.disabled.stiffness, 250.0);
     }
 
     #[test]
