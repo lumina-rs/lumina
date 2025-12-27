@@ -3975,8 +3975,11 @@ impl Compositor {
         let has_vibrant_pipeline = self.resources.as_ref()
             .is_some_and(|r| r.vibrant_text_pipeline.is_some());
         if !has_vibrant_pipeline {
-            // Fall back to raster rendering if pipeline not available
-            log::debug!("Vibrant text pipeline not available, falling back to raster");
+            log::warn!(
+                "Vibrant text requested but VibrantText pipeline not enabled. \
+                 Text will render without backdrop adaptation. \
+                 Call renderer.enable_vibrant_text() or add Pipeline::VibrantText to your pipeline set."
+            );
             return self.render_raster_text(device, queue, encoder, output, text_items, width, height, scale);
         }
 
