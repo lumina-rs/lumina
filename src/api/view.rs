@@ -279,7 +279,7 @@ pub struct View {
 
     /// User-defined extension data. Lumina does not interpret this.
     /// Libraries like lumina-ui use this to attach component-specific metadata.
-    pub(crate) user_data: Option<Box<dyn Any + Send + Sync>>,
+    pub(crate) user_data: Option<Box<dyn Any>>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -1310,6 +1310,9 @@ impl View {
     /// rendering. Only one piece of user data can be attached; subsequent
     /// calls replace previous data.
     ///
+    /// This accepts any `'static` type, including `Signal<T>` and other
+    /// non-thread-safe types (View itself is not thread-safe due to closures).
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -1326,7 +1329,7 @@ impl View {
     ///     })
     /// ```
     #[inline]
-    pub fn user_data<T: Any + Send + Sync + 'static>(mut self, data: T) -> Self {
+    pub fn user_data<T: Any + 'static>(mut self, data: T) -> Self {
         self.user_data = Some(Box::new(data));
         self
     }
