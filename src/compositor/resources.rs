@@ -536,6 +536,24 @@ pub struct CompositorResources {
     #[cfg(feature = "text")]
     pub vibrant_text_instance_buffer: Option<wgpu::Buffer>,
 
+    /// Instance buffer for RTT text rendering.
+    /// Separate from main text buffer to avoid overwriting during deferred
+    /// render pass execution. RTT text is rendered to offscreen texture before
+    /// main text is uploaded to the main buffer.
+    #[cfg(feature = "text")]
+    pub rtt_text_instance_buffer: Option<wgpu::Buffer>,
+
+    /// Uniform buffer for RTT text rendering.
+    /// Separate from main text uniform buffer to avoid overwriting viewport_size
+    /// during deferred render pass execution.
+    #[cfg(feature = "text")]
+    pub rtt_text_uniform_buffer: Option<wgpu::Buffer>,
+
+    /// Bind group for RTT text uniform buffer.
+    /// Uses the same layout as TextPipeline but with RTT-specific uniform buffer.
+    #[cfg(feature = "text")]
+    pub rtt_text_uniform_bind_group: Option<wgpu::BindGroup>,
+
     // === SDF text resources (feature: text-sdf) ===
     // These are initialized when CompositorBuilder::with_text() is used AND text-sdf feature is enabled.
 

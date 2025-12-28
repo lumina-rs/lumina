@@ -272,21 +272,15 @@ impl ViewTree {
     ///     .present()?;
     /// ```
     pub fn set_transform(&mut self, transform: RenderTransform) {
-        // Lock RTT mode at animation start if the transform needs it.
-        // This prevents mid-animation switching between RTT and direct rendering.
+        // Set force_rtt based on whether THIS transform needs RTT.
+        // RTT is needed when scale != 1.0 or opacity < 1.0.
         //
-        // If a previous transform already had force_rtt locked, preserve it.
-        // This handles animation updates where each frame creates a new transform.
+        // When an animation completes (scale=1.0, opacity=1.0), force_rtt
+        // becomes false, allowing direct rendering for sharp text.
         let mut transform = transform;
-        let previous_force_rtt = self.render_transform.as_ref().map(|t| t.force_rtt).unwrap_or(false);
-
-        if !transform.force_rtt && !previous_force_rtt {
-            // No lock yet - check if we need to lock now
-            let would_need_rtt = (transform.scale - 1.0).abs() > 0.001 || transform.opacity < 0.999;
-            transform.force_rtt = would_need_rtt;
-        } else {
-            // Preserve existing lock
-            transform.force_rtt = transform.force_rtt || previous_force_rtt;
+        if !transform.force_rtt {
+            transform.force_rtt =
+                (transform.scale - 1.0).abs() > 0.001 || transform.opacity < 0.999;
         }
         self.render_transform = Some(transform);
     }

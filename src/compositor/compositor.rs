@@ -267,6 +267,15 @@ impl Compositor {
                 None
             };
 
+            // Create RTT uniform resources (separate from main to avoid overwriting during deferred rendering)
+            #[cfg(feature = "text")]
+            let (rtt_text_uniform_buffer, rtt_text_uniform_bind_group) = if let Some(ref tp) = text_pipeline {
+                let (buf, bg) = tp.create_rtt_uniform_resources(&device);
+                (Some(buf), Some(bg))
+            } else {
+                (None, None)
+            };
+
             // Create styled text pipeline when text is enabled (for shadow/outline effects)
             #[cfg(feature = "text")]
             let styled_text_pipeline = if enable_text || set.contains(Pipeline::StyledText) {
@@ -297,7 +306,7 @@ impl Compositor {
 
             // High-level text resources (if enabled and text feature available)
             #[cfg(feature = "text")]
-            let (text_renderer, glyph_atlas, text_instance_buffer, styled_text_instance_buffer, vibrant_text_instance_buffer) = if enable_text {
+            let (text_renderer, glyph_atlas, text_instance_buffer, styled_text_instance_buffer, vibrant_text_instance_buffer, rtt_text_instance_buffer) = if enable_text {
                 let mut tr = TextRenderer::new();
                 tr.set_scale_factor(scale_factor);
 
@@ -327,9 +336,17 @@ impl Compositor {
                     mapped_at_creation: false,
                 });
 
-                (Some(tr), Some(atlas), Some(text_buffer), Some(styled_buffer), Some(vibrant_buffer))
+                // Create RTT text instance buffer (separate from main to avoid overwriting during deferred rendering)
+                let rtt_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Lumina RTT Text Instance Buffer"),
+                    size: (buffer_capacity * std::mem::size_of::<TextInstance>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+
+                (Some(tr), Some(atlas), Some(text_buffer), Some(styled_buffer), Some(vibrant_buffer), Some(rtt_buffer))
             } else {
-                (None, None, None, None, None)
+                (None, None, None, None, None, None)
             };
 
             // SDF text resources (when feature enabled and text is enabled)
@@ -442,6 +459,12 @@ impl Compositor {
                 styled_text_instance_buffer,
                 #[cfg(feature = "text")]
                 vibrant_text_instance_buffer,
+                #[cfg(feature = "text")]
+                rtt_text_instance_buffer,
+                #[cfg(feature = "text")]
+                rtt_text_uniform_buffer,
+                #[cfg(feature = "text")]
+                rtt_text_uniform_bind_group,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline,
                 #[cfg(feature = "text-sdf")]
@@ -559,6 +582,12 @@ impl Compositor {
                 styled_text_instance_buffer: None,
                 #[cfg(feature = "text")]
                 vibrant_text_instance_buffer: None,
+                #[cfg(feature = "text")]
+                rtt_text_instance_buffer: None,
+                #[cfg(feature = "text")]
+                rtt_text_uniform_buffer: None,
+                #[cfg(feature = "text")]
+                rtt_text_uniform_bind_group: None,
                 // SDF text not enabled via prewarm_pipelines
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline: None,
@@ -823,6 +852,12 @@ impl Compositor {
             styled_text_instance_buffer: None,
             #[cfg(feature = "text")]
             vibrant_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_text_uniform_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_text_uniform_bind_group: None,
             // SDF text not enabled via from_device
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1063,6 +1098,12 @@ impl Compositor {
             styled_text_instance_buffer: None,
             #[cfg(feature = "text")]
             vibrant_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_text_uniform_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_text_uniform_bind_group: None,
             // SDF text not enabled via initialize
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -3186,13 +3227,23 @@ impl Compositor {
         // Store queue reference for text rendering
         self.state.stored_queue = Some(Arc::new(queue.clone()));
 
-        // Upload quads to buffer
+        // Upload quads to buffer with z-normalization to avoid GPU clipping
         if !render_data.sorted_quads.is_empty() {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let max_z = render_data.max_z;
+            let normalized_quads: Vec<_> = render_data.sorted_quads.iter().map(|q| {
+                let mut quad = *q;
+                quad.position[2] = if max_z > 0.0 {
+                    (q.position[2] / max_z) * 0.999 + 0.0005
+                } else {
+                    0.5
+                };
+                quad
+            }).collect();
             queue.write_buffer(
                 resources.background_buffer.raw_buffer(),
                 0,
-                bytemuck::cast_slice(&render_data.sorted_quads),
+                bytemuck::cast_slice(&normalized_quads),
             );
         }
 
@@ -3234,6 +3285,7 @@ impl Compositor {
                         width,
                         height,
                         first_batch,
+                        render_data.max_z,
                     )?;
                     first_batch = false;
                 }
@@ -3341,13 +3393,24 @@ impl Compositor {
         // Store queue reference for text rendering
         self.state.stored_queue = Some(Arc::new(queue.clone()));
 
-        // Upload quads to buffer
+        // Upload quads to buffer with z-normalization
+        // RTT quads need z normalized to [0,1] range to avoid GPU clipping
         if !render_data.sorted_quads.is_empty() {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let max_z = render_data.max_z;
+            let normalized_quads: Vec<_> = render_data.sorted_quads.iter().map(|q| {
+                let mut quad = *q;
+                quad.position[2] = if max_z > 0.0 {
+                    (q.position[2] / max_z) * 0.999 + 0.0005
+                } else {
+                    0.5
+                };
+                quad
+            }).collect();
             queue.write_buffer(
                 resources.rtt_buffer.raw_buffer(),
                 0,
-                bytemuck::cast_slice(&render_data.sorted_quads),
+                bytemuck::cast_slice(&normalized_quads),
             );
         }
 
@@ -3406,7 +3469,7 @@ impl Compositor {
                 }
                 RenderBatch::Text(texts) => {
                     // texts is already Vec<QueuedText>, pass directly
-                    self.render_rtt_text_batch(encoder, target_index, texts, width, height, is_first)?;
+                    self.render_rtt_text_batch(encoder, target_index, texts, width, height, is_first, render_data.max_z)?;
                     is_first = false;
                 }
                 RenderBatch::VibrantText(_) | RenderBatch::TextureQuad { .. } => {
@@ -3428,6 +3491,7 @@ impl Compositor {
         width: u32,
         height: u32,
         is_first: bool,
+        max_z: f32,
     ) -> Result<(), CompositorError> {
         if texts.is_empty() {
             return Ok(());
@@ -3465,9 +3529,13 @@ impl Compositor {
                 text.color.into(),
             );
 
-            // Set z_index on instances
+            // Set z_index on instances (normalized to [0,1] range to avoid GPU clipping)
             text_instances.extend(instances.into_iter().map(|mut i| {
-                i.z_index[0] = text.z_index;
+                i.z_index[0] = if max_z > 0.0 {
+                    (text.z_index / max_z) * 0.999 + 0.0005
+                } else {
+                    0.5
+                };
                 i
             }));
         }
@@ -3482,22 +3550,28 @@ impl Compositor {
             .ok_or(CompositorError::TextPipelineNotInitialized)?;
         let glyph_atlas = resources.glyph_atlas.as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-        let text_instance_buffer = resources.text_instance_buffer.as_ref()
+        // Use dedicated RTT text buffer to avoid overwriting during deferred render pass execution
+        let rtt_text_instance_buffer = resources.rtt_text_instance_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        // Use dedicated RTT uniform buffer to avoid viewport_size overwrite during deferred execution
+        let rtt_text_uniform_buffer = resources.rtt_text_uniform_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let rtt_text_uniform_bind_group = resources.rtt_text_uniform_bind_group.as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        // Upload text instances
+        // Upload text instances to RTT-specific buffer
         queue.write_buffer(
-            text_instance_buffer,
+            rtt_text_instance_buffer,
             0,
             bytemuck::cast_slice(&text_instances),
         );
 
-        // Update uniforms
+        // Update RTT-specific uniform buffer (NOT the shared one that main pass will overwrite)
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        text_pipeline.update_uniforms(&queue, &uniforms);
+        queue.write_buffer(rtt_text_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
@@ -3534,11 +3608,12 @@ impl Compositor {
         render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+        // Use RTT-specific uniform bind group (bound to RTT uniform buffer, not shared one)
+        render_pass.set_bind_group(0, rtt_text_uniform_bind_group, &[]);
         let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+        render_pass.set_vertex_buffer(1, rtt_text_instance_buffer.slice(..));
         render_pass.draw(0..6, 0..text_instances.len() as u32);
 
         Ok(())

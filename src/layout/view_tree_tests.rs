@@ -1601,7 +1601,7 @@ fn view_tree_needs_rtt_threshold_opacity() {
 }
 
 #[test]
-fn view_tree_needs_rtt_locks_at_animation_start() {
+fn view_tree_needs_rtt_releases_at_identity() {
     let view = View::new().background(Color::WHITE);
     let mut tree = ViewTree::new(view).unwrap();
 
@@ -1609,27 +1609,29 @@ fn view_tree_needs_rtt_locks_at_animation_start() {
     tree.set_transform(RenderTransform::new().scale(0.95).opacity(0.5));
     assert!(tree.needs_rtt());
 
-    // Verify force_rtt was locked
+    // Verify force_rtt was set
     let force_rtt = tree.transform().unwrap().force_rtt;
-    assert!(force_rtt, "force_rtt should be locked at animation start");
+    assert!(force_rtt, "force_rtt should be set when scale/opacity need RTT");
 
-    // Simulate animation progress: scale approaches 1.0, opacity approaches 1.0
-    // set_transform automatically preserves force_rtt from previous transform
-    tree.set_transform(RenderTransform::new().scale(0.999).opacity(0.999));
-    assert!(tree.needs_rtt(), "RTT should stay locked even as values approach identity");
-    assert!(tree.transform().unwrap().force_rtt, "force_rtt should be preserved");
+    // Animation progress: scale approaches 1.0, opacity approaches 1.0
+    // Still needs RTT because values haven't crossed the threshold yet
+    // (threshold: scale within 0.001 of 1.0, opacity >= 0.999)
+    tree.set_transform(RenderTransform::new().scale(0.99).opacity(0.99));
+    assert!(tree.needs_rtt(), "RTT should stay on while values need it");
 
-    // Even at identity values, RTT stays locked
+    // At identity values, RTT is released automatically
+    // This enables sharp direct rendering when animation completes
     tree.set_transform(RenderTransform::new().scale(1.0).opacity(1.0));
-    assert!(tree.needs_rtt(), "RTT should stay locked at identity values");
+    assert!(!tree.needs_rtt(), "RTT should be off at identity values");
+    assert!(!tree.transform().unwrap().force_rtt, "force_rtt should be released");
 
-    // Animation complete: clear transform entirely to release the lock
-    tree.clear_transform();
-    assert!(!tree.needs_rtt(), "RTT should be off after animation ends");
-
-    // Starting a new animation without RTT needs stays without RTT
+    // Offset-only transform doesn't need RTT
     tree.set_transform(RenderTransform::new().offset(10.0, 20.0));
     assert!(!tree.needs_rtt(), "Offset-only transform should not need RTT");
+
+    // Starting a new animation that needs RTT locks it again
+    tree.set_transform(RenderTransform::new().scale(0.98).opacity(0.8));
+    assert!(tree.needs_rtt(), "RTT should be needed for new animation");
 }
 
 #[test]

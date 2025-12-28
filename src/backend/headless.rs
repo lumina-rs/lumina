@@ -586,4 +586,125 @@ impl HeadlessContext {
             }
         }
     }
+
+    /// Renders multiple ViewTrees using the same code path as Frame API.
+    ///
+    /// This method mimics the `frame().add_animated_view_tree().present()` path
+    /// from the Renderer, which uses:
+    /// - `generate_animated_render_data_untransformed()` for RTT trees
+    /// - `render_with_auto_backdrop()` for final compositing
+    ///
+    /// Use this for testing the Frame API rendering path in a headless context.
+    ///
+    /// # Arguments
+    /// * `trees` - ViewTrees to render in order (z-order determined by tree order for equal z)
+    /// * `extra_quads` - Additional quads to render (e.g., scrim overlays)
+    /// * `clear_color` - Background color
+    ///
+    /// # Returns
+    /// Rendered pixels as RGBA bytes.
+    #[cfg(feature = "text")]
+    pub fn render_frame_api_path(
+        &mut self,
+        trees: &[&ViewTree],
+        extra_quads: &[crate::api::Quad],
+        clear_color: wgpu::Color,
+    ) -> Vec<u8> {
+        use crate::compositor::AutoBackdropRequest;
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Headless Frame API Path Encoder"),
+        });
+
+        // Collect quads and RTT composites like Frame API does
+        let mut all_quads: Vec<crate::api::Quad> = Vec::new();
+        let mut rtt_composites: Vec<RttComposite> = Vec::new();
+
+        // Process each tree like add_animated_view_tree does
+        for tree in trees.iter() {
+            if tree.needs_rtt() {
+                // RTT path - matches Frame::add_animated_view_tree
+                let bounds = tree.cached_bounds().unwrap_or_else(|| {
+                    Rect::new(0.0, 0.0, self.width as f32, self.height as f32)
+                });
+                let transform = tree.transform().cloned().unwrap_or_default();
+
+                // Use animated version like Frame API
+                let (quads, text) = tree.generate_animated_render_data_untransformed();
+
+                // Calculate base z-index
+                let base_z = quads.iter()
+                    .map(|q| q.position[2])
+                    .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                    .unwrap_or(0.0);
+
+                // Render to offscreen texture
+                match self.compositor.render_quads_and_text_to_texture(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &quads,
+                    &text,
+                    bounds,
+                ) {
+                    Ok(target_index) => {
+                        let dest = transform.apply_to_bounds(bounds);
+                        rtt_composites.push(RttComposite {
+                            target_index,
+                            dest_rect: [dest.x, dest.y, dest.width, dest.height],
+                            opacity: transform.opacity,
+                            corner_radii: [0.0; 4],
+                            z_index: base_z,
+                            content_size: [bounds.width, bounds.height],
+                        });
+                    }
+                    Err(e) => {
+                        log::error!("Failed to render ViewTree to texture: {}", e);
+                        // Fallback: add quads directly
+                        let (direct_quads, text) = tree.generate_animated_render_data();
+                        all_quads.extend(direct_quads);
+                        self.compositor.queue_positioned_text(&text);
+                    }
+                }
+            } else {
+                // Direct rendering path - matches Frame API non-RTT path
+                let (quads, text) = tree.generate_animated_render_data();
+                self.compositor.queue_positioned_text(&text);
+                all_quads.extend(quads);
+            }
+        }
+
+        // Add extra quads (like scrim overlays)
+        all_quads.extend_from_slice(extra_quads);
+
+        // Render using auto_backdrop like Frame::present does
+        let rtt_refs = if rtt_composites.is_empty() {
+            None
+        } else {
+            Some(rtt_composites.as_slice())
+        };
+
+        if let Err(e) = self.compositor.render_with_auto_backdrop(
+            &self.device,
+            &self.queue,
+            AutoBackdropRequest {
+                encoder: &mut encoder,
+                output: &self.render_target.view,
+                quads: &all_quads,
+                clear_color,
+                time: 0.0,
+                texture: None,
+                cursor: None,
+                rtt_composites: rtt_refs,
+            },
+        ) {
+            log::error!("Headless Frame API path render failed: {}", e);
+        }
+
+        // Reset RTT targets for next frame (like Frame::present does)
+        self.compositor.reset_view_tree_targets();
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.read_pixels()
+    }
 }

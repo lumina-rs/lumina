@@ -43,6 +43,7 @@ pub struct TextPipeline {
     vertex_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Cached atlas bind groups keyed by texture view pointer address.
@@ -183,10 +184,40 @@ impl TextPipeline {
             vertex_buffer,
             uniform_buffer,
             uniform_bind_group,
+            uniform_bind_group_layout,
             atlas_bind_group_layout,
             sampler,
             cached_bind_groups: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Creates a uniform buffer and bind group for RTT rendering.
+    ///
+    /// RTT text rendering needs its own uniform buffer because buffer writes are
+    /// immediate but render passes are deferred. If RTT and main rendering share
+    /// the same uniform buffer, the main pass's viewport_size overwrites the RTT
+    /// value before the GPU executes.
+    pub fn create_rtt_uniform_resources(
+        &self,
+        device: &wgpu::Device,
+    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("RTT Text Uniform Buffer"),
+            size: std::mem::size_of::<TextUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RTT Text Uniform Bind Group"),
+            layout: &self.uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+
+        (buffer, bind_group)
     }
 
     /// Creates a bind group for a glyph atlas texture.
