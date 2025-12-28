@@ -4,6 +4,7 @@
 //! the Taffy layout engine, providing methods to compute layout, handle
 //! events, and generate render instances.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,8 @@ pub struct ViewTree {
     layout: Layout,
     /// Mapping from ViewId to Taffy NodeId
     view_to_node: HashMap<ViewId, NodeId>,
+    /// Mapping from stable key to ViewId (for O(1) lookup by key)
+    key_to_id: HashMap<Cow<'static, str>, ViewId>,
     /// Root node ID
     root_node: Option<NodeId>,
     /// Cached text measurements for views with text content
@@ -105,6 +108,7 @@ impl ViewTree {
             root,
             layout: Layout::new(),
             view_to_node: HashMap::new(),
+            key_to_id: HashMap::new(),
             root_node: None,
             text_measurements: HashMap::new(),
             // Interaction state
@@ -136,13 +140,38 @@ impl ViewTree {
     /// Rebuilds the layout tree from the view hierarchy.
     fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
         self.view_to_node.clear();
+        self.key_to_id.clear();
         let root_node = build_node_recursive(
             &self.root,
             &mut self.layout,
             &mut self.view_to_node,
         )?;
         self.root_node = Some(root_node);
+
+        // Populate key_to_id mapping (collect into Vec first to avoid borrow issues)
+        let keys = Self::collect_keys_from_view(&self.root);
+        for (key, id) in keys {
+            self.key_to_id.insert(key, id);
+        }
+
         Ok(())
+    }
+
+    /// Recursively collects stable keys from a view tree.
+    fn collect_keys_from_view(view: &View) -> Vec<(Cow<'static, str>, ViewId)> {
+        let mut keys = Vec::new();
+        Self::collect_keys_recursive(view, &mut keys);
+        keys
+    }
+
+    /// Helper to recursively collect keys.
+    fn collect_keys_recursive(view: &View, keys: &mut Vec<(Cow<'static, str>, ViewId)>) {
+        if let Some(ref key) = view.key {
+            keys.push((key.clone(), view.id()));
+        }
+        for child in &view.children {
+            Self::collect_keys_recursive(child, keys);
+        }
     }
 
     /// Returns a reference to the root view.
@@ -152,12 +181,101 @@ impl ViewTree {
 
     /// Updates the root view and rebuilds the layout tree.
     ///
+    /// State is preserved for views with stable keys. When a view in the new tree
+    /// has the same key as a view in the old tree, its interaction state (hover,
+    /// focus, pressed, animation) is transferred automatically.
+    ///
+    /// Views without keys lose all state on rebuild.
+    ///
     /// # Errors
     ///
     /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
     pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
+        // Save old key→ViewId mapping for state transfer
+        let old_key_to_id = std::mem::take(&mut self.key_to_id);
+
+        // Save state that needs to be transferred by key
+        let old_hovered_key = self.hovered_view
+            .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
+        let old_focused_key = self.focused_view
+            .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
+        let old_focus_visible = self.focus_visible;
+
+        // Collect keyed pressed/selected/disabled views
+        let old_pressed_keys: Vec<_> = self.pressed_views.iter()
+            .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
+            .collect();
+        let old_selected_keys: Vec<_> = self.selected_views.iter()
+            .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
+            .collect();
+        let old_disabled_keys: Vec<_> = self.disabled_views.iter()
+            .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
+            .collect();
+
+        // Collect keyed animation states
+        let old_animation_keys: Vec<_> = self.animation_states.iter()
+            .filter_map(|(id, state)| {
+                self.find_key_for_id(&old_key_to_id, *id)
+                    .map(|key| (key, state.clone()))
+            })
+            .collect();
+
+        // Clear all state (ViewIds are about to become invalid)
+        self.animation_states.clear();
+        self.hovered_view = None;
+        self.focused_view = None;
+        self.focus_visible = false;
+        self.pressed_views.clear();
+        self.selected_views.clear();
+        self.disabled_views.clear();
+        self.captured_view = None;
+        self.pointer_down_view = None;
+
+        // Rebuild with new root
         self.root = root;
-        self.build_layout_tree()
+        self.build_layout_tree()?;
+
+        // Transfer state to new ViewIds using keys
+        if let Some(key) = old_hovered_key {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.hovered_view = Some(new_id);
+            }
+        }
+        if let Some(key) = old_focused_key {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.focused_view = Some(new_id);
+                self.focus_visible = old_focus_visible;
+            }
+        }
+        for key in old_pressed_keys {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.pressed_views.insert(new_id);
+            }
+        }
+        for key in old_selected_keys {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.selected_views.insert(new_id);
+            }
+        }
+        for key in old_disabled_keys {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.disabled_views.insert(new_id);
+            }
+        }
+        for (key, state) in old_animation_keys {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.animation_states.insert(new_id, state);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Finds the key for a ViewId by reverse lookup in a key→id map.
+    fn find_key_for_id(&self, key_to_id: &HashMap<Cow<'static, str>, ViewId>, id: ViewId) -> Option<Cow<'static, str>> {
+        key_to_id.iter()
+            .find(|(_, v)| **v == id)
+            .map(|(k, _)| k.clone())
     }
 
     // ==========================================================================
@@ -233,6 +351,7 @@ impl ViewTree {
     /// Rebuilds the layout tree, applying text measurements as intrinsic sizes.
     fn rebuild_layout_tree_with_text(&mut self) -> Result<(), LayoutError> {
         self.view_to_node.clear();
+        self.key_to_id.clear();
         let root_node = build_node_with_text_recursive(
             &self.root,
             &mut self.layout,
@@ -240,6 +359,13 @@ impl ViewTree {
             &self.text_measurements,
         )?;
         self.root_node = Some(root_node);
+
+        // Populate key_to_id mapping
+        let keys = Self::collect_keys_from_view(&self.root);
+        for (key, id) in keys {
+            self.key_to_id.insert(key, id);
+        }
+
         Ok(())
     }
 
@@ -1015,6 +1141,62 @@ impl ViewTree {
     /// Checks if a point is over any UI element.
     pub fn is_point_over_ui(&self, pos: Vec2) -> bool {
         self.node_at_pos(pos).is_some()
+    }
+
+    /// Looks up a view by its stable key.
+    ///
+    /// Returns the `ViewId` and computed layout bounds for the view with the
+    /// given key, or `None` if no view has that key.
+    ///
+    /// This is O(1) lookup via internal HashMap, suitable for per-frame queries.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Position a tooltip relative to a trigger
+    /// if let Some((view_id, bounds)) = tree.view_by_key("settings-button") {
+    ///     tooltip.position_relative_to(bounds);
+    /// }
+    /// ```
+    pub fn view_by_key(&self, key: &str) -> Option<(ViewId, Rect)> {
+        let view_id = *self.key_to_id.get(key)?;
+        let bounds = self.get_bounds(view_id)?;
+        Some((view_id, bounds))
+    }
+
+    /// Returns the ViewId for a stable key, if it exists.
+    ///
+    /// Use this when you only need the ID, not the bounds.
+    pub fn id_for_key(&self, key: &str) -> Option<ViewId> {
+        self.key_to_id.get(key).copied()
+    }
+
+    /// Iterates over views with user data of type T.
+    ///
+    /// Yields (ViewId, &T, Rect) for each view with matching user data.
+    /// The Rect contains computed layout bounds.
+    ///
+    /// # Performance
+    ///
+    /// This walks the entire view tree and attempts downcasts. For frequent
+    /// queries, consider caching results or using stable keys for direct lookup.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // In lumina-ui overlay sync
+    /// for (view_id, registration, bounds) in tree.query_user_data::<TooltipRegistration>() {
+    ///     if registration.visible.get() {
+    ///         self.show_tooltip(bounds, &registration.content, registration.placement);
+    ///     }
+    /// }
+    /// ```
+    pub fn query_user_data<T: 'static>(&self) -> QueryUserDataIter<'_, T> {
+        QueryUserDataIter {
+            tree: self,
+            stack: vec![&self.root],
+            _phantom: std::marker::PhantomData,
+        }
     }
 
     /// Finds the nearest interactive ancestor of a view (including itself).
@@ -2449,6 +2631,35 @@ impl ViewTree {
             }
 
         style
+    }
+}
+
+/// Iterator over views with user data of a specific type.
+///
+/// Created by [`ViewTree::query_user_data`].
+pub struct QueryUserDataIter<'a, T> {
+    tree: &'a ViewTree,
+    stack: Vec<&'a View>,
+    _phantom: std::marker::PhantomData<T>,
+}
+
+impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
+    type Item = (ViewId, &'a T, Rect);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(view) = self.stack.pop() {
+            // Push children in reverse order for depth-first traversal
+            for child in view.children.iter().rev() {
+                self.stack.push(child);
+            }
+
+            // Check if this view has matching user data
+            if let Some(data) = view.get_user_data::<T>() {
+                let bounds = self.tree.get_bounds(view.id()).unwrap_or_default();
+                return Some((view.id(), data, bounds));
+            }
+        }
+        None
     }
 }
 

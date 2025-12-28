@@ -3,7 +3,7 @@
 //! Separated from view_tree.rs to keep the main module under 1500 lines.
 
 use super::*;
-use crate::api::{Color, Style, View};
+use crate::api::{Color, Style, StyleOverride, View};
 use std::time::Duration;
 
 // === Construction Tests ===
@@ -1671,4 +1671,428 @@ fn view_tree_generate_render_data_untransformed() {
     let (quads, _text) = tree.generate_render_data_untransformed();
     assert_eq!(quads.len(), 1);
     assert_eq!(quads[0].size, [100.0, 50.0]);
+}
+
+// =============================================================================
+// Stable Key Tests
+// =============================================================================
+
+#[test]
+fn view_tree_view_by_key_finds_keyed_view() {
+    let view = View::new()
+        .key("root-button")
+        .style(Style::new().width(100.0).height(50.0));
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let result = tree.view_by_key("root-button");
+    assert!(result.is_some());
+
+    let (view_id, bounds) = result.unwrap();
+    assert_eq!(bounds.width, 100.0);
+    assert_eq!(bounds.height, 50.0);
+
+    // id_for_key should return the same ID
+    assert_eq!(tree.id_for_key("root-button"), Some(view_id));
+}
+
+#[test]
+fn view_tree_view_by_key_returns_none_for_missing_key() {
+    let view = View::new()
+        .key("existing-key")
+        .style(Style::new().width(100.0).height(50.0));
+    let tree = ViewTree::new(view).unwrap();
+
+    assert!(tree.view_by_key("nonexistent-key").is_none());
+    assert!(tree.id_for_key("nonexistent-key").is_none());
+}
+
+#[test]
+fn view_tree_view_by_key_finds_nested_keyed_view() {
+    let view = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(
+            View::new()
+                .key("nested-button")
+                .style(Style::new().width(50.0).height(30.0))
+        );
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let result = tree.view_by_key("nested-button");
+    assert!(result.is_some());
+
+    let (_, bounds) = result.unwrap();
+    assert_eq!(bounds.width, 50.0);
+    assert_eq!(bounds.height, 30.0);
+}
+
+#[test]
+fn view_tree_set_root_preserves_hover_state_with_key() {
+    // Create initial tree with keyed view
+    let view1 = View::new()
+        .key("hoverable")
+        .style(Style::new().width(100.0).height(50.0))
+        .hover_style(StyleOverride::new().background(Color::RED));
+    let mut tree = ViewTree::new(view1).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Get the initial ViewId and simulate hover
+    let initial_id = tree.id_for_key("hoverable").unwrap();
+    tree.set_hovered(Some(initial_id));
+    assert_eq!(tree.hovered(), Some(initial_id));
+
+    // Rebuild with new tree (same key)
+    let view2 = View::new()
+        .key("hoverable")
+        .style(Style::new().width(100.0).height(50.0))
+        .hover_style(StyleOverride::new().background(Color::BLUE));
+    tree.set_root(view2).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Hover should be transferred to new ViewId
+    let new_id = tree.id_for_key("hoverable").unwrap();
+    assert_ne!(initial_id, new_id); // IDs should be different
+    assert_eq!(tree.hovered(), Some(new_id)); // But hover state transferred
+}
+
+#[test]
+fn view_tree_set_root_clears_hover_state_without_key() {
+    // Create initial tree WITHOUT key
+    let view1 = View::new()
+        .style(Style::new().width(100.0).height(50.0))
+        .hover_style(StyleOverride::new().background(Color::RED));
+    let mut tree = ViewTree::new(view1).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Simulate hover on the view
+    let quads = tree.generate_quads();
+    if !quads.is_empty() {
+        // Find a view to hover
+        if let Some(view_id) = tree.node_at(50.0, 25.0) {
+            tree.set_hovered(Some(view_id));
+            assert!(tree.hovered().is_some());
+        }
+    }
+
+    // Rebuild with new tree (no key)
+    let view2 = View::new()
+        .style(Style::new().width(100.0).height(50.0))
+        .hover_style(StyleOverride::new().background(Color::BLUE));
+    tree.set_root(view2).unwrap();
+
+    // Hover should be cleared (no key to transfer)
+    assert!(tree.hovered().is_none());
+}
+
+#[test]
+fn view_tree_set_root_preserves_focus_state_with_key() {
+    let view1 = View::new()
+        .key("focusable-input")
+        .style(Style::new().width(200.0).height(40.0))
+        .focusable(true);
+    let mut tree = ViewTree::new(view1).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let initial_id = tree.id_for_key("focusable-input").unwrap();
+    tree.set_focus(Some(initial_id));
+    assert_eq!(tree.focused(), Some(initial_id));
+
+    // Rebuild
+    let view2 = View::new()
+        .key("focusable-input")
+        .style(Style::new().width(200.0).height(40.0))
+        .focusable(true);
+    tree.set_root(view2).unwrap();
+
+    let new_id = tree.id_for_key("focusable-input").unwrap();
+    assert_ne!(initial_id, new_id);
+    assert_eq!(tree.focused(), Some(new_id));
+}
+
+#[test]
+fn view_tree_set_root_preserves_selected_state_with_key() {
+    let view1 = View::new()
+        .key("list-item-1")
+        .style(Style::new().width(100.0).height(30.0))
+        .selected_style(StyleOverride::new().background(Color::BLUE));
+    let mut tree = ViewTree::new(view1).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let initial_id = tree.id_for_key("list-item-1").unwrap();
+    tree.set_selected(initial_id, true);
+    assert!(tree.is_selected(initial_id));
+
+    // Rebuild
+    let view2 = View::new()
+        .key("list-item-1")
+        .style(Style::new().width(100.0).height(30.0))
+        .selected_style(StyleOverride::new().background(Color::GREEN));
+    tree.set_root(view2).unwrap();
+
+    let new_id = tree.id_for_key("list-item-1").unwrap();
+    assert_ne!(initial_id, new_id);
+    assert!(tree.is_selected(new_id));
+}
+
+#[test]
+fn view_tree_multiple_keys_in_hierarchy() {
+    let view = View::new()
+        .key("container")
+        .style(Style::new().width(400.0).height(300.0))
+        .child(
+            View::new()
+                .key("header")
+                .style(Style::new().width(400.0).height(50.0))
+        )
+        .child(
+            View::new()
+                .key("content")
+                .style(Style::new().width(400.0).height(200.0))
+                .child(
+                    View::new()
+                        .key("button")
+                        .style(Style::new().width(100.0).height(40.0))
+                )
+        );
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // All keys should be findable
+    assert!(tree.view_by_key("container").is_some());
+    assert!(tree.view_by_key("header").is_some());
+    assert!(tree.view_by_key("content").is_some());
+    assert!(tree.view_by_key("button").is_some());
+
+    // Verify they're different views
+    let container_id = tree.id_for_key("container").unwrap();
+    let header_id = tree.id_for_key("header").unwrap();
+    let content_id = tree.id_for_key("content").unwrap();
+    let button_id = tree.id_for_key("button").unwrap();
+
+    assert_ne!(container_id, header_id);
+    assert_ne!(header_id, content_id);
+    assert_ne!(content_id, button_id);
+}
+
+// =============================================================================
+// User Data Query Tests
+// =============================================================================
+
+#[derive(Debug, PartialEq)]
+struct TooltipRegistration {
+    content: String,
+    placement: u8,
+}
+
+#[derive(Debug, PartialEq)]
+struct ModalRegistration {
+    visible: bool,
+}
+
+#[test]
+fn query_user_data_finds_matching_views() {
+    let view = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(
+            View::new()
+                .key("btn1")
+                .style(Style::new().width(100.0).height(40.0))
+                .user_data(TooltipRegistration {
+                    content: "First tooltip".into(),
+                    placement: 1,
+                }),
+        )
+        .child(
+            View::new()
+                .key("btn2")
+                .style(Style::new().width(100.0).height(40.0))
+                .user_data(TooltipRegistration {
+                    content: "Second tooltip".into(),
+                    placement: 2,
+                }),
+        );
+
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
+    assert_eq!(results.len(), 2);
+
+    // Verify content
+    let contents: Vec<_> = results.iter().map(|(_, reg, _)| reg.content.as_str()).collect();
+    assert!(contents.contains(&"First tooltip"));
+    assert!(contents.contains(&"Second tooltip"));
+}
+
+#[test]
+fn query_user_data_returns_empty_when_no_match() {
+    let view = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(
+            View::new()
+                .style(Style::new().width(100.0).height(40.0))
+                .user_data(42u32), // Different type
+        );
+
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
+    assert_eq!(results.len(), 0);
+}
+
+#[test]
+fn query_user_data_returns_bounds() {
+    let view = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(
+            View::new()
+                .key("positioned")
+                .style(Style::new()
+                    .width(100.0)
+                    .height(50.0))
+                .user_data(TooltipRegistration {
+                    content: "test".into(),
+                    placement: 0,
+                }),
+        );
+
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
+    assert_eq!(results.len(), 1);
+
+    let (_, _, bounds) = &results[0];
+    assert!((bounds.width - 100.0).abs() < 0.1);
+    assert!((bounds.height - 50.0).abs() < 0.1);
+}
+
+#[test]
+fn query_user_data_multiple_types() {
+    let view = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(
+            View::new()
+                .style(Style::new().width(100.0).height(40.0))
+                .user_data(TooltipRegistration {
+                    content: "tooltip".into(),
+                    placement: 1,
+                }),
+        )
+        .child(
+            View::new()
+                .style(Style::new().width(100.0).height(40.0))
+                .user_data(ModalRegistration { visible: true }),
+        );
+
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Query each type separately
+    let tooltips: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
+    let modals: Vec<_> = tree.query_user_data::<ModalRegistration>().collect();
+
+    assert_eq!(tooltips.len(), 1);
+    assert_eq!(modals.len(), 1);
+
+    assert_eq!(tooltips[0].1.content, "tooltip");
+    assert!(modals[0].1.visible);
+}
+
+#[test]
+fn query_user_data_nested_views() {
+    let view = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .user_data(TooltipRegistration {
+            content: "root".into(),
+            placement: 0,
+        })
+        .child(
+            View::new()
+                .style(Style::new().width(400.0).height(300.0))
+                .child(
+                    View::new()
+                        .style(Style::new().width(100.0).height(50.0))
+                        .user_data(TooltipRegistration {
+                            content: "nested".into(),
+                            placement: 1,
+                        }),
+                ),
+        );
+
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
+    assert_eq!(results.len(), 2);
+
+    // Should find both root and nested
+    let contents: Vec<_> = results.iter().map(|(_, reg, _)| reg.content.as_str()).collect();
+    assert!(contents.contains(&"root"));
+    assert!(contents.contains(&"nested"));
+}
+
+#[test]
+fn query_user_data_depth_first_order() {
+    // Build a tree:
+    //   root (tooltip "root")
+    //   ├── child1 (tooltip "child1")
+    //   │   └── grandchild (tooltip "grandchild")
+    //   └── child2 (tooltip "child2")
+    let view = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .user_data(TooltipRegistration { content: "root".into(), placement: 0 })
+        .child(
+            View::new()
+                .style(Style::new().width(200.0).height(100.0))
+                .user_data(TooltipRegistration { content: "child1".into(), placement: 1 })
+                .child(
+                    View::new()
+                        .style(Style::new().width(50.0).height(50.0))
+                        .user_data(TooltipRegistration { content: "grandchild".into(), placement: 2 }),
+                ),
+        )
+        .child(
+            View::new()
+                .style(Style::new().width(200.0).height(100.0))
+                .user_data(TooltipRegistration { content: "child2".into(), placement: 3 }),
+        );
+
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
+    assert_eq!(results.len(), 4);
+
+    // Verify depth-first order: root, child1, grandchild, child2
+    let order: Vec<_> = results.iter().map(|(_, reg, _)| reg.content.as_str()).collect();
+    assert_eq!(order, vec!["root", "child1", "grandchild", "child2"]);
+}
+
+#[test]
+fn query_user_data_returns_view_ids() {
+    let view = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(
+            View::new()
+                .key("keyed-btn")
+                .style(Style::new().width(100.0).height(40.0))
+                .user_data(TooltipRegistration {
+                    content: "test".into(),
+                    placement: 0,
+                }),
+        );
+
+    let mut tree = ViewTree::new(view).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
+    assert_eq!(results.len(), 1);
+
+    // The ViewId should match what we get from view_by_key
+    let (view_id, _, _) = &results[0];
+    let (keyed_id, _) = tree.view_by_key("keyed-btn").unwrap();
+    assert_eq!(*view_id, keyed_id);
 }

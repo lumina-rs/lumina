@@ -1,5 +1,8 @@
 //! The fundamental building block of UI composition.
 
+use std::any::Any;
+use std::borrow::Cow;
+
 #[cfg(feature = "a11y")]
 use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
@@ -232,8 +235,15 @@ impl std::fmt::Debug for EventHandlers {
 ///     .on_pointer_up(|_| EventResult::Release)
 /// ```
 pub struct View {
-    /// Unique identifier for this view
+    /// Unique identifier for this view (ephemeral, changes on rebuild)
     pub(crate) id: ViewId,
+    /// Stable key for identity across rebuilds (user-provided)
+    ///
+    /// Unlike `id`, keys are stable across tree rebuilds. ViewTree uses keys to:
+    /// - Transfer interaction state (hover, focus, pressed) to rebuilt views
+    /// - Enable O(1) lookup via `ViewTree::view_by_key()`
+    /// - Support external maps that persist across rebuilds
+    pub(crate) key: Option<Cow<'static, str>>,
     /// Style properties
     pub(crate) style: Style,
     /// Child views
@@ -266,6 +276,10 @@ pub struct View {
     /// - Some(true): Force focusable
     /// - Some(false): Never focusable (decorative elements)
     pub(crate) focusable: Option<bool>,
+
+    /// User-defined extension data. Lumina does not interpret this.
+    /// Libraries like lumina-ui use this to attach component-specific metadata.
+    pub(crate) user_data: Option<Box<dyn Any + Send + Sync>>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -278,6 +292,7 @@ impl View {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
             id: ViewId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+            key: None,
             style: Style::new(),
             children: Vec::new(),
             text_content: None,
@@ -288,6 +303,7 @@ impl View {
             tab_index: None,
             focus_group: None,
             focusable: None,
+            user_data: None,
         }
     }
 
@@ -373,6 +389,45 @@ impl View {
     #[inline]
     pub fn id(&self) -> ViewId {
         self.id
+    }
+
+    /// Sets a stable key for this view.
+    ///
+    /// Keys provide stable identity across tree rebuilds. Unlike [`ViewId`],
+    /// which changes every time a view is created, keys are user-defined and
+    /// persist across rebuilds.
+    ///
+    /// # Use Cases
+    ///
+    /// - **State preservation**: ViewTree transfers hover/focus/pressed state
+    ///   to the new view with the same key after `set_root()`
+    /// - **External references**: Libraries can maintain `HashMap<Key, Data>`
+    ///   that remains valid across rebuilds
+    /// - **Direct lookup**: Use `ViewTree::view_by_key()` for O(1) access
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Static key (recommended for most cases)
+    /// View::new()
+    ///     .key("settings-modal-trigger")
+    ///     .on_click(|_| EventResult::Consume)
+    ///
+    /// // Dynamic key (for lists)
+    /// View::new()
+    ///     .key(format!("item-{}", item.id))
+    ///     .text(&item.name)
+    /// ```
+    #[inline]
+    pub fn key(mut self, key: impl Into<Cow<'static, str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// Returns the view's stable key, if set.
+    #[inline]
+    pub fn get_key(&self) -> Option<&str> {
+        self.key.as_deref()
     }
 
     // === Text Content Methods ===
@@ -1245,6 +1300,41 @@ impl View {
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.focusable = Some(focusable);
         self
+    }
+
+    // === User Data Extension ===
+
+    /// Attaches arbitrary typed data to this view.
+    ///
+    /// The data can be retrieved via [`ViewTree::query_user_data`] during
+    /// rendering. Only one piece of user data can be attached; subsequent
+    /// calls replace previous data.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // In lumina-ui
+    /// struct TooltipRegistration {
+    ///     content: String,
+    ///     placement: Placement,
+    /// }
+    ///
+    /// button("Hover me")
+    ///     .user_data(TooltipRegistration {
+    ///         content: "Help text".into(),
+    ///         placement: Placement::Top,
+    ///     })
+    /// ```
+    #[inline]
+    pub fn user_data<T: Any + Send + Sync + 'static>(mut self, data: T) -> Self {
+        self.user_data = Some(Box::new(data));
+        self
+    }
+
+    /// Returns a reference to the attached user data, if it matches type T.
+    #[inline]
+    pub fn get_user_data<T: 'static>(&self) -> Option<&T> {
+        self.user_data.as_ref()?.downcast_ref()
     }
 }
 
@@ -2131,6 +2221,113 @@ mod tests {
         assert_eq!(view.tab_index, Some(1));
         assert_eq!(view.focus_group, Some("toolbar".to_string()));
         assert_eq!(view.focusable, Some(true));
+        assert!(view.handlers().is_some());
+    }
+
+    // === Stable Key Tests ===
+
+    #[test]
+    fn view_key_sets_static_key() {
+        let view = View::new().key("my-button");
+        assert_eq!(view.get_key(), Some("my-button"));
+    }
+
+    #[test]
+    fn view_key_sets_dynamic_key() {
+        let id = 42;
+        let view = View::new().key(format!("item-{}", id));
+        assert_eq!(view.get_key(), Some("item-42"));
+    }
+
+    #[test]
+    fn view_key_default_none() {
+        let view = View::new();
+        assert_eq!(view.get_key(), None);
+    }
+
+    #[test]
+    fn view_key_in_builder_chain() {
+        let view = View::new()
+            .key("settings-button")
+            .text("Settings")
+            .on_click(|_| EventResult::Consume);
+
+        assert_eq!(view.get_key(), Some("settings-button"));
+        assert!(view.text_content().is_some());
+        assert!(view.handlers().is_some());
+    }
+
+    // === User Data Tests ===
+
+    #[derive(Debug, PartialEq)]
+    struct TestRegistration {
+        content: String,
+        priority: u32,
+    }
+
+    #[test]
+    fn view_user_data_attach_and_retrieve() {
+        let view = View::new().user_data(TestRegistration {
+            content: "tooltip text".into(),
+            priority: 10,
+        });
+
+        let data = view.get_user_data::<TestRegistration>();
+        assert!(data.is_some());
+        let data = data.unwrap();
+        assert_eq!(data.content, "tooltip text");
+        assert_eq!(data.priority, 10);
+    }
+
+    #[test]
+    fn view_user_data_wrong_type_returns_none() {
+        let view = View::new().user_data(42u32);
+
+        assert!(view.get_user_data::<u32>().is_some());
+        assert!(view.get_user_data::<String>().is_none());
+        assert!(view.get_user_data::<i32>().is_none());
+    }
+
+    #[test]
+    fn view_user_data_default_none() {
+        let view = View::new();
+        assert!(view.get_user_data::<TestRegistration>().is_none());
+    }
+
+    #[test]
+    fn view_user_data_replaces_previous() {
+        let view = View::new()
+            .user_data("first".to_string())
+            .user_data("second".to_string());
+
+        let data = view.get_user_data::<String>();
+        assert_eq!(data, Some(&"second".to_string()));
+    }
+
+    #[test]
+    fn view_user_data_different_type_replaces() {
+        let view = View::new()
+            .user_data(42u32)
+            .user_data("now a string".to_string());
+
+        assert!(view.get_user_data::<u32>().is_none());
+        assert_eq!(view.get_user_data::<String>(), Some(&"now a string".to_string()));
+    }
+
+    #[test]
+    fn view_user_data_in_builder_chain() {
+        let view = View::new()
+            .key("tooltip-trigger")
+            .user_data(TestRegistration {
+                content: "help text".into(),
+                priority: 5,
+            })
+            .text("Hover me")
+            .on_click(|_| EventResult::Consume);
+
+        assert_eq!(view.get_key(), Some("tooltip-trigger"));
+        assert!(view.get_user_data::<TestRegistration>().is_some());
+        assert!(view.text_content().is_some());
         assert!(view.handlers().is_some());
     }
 }
