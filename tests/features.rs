@@ -42,6 +42,3 @@ mod text_quad_z_ordering;
 
 #[path = "features/rtt.rs"]
 mod rtt;
-
-#[path = "features/rtt_modal.rs"]
-mod rtt_modal;

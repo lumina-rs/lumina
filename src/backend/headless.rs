@@ -45,6 +45,8 @@ pub struct HeadlessConfig {
     pub format: wgpu::TextureFormat,
     /// Enable high-level text API
     pub with_text: bool,
+    /// Enable vibrant (backdrop-adaptive) text pipeline
+    pub with_vibrant_text: bool,
 }
 
 impl Default for HeadlessConfig {
@@ -55,6 +57,7 @@ impl Default for HeadlessConfig {
             force_software: false,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             with_text: false,
+            with_vibrant_text: false,
         }
     }
 }
@@ -89,6 +92,16 @@ impl HeadlessConfig {
     /// Requires the `text` feature.
     pub fn with_text(mut self) -> Self {
         self.with_text = true;
+        self
+    }
+
+    /// Enables vibrant (backdrop-adaptive) text rendering.
+    ///
+    /// This also enables the standard text API. Vibrant text adapts its color
+    /// based on the background luminance, similar to Apple's vibrancy effects.
+    pub fn with_vibrant_text(mut self) -> Self {
+        self.with_text = true;
+        self.with_vibrant_text = true;
         self
     }
 }
@@ -225,6 +238,11 @@ impl HeadlessContext {
 
         if config.with_text {
             builder = builder.with_text();
+        }
+
+        if config.with_vibrant_text {
+            use crate::backend::pipelines::{Pipeline, PipelineSet};
+            builder = builder.prewarm(PipelineSet::standard().with(Pipeline::VibrantText));
         }
 
         let compositor = builder.build(device.clone(), queue.clone(), config.format)?;

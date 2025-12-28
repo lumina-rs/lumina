@@ -712,7 +712,7 @@ fn golden_complex_z_interleaving() {
 fn golden_vibrant_text_interleaved_with_quads() {
     use lumina::VibrantTextConfig;
 
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_vibrant_text();
     let mut ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create HeadlessContext");
 
@@ -785,7 +785,7 @@ fn golden_vibrant_text_interleaved_with_quads() {
 fn golden_vibrant_text_modal_layering() {
     use lumina::VibrantTextConfig;
 
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_vibrant_text();
     let mut ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create HeadlessContext");
 

@@ -260,8 +260,11 @@ fn golden_rtt_scaled_button() {
         .child(button);
 
     let mut tree = ViewTree::new(container).expect("Failed to create tree");
-    tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-        .expect("Layout failed");
+    {
+        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        tree.compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
+            .expect("Layout failed");
+    }
 
     // Apply 0.98 scale (modal appearing)
     tree.set_transform(RenderTransform::new().scale(0.98).opacity(0.95));
@@ -308,9 +311,12 @@ fn golden_rtt_z_interleaving() {
         .font_size(24.0);
 
     let mut main_tree = ViewTree::new(main_content).expect("Failed to create tree");
-    main_tree
-        .compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-        .expect("Layout failed");
+    {
+        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        main_tree
+            .compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
+            .expect("Layout failed");
+    }
 
     // Scrim (regular quad - no RTT)
     let scrim = Quad::new()
@@ -344,9 +350,12 @@ fn golden_rtt_z_interleaving() {
         .child(modal);
 
     let mut modal_tree = ViewTree::new(modal_container).expect("Failed to create tree");
-    modal_tree
-        .compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-        .expect("Layout failed");
+    {
+        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        modal_tree
+            .compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
+            .expect("Layout failed");
+    }
     modal_tree.set_transform(RenderTransform::new().scale(0.95));
 
     // Render all three layers
@@ -400,9 +409,12 @@ fn golden_rtt_mixed_trees() {
         .child(box1);
 
     let mut tree1 = ViewTree::new(container1).expect("Failed to create tree");
-    tree1
-        .compute_layout(TEST_WIDTH as f32 / 2.0, TEST_HEIGHT as f32)
-        .expect("Layout failed");
+    {
+        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        tree1
+            .compute_layout_with_text(TEST_WIDTH as f32 / 2.0, TEST_HEIGHT as f32, text_renderer)
+            .expect("Layout failed");
+    }
 
     // Tree 2: With scale transform (RTT)
     let box2 = View::new()
@@ -428,9 +440,12 @@ fn golden_rtt_mixed_trees() {
         .child(box2);
 
     let mut tree2 = ViewTree::new(container2).expect("Failed to create tree");
-    tree2
-        .compute_layout(TEST_WIDTH as f32 / 2.0, TEST_HEIGHT as f32)
-        .expect("Layout failed");
+    {
+        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        tree2
+            .compute_layout_with_text(TEST_WIDTH as f32 / 2.0, TEST_HEIGHT as f32, text_renderer)
+            .expect("Layout failed");
+    }
     tree2.set_transform(RenderTransform::new().scale(0.9).opacity(0.8));
 
     // Render both trees
@@ -481,8 +496,11 @@ fn golden_rtt_opacity_only() {
         .child(content);
 
     let mut tree = ViewTree::new(container).expect("Failed to create tree");
-    tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-        .expect("Layout failed");
+    {
+        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        tree.compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
+            .expect("Layout failed");
+    }
 
     // Opacity-only transform (scale=1.0, opacity=0.5)
     tree.set_transform(RenderTransform::new().opacity(0.5));
