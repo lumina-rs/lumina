@@ -54,3 +54,19 @@ pub trait TextMeasurer {
         max_width: Option<f32>,
     ) -> (f32, f32);
 }
+
+/// Blanket impl allowing `&mut dyn TextMeasurer` to be used where `M: TextMeasurer` is required.
+///
+/// This enables `OverlayResolver::resolve()` (which receives `&mut dyn TextMeasurer`)
+/// to call `ViewTree::compute_layout_with_text()` (which requires `M: TextMeasurer`).
+impl TextMeasurer for &mut dyn TextMeasurer {
+    fn measure_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        (*self).measure_text(text, font_size, line_height, max_width)
+    }
+}
