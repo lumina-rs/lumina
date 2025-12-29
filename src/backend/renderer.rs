@@ -856,6 +856,9 @@ impl<'window> Renderer<'window> {
         width: f32,
         height: f32,
     ) -> Result<(), crate::layout::LayoutError> {
+        // Automatically sync scale factor so users don't have to
+        tree.set_scale_factor(self.scale_factor);
+
         let text_renderer = self
             .compositor
             .text_renderer_mut()
