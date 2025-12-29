@@ -1217,8 +1217,16 @@ impl<'r, 'window> Frame<'r, 'window> {
              Use add_view_tree() for all trees, or view_tree() for a single tree."
         );
         self.used_view_tree = true;
-        let (quads, text) = tree.generate_render_data();
+
+        // Generate main tree data
+        let (mut quads, text) = tree.generate_render_data();
         self.renderer.compositor.queue_positioned_text(&text);
+
+        // Render overlays on top
+        let viewport_w = self.renderer.surface_config.width as f32;
+        let viewport_h = self.renderer.surface_config.height as f32;
+        self.render_overlays(tree, &mut quads, viewport_w, viewport_h, false);
+
         self.view_tree_quads = Some(quads);
         self
     }
@@ -1251,10 +1259,86 @@ impl<'r, 'window> Frame<'r, 'window> {
              Use add_animated_view_tree() for all trees, or animated_view_tree() for a single tree."
         );
         self.used_view_tree = true;
-        let (quads, text) = tree.generate_animated_render_data();
+
+        // Generate main tree data with animations
+        let (mut quads, text) = tree.generate_animated_render_data();
         self.renderer.compositor.queue_positioned_text(&text);
+
+        // Render overlays on top
+        let viewport_w = self.renderer.surface_config.width as f32;
+        let viewport_h = self.renderer.surface_config.height as f32;
+        self.render_overlays(tree, &mut quads, viewport_w, viewport_h, true);
+
         self.view_tree_quads = Some(quads);
         self
+    }
+
+    /// Renders overlay layers on top of the main tree.
+    ///
+    /// For each overlay:
+    /// 1. If backdrop exists, render backdrop quad (dim/blur)
+    /// 2. Render overlay's ViewTree content
+    ///
+    /// Z-ordering: Each overlay gets a z-offset of 1000 * (index + 1) to ensure
+    /// proper layering above main content.
+    #[cfg(feature = "text")]
+    fn render_overlays(
+        &mut self,
+        tree: &crate::layout::ViewTree,
+        quads: &mut Vec<Quad>,
+        viewport_w: f32,
+        viewport_h: f32,
+        animated: bool,
+    ) {
+        use crate::api::Style;
+
+        // Z-offset between overlay layers (1000 provides room for complex UIs)
+        const OVERLAY_Z_OFFSET: f32 = 1000.0;
+
+        for (i, overlay) in tree.overlays().enumerate() {
+            let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
+
+            // 1. Render backdrop if present
+            if let Some(backdrop) = &overlay.backdrop {
+                let mut backdrop_style = Style::new();
+
+                // Set dim color if present
+                if let Some(color) = backdrop.color {
+                    backdrop_style = backdrop_style.background(color);
+                }
+
+                // Set blur if present (will be picked up by auto-backdrop system)
+                if backdrop.blur_radius > 0.0 {
+                    backdrop_style = backdrop_style.backdrop(backdrop.blur_radius);
+                }
+
+                // Only add quad if there's something to render
+                if backdrop.color.is_some() || backdrop.blur_radius > 0.0 {
+                    let backdrop_quad = Quad::new()
+                        .at(0.0, 0.0)
+                        .z(base_z)
+                        .size(viewport_w, viewport_h)
+                        .with_style(backdrop_style);
+                    quads.push(backdrop_quad);
+                }
+            }
+
+            // 2. Render overlay tree content
+            let (overlay_quads, overlay_text) = if animated {
+                overlay.tree.generate_animated_render_data()
+            } else {
+                overlay.tree.generate_render_data()
+            };
+
+            // Offset z-indices and add to quads
+            for mut quad in overlay_quads {
+                quad.position[2] += base_z + 1.0; // +1 to be above backdrop
+                quads.push(quad);
+            }
+
+            // Queue overlay text
+            self.renderer.compositor.queue_positioned_text(&overlay_text);
+        }
     }
 
     /// Adds a ViewTree's render data to this frame.

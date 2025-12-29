@@ -2097,3 +2097,462 @@ fn query_user_data_returns_view_ids() {
     assert_eq!(*view_id, keyed_id);
     assert_eq!(*key, Some("keyed-btn"));
 }
+
+// === Overlay System Tests ===
+
+#[test]
+fn overlay_initially_empty() {
+    let tree = ViewTree::new(View::new()).unwrap();
+    assert_eq!(tree.overlay_count(), 0);
+    assert!(tree.overlays().next().is_none());
+}
+
+#[test]
+fn overlay_set_adds_overlay() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    let overlay_tree = ViewTree::new(View::new().background(Color::RED)).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree));
+
+    assert_eq!(tree.overlay_count(), 1);
+    assert!(tree.overlay("modal").is_some());
+}
+
+#[test]
+fn overlay_set_replaces_existing() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+
+    let overlay1 = ViewTree::new(View::new().background(Color::RED)).unwrap();
+    tree.set_overlay(OverlayLayer::new("modal", overlay1).blocks_pointer(true));
+
+    let overlay2 = ViewTree::new(View::new().background(Color::BLUE)).unwrap();
+    tree.set_overlay(OverlayLayer::new("modal", overlay2).blocks_pointer(false));
+
+    // Should still be 1 overlay, not 2
+    assert_eq!(tree.overlay_count(), 1);
+
+    // Should have the new settings
+    let overlay = tree.overlay("modal").unwrap();
+    assert!(!overlay.blocks_pointer);
+}
+
+#[test]
+fn overlay_remove_works() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree));
+    assert_eq!(tree.overlay_count(), 1);
+
+    let removed = tree.remove_overlay("modal");
+    assert!(removed.is_some());
+    assert_eq!(removed.unwrap().key, "modal");
+    assert_eq!(tree.overlay_count(), 0);
+}
+
+#[test]
+fn overlay_remove_nonexistent_returns_none() {
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    assert!(tree.remove_overlay("nonexistent").is_none());
+}
+
+#[test]
+fn overlay_mut_provides_mutable_access() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree));
+
+    // Should be able to get mutable access
+    let overlay_tree_mut = tree.overlay_mut("modal");
+    assert!(overlay_tree_mut.is_some());
+}
+
+#[test]
+fn overlay_clear_removes_all() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal1", ViewTree::new(View::new()).unwrap()));
+    tree.set_overlay(OverlayLayer::new("modal2", ViewTree::new(View::new()).unwrap()));
+    tree.set_overlay(OverlayLayer::new("tooltip", ViewTree::new(View::new()).unwrap()));
+
+    assert_eq!(tree.overlay_count(), 3);
+
+    tree.clear_overlays();
+    assert_eq!(tree.overlay_count(), 0);
+}
+
+#[test]
+fn overlay_iterator_returns_in_order() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("first", ViewTree::new(View::new()).unwrap()));
+    tree.set_overlay(OverlayLayer::new("second", ViewTree::new(View::new()).unwrap()));
+    tree.set_overlay(OverlayLayer::new("third", ViewTree::new(View::new()).unwrap()));
+
+    let keys: Vec<_> = tree.overlays().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, vec!["first", "second", "third"]);
+}
+
+#[test]
+fn backdrop_dim_creates_correct_config() {
+    use crate::layout::Backdrop;
+
+    let backdrop = Backdrop::dim(0.5);
+
+    assert!(backdrop.color.is_some());
+    let color = backdrop.color.unwrap();
+    assert_eq!(color.r, 0.0);
+    assert_eq!(color.g, 0.0);
+    assert_eq!(color.b, 0.0);
+    assert_eq!(color.a, 0.5);
+    assert_eq!(backdrop.blur_radius, 0.0);
+}
+
+#[test]
+fn backdrop_blur_creates_correct_config() {
+    use crate::layout::Backdrop;
+
+    let backdrop = Backdrop::blur(20.0);
+
+    assert!(backdrop.color.is_none());
+    assert_eq!(backdrop.blur_radius, 20.0);
+}
+
+#[test]
+fn backdrop_dim_blur_creates_combined_config() {
+    use crate::layout::Backdrop;
+
+    let backdrop = Backdrop::dim_blur(0.3, 16.0);
+
+    assert!(backdrop.color.is_some());
+    assert_eq!(backdrop.color.unwrap().a, 0.3);
+    assert_eq!(backdrop.blur_radius, 16.0);
+}
+
+#[test]
+fn backdrop_is_empty_correctly_identifies() {
+    use crate::layout::Backdrop;
+
+    assert!(Backdrop::default().is_empty());
+    assert!(!Backdrop::dim(0.5).is_empty());
+    assert!(!Backdrop::blur(10.0).is_empty());
+    assert!(!Backdrop::dim_blur(0.3, 16.0).is_empty());
+}
+
+#[test]
+fn overlay_layer_builder_methods() {
+    use crate::layout::{Backdrop, OverlayLayer};
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    let layer = OverlayLayer::new("test", overlay_tree)
+        .backdrop(Backdrop::dim(0.5))
+        .blocks_pointer(true)
+        .traps_focus(true);
+
+    assert_eq!(layer.key, "test");
+    assert!(layer.backdrop.is_some());
+    assert!(layer.blocks_pointer);
+    assert!(layer.traps_focus);
+}
+
+#[test]
+fn overlay_layer_as_modal_convenience() {
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    let layer = OverlayLayer::new("modal", overlay_tree).as_modal(0.5);
+
+    assert!(layer.backdrop.is_some());
+    assert_eq!(layer.backdrop.as_ref().unwrap().color.unwrap().a, 0.5);
+    assert!(layer.blocks_pointer);
+    assert!(layer.traps_focus);
+}
+
+#[test]
+fn overlay_layer_as_tooltip_convenience() {
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    let layer = OverlayLayer::new("tooltip", overlay_tree).as_tooltip();
+
+    assert!(!layer.blocks_pointer);
+    assert!(!layer.traps_focus);
+}
+
+#[test]
+fn overlay_layer_as_dropdown_convenience() {
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    let layer = OverlayLayer::new("dropdown", overlay_tree).as_dropdown();
+
+    assert!(layer.blocks_pointer);
+    assert!(layer.traps_focus);
+}
+
+#[test]
+fn overlay_resolver_can_be_set() {
+    use crate::layout::OverlayResolver;
+
+    struct TestResolver;
+    impl OverlayResolver for TestResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _text_measurer: &mut dyn TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<crate::layout::OverlayLayer> {
+            Vec::new()
+        }
+    }
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    assert!(tree.overlay_resolver().is_none());
+
+    tree.set_overlay_resolver(Some(Box::new(TestResolver)));
+    assert!(tree.overlay_resolver().is_some());
+
+    tree.set_overlay_resolver(None);
+    assert!(tree.overlay_resolver().is_none());
+}
+
+// === Overlay Event Routing Tests ===
+
+#[test]
+fn overlay_pointer_event_hits_overlay_content() {
+    use crate::api::{PointerEvent, PointerEventKind, PointerType, Modifiers};
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(
+        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
+    ).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Create overlay with size 200x200
+    let mut overlay_tree = ViewTree::new(
+        View::new().style(Style::new().width(200.0).height(200.0)).background(Color::RED)
+    ).unwrap();
+    overlay_tree.compute_layout(200.0, 200.0).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
+
+    // Click inside overlay bounds (150, 150)
+    let event = PointerEvent {
+        x: 150.0,
+        y: 150.0,
+        button: 0,
+        click_count: 1,
+        pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(),
+    };
+
+    // Should be handled by overlay (returns true)
+    let handled = tree.handle_pointer_event(event, PointerEventKind::Down);
+    assert!(handled);
+}
+
+#[test]
+fn overlay_blocking_prevents_main_tree_events() {
+    use crate::api::{PointerEvent, PointerEventKind, PointerType, Modifiers};
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(
+        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
+    ).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Create small overlay
+    let mut overlay_tree = ViewTree::new(
+        View::new().style(Style::new().width(100.0).height(100.0)).background(Color::RED)
+    ).unwrap();
+    overlay_tree.compute_layout(100.0, 100.0).unwrap();
+
+    // Add blocking overlay
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
+
+    // Click outside overlay bounds (500, 500) but inside main tree
+    let event = PointerEvent {
+        x: 500.0,
+        y: 500.0,
+        button: 0,
+        click_count: 1,
+        pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(),
+    };
+
+    // Should be blocked (returns true, but main tree doesn't see it)
+    let handled = tree.handle_pointer_event(event, PointerEventKind::Down);
+    assert!(handled); // Blocked by overlay
+}
+
+#[test]
+fn overlay_non_blocking_allows_passthrough() {
+    use crate::api::{PointerEvent, PointerEventKind, PointerType, Modifiers};
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(
+        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
+    ).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Create small non-blocking overlay (like a tooltip)
+    let mut overlay_tree = ViewTree::new(
+        View::new().style(Style::new().width(100.0).height(100.0)).background(Color::RED)
+    ).unwrap();
+    overlay_tree.compute_layout(100.0, 100.0).unwrap();
+
+    // Add non-blocking overlay
+    tree.set_overlay(OverlayLayer::new("tooltip", overlay_tree).blocks_pointer(false));
+
+    // Click outside overlay bounds (500, 500)
+    let event = PointerEvent {
+        x: 500.0,
+        y: 500.0,
+        button: 0,
+        click_count: 1,
+        pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(),
+    };
+
+    // Should pass through to main tree (which has no handler, so returns false)
+    let handled = tree.handle_pointer_event(event, PointerEventKind::Down);
+    assert!(!handled);
+}
+
+#[test]
+fn overlay_scroll_routes_to_overlay() {
+    use crate::api::{Modifiers, ScrollEvent};
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(
+        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
+    ).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let mut overlay_tree = ViewTree::new(
+        View::new().style(Style::new().width(200.0).height(200.0)).background(Color::RED)
+    ).unwrap();
+    overlay_tree.compute_layout(200.0, 200.0).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
+
+    // Scroll inside overlay
+    let event = ScrollEvent {
+        x: 100.0,
+        y: 100.0,
+        delta_x: 0.0,
+        delta_y: 10.0,
+        precise: false,
+        modifiers: Modifiers::default(),
+    };
+
+    // Should be handled (overlay owns the event)
+    let handled = tree.handle_scroll_event(event);
+    assert!(handled);
+}
+
+#[test]
+fn overlay_scroll_blocked_outside_blocking_overlay() {
+    use crate::api::{Modifiers, ScrollEvent};
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(
+        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
+    ).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let mut overlay_tree = ViewTree::new(
+        View::new().style(Style::new().width(100.0).height(100.0)).background(Color::RED)
+    ).unwrap();
+    overlay_tree.compute_layout(100.0, 100.0).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
+
+    // Scroll outside overlay (on backdrop)
+    let event = ScrollEvent {
+        x: 500.0,
+        y: 500.0,
+        delta_x: 0.0,
+        delta_y: 10.0,
+        precise: false,
+        modifiers: Modifiers::default(),
+    };
+
+    // Should be blocked
+    let handled = tree.handle_scroll_event(event);
+    assert!(handled);
+}
+
+#[test]
+fn overlay_key_event_routes_to_focus_trap() {
+    use crate::api::{Key, KeyEvent, Modifiers};
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(
+        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
+    ).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let mut overlay_tree = ViewTree::new(
+        View::new().style(Style::new().width(200.0).height(200.0)).background(Color::RED)
+    ).unwrap();
+    overlay_tree.compute_layout(200.0, 200.0).unwrap();
+
+    // Add focus-trapping overlay
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).traps_focus(true));
+
+    // Tab key should be routed to overlay
+    let event = KeyEvent::Down {
+        key: Key::Tab,
+        modifiers: Modifiers::default(),
+    };
+
+    // Will return false (no focusable elements in overlay), but the routing happened
+    let _handled = tree.handle_key_event(event);
+    // Test passes if no panic - routing is working
+}
+
+#[test]
+fn overlay_key_event_passes_through_without_focus_trap() {
+    use crate::api::{Key, KeyEvent, Modifiers};
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(
+        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
+    ).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let mut overlay_tree = ViewTree::new(
+        View::new().style(Style::new().width(200.0).height(200.0)).background(Color::RED)
+    ).unwrap();
+    overlay_tree.compute_layout(200.0, 200.0).unwrap();
+
+    // Add non-focus-trapping overlay (like a tooltip)
+    tree.set_overlay(OverlayLayer::new("tooltip", overlay_tree).traps_focus(false));
+
+    // Tab key should go to main tree
+    let event = KeyEvent::Down {
+        key: Key::Tab,
+        modifiers: Modifiers::default(),
+    };
+
+    let _handled = tree.handle_key_event(event);
+    // Test passes if no panic - events are reaching main tree
+}

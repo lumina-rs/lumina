@@ -17,6 +17,7 @@ use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
 use crate::api::{InteractionState, Overflow, Quad, Style, View, ViewId};
 
 use super::animation::ViewAnimationState;
+use super::overlay::{OverlayLayer, OverlayResolver};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive};
@@ -89,6 +90,17 @@ pub struct ViewTree {
     double_click_interval: Duration,
     /// Max movement for multi-click (default 4.0 pixels)
     double_click_distance: f32,
+
+    // === Overlay System ===
+    /// Overlay layers rendered above the main tree.
+    ///
+    /// Layers are ordered back-to-front (first = bottom, last = top).
+    overlays: Vec<OverlayLayer>,
+    /// Resolver for discovering overlay registrations during layout.
+    ///
+    /// When set, `compute_layout_with_text` automatically discovers overlays
+    /// via `query_user_data` and creates corresponding layers.
+    overlay_resolver: Option<Box<dyn OverlayResolver>>,
 }
 
 impl ViewTree {
@@ -132,6 +144,9 @@ impl ViewTree {
             click_count: 0,
             double_click_interval: Duration::from_millis(500),
             double_click_distance: 4.0,
+            // Overlay system
+            overlays: Vec::new(),
+            overlay_resolver: None,
         };
         tree.build_layout_tree()?;
         Ok(tree)
@@ -316,6 +331,42 @@ impl ViewTree {
     ///
     /// Returns [`LayoutError`] if layout computation fails.
     pub fn compute_layout_with_text<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut M,
+    ) -> Result<(), LayoutError> {
+        // 1. Layout main tree
+        self.compute_layout_with_text_internal(width, height, text_measurer)?;
+
+        // 2. If resolver is set, discover and create overlays
+        if let Some(resolver) = self.overlay_resolver.take() {
+            // Call resolver with shared reference to self
+            let layers = resolver.resolve(self, text_measurer, (width, height));
+
+            // Put resolver back
+            self.overlay_resolver = Some(resolver);
+
+            // Track which overlays are still active
+            let active_keys: HashSet<String> = layers.iter().map(|l| l.key.clone()).collect();
+
+            // Remove stale overlays (those no longer returned by resolver)
+            self.overlays.retain(|o| active_keys.contains(&o.key));
+
+            // Add/update active overlays
+            for layer in layers {
+                self.set_overlay(layer);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Internal layout computation without overlay resolution.
+    ///
+    /// This is called by `compute_layout_with_text` and can be used directly
+    /// when you don't want automatic overlay discovery.
+    fn compute_layout_with_text_internal<M: TextMeasurer>(
         &mut self,
         width: f32,
         height: f32,
@@ -1582,12 +1633,67 @@ impl ViewTree {
 
     /// Handle a pointer event, dispatching to appropriate views.
     ///
+    /// Events are routed through overlay layers first (front to back), then to
+    /// the main tree if not consumed. For blocking overlays, clicking outside
+    /// the overlay content triggers backdrop click handling.
+    ///
     /// Events are dispatched to the nearest interactive ancestor of the hit view.
     /// For example, clicking on a text label inside a button will dispatch to the
     /// button (which has hover/pressed styles), not the text label.
     ///
     /// Returns true if the event was consumed.
     pub fn handle_pointer_event(&mut self, event: PointerEvent, kind: PointerEventKind) -> bool {
+        // Route to overlays first (front to back = reverse order)
+        for i in (0..self.overlays.len()).rev() {
+            // Extract info without holding borrow across mutable call
+            let bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
+            let blocks_pointer = self.overlays[i].blocks_pointer;
+            let hit = bounds.contains(event.x, event.y);
+
+            if hit {
+                // Event hits overlay content - route to overlay's tree
+                // The overlay "owns" this event even if no handler consumes it
+                self.overlays[i].tree.handle_pointer_event(event.clone(), kind);
+                return true;
+            }
+
+            // Blocking overlay: pointer is outside overlay content
+            if blocks_pointer {
+                // Clear hover state in main tree since pointer is over backdrop
+                if self.hovered_view.is_some() {
+                    self.clear_hover(&event);
+                }
+
+                if kind == PointerEventKind::Up {
+                    // Check if we should dismiss on backdrop click
+                    let key = self.overlays[i].key.clone();
+                    if let Some(resolver) = self.overlay_resolver.take() {
+                        let should_dismiss = resolver.handle_backdrop_click(self, &key);
+                        self.overlay_resolver = Some(resolver);
+
+                        if should_dismiss {
+                            self.remove_overlay(&key);
+                        }
+                    }
+                }
+                // Block event from reaching main tree (or lower overlays)
+                return true;
+            }
+        }
+
+        // Route to main tree
+        self.handle_pointer_event_internal(event, kind)
+    }
+
+    /// Clears hover state in the main tree (used when overlay blocks pointer).
+    fn clear_hover(&mut self, event: &PointerEvent) {
+        if let Some(old_id) = self.hovered_view.take() {
+            let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event);
+        }
+    }
+
+    /// Internal pointer event handling for the main tree.
+    fn handle_pointer_event_internal(&mut self, event: PointerEvent, kind: PointerEventKind) -> bool {
         let view_id = if let Some(captured) = self.captured_view {
             captured
         } else {
@@ -1718,8 +1824,37 @@ impl ViewTree {
 
     /// Handle a scroll event.
     ///
+    /// Events are routed through overlay layers first (front to back), then to
+    /// the main tree if not consumed. For blocking overlays, scroll events
+    /// outside the overlay content are blocked.
+    ///
     /// Returns true if the event was consumed.
     pub fn handle_scroll_event(&mut self, event: ScrollEvent) -> bool {
+        // Route to overlays first (front to back = reverse order)
+        for i in (0..self.overlays.len()).rev() {
+            let bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
+            let blocks_pointer = self.overlays[i].blocks_pointer;
+            let hit = bounds.contains(event.x, event.y);
+
+            if hit {
+                // Event hits overlay content - route to overlay's tree
+                // The overlay "owns" this event even if no handler consumes it
+                self.overlays[i].tree.handle_scroll_event(event.clone());
+                return true;
+            }
+
+            // Blocking overlay: pointer is outside overlay content, block scroll
+            if blocks_pointer {
+                return true;
+            }
+        }
+
+        // Route to main tree
+        self.handle_scroll_event_internal(event)
+    }
+
+    /// Internal scroll event handling for the main tree.
+    fn handle_scroll_event_internal(&mut self, event: ScrollEvent) -> bool {
         let Some(view_id) = self.node_at(event.x, event.y) else {
             return false;
         };
@@ -1732,11 +1867,28 @@ impl ViewTree {
 
     /// Handle a keyboard event. Dispatches to focused view.
     ///
+    /// If an overlay has `traps_focus` set, keyboard events are routed to that
+    /// overlay's tree instead of the main tree. This ensures modals and dropdowns
+    /// properly trap Tab navigation for accessibility.
+    ///
     /// Handles Tab/Shift+Tab for focus navigation and arrow keys for
     /// spatial navigation within focus groups.
     ///
     /// Returns true if the event was consumed.
     pub fn handle_key_event(&mut self, event: KeyEvent) -> bool {
+        // Route to overlay with focus trap (front to back)
+        for i in (0..self.overlays.len()).rev() {
+            if self.overlays[i].traps_focus {
+                return self.overlays[i].tree.handle_key_event(event);
+            }
+        }
+
+        // Route to main tree
+        self.handle_key_event_internal(event)
+    }
+
+    /// Internal key event handling for the main tree.
+    fn handle_key_event_internal(&mut self, event: KeyEvent) -> bool {
         // Tab navigation (works even without focused view)
         if let KeyEvent::Down { key: Key::Tab, modifiers, .. } = &event {
             self.focus_visible = true;
@@ -2632,6 +2784,125 @@ impl ViewTree {
             }
 
         style
+    }
+
+    // ==========================================================================
+    // Overlay Management
+    // ==========================================================================
+
+    /// Sets the overlay resolver for automatic overlay discovery.
+    ///
+    /// Once set, overlays are managed automatically during layout:
+    /// - [`compute_layout_with_text`](Self::compute_layout_with_text) calls the resolver
+    ///   to discover overlay registrations in the view tree
+    /// - The resolver creates [`OverlayLayer`]s for visible overlays
+    /// - Overlay layers are stored and rendered above the main tree
+    ///
+    /// Pass `None` to disable automatic overlay management.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // One-time setup (typically in app initialization)
+    /// tree.set_overlay_resolver(Some(Box::new(lumina_ui::StandardResolver)));
+    ///
+    /// // Now overlays work automatically
+    /// tree.set_root(build_ui());  // Contains Modal::new().build()
+    /// tree.compute_layout_with_text(w, h, &mut measurer)?;  // Discovers & creates overlays
+    /// ```
+    pub fn set_overlay_resolver(&mut self, resolver: Option<Box<dyn OverlayResolver>>) {
+        self.overlay_resolver = resolver;
+    }
+
+    /// Returns a reference to the current overlay resolver, if any.
+    pub fn overlay_resolver(&self) -> Option<&dyn OverlayResolver> {
+        self.overlay_resolver.as_deref()
+    }
+
+    /// Adds or replaces an overlay layer.
+    ///
+    /// If a layer with the same key already exists, it is replaced.
+    /// New layers are added at the end (rendered on top).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let modal_tree = ViewTree::new(dialog_content)?;
+    /// tree.set_overlay(OverlayLayer::new("my-modal", modal_tree).as_modal(0.5));
+    /// ```
+    pub fn set_overlay(&mut self, layer: OverlayLayer) {
+        // Check if layer with this key exists
+        if let Some(pos) = self.overlays.iter().position(|o| o.key == layer.key) {
+            self.overlays[pos] = layer;
+        } else {
+            self.overlays.push(layer);
+        }
+    }
+
+    /// Removes an overlay by key.
+    ///
+    /// Returns the removed layer if found, `None` otherwise.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// if let Some(removed) = tree.remove_overlay("my-modal") {
+    ///     println!("Removed overlay: {}", removed.key);
+    /// }
+    /// ```
+    pub fn remove_overlay(&mut self, key: &str) -> Option<OverlayLayer> {
+        if let Some(pos) = self.overlays.iter().position(|o| o.key == key) {
+            Some(self.overlays.remove(pos))
+        } else {
+            None
+        }
+    }
+
+    /// Returns mutable access to an overlay's ViewTree by key.
+    ///
+    /// This allows updating the overlay's content or transform without
+    /// removing and re-adding the layer.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// if let Some(tree) = tree.overlay_mut("my-modal") {
+    ///     tree.set_root(updated_content)?;
+    /// }
+    /// ```
+    pub fn overlay_mut(&mut self, key: &str) -> Option<&mut ViewTree> {
+        self.overlays
+            .iter_mut()
+            .find(|o| o.key == key)
+            .map(|o| &mut o.tree)
+    }
+
+    /// Returns a reference to an overlay layer by key.
+    pub fn overlay(&self, key: &str) -> Option<&OverlayLayer> {
+        self.overlays.iter().find(|o| o.key == key)
+    }
+
+    /// Returns an iterator over overlay layers in render order (back to front).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// for layer in tree.overlays() {
+    ///     println!("Overlay: {} (blocks_pointer: {})", layer.key, layer.blocks_pointer);
+    /// }
+    /// ```
+    pub fn overlays(&self) -> impl Iterator<Item = &OverlayLayer> {
+        self.overlays.iter()
+    }
+
+    /// Returns the number of active overlay layers.
+    pub fn overlay_count(&self) -> usize {
+        self.overlays.len()
+    }
+
+    /// Removes all overlay layers.
+    pub fn clear_overlays(&mut self) {
+        self.overlays.clear();
     }
 }
 
