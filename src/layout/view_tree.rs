@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use glam::Vec2;
 use taffy::prelude::*;
 
-use crate::api::events::{EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+use crate::api::events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 use crate::api::shortcuts::Key;
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{InteractionState, Overflow, Quad, Style, View, ViewId};
+use crate::api::{InteractionState, Overflow, PlatformOutput, Quad, Style, View, ViewId};
 
 use super::animation::ViewAnimationState;
 use super::overlay::{OverlayLayer, OverlayResolver};
@@ -90,6 +90,16 @@ pub struct ViewTree {
     double_click_interval: Duration,
     /// Max movement for multi-click (default 4.0 pixels)
     double_click_distance: f32,
+    /// Button of the last click (for multi-click detection)
+    last_click_button: u8,
+
+    // === Winit Integration ===
+    /// Current keyboard modifier state (for handle_window_event)
+    modifiers: Modifiers,
+    /// Current scale factor for physical-to-logical coordinate conversion
+    scale_factor: f32,
+    /// Current cursor position in logical coordinates
+    cursor_position: (f32, f32),
 
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
@@ -144,6 +154,11 @@ impl ViewTree {
             click_count: 0,
             double_click_interval: Duration::from_millis(500),
             double_click_distance: 4.0,
+            last_click_button: 0,
+            // Winit integration
+            modifiers: Modifiers::default(),
+            scale_factor: 1.0,
+            cursor_position: (0.0, 0.0),
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,
@@ -834,6 +849,348 @@ impl ViewTree {
     }
 
     // ==========================================================================
+    // Animated Clipped Quad Generation
+    // ==========================================================================
+
+    /// Generates animated quads with clip rect tracking for scissor-based clipping.
+    ///
+    /// This combines the functionality of [`generate_animated_quads`](Self::generate_animated_quads)
+    /// and [`generate_clipped_quads`](Self::generate_clipped_quads):
+    /// - Applies interactive style transitions (hover, focus, pressed, etc.)
+    /// - Tracks clip rectangles from `Overflow::Hidden` views
+    /// - Returns groups that can be rendered with scissor rects
+    ///
+    /// Use this when you have both interactive elements AND overflow clipping.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let groups = tree.generate_animated_clipped_quads();
+    /// compositor.render_clipped_quads(encoder, target, &groups, clear, time)?;
+    /// ```
+    pub fn generate_animated_clipped_quads(&self) -> Vec<ClippedQuadGroup> {
+        let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
+
+        if self.root_node.is_some() {
+            self.generate_animated_clipped_quads_recursive(
+                &self.root,
+                0.0,
+                0.0,
+                0.0,
+                None,
+                &mut quads_with_z,
+                true,
+            );
+        }
+
+        // Sort by z_index (stable sort maintains tree order for equal z values)
+        quads_with_z.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        // Group by clip_rect (maintaining z-sorted order within each group)
+        let mut groups: Vec<ClippedQuadGroup> = Vec::new();
+        for (_, clip_rect, quad) in quads_with_z {
+            Self::add_quad_to_group(&mut groups, clip_rect, quad);
+        }
+
+        // Merge groups with the same clip_rect
+        let result = Self::merge_clip_groups(groups);
+
+        result
+    }
+
+    /// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
+    ///
+    /// Unlike [`generate_positioned_text`](Self::generate_positioned_text), this version
+    /// propagates clip bounds from parent containers with `Overflow::Hidden`, enabling
+    /// proper text clipping in scroll containers and virtualized lists.
+    pub fn generate_clipped_positioned_text(&self) -> Vec<PositionedText> {
+        let mut text_items = Vec::new();
+        if self.root_node.is_some() {
+            self.generate_clipped_text_recursive(&self.root, 0.0, 0.0, 0.0, None, &mut text_items, true);
+        }
+        text_items
+    }
+
+    /// Recursively generates positioned text with inherited clip bounds.
+    fn generate_clipped_text_recursive(
+        &self,
+        view: &View,
+        parent_x: f32,
+        parent_y: f32,
+        parent_z: f32,
+        inherited_clip: Option<[f32; 4]>,
+        text_items: &mut Vec<PositionedText>,
+        apply_transform: bool,
+    ) {
+        let Some(&node) = self.view_to_node.get(&view.id()) else {
+            return;
+        };
+
+        let Ok(layout) = self.layout.get_layout(node) else {
+            return;
+        };
+
+        // Base coordinates in layout space
+        let base_x = parent_x + layout.location.x;
+        let base_y = parent_y + layout.location.y;
+        let view_width = layout.size.width;
+        let view_height = layout.size.height;
+
+        // Effective z is this view's z_index plus all ancestors' z_indices
+        let effective_z = parent_z + view.style.z_index;
+
+        // Get padding for content area
+        let padding = [
+            layout.padding.top,
+            layout.padding.right,
+            layout.padding.bottom,
+            layout.padding.left,
+        ];
+
+        // Content area after padding (in layout space)
+        let content_x = base_x + padding[3];
+        let content_y = base_y + padding[0];
+        let content_width = view_width - padding[1] - padding[3];
+        let content_height = view_height - padding[0] - padding[2];
+
+        // Apply render transform if present
+        let (x, y, width, height, scale, opacity_mult) = if apply_transform {
+            if let Some(transform) = &self.render_transform {
+                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+                (tx, ty, view_width * transform.scale, view_height * transform.scale, transform.scale, transform.opacity)
+            } else {
+                (base_x, base_y, view_width, view_height, 1.0, 1.0)
+            }
+        } else {
+            (base_x, base_y, view_width, view_height, 1.0, 1.0)
+        };
+
+        // Determine clip rect for children (in transformed space)
+        let child_clip = if view.style.overflow == Overflow::Hidden {
+            let view_bounds = [x, y, width, height];
+            Some(Self::intersect_clip_rects(inherited_clip, view_bounds))
+        } else {
+            inherited_clip
+        };
+
+        if let Some(tc) = &view.text_content
+            && !tc.text.is_empty()
+        {
+            let (text_width, text_height) = self
+                .text_measurements
+                .get(&view.id())
+                .copied()
+                .unwrap_or((0.0, tc.line_height));
+
+            // Compute text position in layout space
+            let layout_text_x = match tc.align {
+                TextAlign::Start => content_x,
+                TextAlign::Center => content_x + (content_width - text_width) / 2.0,
+                TextAlign::End => content_x + content_width - text_width,
+            };
+
+            let layout_text_y = match tc.valign {
+                TextValign::Top => content_y,
+                TextValign::Center => content_y + (content_height - text_height) / 2.0,
+                TextValign::Bottom => content_y + content_height - text_height,
+            };
+
+            // Apply render transform if present AND requested
+            let (final_text_x, final_text_y) = if apply_transform {
+                if let Some(transform) = &self.render_transform {
+                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                    transform.apply_scale(layout_text_x, layout_text_y, &bounds)
+                } else {
+                    (layout_text_x, layout_text_y)
+                }
+            } else {
+                (layout_text_x, layout_text_y)
+            };
+
+            // For clipped text, use inherited clip bounds (from Overflow::Hidden ancestors)
+            // as the primary clip. Fall back to content bounds for text overflow modes.
+            let clip_bounds = if inherited_clip.is_some() {
+                inherited_clip
+            } else {
+                // Only set local clip_bounds for text that actually needs clipping
+                let needs_clipping = matches!(
+                    tc.overflow,
+                    TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+                );
+                if needs_clipping {
+                    if apply_transform {
+                        if let Some(transform) = &self.render_transform {
+                            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                            let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
+                            Some([clip_x, clip_y, content_width * scale, content_height * scale])
+                        } else {
+                            Some([content_x, content_y, content_width, content_height])
+                        }
+                    } else {
+                        Some([content_x, content_y, content_width, content_height])
+                    }
+                } else {
+                    None
+                }
+            };
+
+            // Effective width based on text overflow mode
+            let effective_width = match tc.overflow {
+                TextOverflow::Wrap { .. } => text_width.min(content_width),
+                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => text_width,
+            };
+
+            // Apply opacity to color
+            let color = [
+                tc.color.r,
+                tc.color.g,
+                tc.color.b,
+                tc.color.a * opacity_mult,
+            ];
+
+            text_items.push(PositionedText {
+                view_id: view.id(),
+                text: tc.text.clone(),
+                x: final_text_x,
+                y: final_text_y,
+                z_index: effective_z,
+                width: effective_width * scale,
+                height: text_height.min(content_height) * scale,
+                font_size: tc.font_size * scale,
+                line_height: tc.line_height * scale,
+                color,
+                overflow: tc.overflow,
+                clip_bounds,
+                shadow: tc.shadow,
+                outline: tc.outline,
+                vibrant: None,
+            });
+        }
+
+        // Recurse with updated clip bounds
+        for child in &view.children {
+            self.generate_clipped_text_recursive(child, base_x, base_y, effective_z, child_clip, text_items, apply_transform);
+        }
+    }
+
+    /// Recursively generates animated quads with clip rect tracking.
+    fn generate_animated_clipped_quads_recursive(
+        &self,
+        view: &View,
+        parent_x: f32,
+        parent_y: f32,
+        parent_z: f32,
+        current_clip: Option<[f32; 4]>,
+        quads: &mut Vec<(f32, Option<[f32; 4]>, Quad)>,
+        apply_transform: bool,
+    ) {
+        let Some(&node) = self.view_to_node.get(&view.id()) else {
+            return;
+        };
+
+        let Ok(layout) = self.layout.get_layout(node) else {
+            return;
+        };
+
+        // Base coordinates in layout space
+        let base_x = parent_x + layout.location.x;
+        let base_y = parent_y + layout.location.y;
+        let base_width = layout.size.width;
+        let base_height = layout.size.height;
+
+        // Apply render transform if present AND requested
+        let (x, y, width, height, opacity_mult, scale) = if apply_transform {
+            if let Some(transform) = &self.render_transform {
+                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+                let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+                (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity, transform.scale)
+            } else {
+                (base_x, base_y, base_width, base_height, 1.0, 1.0)
+            }
+        } else {
+            (base_x, base_y, base_width, base_height, 1.0, 1.0)
+        };
+
+        // Compute effective style with animations applied
+        let mut effective_style = self.compute_effective_style(view);
+
+        // Apply render transform to style
+        effective_style.background.a *= opacity_mult;
+        effective_style.border_color.a *= opacity_mult;
+        for radius in &mut effective_style.corner_radii {
+            *radius *= scale;
+        }
+
+        // Effective z is this view's z_index plus all ancestors' z_indices
+        let effective_z = parent_z + effective_style.z_index;
+
+        // Generate outline quad FIRST (renders behind the main element)
+        if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
+            let scaled_outline_width = effective_style.outline_width * scale;
+            let scaled_outline_offset = effective_style.outline_offset * scale;
+            let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
+
+            let outline_radii = [
+                (effective_style.corner_radii[0] + total_offset).max(0.0),
+                (effective_style.corner_radii[1] + total_offset).max(0.0),
+                (effective_style.corner_radii[2] + total_offset).max(0.0),
+                (effective_style.corner_radii[3] + total_offset).max(0.0),
+            ];
+
+            let outline_z = effective_z + 0.001;
+
+            let mut outline_color = effective_style.outline_color;
+            outline_color.a *= opacity_mult;
+
+            quads.push((
+                outline_z,
+                current_clip,
+                Quad {
+                    position: [x - total_offset, y - total_offset, outline_z],
+                    size: [width + total_offset * 2.0, height + total_offset * 2.0],
+                    style: Style::new()
+                        .border(scaled_outline_width, outline_color)
+                        .corner_radii(outline_radii),
+                },
+            ));
+        }
+
+        // Only generate a quad if the view has visible content
+        if effective_style.background.a > 0.0
+            || effective_style.material_id > 0
+            || effective_style.inline_material.is_some()
+        {
+            quads.push((
+                effective_z,
+                current_clip,
+                Quad {
+                    position: [x, y, effective_z],
+                    size: [width, height],
+                    style: effective_style,
+                },
+            ));
+        }
+
+        // Determine clip rect for children (in transformed space)
+        let child_clip = if view.style.overflow == Overflow::Hidden {
+            let view_bounds = [x, y, width, height];
+            Some(Self::intersect_clip_rects(current_clip, view_bounds))
+        } else {
+            current_clip
+        };
+
+        // Recurse into children with accumulated z and potentially new clip rect
+        for child in &view.children {
+            self.generate_animated_clipped_quads_recursive(
+                child, base_x, base_y, effective_z, child_clip, quads, apply_transform,
+            );
+        }
+    }
+
+    // ==========================================================================
     // Text Generation
     // ==========================================================================
 
@@ -1301,6 +1658,58 @@ impl ViewTree {
             return true;
         }
         view.children.iter().any(|c| self.view_contains_recursive(c, target))
+    }
+
+    /// Finds the nearest scrollable ancestor of a view (including itself).
+    ///
+    /// This is useful for scroll event bubbling. When a scroll event lands on
+    /// a child view (like a list item), this finds the parent container that
+    /// has an `on_scroll` handler.
+    ///
+    /// Returns the view itself if it has a scroll handler, otherwise walks up
+    /// the tree to find the nearest scrollable ancestor.
+    pub fn find_scrollable_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
+        self.find_scrollable_ancestor_recursive(&self.root, view_id)
+    }
+
+    fn find_scrollable_ancestor_recursive(&self, view: &View, target: ViewId) -> Option<ViewId> {
+        // Check if this view is the target
+        if view.id() == target {
+            // Found the target - return it if scrollable, otherwise None
+            return if view.has_scroll_handler() {
+                Some(target)
+            } else {
+                None
+            };
+        }
+
+        // Check children
+        for child in &view.children {
+            if let Some(found) = self.find_scrollable_ancestor_recursive(child, target) {
+                return Some(found);
+            }
+            // If target was found in this subtree but wasn't scrollable,
+            // check if current view is scrollable
+            if self.view_contains_recursive(child, target) {
+                return if view.has_scroll_handler() {
+                    Some(view.id())
+                } else {
+                    None
+                };
+            }
+        }
+
+        None
+    }
+
+    /// Hit tests and returns the nearest scrollable view at the given position.
+    ///
+    /// Unlike [`node_at`](Self::node_at) which returns the deepest view,
+    /// this returns the nearest scrollable ancestor, making it suitable for
+    /// scroll event dispatch when scrolling over child elements.
+    pub fn scrollable_view_at(&self, x: f32, y: f32) -> Option<ViewId> {
+        let hit = self.node_at(x, y)?;
+        self.find_scrollable_ancestor(hit)
     }
 
     /// Hit tests and returns the nearest interactive view at the given position.
@@ -1885,8 +2294,12 @@ impl ViewTree {
     }
 
     /// Internal scroll event handling for the main tree.
+    ///
+    /// Uses `scrollable_view_at` to bubble scroll events up to the nearest
+    /// ancestor with a scroll handler. This allows scrolling over child
+    /// elements (like list items) to scroll the parent container.
     fn handle_scroll_event_internal(&mut self, event: ScrollEvent) -> bool {
-        let Some(view_id) = self.node_at(event.x, event.y) else {
+        let Some(view_id) = self.scrollable_view_at(event.x, event.y) else {
             return false;
         };
 
@@ -2429,6 +2842,250 @@ impl ViewTree {
     /// Sets the maximum distance for multi-click detection.
     pub fn set_double_click_distance(&mut self, distance: f32) {
         self.double_click_distance = distance;
+    }
+
+    // ==========================================================================
+    // Winit Integration
+    // ==========================================================================
+
+    /// Sets the scale factor for physical-to-logical coordinate conversion.
+    ///
+    /// This is automatically called by [`handle_window_event`](Self::handle_window_event)
+    /// when receiving `ScaleFactorChanged` events, but can be set manually if needed.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Set scale factor manually (e.g., from window creation)
+    /// view_tree.set_scale_factor(2.0);
+    /// ```
+    #[inline]
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        self.scale_factor = scale;
+    }
+
+    /// Returns the current scale factor.
+    #[inline]
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// Returns `PlatformOutput` with the current cursor style based on hover state.
+    ///
+    /// This is used internally by [`handle_window_event`](Self::handle_window_event)
+    /// to provide cursor feedback after pointer events.
+    #[inline]
+    pub fn platform_output(&self) -> PlatformOutput {
+        PlatformOutput::with_cursor(Some(self.hovered_cursor()))
+    }
+
+    /// Handles winit window events, converting and dispatching to the appropriate handlers.
+    ///
+    /// This method eliminates the boilerplate of manually converting winit events to
+    /// lumina events. It handles:
+    ///
+    /// - `ScaleFactorChanged` - updates internal scale factor
+    /// - `ModifiersChanged` - tracks modifier key state
+    /// - `CursorMoved` - dispatches pointer move events
+    /// - `MouseInput` - dispatches pointer down/up events with click counting
+    /// - `MouseWheel` - dispatches scroll events
+    /// - `KeyboardInput` - dispatches key events
+    /// - `Ime` - dispatches IME composition events
+    ///
+    /// Returns `Some(PlatformOutput)` if the event was handled, `None` otherwise.
+    /// The `PlatformOutput` contains cursor changes and other platform feedback.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// fn window_event(&mut self, event: WindowEvent) {
+    ///     // Renderer handles its concerns (resize, scale factor, cursor for late-latching)
+    ///     if let Some(renderer) = &mut self.renderer {
+    ///         renderer.handle_window_event(&event);
+    ///     }
+    ///
+    ///     // ViewTree handles its concerns (input dispatch, interaction state)
+    ///     if let Some(tree) = &mut self.view_tree {
+    ///         if let Some(output) = tree.handle_window_event(&event) {
+    ///             if let Some(cursor) = output.cursor {
+    ///                 window.set_cursor(cursor.to_winit());
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn handle_window_event(
+        &mut self,
+        event: &winit::event::WindowEvent,
+    ) -> Option<PlatformOutput> {
+        use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+        use winit::keyboard::PhysicalKey;
+
+        match event {
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.set_scale_factor(*scale_factor as f32);
+                Some(PlatformOutput::default())
+            }
+
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let state = modifiers.state();
+                self.modifiers = Modifiers {
+                    shift: state.shift_key(),
+                    ctrl: state.control_key(),
+                    alt: state.alt_key(),
+                    meta: state.super_key(),
+                };
+                Some(PlatformOutput::default())
+            }
+
+            WindowEvent::CursorMoved { position, .. } => {
+                // Convert physical to logical coordinates
+                let x = position.x as f32 / self.scale_factor;
+                let y = position.y as f32 / self.scale_factor;
+                self.cursor_position = (x, y);
+
+                let event = PointerEvent {
+                    x,
+                    y,
+                    button: 0,
+                    click_count: 0,
+                    pointer_type: PointerType::Mouse,
+                    modifiers: self.modifiers,
+                };
+                self.handle_pointer_event(event, PointerEventKind::Move);
+                Some(self.platform_output())
+            }
+
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button_num = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Right => 1,
+                    MouseButton::Middle => 2,
+                    MouseButton::Back => 3,
+                    MouseButton::Forward => 4,
+                    MouseButton::Other(n) => *n as u8,
+                };
+
+                let kind = match state {
+                    ElementState::Pressed => PointerEventKind::Down,
+                    ElementState::Released => PointerEventKind::Up,
+                };
+
+                // Calculate click count for multi-click detection
+                let click_count = if *state == ElementState::Pressed {
+                    self.update_click_count(button_num)
+                } else {
+                    self.click_count
+                };
+
+                let event = PointerEvent {
+                    x: self.cursor_position.0,
+                    y: self.cursor_position.1,
+                    button: button_num,
+                    click_count,
+                    pointer_type: PointerType::Mouse,
+                    modifiers: self.modifiers,
+                };
+                self.handle_pointer_event(event, kind);
+                Some(self.platform_output())
+            }
+
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (delta_x, delta_y, precise) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (*x * 40.0, *y * 40.0, false),
+                    MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32, true),
+                };
+
+                let event = ScrollEvent {
+                    x: self.cursor_position.0,
+                    y: self.cursor_position.1,
+                    delta_x,
+                    delta_y,
+                    precise,
+                    modifiers: self.modifiers,
+                };
+                self.handle_scroll_event(event);
+                Some(PlatformOutput::default())
+            }
+
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return None;
+                };
+
+                let Some(key) = Key::from_winit(code) else {
+                    return None;
+                };
+
+                let key_event = match event.state {
+                    ElementState::Pressed => KeyEvent::down(key, self.modifiers),
+                    ElementState::Released => KeyEvent::up(key, self.modifiers),
+                };
+                self.handle_key_event(key_event);
+                Some(PlatformOutput::default())
+            }
+
+            // IME is handled differently on WASM (via WebIme bridge)
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowEvent::Ime(ime) => {
+                use crate::api::ime::ImeEvent;
+                let ime_event = ImeEvent::from_winit(ime);
+                self.handle_ime_event(ime_event);
+                Some(PlatformOutput::default())
+            }
+
+            _ => None,
+        }
+    }
+
+    /// Updates click count based on timing, position, and button.
+    ///
+    /// Returns the new click count (1 for single click, 2 for double, 3 for triple).
+    fn update_click_count(&mut self, button: u8) -> u8 {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_click_time);
+
+        let dx = self.cursor_position.0 - self.last_click_pos.0;
+        let dy = self.cursor_position.1 - self.last_click_pos.1;
+        let distance = (dx * dx + dy * dy).sqrt();
+
+        // Check if this is a continuation of a click sequence
+        let is_continuation = button == self.last_click_button
+            && elapsed < self.double_click_interval
+            && distance < self.double_click_distance;
+
+        self.last_click_time = now;
+        self.last_click_pos = self.cursor_position;
+        self.last_click_button = button;
+
+        if is_continuation {
+            // Cycle through 1, 2, 3, then back to 1
+            self.click_count = if self.click_count >= 3 { 1 } else { self.click_count + 1 };
+        } else {
+            self.click_count = 1;
+        }
+
+        self.click_count
+    }
+
+    /// Handles IME (Input Method Editor) events for the focused view.
+    ///
+    /// Dispatches IME events to the focused view's `on_ime` handler if present.
+    /// This is called internally by [`handle_window_event`](Self::handle_window_event).
+    pub fn handle_ime_event(&mut self, event: crate::api::ime::ImeEvent) {
+        let Some(focused_id) = self.focused_view else {
+            return;
+        };
+
+        let Some(view) = self.find_view_recursive(&self.root, focused_id) else {
+            return;
+        };
+
+        if let Some(ref handlers) = view.handlers {
+            if let Some(ref on_ime) = handlers.on_ime {
+                let _ = on_ime(&event);
+            }
+        }
     }
 
     // ==========================================================================

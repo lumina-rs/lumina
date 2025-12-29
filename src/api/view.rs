@@ -443,6 +443,17 @@ impl View {
         self.interactive.is_some() || self.user_data.is_some()
     }
 
+    /// Returns true if this view has a scroll handler.
+    ///
+    /// This is used for scroll event bubbling - when a scroll event lands on
+    /// a child view, it bubbles up to the nearest scrollable ancestor.
+    #[inline]
+    pub fn has_scroll_handler(&self) -> bool {
+        self.handlers
+            .as_ref()
+            .is_some_and(|h| h.on_scroll.is_some())
+    }
+
     // === Text Content Methods ===
 
     /// Sets text content for this View.

@@ -791,6 +791,8 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "text")]
             rtt_trees: Vec::new(),
             #[cfg(feature = "text")]
+            clipped_groups: None,
+            #[cfg(feature = "text")]
             platform_cursor: None,
         })
     }
@@ -1062,6 +1064,9 @@ pub struct Frame<'r, 'window> {
     /// ViewTrees that need render-to-texture due to active RenderTransform.
     #[cfg(feature = "text")]
     rtt_trees: Vec<RttTree>,
+    /// Clipped quad groups for scissor-based overflow rendering.
+    #[cfg(feature = "text")]
+    clipped_groups: Option<Vec<crate::layout::ClippedQuadGroup>>,
     /// Cursor from the last ViewTree processed (for PlatformOutput).
     #[cfg(feature = "text")]
     platform_cursor: Option<crate::api::CursorStyle>,
@@ -1281,6 +1286,47 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.render_overlays(tree, &mut quads, viewport_w, viewport_h, true);
 
         self.view_tree_quads = Some(quads);
+        self
+    }
+
+    /// Like [`animated_view_tree`](Self::animated_view_tree), but with scissor-based
+    /// clipping for views with `Overflow::Hidden`.
+    ///
+    /// Use this when your ViewTree contains elements that need overflow clipping,
+    /// such as scroll containers or virtualized lists.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // In your render loop:
+    /// engine.tick_view_tree_animations(&mut view_tree);
+    ///
+    /// renderer.frame(clear_color, time)?
+    ///     .animated_clipped_view_tree(&view_tree)
+    ///     .present()?;
+    /// ```
+    ///
+    /// Requires the `text` feature.
+    #[must_use]
+    #[cfg(feature = "text")]
+    pub fn animated_clipped_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+        debug_assert!(
+            !self.used_add_view_tree,
+            "Cannot mix animated_clipped_view_tree() and add_view_tree() on the same frame."
+        );
+        self.used_view_tree = true;
+
+        // Capture cursor for platform output
+        self.platform_cursor = Some(tree.hovered_cursor());
+
+        // Generate clipped quad groups with animations
+        let groups = tree.generate_animated_clipped_quads();
+
+        // Queue text with clip bounds from Overflow::Hidden ancestors
+        let text = tree.generate_clipped_positioned_text();
+        self.renderer.compositor.queue_positioned_text(&text);
+
+        self.clipped_groups = Some(groups);
         self
     }
 
@@ -1773,24 +1819,63 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(not(feature = "text"))]
         let rtt_composites: Vec<crate::compositor::request::RttComposite> = Vec::new();
 
-        // Use auto-backdrop rendering which automatically detects materials
-        // with backdrop blur and handles them correctly
         // Use internal cursor if none explicitly set (late-latching)
         let cursor = self.cursor.unwrap_or(&self.renderer.cursor);
-        self.renderer.compositor.render_with_auto_backdrop(
-            &self.renderer.device,
-            &self.renderer.queue,
-            AutoBackdropRequest {
-                encoder: &mut encoder,
-                output: &self.view,
-                quads,
-                clear_color: self.clear_color,
-                time: self.time,
-                texture,
-                cursor: Some(cursor),
-                rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
-            },
-        )?;
+
+        // Check if we're using clipped rendering (for Overflow::Hidden support)
+        #[cfg(feature = "text")]
+        if let Some(ref groups) = self.clipped_groups {
+            // Use scissor-based clipped rendering
+            let clear = crate::api::Color {
+                r: self.clear_color.r as f32,
+                g: self.clear_color.g as f32,
+                b: self.clear_color.b as f32,
+                a: self.clear_color.a as f32,
+            };
+            self.renderer.compositor.render_clipped_quads(
+                &mut encoder,
+                &self.view,
+                groups,
+                Some(clear),
+                self.time,
+            )?;
+        } else {
+            // Use auto-backdrop rendering which automatically detects materials
+            // with backdrop blur and handles them correctly
+            self.renderer.compositor.render_with_auto_backdrop(
+                &self.renderer.device,
+                &self.renderer.queue,
+                AutoBackdropRequest {
+                    encoder: &mut encoder,
+                    output: &self.view,
+                    quads,
+                    clear_color: self.clear_color,
+                    time: self.time,
+                    texture,
+                    cursor: Some(cursor),
+                    rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
+                },
+            )?;
+        }
+
+        #[cfg(not(feature = "text"))]
+        {
+            // Non-text path always uses auto-backdrop
+            self.renderer.compositor.render_with_auto_backdrop(
+                &self.renderer.device,
+                &self.renderer.queue,
+                AutoBackdropRequest {
+                    encoder: &mut encoder,
+                    output: &self.view,
+                    quads,
+                    clear_color: self.clear_color,
+                    time: self.time,
+                    texture,
+                    cursor: Some(cursor),
+                    rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
+                },
+            )?;
+        }
 
         // Render extra text instances (e.g., IME preedit text)
         #[cfg(feature = "text")]
