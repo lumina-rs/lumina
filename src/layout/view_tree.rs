@@ -1185,9 +1185,10 @@ impl ViewTree {
     ///
     /// ```ignore
     /// // In lumina-ui overlay sync
-    /// for (view_id, registration, bounds) in tree.query_user_data::<TooltipRegistration>() {
-    ///     if registration.visible.get() {
-    ///         self.show_tooltip(bounds, &registration.content, registration.placement);
+    /// for (view_id, key, registration, bounds) in tree.query_user_data::<TooltipRegistration>() {
+    ///     // key is the stable identity across rebuilds (from View::key())
+    ///     if let Some(key) = key {
+    ///         self.update_overlay(key, bounds, registration);
     ///     }
     /// }
     /// ```
@@ -2644,7 +2645,7 @@ pub struct QueryUserDataIter<'a, T> {
 }
 
 impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
-    type Item = (ViewId, &'a T, Rect);
+    type Item = (ViewId, Option<&'a str>, &'a T, Rect);
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(view) = self.stack.pop() {
@@ -2656,7 +2657,7 @@ impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
             // Check if this view has matching user data
             if let Some(data) = view.get_user_data::<T>() {
                 let bounds = self.tree.get_bounds(view.id()).unwrap_or_default();
-                return Some((view.id(), data, bounds));
+                return Some((view.id(), view.get_key(), data, bounds));
             }
         }
         None

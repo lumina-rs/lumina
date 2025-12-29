@@ -1919,8 +1919,8 @@ fn query_user_data_finds_matching_views() {
     let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
     assert_eq!(results.len(), 2);
 
-    // Verify content
-    let contents: Vec<_> = results.iter().map(|(_, reg, _)| reg.content.as_str()).collect();
+    // Verify content (tuple is now: ViewId, Option<&str>, &T, Rect)
+    let contents: Vec<_> = results.iter().map(|(_, _, reg, _)| reg.content.as_str()).collect();
     assert!(contents.contains(&"First tooltip"));
     assert!(contents.contains(&"Second tooltip"));
 }
@@ -1964,7 +1964,7 @@ fn query_user_data_returns_bounds() {
     let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
     assert_eq!(results.len(), 1);
 
-    let (_, _, bounds) = &results[0];
+    let (_, _, _, bounds) = &results[0];
     assert!((bounds.width - 100.0).abs() < 0.1);
     assert!((bounds.height - 50.0).abs() < 0.1);
 }
@@ -1997,8 +1997,8 @@ fn query_user_data_multiple_types() {
     assert_eq!(tooltips.len(), 1);
     assert_eq!(modals.len(), 1);
 
-    assert_eq!(tooltips[0].1.content, "tooltip");
-    assert!(modals[0].1.visible);
+    assert_eq!(tooltips[0].2.content, "tooltip");
+    assert!(modals[0].2.visible);
 }
 
 #[test]
@@ -2029,7 +2029,7 @@ fn query_user_data_nested_views() {
     assert_eq!(results.len(), 2);
 
     // Should find both root and nested
-    let contents: Vec<_> = results.iter().map(|(_, reg, _)| reg.content.as_str()).collect();
+    let contents: Vec<_> = results.iter().map(|(_, _, reg, _)| reg.content.as_str()).collect();
     assert!(contents.contains(&"root"));
     assert!(contents.contains(&"nested"));
 }
@@ -2067,7 +2067,7 @@ fn query_user_data_depth_first_order() {
     assert_eq!(results.len(), 4);
 
     // Verify depth-first order: root, child1, grandchild, child2
-    let order: Vec<_> = results.iter().map(|(_, reg, _)| reg.content.as_str()).collect();
+    let order: Vec<_> = results.iter().map(|(_, _, reg, _)| reg.content.as_str()).collect();
     assert_eq!(order, vec!["root", "child1", "grandchild", "child2"]);
 }
 
@@ -2091,8 +2091,9 @@ fn query_user_data_returns_view_ids() {
     let results: Vec<_> = tree.query_user_data::<TooltipRegistration>().collect();
     assert_eq!(results.len(), 1);
 
-    // The ViewId should match what we get from view_by_key
-    let (view_id, _, _) = &results[0];
+    // The ViewId and key should match what we get from view_by_key
+    let (view_id, key, _, _) = &results[0];
     let (keyed_id, _) = tree.view_by_key("keyed-btn").unwrap();
     assert_eq!(*view_id, keyed_id);
+    assert_eq!(*key, Some("keyed-btn"));
 }
