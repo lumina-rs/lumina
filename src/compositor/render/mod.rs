@@ -436,7 +436,6 @@ impl Compositor {
 
             // Inject pending RTT composites as TextureQuad batches (from Frame API)
             let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
-            let num_injected = pending_composites.len();
             for composite in pending_composites {
                 render_data.insert_texture_quad(
                     composite.target_index,
