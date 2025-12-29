@@ -2545,6 +2545,11 @@ impl ViewTree {
             }
         }
 
+        // Tick overlay tree animations
+        for overlay in &mut self.overlays {
+            any_animating |= overlay.tree.update_animations(dt);
+        }
+
         any_animating
     }
 
