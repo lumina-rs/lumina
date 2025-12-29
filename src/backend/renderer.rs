@@ -1330,14 +1330,23 @@ impl<'r, 'window> Frame<'r, 'window> {
                 overlay.tree.generate_render_data()
             };
 
-            // Offset z-indices and add to quads
+            // Offset z-indices for overlay content (+1 to be above backdrop)
+            let z_offset = base_z + 1.0;
+
             for mut quad in overlay_quads {
-                quad.position[2] += base_z + 1.0; // +1 to be above backdrop
+                quad.position[2] += z_offset;
                 quads.push(quad);
             }
 
-            // Queue overlay text
-            self.renderer.compositor.queue_positioned_text(&overlay_text);
+            // Queue overlay text with z-offset
+            let offset_text: Vec<_> = overlay_text
+                .into_iter()
+                .map(|mut t| {
+                    t.z_index += z_offset;
+                    t
+                })
+                .collect();
+            self.renderer.compositor.queue_positioned_text(&offset_text);
         }
     }
 
