@@ -1423,6 +1423,12 @@ impl<'r, 'window> Frame<'r, 'window> {
                 })
                 .collect();
             self.renderer.compositor.queue_positioned_text(&offset_text);
+
+            // Capture cursor from overlay tree (overlays are on top, so they take priority)
+            let overlay_cursor = overlay.tree.hovered_cursor();
+            if overlay_cursor != crate::api::CursorStyle::Default {
+                self.platform_cursor = Some(overlay_cursor);
+            }
         }
     }
 

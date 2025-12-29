@@ -1649,9 +1649,23 @@ impl ViewTree {
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
             // Extract info without holding borrow across mutable call
-            let bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
+            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
             let blocks_pointer = self.overlays[i].blocks_pointer;
-            let hit = bounds.contains(event.x, event.y);
+
+            // Account for overlay's render transform when hit testing
+            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
+                // Transform bounds to screen coordinates
+                let (screen_x, screen_y) = transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
+                let screen_bounds = Rect::new(
+                    screen_x,
+                    screen_y,
+                    local_bounds.width * transform.scale,
+                    local_bounds.height * transform.scale,
+                );
+                screen_bounds.contains(event.x, event.y)
+            } else {
+                local_bounds.contains(event.x, event.y)
+            };
 
             if hit {
                 // Event hits overlay content - route to overlay's tree
@@ -1835,9 +1849,23 @@ impl ViewTree {
     pub fn handle_scroll_event(&mut self, event: ScrollEvent) -> bool {
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
-            let bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
+            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
             let blocks_pointer = self.overlays[i].blocks_pointer;
-            let hit = bounds.contains(event.x, event.y);
+
+            // Account for overlay's render transform when hit testing
+            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
+                // Transform bounds to screen coordinates
+                let (screen_x, screen_y) = transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
+                let screen_bounds = Rect::new(
+                    screen_x,
+                    screen_y,
+                    local_bounds.width * transform.scale,
+                    local_bounds.height * transform.scale,
+                );
+                screen_bounds.contains(event.x, event.y)
+            } else {
+                local_bounds.contains(event.x, event.y)
+            };
 
             if hit {
                 // Event hits overlay content - route to overlay's tree
@@ -2662,6 +2690,21 @@ impl ViewTree {
             if let Some(&new_id) = id_map.get(&old_focused) {
                 self.focused_view = Some(new_id);
                 self.focus_visible = old.focus_visible;
+            }
+        }
+
+        // Transfer pointer_down_view (needed for press/release tracking)
+        if let Some(old_down) = old.pointer_down_view {
+            if let Some(&new_id) = id_map.get(&old_down) {
+                self.pointer_down_view = Some(new_id);
+                self.pointer_down_time = old.pointer_down_time;
+            }
+        }
+
+        // Transfer captured_view (needed for drag operations)
+        if let Some(old_captured) = old.captured_view {
+            if let Some(&new_id) = id_map.get(&old_captured) {
+                self.captured_view = Some(new_id);
             }
         }
 
