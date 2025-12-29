@@ -44,7 +44,7 @@ mod view_tree;
 // Re-export public types
 pub use animation::ViewAnimationState;
 pub use focus::FocusState;
-pub use overlay::{Backdrop, OverlayLayer, OverlayResolver};
+pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
 pub use taffy_layout::Layout;
 pub use text_measurer::TextMeasurer;
 pub use types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};

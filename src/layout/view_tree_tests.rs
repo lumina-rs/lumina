@@ -2760,3 +2760,314 @@ fn set_overlay_transfers_state_on_replace() {
     let new_overlay_hovered = main_tree.overlay("modal").unwrap().tree.hovered_view;
     assert!(new_overlay_hovered.is_some());
 }
+
+// === Overlay Animation Tests ===
+
+#[test]
+fn overlay_transition_default_is_fade() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::default();
+    assert_eq!(t.opacity, 0.0);
+    assert_eq!(t.scale, 1.0);
+    assert_eq!(t.offset, [0.0, 0.0]);
+    assert_eq!(t.scale_anchor, [0.5, 0.5]);
+}
+
+#[test]
+fn overlay_transition_fade_builder() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::fade();
+    assert_eq!(t.opacity, 0.0);
+    assert_eq!(t.scale, 1.0);
+}
+
+#[test]
+fn overlay_transition_scale_builder() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::scale(0.9);
+    assert_eq!(t.opacity, 1.0); // No opacity change
+    assert_eq!(t.scale, 0.9);
+}
+
+#[test]
+fn overlay_transition_scale_and_fade_builder() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::scale_and_fade(0.95);
+    assert_eq!(t.opacity, 0.0); // Fades from transparent
+    assert_eq!(t.scale, 0.95);
+}
+
+#[test]
+fn overlay_transition_offset_builder() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::offset(10.0, -20.0);
+    assert_eq!(t.opacity, 1.0); // No opacity change
+    assert_eq!(t.offset, [10.0, -20.0]);
+}
+
+#[test]
+fn overlay_transition_with_offset() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::fade().with_offset(0.0, 8.0);
+    assert_eq!(t.opacity, 0.0);
+    assert_eq!(t.offset, [0.0, 8.0]);
+}
+
+#[test]
+fn overlay_transition_with_anchor() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::scale(0.9).with_anchor(0.0, 1.0);
+    assert_eq!(t.scale_anchor, [0.0, 1.0]); // Bottom-left anchor
+}
+
+#[test]
+fn overlay_transition_combined() {
+    use crate::layout::OverlayTransition;
+
+    let fade = OverlayTransition::fade();
+    let offset = OverlayTransition::offset(0.0, 8.0);
+    let combined = fade.combined(&offset);
+
+    assert_eq!(combined.opacity, 0.0); // 0.0 * 1.0 = 0.0
+    assert_eq!(combined.offset, [0.0, 8.0]);
+}
+
+#[test]
+fn overlay_transition_interpolate_at_zero() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::scale_and_fade(0.9);
+    let (opacity, scale, offset_x, offset_y) = t.interpolate(0.0);
+
+    assert_eq!(opacity, 0.0); // Fully transparent
+    assert_eq!(scale, 0.9); // At start scale
+    assert_eq!(offset_x, 0.0);
+    assert_eq!(offset_y, 0.0);
+}
+
+#[test]
+fn overlay_transition_interpolate_at_one() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::scale_and_fade(0.9).with_offset(10.0, 20.0);
+    let (opacity, scale, offset_x, offset_y) = t.interpolate(1.0);
+
+    assert_eq!(opacity, 1.0); // Fully opaque
+    assert_eq!(scale, 1.0); // Identity scale
+    assert_eq!(offset_x, 0.0); // No offset at end
+    assert_eq!(offset_y, 0.0);
+}
+
+#[test]
+fn overlay_transition_interpolate_at_halfway() {
+    use crate::layout::OverlayTransition;
+
+    let t = OverlayTransition::fade().with_offset(0.0, 20.0);
+    let (opacity, scale, offset_x, offset_y) = t.interpolate(0.5);
+
+    assert_eq!(opacity, 0.5);
+    assert_eq!(scale, 1.0);
+    assert_eq!(offset_x, 0.0);
+    assert_eq!(offset_y, 10.0); // Half the offset
+}
+
+#[test]
+fn overlay_transition_is_identity() {
+    use crate::layout::OverlayTransition;
+
+    // Identity transition (no change at progress=0)
+    let identity = OverlayTransition {
+        opacity: 1.0,
+        scale: 1.0,
+        scale_anchor: [0.5, 0.5],
+        offset: [0.0, 0.0],
+    };
+    assert!(identity.is_identity());
+
+    // Non-identity
+    assert!(!OverlayTransition::fade().is_identity());
+    assert!(!OverlayTransition::scale(0.9).is_identity());
+    assert!(!OverlayTransition::offset(0.0, 5.0).is_identity());
+}
+
+#[test]
+fn overlay_layer_animation_fields_default() {
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+    let layer = OverlayLayer::new("test", overlay_tree);
+
+    // Should start hidden (progress=0), not closing
+    assert_eq!(layer.animation_progress, 0.0);
+    assert!(!layer.is_closing);
+    assert!(!layer.is_fully_visible());
+    assert!(layer.is_animating());
+}
+
+#[test]
+fn overlay_layer_as_modal_sets_transition() {
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+    let layer = OverlayLayer::new("modal", overlay_tree).as_modal(0.5);
+
+    // Should have scale+fade transition
+    assert_eq!(layer.entry_transition.scale, 0.95);
+    assert_eq!(layer.entry_transition.opacity, 0.0);
+}
+
+#[test]
+fn overlay_layer_as_tooltip_sets_transition() {
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+    let layer = OverlayLayer::new("tooltip", overlay_tree).as_tooltip();
+
+    // Should have fade+offset transition
+    assert_eq!(layer.entry_transition.opacity, 0.0);
+    assert_eq!(layer.entry_transition.offset, [0.0, 4.0]);
+}
+
+#[test]
+fn overlay_layer_as_dropdown_sets_transition() {
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+    let layer = OverlayLayer::new("dropdown", overlay_tree).as_dropdown();
+
+    // Should have fade+offset (slide down from above)
+    assert_eq!(layer.entry_transition.opacity, 0.0);
+    assert_eq!(layer.entry_transition.offset, [0.0, -8.0]);
+}
+
+#[test]
+fn overlay_layer_custom_entry_exit_transitions() {
+    use crate::layout::OverlayTransition;
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+    let layer = OverlayLayer::new("custom", overlay_tree)
+        .entry(OverlayTransition::scale_and_fade(0.8))
+        .exit(OverlayTransition::offset(0.0, -50.0));
+
+    assert_eq!(layer.entry_transition.scale, 0.8);
+    assert!(layer.exit_transition.is_some());
+    assert_eq!(layer.exit_transition.as_ref().unwrap().offset, [0.0, -50.0]);
+}
+
+#[test]
+fn overlay_layer_current_transition_uses_entry_when_not_closing() {
+    use crate::layout::OverlayTransition;
+    use crate::layout::OverlayLayer;
+
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+    let layer = OverlayLayer::new("test", overlay_tree)
+        .entry(OverlayTransition::scale(0.9))
+        .exit(OverlayTransition::offset(0.0, -20.0));
+
+    // Not closing - should use entry transition
+    let t = layer.current_transition();
+    assert_eq!(t.scale, 0.9);
+}
+
+#[test]
+fn close_overlay_starts_exit_animation() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree));
+
+    // Should not be closing initially
+    assert!(!tree.overlay("modal").unwrap().is_closing);
+
+    // Start close animation
+    let started = tree.close_overlay("modal");
+    assert!(started);
+
+    // Should now be closing
+    assert!(tree.overlay("modal").unwrap().is_closing);
+}
+
+#[test]
+fn close_overlay_returns_false_if_not_found() {
+    let mut tree = ViewTree::new(View::new()).unwrap();
+
+    let started = tree.close_overlay("nonexistent");
+    assert!(!started);
+}
+
+#[test]
+fn close_overlay_returns_false_if_already_closing() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree));
+
+    // Close once
+    assert!(tree.close_overlay("modal"));
+
+    // Close again - should return false
+    assert!(!tree.close_overlay("modal"));
+}
+
+#[test]
+fn update_animations_ticks_overlay_springs() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree));
+
+    // Initially at progress 0
+    assert_eq!(tree.overlay("modal").unwrap().animation_progress, 0.0);
+
+    // Tick animations (large dt to force progress)
+    for _ in 0..100 {
+        tree.update_animations(0.016); // ~60fps
+    }
+
+    // Should have progressed toward 1.0
+    let progress = tree.overlay("modal").unwrap().animation_progress;
+    assert!(progress > 0.9, "Progress should be near 1.0, got {}", progress);
+}
+
+#[test]
+fn update_animations_removes_closing_overlay_when_done() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    let overlay_tree = ViewTree::new(View::new()).unwrap();
+
+    // Create overlay and animate it in first
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree));
+    for _ in 0..100 {
+        tree.update_animations(0.016);
+    }
+
+    // Should be fully visible
+    assert!(tree.overlay("modal").unwrap().animation_progress > 0.9);
+
+    // Start closing
+    tree.close_overlay("modal");
+    assert_eq!(tree.overlay_count(), 1);
+
+    // Tick until animation completes
+    for _ in 0..200 {
+        tree.update_animations(0.016);
+    }
+
+    // Overlay should be removed after animation completes
+    assert_eq!(tree.overlay_count(), 0);
+}

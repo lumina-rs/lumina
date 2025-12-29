@@ -187,6 +187,58 @@ impl CursorStyle {
             Self::ZoomOut => CursorIcon::ZoomOut,
         }
     }
+
+    /// Converts to a CSS cursor value string.
+    ///
+    /// This is used for web/WASM applications to set the cursor via CSS.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use lumina::api::CursorStyle;
+    ///
+    /// assert_eq!(CursorStyle::Pointer.to_css(), "pointer");
+    /// assert_eq!(CursorStyle::Text.to_css(), "text");
+    /// ```
+    #[inline]
+    pub const fn to_css(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::ContextMenu => "context-menu",
+            Self::Help => "help",
+            Self::Pointer => "pointer",
+            Self::Progress => "progress",
+            Self::Wait => "wait",
+            Self::Cell => "cell",
+            Self::Crosshair => "crosshair",
+            Self::Text => "text",
+            Self::VerticalText => "vertical-text",
+            Self::Alias => "alias",
+            Self::Copy => "copy",
+            Self::Move => "move",
+            Self::NoDrop => "no-drop",
+            Self::NotAllowed => "not-allowed",
+            Self::Grab => "grab",
+            Self::Grabbing => "grabbing",
+            Self::EResize => "e-resize",
+            Self::NResize => "n-resize",
+            Self::NeResize => "ne-resize",
+            Self::NwResize => "nw-resize",
+            Self::SResize => "s-resize",
+            Self::SeResize => "se-resize",
+            Self::SwResize => "sw-resize",
+            Self::WResize => "w-resize",
+            Self::EwResize => "ew-resize",
+            Self::NsResize => "ns-resize",
+            Self::NeswResize => "nesw-resize",
+            Self::NwseResize => "nwse-resize",
+            Self::ColResize => "col-resize",
+            Self::RowResize => "row-resize",
+            Self::AllScroll => "all-scroll",
+            Self::ZoomIn => "zoom-in",
+            Self::ZoomOut => "zoom-out",
+        }
+    }
 }
 
 impl From<CursorStyle> for CursorIcon {
@@ -219,5 +271,17 @@ mod tests {
     fn from_trait_conversion() {
         let icon: CursorIcon = CursorStyle::Pointer.into();
         assert_eq!(icon, CursorIcon::Pointer);
+    }
+
+    #[test]
+    fn to_css_conversion() {
+        assert_eq!(CursorStyle::Default.to_css(), "default");
+        assert_eq!(CursorStyle::Pointer.to_css(), "pointer");
+        assert_eq!(CursorStyle::Text.to_css(), "text");
+        assert_eq!(CursorStyle::Grab.to_css(), "grab");
+        assert_eq!(CursorStyle::EwResize.to_css(), "ew-resize");
+        assert_eq!(CursorStyle::NsResize.to_css(), "ns-resize");
+        assert_eq!(CursorStyle::ContextMenu.to_css(), "context-menu");
+        assert_eq!(CursorStyle::NotAllowed.to_css(), "not-allowed");
     }
 }

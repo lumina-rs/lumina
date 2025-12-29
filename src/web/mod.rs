@@ -53,6 +53,7 @@
 
 mod bridge;
 mod clipboard;
+pub mod cursor;
 mod ime;
 mod preferences;
 

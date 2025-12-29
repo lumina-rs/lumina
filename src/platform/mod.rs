@@ -2,8 +2,24 @@
 //!
 //! This module provides:
 //!
+//! - **Winit**: Integration helpers for winit-based applications (cursor, etc.)
 //! - **DRM/KMS**: Direct rendering on Linux without a window manager
 //! - **Desktop**: Native OS integration (file dialogs, system tray, menus, clipboard)
+//!
+//! # Winit Integration
+//!
+//! For winit-based applications, use the [`winit`] module to apply platform effects:
+//!
+//! ```rust,ignore
+//! use lumina::platform::winit as lumina_winit;
+//!
+//! let output = renderer.frame(clear, time)?
+//!     .animated_view_tree(&tree)
+//!     .present()?;
+//!
+//! // Apply cursor changes automatically
+//! lumina_winit::apply_cursor(&window, output.cursor);
+//! ```
 //!
 //! # Feature Flags
 //!
@@ -64,6 +80,10 @@
 //! ```bash
 //! sudo usermod -a -G input $USER
 //! ```
+
+// Winit integration (non-WASM, always available since winit is a core dependency)
+#[cfg(not(target_arch = "wasm32"))]
+pub mod winit;
 
 // DRM/KMS module (Linux only with platform-drm feature)
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]

@@ -790,6 +790,8 @@ impl<'window> Renderer<'window> {
             extra_text_instances: None,
             #[cfg(feature = "text")]
             rtt_trees: Vec::new(),
+            #[cfg(feature = "text")]
+            platform_cursor: None,
         })
     }
 
@@ -1060,6 +1062,9 @@ pub struct Frame<'r, 'window> {
     /// ViewTrees that need render-to-texture due to active RenderTransform.
     #[cfg(feature = "text")]
     rtt_trees: Vec<RttTree>,
+    /// Cursor from the last ViewTree processed (for PlatformOutput).
+    #[cfg(feature = "text")]
+    platform_cursor: Option<crate::api::CursorStyle>,
 }
 
 /// Stores data for a ViewTree that needs render-to-texture.
@@ -1218,6 +1223,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         );
         self.used_view_tree = true;
 
+        // Capture cursor for platform output
+        self.platform_cursor = Some(tree.hovered_cursor());
+
         // Generate main tree data
         let (mut quads, text) = tree.generate_render_data();
         self.renderer.compositor.queue_positioned_text(&text);
@@ -1260,6 +1268,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         );
         self.used_view_tree = true;
 
+        // Capture cursor for platform output
+        self.platform_cursor = Some(tree.hovered_cursor());
+
         // Generate main tree data with animations
         let (mut quads, text) = tree.generate_animated_render_data();
         self.renderer.compositor.queue_positioned_text(&text);
@@ -1277,10 +1288,13 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// For each overlay:
     /// 1. If backdrop exists, render backdrop quad (dim/blur)
-    /// 2. Render overlay's ViewTree content
+    /// 2. Render overlay's ViewTree content (with entry/exit transition transforms)
     ///
     /// Z-ordering: Each overlay gets a z-offset of 1000 * (index + 1) to ensure
     /// proper layering above main content.
+    ///
+    /// Transitions: Applies opacity, scale, and offset transforms based on the
+    /// overlay's animation progress.
     #[cfg(feature = "text")]
     fn render_overlays(
         &mut self,
@@ -1298,18 +1312,31 @@ impl<'r, 'window> Frame<'r, 'window> {
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
 
-            // 1. Render backdrop if present
+            // Get transition values for current animation progress
+            let transition = overlay.current_transition();
+            let (opacity, scale, offset_x, offset_y) =
+                transition.interpolate(overlay.animation_progress);
+            let scale_anchor = transition.scale_anchor;
+
+            // Skip rendering if fully transparent
+            if opacity < 0.001 {
+                continue;
+            }
+
+            // 1. Render backdrop if present (with transition opacity)
             if let Some(backdrop) = &overlay.backdrop {
                 let mut backdrop_style = Style::new();
 
-                // Set dim color if present
-                if let Some(color) = backdrop.color {
+                // Set dim color if present (apply transition opacity)
+                if let Some(mut color) = backdrop.color {
+                    color.a *= opacity;
                     backdrop_style = backdrop_style.background(color);
                 }
 
-                // Set blur if present (will be picked up by auto-backdrop system)
+                // Set blur if present (scale blur with opacity for smooth fade)
                 if backdrop.blur_radius > 0.0 {
-                    backdrop_style = backdrop_style.backdrop(backdrop.blur_radius);
+                    let blur = backdrop.blur_radius * opacity;
+                    backdrop_style = backdrop_style.backdrop(blur);
                 }
 
                 // Only add quad if there's something to render
@@ -1323,26 +1350,75 @@ impl<'r, 'window> Frame<'r, 'window> {
                 }
             }
 
-            // 2. Render overlay tree content
+            // 2. Render overlay tree content (with transition transforms)
             let (overlay_quads, overlay_text) = if animated {
                 overlay.tree.generate_animated_render_data()
             } else {
                 overlay.tree.generate_render_data()
             };
 
+            // Compute overlay bounds for scale anchor calculation
+            // Use cached bounds or fallback to viewport if layout hasn't run
+            let overlay_bounds = overlay
+                .tree
+                .cached_bounds()
+                .unwrap_or(crate::layout::Rect::new(0.0, 0.0, viewport_w, viewport_h));
+            let anchor_x = overlay_bounds.x + overlay_bounds.width * scale_anchor[0];
+            let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
+
             // Offset z-indices for overlay content (+1 to be above backdrop)
             let z_offset = base_z + 1.0;
 
+            // Apply transforms to quads
             for mut quad in overlay_quads {
+                // Apply scale around anchor point
+                if (scale - 1.0).abs() > 0.001 {
+                    let dx = quad.position[0] - anchor_x;
+                    let dy = quad.position[1] - anchor_y;
+                    quad.position[0] = anchor_x + dx * scale;
+                    quad.position[1] = anchor_y + dy * scale;
+                    quad.size[0] *= scale;
+                    quad.size[1] *= scale;
+                }
+
+                // Apply offset
+                quad.position[0] += offset_x;
+                quad.position[1] += offset_y;
+
+                // Apply opacity to colors
+                quad.style.background.a *= opacity;
+                quad.style.border_color.a *= opacity;
+
+                // Apply z-offset
                 quad.position[2] += z_offset;
+
                 quads.push(quad);
             }
 
-            // Queue overlay text with z-offset
+            // Apply transforms to text
             let offset_text: Vec<_> = overlay_text
                 .into_iter()
                 .map(|mut t| {
+                    // Apply scale around anchor point
+                    if (scale - 1.0).abs() > 0.001 {
+                        let dx = t.x - anchor_x;
+                        let dy = t.y - anchor_y;
+                        t.x = anchor_x + dx * scale;
+                        t.y = anchor_y + dy * scale;
+                        t.font_size *= scale;
+                        t.line_height *= scale;
+                    }
+
+                    // Apply offset
+                    t.x += offset_x;
+                    t.y += offset_y;
+
+                    // Apply opacity to text color
+                    t.color[3] *= opacity;
+
+                    // Apply z-offset
                     t.z_index += z_offset;
+
                     t
                 })
                 .collect();
@@ -1379,6 +1455,12 @@ impl<'r, 'window> Frame<'r, 'window> {
              Use add_view_tree() for all trees, or view_tree() for a single tree."
         );
         self.used_add_view_tree = true;
+
+        // Capture cursor for platform output (last tree with hover wins)
+        let cursor = tree.hovered_cursor();
+        if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
+            self.platform_cursor = Some(cursor);
+        }
 
         // Check if this tree needs render-to-texture (has active RenderTransform)
         if tree.needs_rtt() {
@@ -1434,6 +1516,12 @@ impl<'r, 'window> Frame<'r, 'window> {
              Use add_animated_view_tree() for all trees, or animated_view_tree() for a single tree."
         );
         self.used_add_view_tree = true;
+
+        // Capture cursor for platform output (last tree with hover wins)
+        let cursor = tree.hovered_cursor();
+        if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
+            self.platform_cursor = Some(cursor);
+        }
 
         // Check if this tree needs render-to-texture (has active RenderTransform)
         if tree.needs_rtt() {
@@ -1582,9 +1670,23 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// Automatically detects quads with backdrop blur materials and renders them
     /// correctly using multi-pass blur. No need to manually specify backdrop regions.
     ///
+    /// Returns [`PlatformOutput`](crate::api::PlatformOutput) containing platform-specific
+    /// side effects (cursor changes, etc.) that should be applied after rendering.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let output = renderer.frame(clear, time)?
+    ///     .view_tree(&tree)
+    ///     .present()?;
+    ///
+    /// // Apply platform cursor (one line of platform-specific code)
+    /// lumina::platform::winit::apply_cursor(&window, output.cursor);
+    /// ```
+    ///
     /// # Errors
     /// Returns an error if rendering fails.
-    pub fn present(mut self) -> Result<(), RenderError> {
+    pub fn present(mut self) -> Result<crate::api::PlatformOutput, RenderError> {
         use crate::compositor::AutoBackdropRequest;
 
         // Create command encoder
@@ -1705,7 +1807,13 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Reset RTT target pool for next frame
         self.renderer.compositor.reset_view_tree_targets();
 
-        Ok(())
+        // Build platform output
+        #[cfg(feature = "text")]
+        let cursor = self.platform_cursor;
+        #[cfg(not(feature = "text"))]
+        let cursor = None;
+
+        Ok(crate::api::PlatformOutput::with_cursor(cursor))
     }
 }
 

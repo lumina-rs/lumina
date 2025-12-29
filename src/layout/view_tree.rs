@@ -2545,10 +2545,27 @@ impl ViewTree {
             }
         }
 
-        // Tick overlay tree animations
+        // Tick overlay entry/exit animations
         for overlay in &mut self.overlays {
+            // Set spring target based on closing state
+            if overlay.is_closing {
+                overlay.animation_spring.set_target(0.0);
+            } else {
+                overlay.animation_spring.set_target(1.0);
+            }
+
+            // Update spring and track if animating
+            if overlay.animation_spring.update(dt) {
+                any_animating = true;
+            }
+            overlay.animation_progress = overlay.animation_spring.current;
+
+            // Tick overlay tree animations (hover/pressed states within the overlay)
             any_animating |= overlay.tree.update_animations(dt);
         }
+
+        // Remove overlays that finished closing
+        self.overlays.retain(|o| !(o.is_closing && o.animation_progress < 0.01));
 
         any_animating
     }
@@ -2915,15 +2932,48 @@ impl ViewTree {
         if let Some(pos) = self.overlays.iter().position(|o| o.key == layer.key) {
             // Transfer interaction state from old tree to preserve hover/pressed/animations
             layer.tree.transfer_state_from(&self.overlays[pos].tree);
+
+            // Preserve overlay animation state
+            layer.animation_spring = self.overlays[pos].animation_spring.clone();
+            layer.animation_progress = self.overlays[pos].animation_progress;
+            layer.is_closing = self.overlays[pos].is_closing;
+
             self.overlays[pos] = layer;
         } else {
             self.overlays.push(layer);
         }
     }
 
-    /// Removes an overlay by key.
+    /// Starts the exit animation for an overlay.
+    ///
+    /// The overlay will animate out according to its exit transition (or entry
+    /// transition reversed) and be automatically removed when the animation
+    /// completes. Use this for smooth dismissals.
+    ///
+    /// Returns `true` if the overlay was found and closing started, `false` if
+    /// not found or already closing.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Start smooth close animation
+    /// tree.close_overlay("my-modal");
+    /// // Overlay will be removed automatically after animation completes
+    /// ```
+    pub fn close_overlay(&mut self, key: &str) -> bool {
+        if let Some(overlay) = self.overlays.iter_mut().find(|o| o.key == key) {
+            if !overlay.is_closing {
+                overlay.is_closing = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Removes an overlay immediately by key (no animation).
     ///
     /// Returns the removed layer if found, `None` otherwise.
+    /// For animated removal, use [`close_overlay`](Self::close_overlay) instead.
     ///
     /// # Example
     ///

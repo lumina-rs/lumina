@@ -24,6 +24,7 @@
 //! ```
 
 use crate::api::Color;
+use crate::math::Spring1D;
 
 use super::text_measurer::TextMeasurer;
 use super::view_tree::ViewTree;
@@ -158,6 +159,171 @@ impl Backdrop {
     }
 }
 
+/// Defines how an overlay transforms during entry/exit animation.
+///
+/// The transition describes the "away" state at `animation_progress = 0.0`.
+/// At `animation_progress = 1.0`, the overlay is at identity (fully visible,
+/// no transform applied).
+///
+/// # Examples
+///
+/// ```
+/// use lumina::layout::OverlayTransition;
+///
+/// // Modal: scale up from 95% while fading in
+/// let modal = OverlayTransition::scale_and_fade(0.95);
+///
+/// // Tooltip: fade in while sliding up 8px
+/// let tooltip = OverlayTransition::fade()
+///     .with_offset(0.0, 8.0);
+///
+/// // Dropdown: slide down from above
+/// let dropdown = OverlayTransition::fade()
+///     .with_offset(0.0, -20.0);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlayTransition {
+    /// Opacity at progress=0 (0.0 = transparent, 1.0 = opaque).
+    ///
+    /// Default: 0.0 (fade in from transparent)
+    pub opacity: f32,
+
+    /// Scale at progress=0 (1.0 = no scale change).
+    ///
+    /// Default: 1.0
+    pub scale: f32,
+
+    /// Scale anchor point as fraction of overlay size.
+    ///
+    /// `[0.0, 0.0]` = top-left, `[0.5, 0.5]` = center, `[1.0, 1.0]` = bottom-right.
+    ///
+    /// Default: `[0.5, 0.5]` (center)
+    pub scale_anchor: [f32; 2],
+
+    /// Offset in logical pixels at progress=0.
+    ///
+    /// The overlay animates from this offset to `[0, 0]`.
+    ///
+    /// Default: `[0.0, 0.0]`
+    pub offset: [f32; 2],
+}
+
+impl Default for OverlayTransition {
+    fn default() -> Self {
+        Self {
+            opacity: 0.0,
+            scale: 1.0,
+            scale_anchor: [0.5, 0.5],
+            offset: [0.0, 0.0],
+        }
+    }
+}
+
+impl OverlayTransition {
+    /// Creates a fade-only transition (opacity: 0 → 1).
+    pub fn fade() -> Self {
+        Self::default()
+    }
+
+    /// Creates a scale-only transition (no opacity change).
+    ///
+    /// # Arguments
+    ///
+    /// * `scale` - Scale factor at progress=0 (e.g., 0.95 for slight zoom-in)
+    pub fn scale(scale: f32) -> Self {
+        Self {
+            opacity: 1.0,
+            scale,
+            ..Default::default()
+        }
+    }
+
+    /// Creates a combined scale and fade transition.
+    ///
+    /// This is the most common modal animation: fade in while scaling up slightly.
+    ///
+    /// # Arguments
+    ///
+    /// * `scale` - Scale factor at progress=0 (typically 0.9-0.98)
+    pub fn scale_and_fade(scale: f32) -> Self {
+        Self {
+            opacity: 0.0,
+            scale,
+            ..Default::default()
+        }
+    }
+
+    /// Creates an offset-only transition (no opacity or scale change).
+    ///
+    /// The overlay slides from the specified offset to its final position.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - Horizontal offset in logical pixels
+    /// * `y` - Vertical offset in logical pixels
+    pub fn offset(x: f32, y: f32) -> Self {
+        Self {
+            opacity: 1.0,
+            offset: [x, y],
+            ..Default::default()
+        }
+    }
+
+    /// Sets the offset for this transition.
+    pub fn with_offset(mut self, x: f32, y: f32) -> Self {
+        self.offset = [x, y];
+        self
+    }
+
+    /// Sets the scale anchor point for this transition.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - Horizontal anchor (0.0 = left, 0.5 = center, 1.0 = right)
+    /// * `y` - Vertical anchor (0.0 = top, 0.5 = center, 1.0 = bottom)
+    pub fn with_anchor(mut self, x: f32, y: f32) -> Self {
+        self.scale_anchor = [x, y];
+        self
+    }
+
+    /// Combines this transition with another.
+    ///
+    /// Opacity values are multiplied, offsets are added, and scale values
+    /// are multiplied. The anchor point is taken from `other` if it differs
+    /// from center.
+    pub fn combined(mut self, other: &OverlayTransition) -> Self {
+        self.opacity *= other.opacity;
+        self.scale *= other.scale;
+        self.offset[0] += other.offset[0];
+        self.offset[1] += other.offset[1];
+        // Take non-center anchor if present
+        if other.scale_anchor != [0.5, 0.5] {
+            self.scale_anchor = other.scale_anchor;
+        }
+        self
+    }
+
+    /// Returns true if this is a no-op transition (identity at progress=0).
+    pub fn is_identity(&self) -> bool {
+        (self.opacity - 1.0).abs() < f32::EPSILON
+            && (self.scale - 1.0).abs() < f32::EPSILON
+            && self.offset[0].abs() < f32::EPSILON
+            && self.offset[1].abs() < f32::EPSILON
+    }
+
+    /// Interpolates the transition values at the given progress.
+    ///
+    /// Returns `(opacity, scale, offset_x, offset_y)` interpolated between
+    /// the away state (progress=0) and identity (progress=1).
+    pub fn interpolate(&self, progress: f32) -> (f32, f32, f32, f32) {
+        let opacity = self.opacity + (1.0 - self.opacity) * progress;
+        let scale = self.scale + (1.0 - self.scale) * progress;
+        let offset_x = self.offset[0] * (1.0 - progress);
+        let offset_y = self.offset[1] * (1.0 - progress);
+        (opacity, scale, offset_x, offset_y)
+    }
+}
+
 /// A layer rendered above the main ViewTree.
 ///
 /// Overlay layers contain their own ViewTree and can have backdrop effects,
@@ -218,6 +384,33 @@ pub struct OverlayLayer {
     /// - Tooltip: `false`
     /// - Dropdown: `true`
     pub traps_focus: bool,
+
+    // === Animation ===
+    /// Transition for entry animation (progress 0 → 1).
+    ///
+    /// Default: fade only (opacity 0 → 1)
+    pub entry_transition: OverlayTransition,
+
+    /// Transition for exit animation (progress 1 → 0).
+    ///
+    /// If `None`, uses `entry_transition` reversed.
+    pub exit_transition: Option<OverlayTransition>,
+
+    /// Spring physics for animation.
+    ///
+    /// Controls how quickly the overlay animates in/out.
+    pub(crate) animation_spring: Spring1D,
+
+    /// Current animation progress (0.0 = hidden, 1.0 = fully visible).
+    ///
+    /// This is updated by [`ViewTree::update_animations`].
+    pub animation_progress: f32,
+
+    /// Whether this overlay is closing (animating out).
+    ///
+    /// When `true`, the spring animates toward 0. When animation completes,
+    /// the overlay is automatically removed.
+    pub is_closing: bool,
 }
 
 impl std::fmt::Debug for OverlayLayer {
@@ -228,6 +421,8 @@ impl std::fmt::Debug for OverlayLayer {
             .field("backdrop", &self.backdrop)
             .field("blocks_pointer", &self.blocks_pointer)
             .field("traps_focus", &self.traps_focus)
+            .field("animation_progress", &self.animation_progress)
+            .field("is_closing", &self.is_closing)
             .finish()
     }
 }
@@ -245,6 +440,8 @@ impl OverlayLayer {
     /// - No backdrop
     /// - Does not block pointer events
     /// - Does not trap focus
+    /// - Fade transition with smooth spring
+    /// - Starts at progress=0 (hidden, will animate in)
     pub fn new(key: impl Into<String>, tree: ViewTree) -> Self {
         Self {
             key: key.into(),
@@ -252,6 +449,11 @@ impl OverlayLayer {
             backdrop: None,
             blocks_pointer: false,
             traps_focus: false,
+            entry_transition: OverlayTransition::default(),
+            exit_transition: None,
+            animation_spring: Spring1D::new(0.0).configure(300.0, 1.0), // Smooth
+            animation_progress: 0.0,
+            is_closing: false,
         }
     }
 
@@ -273,21 +475,99 @@ impl OverlayLayer {
         self
     }
 
-    /// Convenience: configures as a modal (blocks pointer, traps focus, dim backdrop).
+    /// Sets the entry transition (animation from hidden to visible).
+    pub fn entry(mut self, transition: OverlayTransition) -> Self {
+        self.entry_transition = transition;
+        self
+    }
+
+    /// Sets the exit transition (animation from visible to hidden).
+    ///
+    /// If not set, the entry transition is used in reverse.
+    pub fn exit(mut self, transition: OverlayTransition) -> Self {
+        self.exit_transition = Some(transition);
+        self
+    }
+
+    /// Sets the spring physics for entry/exit animation.
+    pub fn spring(mut self, spring: Spring1D) -> Self {
+        // Preserve the current position but update spring config
+        let pos = self.animation_spring.current;
+        self.animation_spring = spring;
+        self.animation_spring.current = pos;
+        self
+    }
+
+    /// Sets spring stiffness and damping directly.
+    ///
+    /// # Arguments
+    ///
+    /// * `stiffness` - Higher = faster (typical: 100-500)
+    /// * `damping` - 1.0 = critically damped, <1.0 = bouncy
+    pub fn spring_config(mut self, stiffness: f32, damping: f32) -> Self {
+        self.animation_spring.stiffness = stiffness;
+        self.animation_spring.damping = damping;
+        self
+    }
+
+    /// Convenience: configures as a modal with animation.
+    ///
+    /// - Blocks pointer, traps focus
+    /// - Dim backdrop
+    /// - Scale + fade transition with bouncy spring
     pub fn as_modal(self, dim_opacity: f32) -> Self {
         self.backdrop(Backdrop::dim(dim_opacity))
             .blocks_pointer(true)
             .traps_focus(true)
+            .entry(OverlayTransition::scale_and_fade(0.95))
+            .spring_config(350.0, 0.8) // Slightly bouncy
     }
 
-    /// Convenience: configures as a tooltip (no backdrop, pass-through).
+    /// Convenience: configures as a tooltip with animation.
+    ///
+    /// - Pass-through (no blocking)
+    /// - No backdrop
+    /// - Fade + slight offset transition with snappy spring
     pub fn as_tooltip(self) -> Self {
-        self.blocks_pointer(false).traps_focus(false)
+        self.blocks_pointer(false)
+            .traps_focus(false)
+            .entry(OverlayTransition::fade().with_offset(0.0, 4.0))
+            .spring_config(400.0, 1.0) // Snappy
     }
 
-    /// Convenience: configures as a dropdown (blocks pointer, traps focus, no backdrop).
+    /// Convenience: configures as a dropdown with animation.
+    ///
+    /// - Blocks pointer, traps focus
+    /// - No backdrop
+    /// - Fade + slide down transition
     pub fn as_dropdown(self) -> Self {
-        self.blocks_pointer(true).traps_focus(true)
+        self.blocks_pointer(true)
+            .traps_focus(true)
+            .entry(OverlayTransition::fade().with_offset(0.0, -8.0))
+            .spring_config(400.0, 1.0) // Snappy
+    }
+
+    /// Returns the current transition to use based on closing state.
+    pub fn current_transition(&self) -> &OverlayTransition {
+        if self.is_closing {
+            self.exit_transition.as_ref().unwrap_or(&self.entry_transition)
+        } else {
+            &self.entry_transition
+        }
+    }
+
+    /// Returns true if the overlay is fully visible (animation complete).
+    pub fn is_fully_visible(&self) -> bool {
+        !self.is_closing && self.animation_progress >= 0.99
+    }
+
+    /// Returns true if the overlay animation is in progress.
+    pub fn is_animating(&self) -> bool {
+        if self.is_closing {
+            self.animation_progress > 0.01
+        } else {
+            self.animation_progress < 0.99
+        }
     }
 }
 

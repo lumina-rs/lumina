@@ -20,6 +20,7 @@ pub mod drag_drop;
 pub mod events;
 pub mod ime;
 pub mod platform_keys;
+mod platform_output;
 mod quad;
 mod rotation3d;
 mod shape;
@@ -34,6 +35,7 @@ mod view;
 pub use color::Color;
 pub use cursor::CursorStyle;
 pub use display::DisplayConfig;
+pub use platform_output::PlatformOutput;
 pub use rotation3d::Rotation3D;
 pub use shape::{
     CalloutConfig, CapStyle, Edge, JoinStyle, Shape, ShapeError, StrokePattern,

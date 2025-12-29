@@ -1,0 +1,92 @@
+//! Web cursor integration for WASM applications.
+//!
+//! This module provides helpers for applying cursor changes in web applications.
+//! It uses the CSS cursor property to change the mouse cursor.
+//!
+//! # Example
+//!
+//! ```ignore
+//! use lumina::web::cursor;
+//!
+//! // After rendering a frame:
+//! let output = /* ... frame.present()? ... */;
+//! cursor::apply(output.cursor);
+//! ```
+
+use wasm_bindgen::JsCast;
+
+use crate::api::CursorStyle;
+
+/// Applies the cursor to the document body.
+///
+/// This sets `document.body.style.cursor` to the appropriate CSS cursor value.
+/// If `cursor` is `None`, the default cursor is used.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::api::CursorStyle;
+/// use lumina::web::cursor;
+///
+/// cursor::apply(Some(CursorStyle::Pointer));  // Show hand cursor
+/// cursor::apply(None);                         // Reset to default
+/// ```
+pub fn apply(cursor: Option<CursorStyle>) {
+    let css_cursor = cursor.map(|c| c.to_css()).unwrap_or("default");
+    set_body_cursor(css_cursor);
+}
+
+/// Applies all platform output effects for web.
+///
+/// Currently this only applies cursor changes.
+///
+/// # Example
+///
+/// ```ignore
+/// let output = frame.present()?;
+/// lumina::web::cursor::apply_output(&output);
+/// ```
+pub fn apply_output(output: &crate::api::PlatformOutput) {
+    apply(output.cursor);
+}
+
+/// Sets the cursor style on the document body.
+fn set_body_cursor(cursor: &str) {
+    if let Some(window) = web_sys::window() {
+        if let Some(document) = window.document() {
+            if let Some(body) = document.body() {
+                let style = body.style();
+                let _ = style.set_property("cursor", cursor);
+            }
+        }
+    }
+}
+
+/// Sets cursor on a specific HTML element by ID.
+///
+/// This is useful if you want to scope cursor changes to your canvas element
+/// rather than the entire document body.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::api::CursorStyle;
+/// use lumina::web::cursor;
+///
+/// // Set cursor on canvas element
+/// cursor::apply_to_element("my-canvas", Some(CursorStyle::Pointer));
+/// ```
+pub fn apply_to_element(element_id: &str, cursor: Option<CursorStyle>) {
+    let css_cursor = cursor.map(|c| c.to_css()).unwrap_or("default");
+
+    if let Some(window) = web_sys::window() {
+        if let Some(document) = window.document() {
+            if let Some(element) = document.get_element_by_id(element_id) {
+                if let Some(html_element) = element.dyn_ref::<web_sys::HtmlElement>() {
+                    let style = html_element.style();
+                    let _ = style.set_property("cursor", css_cursor);
+                }
+            }
+        }
+    }
+}
