@@ -430,6 +430,19 @@ impl View {
         self.key.as_deref()
     }
 
+    /// Returns true if this view should be tracked for interactive states.
+    ///
+    /// A view is interactive if it has:
+    /// - Interactive styles (hover_style, pressed_style, etc.), OR
+    /// - User data (e.g., tooltip/dropdown registrations that need hover tracking)
+    ///
+    /// This affects hover tracking, pressed state tracking, and event dispatch
+    /// (clicks on child elements bubble up to the nearest interactive ancestor).
+    #[inline]
+    pub fn is_interactive(&self) -> bool {
+        self.interactive.is_some() || self.user_data.is_some()
+    }
+
     // === Text Content Methods ===
 
     /// Sets text content for this View.
@@ -2332,5 +2345,39 @@ mod tests {
         assert!(view.get_user_data::<TestRegistration>().is_some());
         assert!(view.text_content().is_some());
         assert!(view.handlers().is_some());
+    }
+
+    // === Interactive Tests ===
+
+    #[test]
+    fn view_is_interactive_default_false() {
+        let view = View::new();
+        assert!(!view.is_interactive());
+    }
+
+    #[test]
+    fn view_is_interactive_with_hover_style() {
+        let view = View::new().hover_style(StyleOverride::new().background(Color::RED));
+        assert!(view.is_interactive());
+    }
+
+    #[test]
+    fn view_is_interactive_with_pressed_style() {
+        let view = View::new().pressed_style(StyleOverride::new().background(Color::BLUE));
+        assert!(view.is_interactive());
+    }
+
+    #[test]
+    fn view_is_interactive_with_user_data() {
+        let view = View::new().user_data(42u32);
+        assert!(view.is_interactive());
+    }
+
+    #[test]
+    fn view_is_interactive_with_both() {
+        let view = View::new()
+            .hover_style(StyleOverride::new().background(Color::RED))
+            .user_data("tooltip registration");
+        assert!(view.is_interactive());
     }
 }

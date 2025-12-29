@@ -1257,8 +1257,11 @@ impl ViewTree {
     /// When a click lands on the text, this finds the parent button that has
     /// `hover_style()`, `pressed_style()`, etc.
     ///
-    /// Returns the view itself if it has interactive styles, otherwise walks up the
-    /// tree to find the nearest ancestor with interactive styles.
+    /// Returns the view itself if it is interactive, otherwise walks up the
+    /// tree to find the nearest interactive ancestor.
+    ///
+    /// A view is interactive if it has interactive styles OR user_data
+    /// (e.g., tooltip/dropdown registrations).
     pub fn find_interactive_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
         self.find_interactive_ancestor_recursive(&self.root, view_id)
     }
@@ -1267,7 +1270,7 @@ impl ViewTree {
         // Check if this view is the target or contains it
         if view.id() == target {
             // Found the target - return it if interactive, otherwise None
-            return if view.interactive.is_some() {
+            return if view.is_interactive() {
                 Some(target)
             } else {
                 None
@@ -1282,7 +1285,7 @@ impl ViewTree {
             // If target was found in this subtree but wasn't interactive,
             // check if current view is interactive
             if self.view_contains_recursive(child, target) {
-                return if view.interactive.is_some() {
+                return if view.is_interactive() {
                     Some(view.id())
                 } else {
                     None
