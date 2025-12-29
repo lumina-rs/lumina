@@ -107,6 +107,8 @@ pub enum PointerType {
     Touch,
     /// Pen/stylus input.
     Pen,
+    /// Keyboard activation (Enter/Space on focused element).
+    Keyboard,
 }
 
 /// Result of handling an event.

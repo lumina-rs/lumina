@@ -2215,6 +2215,32 @@ impl ViewTree {
         false
     }
 
+    /// Dispatch a click event directly to a specific view.
+    ///
+    /// This is useful for keyboard activation (Enter/Space on focused buttons).
+    /// Returns true if the click handler consumed the event.
+    pub fn dispatch_click(&mut self, view_id: ViewId) -> bool {
+        // Get view position for the event coordinates
+        let (x, y) = self
+            .get_bounds(view_id)
+            .map(|r| (r.x, r.y))
+            .unwrap_or((0.0, 0.0));
+
+        let event = PointerEvent {
+            x,
+            y,
+            button: 0,
+            click_count: 1,
+            pointer_type: PointerType::Keyboard,
+            modifiers: self.modifiers,
+        };
+
+        if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event) {
+            return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+        }
+        false
+    }
+
     fn update_hover(&mut self, x: f32, y: f32, event: &PointerEvent) {
         // Use interactive_view_at so hover states apply to buttons, not their children
         let new_hovered = self.interactive_view_at(x, y).or_else(|| self.node_at(x, y));
