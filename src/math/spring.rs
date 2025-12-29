@@ -250,6 +250,18 @@ impl Spring1D {
         self
     }
 
+    /// Sets the initial velocity.
+    ///
+    /// This is useful to give the spring momentum at the start of an animation,
+    /// avoiding the slow acceleration phase of a spring starting from rest.
+    ///
+    /// # Arguments
+    /// * `velocity` - Initial velocity (positive = toward target if target > current)
+    pub fn with_velocity(mut self, velocity: f32) -> Self {
+        self.velocity = velocity;
+        self
+    }
+
     /// Sets the target position, interrupting any ongoing animation.
     pub fn set_target(&mut self, target: f32) {
         self.target = target;

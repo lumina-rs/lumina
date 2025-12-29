@@ -2918,9 +2918,9 @@ fn overlay_layer_as_modal_sets_transition() {
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("modal", overlay_tree).as_modal(0.5);
 
-    // Should have scale+fade transition
-    assert_eq!(layer.entry_transition.scale, 0.95);
-    assert_eq!(layer.entry_transition.opacity, 0.0);
+    // Should have modal transition (starts at 40% opacity, 97% scale)
+    assert_eq!(layer.entry_transition.scale, 0.97);
+    assert_eq!(layer.entry_transition.opacity, 0.4);
 }
 
 #[test]

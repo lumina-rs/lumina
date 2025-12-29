@@ -253,6 +253,23 @@ impl OverlayTransition {
         }
     }
 
+    /// Creates a modal-style transition that starts partially visible.
+    ///
+    /// Unlike `scale_and_fade` which starts from opacity 0, this starts at
+    /// a higher opacity (like iOS modals) for immediate visual feedback.
+    ///
+    /// # Arguments
+    ///
+    /// * `scale` - Scale factor at progress=0 (typically 0.95-0.98)
+    /// * `start_opacity` - Starting opacity at progress=0 (typically 0.3-0.5)
+    pub fn modal(scale: f32, start_opacity: f32) -> Self {
+        Self {
+            opacity: start_opacity,
+            scale,
+            ..Default::default()
+        }
+    }
+
     /// Creates an offset-only transition (no opacity or scale change).
     ///
     /// The overlay slides from the specified offset to its final position.
@@ -510,17 +527,51 @@ impl OverlayLayer {
         self
     }
 
+    /// Sets initial velocity for the animation spring.
+    ///
+    /// This gives the spring momentum at the start, avoiding the slow
+    /// acceleration phase when starting from rest. Use positive values
+    /// for entry animations (moving toward target=1.0).
+    ///
+    /// # Arguments
+    ///
+    /// * `velocity` - Initial velocity (typical: 2.0-5.0 for smooth start)
+    pub fn initial_velocity(mut self, velocity: f32) -> Self {
+        self.animation_spring.velocity = velocity;
+        self
+    }
+
+    /// Sets the initial animation progress.
+    ///
+    /// This makes the overlay immediately partially visible when it appears,
+    /// avoiding the "fade from nothing" effect. Use values like 0.3-0.5 for
+    /// overlays that should appear quickly.
+    ///
+    /// # Arguments
+    ///
+    /// * `progress` - Initial progress (0.0 = hidden, 1.0 = fully visible)
+    pub fn initial_progress(mut self, progress: f32) -> Self {
+        self.animation_spring.current = progress;
+        self.animation_progress = progress;
+        self
+    }
+
     /// Convenience: configures as a modal with animation.
     ///
     /// - Blocks pointer, traps focus
     /// - Dim backdrop
-    /// - Scale + fade transition with bouncy spring
+    /// - Scale + fade transition with natural spring
+    ///
+    /// Uses ~300ms duration (18 frames at 60fps) per Apple HIG guidelines.
+    /// Starts at 40% opacity for immediate visual feedback (like iOS).
     pub fn as_modal(self, dim_opacity: f32) -> Self {
         self.backdrop(Backdrop::dim(dim_opacity))
             .blocks_pointer(true)
             .traps_focus(true)
-            .entry(OverlayTransition::scale_and_fade(0.95))
-            .spring_config(350.0, 0.8) // Slightly bouncy
+            // Start at 40% opacity, 97% scale - animates to 100%/100%
+            .entry(OverlayTransition::modal(0.97, 0.4))
+            // ~300ms duration, critically damped for smooth approach
+            .spring_config(400.0, 1.0)
     }
 
     /// Convenience: configures as a tooltip with animation.
@@ -532,7 +583,8 @@ impl OverlayLayer {
         self.blocks_pointer(false)
             .traps_focus(false)
             .entry(OverlayTransition::fade().with_offset(0.0, 4.0))
-            .spring_config(400.0, 1.0) // Snappy
+            // ~300ms duration, critically damped for smooth approach
+            .spring_config(400.0, 1.0)
     }
 
     /// Convenience: configures as a dropdown with animation.
@@ -544,7 +596,8 @@ impl OverlayLayer {
         self.blocks_pointer(true)
             .traps_focus(true)
             .entry(OverlayTransition::fade().with_offset(0.0, -8.0))
-            .spring_config(400.0, 1.0) // Snappy
+            // ~300ms duration, critically damped for smooth approach
+            .spring_config(400.0, 1.0)
     }
 
     /// Returns the current transition to use based on closing state.
