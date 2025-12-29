@@ -2598,6 +2598,78 @@ impl ViewTree {
         self.animation_states.values().any(|s| s.is_animating())
     }
 
+    /// Transfers interaction state from another ViewTree, matching by stable key.
+    ///
+    /// This preserves hover, focus, pressed, and animation states when replacing
+    /// a ViewTree with a new one (e.g., when re-rendering an overlay).
+    ///
+    /// Only views with matching stable keys (set via [`View::key`]) will have
+    /// their state transferred. Views without keys or with non-matching keys
+    /// start fresh.
+    pub fn transfer_state_from(&mut self, old: &ViewTree) {
+        // Build key→ViewId maps for both trees
+        let old_keys: HashMap<String, ViewId> = Self::collect_keys_from_view(&old.root)
+            .into_iter()
+            .map(|(k, id)| (k.to_string(), id))
+            .collect();
+
+        let new_keys: HashMap<String, ViewId> = Self::collect_keys_from_view(&self.root)
+            .into_iter()
+            .map(|(k, id)| (k.to_string(), id))
+            .collect();
+
+        // Build old_id → new_id mapping for matched keys
+        let mut id_map: HashMap<ViewId, ViewId> = HashMap::new();
+        for (key, new_id) in &new_keys {
+            if let Some(&old_id) = old_keys.get(key) {
+                id_map.insert(old_id, *new_id);
+            }
+        }
+
+        // Transfer animation states
+        for (old_id, new_id) in &id_map {
+            if let Some(anim_state) = old.animation_states.get(old_id) {
+                self.animation_states.insert(*new_id, anim_state.clone());
+            }
+        }
+
+        // Transfer hovered_view
+        if let Some(old_hovered) = old.hovered_view {
+            if let Some(&new_id) = id_map.get(&old_hovered) {
+                self.hovered_view = Some(new_id);
+            }
+        }
+
+        // Transfer focused_view
+        if let Some(old_focused) = old.focused_view {
+            if let Some(&new_id) = id_map.get(&old_focused) {
+                self.focused_view = Some(new_id);
+                self.focus_visible = old.focus_visible;
+            }
+        }
+
+        // Transfer pressed_views
+        for old_id in &old.pressed_views {
+            if let Some(&new_id) = id_map.get(old_id) {
+                self.pressed_views.insert(new_id);
+            }
+        }
+
+        // Transfer selected_views
+        for old_id in &old.selected_views {
+            if let Some(&new_id) = id_map.get(old_id) {
+                self.selected_views.insert(new_id);
+            }
+        }
+
+        // Transfer disabled_views
+        for old_id in &old.disabled_views {
+            if let Some(&new_id) = id_map.get(old_id) {
+                self.disabled_views.insert(new_id);
+            }
+        }
+    }
+
     // ==========================================================================
     // Animated Quad Generation
     // ==========================================================================
@@ -2838,9 +2910,11 @@ impl ViewTree {
     /// let modal_tree = ViewTree::new(dialog_content)?;
     /// tree.set_overlay(OverlayLayer::new("my-modal", modal_tree).as_modal(0.5));
     /// ```
-    pub fn set_overlay(&mut self, layer: OverlayLayer) {
+    pub fn set_overlay(&mut self, mut layer: OverlayLayer) {
         // Check if layer with this key exists
         if let Some(pos) = self.overlays.iter().position(|o| o.key == layer.key) {
+            // Transfer interaction state from old tree to preserve hover/pressed/animations
+            layer.tree.transfer_state_from(&self.overlays[pos].tree);
             self.overlays[pos] = layer;
         } else {
             self.overlays.push(layer);

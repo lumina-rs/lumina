@@ -2556,3 +2556,207 @@ fn overlay_key_event_passes_through_without_focus_trap() {
     let _handled = tree.handle_key_event(event);
     // Test passes if no panic - events are reaching main tree
 }
+
+// =============================================================================
+// State Transfer Tests
+// =============================================================================
+
+#[test]
+fn transfer_state_preserves_hovered_view() {
+    // Create old tree with a keyed button that's hovered
+    let mut old_tree = ViewTree::new(
+        View::new()
+            .key("container")
+            .style(Style::new().width(200.0).height(100.0))
+            .child(
+                View::new()
+                    .key("button")
+                    .style(Style::new().width(100.0).height(50.0))
+                    .hover_style(StyleOverride::new().background(Color::RED))
+            )
+    ).unwrap();
+    old_tree.compute_layout(200.0, 100.0).unwrap();
+
+    // Simulate hover on the button
+    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
+    old_tree.handle_pointer_event(event, PointerEventKind::Move);
+    assert!(old_tree.hovered_view.is_some());
+
+    // Create new tree with same structure
+    let mut new_tree = ViewTree::new(
+        View::new()
+            .key("container")
+            .style(Style::new().width(200.0).height(100.0))
+            .child(
+                View::new()
+                    .key("button")
+                    .style(Style::new().width(100.0).height(50.0))
+                    .hover_style(StyleOverride::new().background(Color::BLUE))
+            )
+    ).unwrap();
+    new_tree.compute_layout(200.0, 100.0).unwrap();
+
+    // Transfer state
+    new_tree.transfer_state_from(&old_tree);
+
+    // New tree should have hovered_view set
+    assert!(new_tree.hovered_view.is_some());
+}
+
+#[test]
+fn transfer_state_preserves_animation_states() {
+    use crate::layout::animation::ViewAnimationState;
+    use crate::api::Transition;
+
+    // Create old tree with animation state
+    let mut old_tree = ViewTree::new(
+        View::new()
+            .key("button")
+            .style(Style::new().width(100.0).height(50.0))
+            .hover_style(StyleOverride::new().background(Color::RED))
+    ).unwrap();
+    old_tree.compute_layout(100.0, 50.0).unwrap();
+
+    // Simulate hover to create animation state
+    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
+    old_tree.handle_pointer_event(event, PointerEventKind::Move);
+    old_tree.update_animations(0.1); // Tick to initialize
+
+    assert!(!old_tree.animation_states.is_empty());
+
+    // Create new tree
+    let mut new_tree = ViewTree::new(
+        View::new()
+            .key("button")
+            .style(Style::new().width(100.0).height(50.0))
+            .hover_style(StyleOverride::new().background(Color::BLUE))
+    ).unwrap();
+    new_tree.compute_layout(100.0, 50.0).unwrap();
+
+    assert!(new_tree.animation_states.is_empty());
+
+    // Transfer state
+    new_tree.transfer_state_from(&old_tree);
+
+    // New tree should have animation states
+    assert!(!new_tree.animation_states.is_empty());
+}
+
+#[test]
+fn transfer_state_only_matches_keyed_views() {
+    // Create old tree with keyed and unkeyed views
+    let mut old_tree = ViewTree::new(
+        View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .child(
+                View::new()
+                    .key("button")
+                    .style(Style::new().width(100.0).height(50.0))
+                    .hover_style(StyleOverride::new().background(Color::RED))
+            )
+    ).unwrap();
+    old_tree.compute_layout(200.0, 100.0).unwrap();
+
+    // Hover on button
+    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
+    old_tree.handle_pointer_event(event, PointerEventKind::Move);
+    assert!(old_tree.hovered_view.is_some());
+
+    // Create new tree with matching key
+    let mut new_tree = ViewTree::new(
+        View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .child(
+                View::new()
+                    .key("button")
+                    .style(Style::new().width(100.0).height(50.0))
+                    .hover_style(StyleOverride::new().background(Color::BLUE))
+            )
+    ).unwrap();
+    new_tree.compute_layout(200.0, 100.0).unwrap();
+
+    new_tree.transfer_state_from(&old_tree);
+    assert!(new_tree.hovered_view.is_some());
+}
+
+#[test]
+fn transfer_state_ignores_missing_keys() {
+    // Create old tree with keyed view
+    let mut old_tree = ViewTree::new(
+        View::new()
+            .key("old-button")
+            .style(Style::new().width(100.0).height(50.0))
+            .hover_style(StyleOverride::new().background(Color::RED))
+    ).unwrap();
+    old_tree.compute_layout(100.0, 50.0).unwrap();
+
+    // Hover on button
+    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
+    old_tree.handle_pointer_event(event, PointerEventKind::Move);
+
+    // Create new tree with different key
+    let mut new_tree = ViewTree::new(
+        View::new()
+            .key("new-button")
+            .style(Style::new().width(100.0).height(50.0))
+            .hover_style(StyleOverride::new().background(Color::BLUE))
+    ).unwrap();
+    new_tree.compute_layout(100.0, 50.0).unwrap();
+
+    new_tree.transfer_state_from(&old_tree);
+
+    // New tree should NOT have hovered_view (keys don't match)
+    assert!(new_tree.hovered_view.is_none());
+}
+
+#[test]
+fn set_overlay_transfers_state_on_replace() {
+    use crate::layout::OverlayLayer;
+
+    let mut main_tree = ViewTree::new(
+        View::new().style(Style::new().width(800.0).height(600.0))
+    ).unwrap();
+    main_tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Create first overlay with a keyed button
+    let mut overlay1 = ViewTree::new(
+        View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .child(
+                View::new()
+                    .key("modal-button")
+                    .style(Style::new().width(100.0).height(50.0))
+                    .hover_style(StyleOverride::new().background(Color::RED))
+            )
+    ).unwrap();
+    overlay1.compute_layout(200.0, 100.0).unwrap();
+
+    main_tree.set_overlay(OverlayLayer::new("modal", overlay1));
+
+    // Hover on the button in the overlay
+    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
+    main_tree.handle_pointer_event(event, PointerEventKind::Move);
+
+    // The overlay's button should be hovered
+    let overlay_hovered = main_tree.overlay("modal").unwrap().tree.hovered_view;
+    assert!(overlay_hovered.is_some());
+
+    // Now replace with a new overlay (simulating re-render)
+    let mut overlay2 = ViewTree::new(
+        View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .child(
+                View::new()
+                    .key("modal-button")
+                    .style(Style::new().width(100.0).height(50.0))
+                    .hover_style(StyleOverride::new().background(Color::BLUE))
+            )
+    ).unwrap();
+    overlay2.compute_layout(200.0, 100.0).unwrap();
+
+    main_tree.set_overlay(OverlayLayer::new("modal", overlay2));
+
+    // State should be transferred - button should still be hovered
+    let new_overlay_hovered = main_tree.overlay("modal").unwrap().tree.hovered_view;
+    assert!(new_overlay_hovered.is_some());
+}
