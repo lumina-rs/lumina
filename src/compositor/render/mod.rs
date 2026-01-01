@@ -336,27 +336,38 @@ impl Compositor {
         let mut backdrop_regions: Vec<BackdropRegion> = Vec::new();
 
         for quad in &instances {
+            // Check for backdrop in two ways:
+            // 1. Material-based: material.backdrop_blur_enabled (from inline_material or Material API)
+            // 2. Flag-based: quad.has_backdrop() (from style.backdrop = true)
             let material_id = quad.material_id;
-            if let Some(material) = resources.materials.get(material_id) {
-                if material.backdrop_blur_enabled != 0 {
-                    // This quad has backdrop blur - extract region and add to foreground
-                    let config = crate::compositor::BackdropConfig::from_material(material);
-                    let region = BackdropRegion::new_rounded(
-                        quad.position[0],
-                        quad.position[1],
-                        quad.size[0],
-                        quad.size[1],
-                        quad.radii,
-                        config,
-                    );
-                    backdrop_regions.push(region);
-                    foreground_quads.push(*quad);
+            let material = resources.materials.get(material_id);
+
+            let has_material_backdrop = material
+                .map(|m| m.backdrop_blur_enabled != 0)
+                .unwrap_or(false);
+            let has_flag_backdrop = quad.has_backdrop();
+
+            if has_material_backdrop || has_flag_backdrop {
+                // This quad has backdrop blur - extract region and add to foreground
+                // Use material config if available, otherwise fall back to global config
+                let config = if has_material_backdrop {
+                    crate::compositor::BackdropConfig::from_material(material.unwrap())
                 } else {
-                    // Regular quad - goes to background
-                    background_quads.push(*quad);
-                }
+                    // Use global backdrop config (set via set_backdrop_config)
+                    self.state.backdrop_config
+                };
+                let region = BackdropRegion::new_rounded(
+                    quad.position[0],
+                    quad.position[1],
+                    quad.size[0],
+                    quad.size[1],
+                    quad.radii,
+                    config,
+                );
+                backdrop_regions.push(region);
+                foreground_quads.push(*quad);
             } else {
-                // No material or material not found - goes to background
+                // Regular quad - goes to background
                 background_quads.push(*quad);
             }
         }
@@ -1910,6 +1921,26 @@ impl Compositor {
             let blur_a = pool.blur_a_view(i);
             let blur_b = pool.blur_b_view(i);
 
+            // Helper closure to apply Kawase blur (used as fallback for Gaussian/DualFilter)
+            let apply_kawase = |encoder: &mut wgpu::CommandEncoder| -> bool {
+                if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
+                    let iterations = KawasePipeline::radius_to_iterations(config.blur_radius);
+                    kawase_pipeline.encode_blur_isolated(
+                        encoder,
+                        device,
+                        blur_a,
+                        blur_b,
+                        blur_width,
+                        blur_height,
+                        iterations,
+                        config.linear_space,
+                    )
+                } else {
+                    log::warn!("No blur pipeline available - backdrop blur disabled");
+                    true // No blur applied, result stays in A
+                }
+            };
+
             let result_in_a = match config.algorithm {
                 BlurAlgorithm::Gaussian => {
                     if let Some(ref blur_pipeline) = resources.blur_pipeline {
@@ -1941,27 +1972,14 @@ impl Compositor {
                         );
                         true
                     } else {
-                        true // No blur applied, result stays in A
+                        // Fall back to Kawase when Gaussian pipeline not available
+                        log::debug!("Gaussian blur pipeline not available, falling back to Kawase");
+                        apply_kawase(request.encoder)
                     }
                 }
                 BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => {
                     // Use Kawase for both (DualFilter falls back to Kawase in per-region mode)
-                    if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
-                        let iterations = KawasePipeline::radius_to_iterations(config.blur_radius);
-
-                        kawase_pipeline.encode_blur_isolated(
-                            request.encoder,
-                            device,
-                            blur_a,
-                            blur_b,
-                            blur_width,
-                            blur_height,
-                            iterations,
-                            config.linear_space,
-                        )
-                    } else {
-                        true // No blur applied, result stays in A
-                    }
+                    apply_kawase(request.encoder)
                 }
             };
             blur_results_in_a.push(result_in_a);

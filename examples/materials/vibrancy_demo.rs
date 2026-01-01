@@ -409,9 +409,14 @@ impl ApplicationHandler for VibrancyApp {
         let size = window.inner_size();
 
         // Create renderer - handles all GPU setup internally
-        let renderer =
+        let mut renderer =
             pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
                 .expect("Failed to create renderer");
+
+        // Enable all blur algorithms since this demo lets users switch between them
+        renderer
+            .enable_all_blur_algorithms()
+            .expect("Failed to enable blur algorithms");
 
         self.window = Some(window);
         self.renderer = Some(renderer);

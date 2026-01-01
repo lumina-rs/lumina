@@ -998,6 +998,40 @@ impl<'window> Renderer<'window> {
             .as_ref()
             .is_some_and(|r| r.vibrant_text_pipeline.is_some())
     }
+
+    /// Enables all blur algorithm pipelines (Gaussian, Kawase, DualFilter).
+    ///
+    /// By default, only Kawase blur is enabled. Call this method if you need
+    /// to switch between blur algorithms at runtime.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Enable all blur algorithms for a demo that lets users switch
+    /// renderer.enable_all_blur_algorithms()?;
+    ///
+    /// // Now Gaussian, Kawase, and DualFilter all work
+    /// renderer.compositor_mut().set_backdrop_config(BackdropConfig {
+    ///     algorithm: BlurAlgorithm::Gaussian,
+    ///     ..Default::default()
+    /// });
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if pipeline compilation fails.
+    pub fn enable_all_blur_algorithms(&mut self) -> Result<(), RenderError> {
+        use crate::backend::pipelines::{Pipeline, PipelineSet};
+        self.compositor
+            .prewarm_pipelines(
+                &self.device,
+                &self.queue,
+                PipelineSet::empty()
+                    .with(Pipeline::Blur)
+                    .with(Pipeline::DualFilter),
+            )
+            .map_err(RenderError::from)
+    }
 }
 
 /// Creates a renderer from an Arc<Window> (convenience for common use case).
