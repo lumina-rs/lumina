@@ -174,11 +174,18 @@ impl Engine {
     /// Updates timing and returns the interpolation alpha without consuming ticks.
     ///
     /// Use this when you want manual control over tick consumption.
+    /// The accumulator is capped to prevent death spirals after long pauses.
     pub fn update_timing(&mut self) -> f32 {
         let now = Instant::now();
         let frame_time = now - self.last_tick;
         self.last_tick = now;
         self.accumulator += frame_time;
+
+        // Cap accumulator to prevent spiral when frames are slow (same as update())
+        let max_accumulator = self.tick_rate * 4;
+        if self.accumulator > max_accumulator {
+            self.accumulator = max_accumulator;
+        }
 
         self.accumulator.as_secs_f32() / self.tick_rate.as_secs_f32()
     }

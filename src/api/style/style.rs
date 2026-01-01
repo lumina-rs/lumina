@@ -265,6 +265,15 @@ pub struct Style {
     /// the hovered view's cursor style.
     pub cursor: CursorStyle,
 
+    /// Whether this view participates in hit testing for pointer events.
+    ///
+    /// When `false`, pointer events pass through this view to views behind it.
+    /// This is useful for visual-only elements that shouldn't block interaction
+    /// with underlying content.
+    ///
+    /// Default is `true` (normal hit testing).
+    pub pointer_events: bool,
+
     // === Outline Properties (Focus Rings) ===
 
     /// Outline width in pixels (for focus rings).
@@ -345,6 +354,7 @@ impl Style {
             distortion: 0.0,
             // Interaction defaults
             cursor: CursorStyle::Default,
+            pointer_events: true,
             // Outline defaults
             outline_width: 0.0,
             outline_color: Color::TRANSPARENT,
@@ -1428,6 +1438,41 @@ impl Style {
     #[inline]
     pub const fn cursor(mut self, cursor: CursorStyle) -> Self {
         self.cursor = cursor;
+        self
+    }
+
+    /// Disables pointer events for this view.
+    ///
+    /// When disabled, this view does not participate in hit testing.
+    /// Pointer events pass through to views behind it. This is useful
+    /// for visual-only elements like decorations or overlays that
+    /// shouldn't block interaction with underlying content.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Visual decoration that doesn't block clicks
+    /// Style::new()
+    ///     .pointer_events_none()
+    ///     .background(Color::RED.with_alpha(0.5));
+    ///
+    /// // Scrollbar track that lets parent handle events
+    /// Style::new()
+    ///     .pointer_events_none()
+    ///     .background(Color::BLACK.with_alpha(0.1));
+    /// ```
+    #[inline]
+    pub const fn pointer_events_none(mut self) -> Self {
+        self.pointer_events = false;
+        self
+    }
+
+    /// Enables or disables pointer events for this view.
+    ///
+    /// See [`pointer_events_none`](Self::pointer_events_none) for details.
+    #[inline]
+    pub const fn pointer_events(mut self, enabled: bool) -> Self {
+        self.pointer_events = enabled;
         self
     }
 

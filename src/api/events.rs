@@ -30,10 +30,22 @@ use super::shortcuts::Key;
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct PointerEvent {
-    /// X position in logical coordinates.
+    /// X position in logical (window) coordinates.
     pub x: f32,
-    /// Y position in logical coordinates.
+    /// Y position in logical (window) coordinates.
     pub y: f32,
+    /// X position relative to the receiving view's bounds.
+    ///
+    /// This is set by ViewTree when dispatching events to handlers.
+    /// For a view with bounds (100, 50, 200, 100), a click at window (150, 75)
+    /// would have local_x = 50.
+    pub local_x: f32,
+    /// Y position relative to the receiving view's bounds.
+    ///
+    /// This is set by ViewTree when dispatching events to handlers.
+    /// For a view with bounds (100, 50, 200, 100), a click at window (150, 75)
+    /// would have local_y = 25.
+    pub local_y: f32,
     /// Which button (0 = left/primary, 1 = right/secondary, 2 = middle).
     pub button: u8,
     /// Click count for multi-click detection (1 = single, 2 = double, 3 = triple).
@@ -51,6 +63,8 @@ impl Default for PointerEvent {
         Self {
             x: 0.0,
             y: 0.0,
+            local_x: 0.0,
+            local_y: 0.0,
             button: 0,
             click_count: 1,
             pointer_type: PointerType::default(),

@@ -23,6 +23,47 @@ use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive};
 use super::types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
 
+// ==========================================================================
+// Scroll Offset Interpolation
+// ==========================================================================
+
+/// Interpolated scroll offset for smooth scrolling.
+///
+/// Stores both the previous and current scroll positions, allowing linear
+/// interpolation between them based on the engine's alpha value. This decouples
+/// physics updates (fixed timestep) from rendering (variable frame rate).
+#[derive(Clone, Copy)]
+struct InterpolatedOffset {
+    prev: (f32, f32),
+    current: (f32, f32),
+}
+
+impl InterpolatedOffset {
+    /// Creates a new interpolated offset, initializing both prev and current
+    /// to the same value to avoid stutter on first frame.
+    fn new(x: f32, y: f32) -> Self {
+        Self {
+            prev: (x, y),
+            current: (x, y),
+        }
+    }
+
+    /// Advances the state: prev becomes current, current becomes the new value.
+    /// Call this once per physics tick.
+    fn advance(&mut self, x: f32, y: f32) {
+        self.prev = self.current;
+        self.current = (x, y);
+    }
+
+    /// Linearly interpolates between prev and current based on alpha (0.0-1.0).
+    fn interpolate(&self, alpha: f32) -> (f32, f32) {
+        (
+            self.prev.0 + (self.current.0 - self.prev.0) * alpha,
+            self.prev.1 + (self.current.1 - self.prev.1) * alpha,
+        )
+    }
+}
+
 /// A tree of views with computed layout and event handling.
 ///
 /// ViewTree manages the synchronization between the View hierarchy and
@@ -78,6 +119,13 @@ pub struct ViewTree {
     render_transform: Option<RenderTransform>,
     /// Cached bounds of the root view (computed during layout)
     cached_root_bounds: Option<Rect>,
+
+    // === Scroll Transform ===
+    /// Per-view scroll offsets applied at render time (for efficient scrolling).
+    ///
+    /// When a view has a scroll offset, its children are shifted by that amount
+    /// during quad/text generation without requiring a layout rebuild.
+    scroll_offsets: HashMap<ViewId, InterpolatedOffset>,
 
     // === Double-click Tracking ===
     /// When the last click occurred
@@ -148,6 +196,8 @@ impl ViewTree {
             // Render transform
             render_transform: None,
             cached_root_bounds: None,
+            // Scroll transform
+            scroll_offsets: HashMap::new(),
             // Double-click tracking
             last_click_time: now,
             last_click_pos: (0.0, 0.0),
@@ -250,6 +300,10 @@ impl ViewTree {
             })
             .collect();
 
+        // Preserve captured view by key (for drag operations across rebuilds)
+        let old_captured_key = self.captured_view
+            .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
+
         // Clear all state (ViewIds are about to become invalid)
         self.animation_states.clear();
         self.hovered_view = None;
@@ -295,6 +349,13 @@ impl ViewTree {
         for (key, state) in old_animation_keys {
             if let Some(&new_id) = self.key_to_id.get(&key) {
                 self.animation_states.insert(new_id, state);
+            }
+        }
+
+        // Restore captured view by key (preserves drag across rebuilds)
+        if let Some(key) = old_captured_key {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.captured_view = Some(new_id);
             }
         }
 
@@ -390,7 +451,8 @@ impl ViewTree {
         // Clear previous measurements
         self.text_measurements.clear();
 
-        // Collect text measurement info, then measure (avoids borrow conflicts)
+        // Collect text measurement info for non-wrapping text, then measure
+        // Wrapping text will be measured during layout with available width
         let text_info = collect_text_info_recursive(&self.root);
         for (view_id, text, font_size, line_height, max_width) in text_info {
             let (w, h) = text_measurer.measure_text(&text, font_size, line_height, max_width);
@@ -398,15 +460,19 @@ impl ViewTree {
         }
 
         // Rebuild layout tree with text measurements applied as min_size
+        // (wrapping text nodes get NodeContext for lazy measurement)
         self.rebuild_layout_tree_with_text()?;
 
-        // Compute layout
+        // Compute layout with measure function for wrapping text
         if let Some(root) = self.root_node {
-            self.layout.compute(
+            self.layout.compute_with_measure(
                 root,
                 Size {
                     width: AvailableSpace::Definite(width),
                     height: AvailableSpace::Definite(height),
+                },
+                |text, font_size, line_height, max_width| {
+                    text_measurer.measure_text(text, font_size, line_height, max_width)
                 },
             )?;
         }
@@ -493,6 +559,171 @@ impl ViewTree {
     /// for scaling transforms. Returns `None` if layout hasn't been computed.
     pub fn cached_bounds(&self) -> Option<Rect> {
         self.cached_root_bounds
+    }
+
+    // ==========================================================================
+    // Scroll Offsets
+    // ==========================================================================
+
+    /// Sets a scroll offset for a view that will be applied to its children at render time.
+    ///
+    /// This allows scroll containers to update their visual scroll position without
+    /// rebuilding the entire ViewTree. The offset is applied during quad and text
+    /// generation, shifting all children of the specified view.
+    ///
+    /// # Arguments
+    ///
+    /// * `view_id` - The ViewId of the scroll container (typically the content wrapper)
+    /// * `x` - Horizontal scroll offset (positive = content shifts right)
+    /// * `y` - Vertical scroll offset (negative = content shifts up for scroll down)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Scroll content up by 100 pixels
+    /// tree.set_scroll_offset(content_view_id, 0.0, -100.0);
+    /// ```
+    pub fn set_scroll_offset(&mut self, view_id: ViewId, x: f32, y: f32) {
+        if x == 0.0 && y == 0.0 {
+            self.scroll_offsets.remove(&view_id);
+        } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
+            offset.advance(x, y);
+        } else {
+            self.scroll_offsets.insert(view_id, InterpolatedOffset::new(x, y));
+        }
+    }
+
+    /// Sets a scroll offset by the view's stable key.
+    ///
+    /// This is the preferred method for scroll containers that assign stable keys
+    /// to their content views (e.g., "scroll-content").
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - The stable key of the scroll container
+    /// * `x` - Horizontal scroll offset
+    /// * `y` - Vertical scroll offset
+    ///
+    /// # Returns
+    ///
+    /// `true` if the key was found and offset was set, `false` otherwise.
+    pub fn set_scroll_offset_by_key(&mut self, key: &str, x: f32, y: f32) -> bool {
+        if let Some(&id) = self.key_to_id.get(key) {
+            self.set_scroll_offset(id, x, y);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates only the `current` scroll offset without advancing `prev`.
+    ///
+    /// Use this during physics ticks after calling [`tick_scroll_offsets`] once
+    /// at frame start. This ensures correct interpolation:
+    /// - `prev` stays at frame-start position (set by `tick_scroll_offsets`)
+    /// - `current` updates with each physics tick
+    /// - Rendering interpolates between them based on alpha
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// engine.update_timing();
+    ///
+    /// // Advance prev=current ONCE at frame start
+    /// tree.tick_scroll_offsets();
+    ///
+    /// // Run physics, only updating current
+    /// while engine.consume_tick() {
+    ///     tick_physics();
+    ///     tree.set_scroll_offset_current(content_id, 0.0, -offset);
+    /// }
+    ///
+    /// // Render with interpolation
+    /// let alpha = engine.interpolation_alpha();
+    /// // alpha≈0 renders near prev, alpha≈1 renders near current
+    /// ```
+    pub fn set_scroll_offset_current(&mut self, view_id: ViewId, x: f32, y: f32) {
+        if x == 0.0 && y == 0.0 {
+            self.scroll_offsets.remove(&view_id);
+        } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
+            offset.current = (x, y);
+        } else {
+            self.scroll_offsets.insert(view_id, InterpolatedOffset::new(x, y));
+        }
+    }
+
+    /// Updates only the `current` scroll offset by stable key.
+    ///
+    /// See [`set_scroll_offset_current`] for usage details.
+    pub fn set_scroll_offset_current_by_key(&mut self, key: &str, x: f32, y: f32) -> bool {
+        if let Some(&id) = self.key_to_id.get(key) {
+            self.set_scroll_offset_current(id, x, y);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears the scroll offset for a view.
+    pub fn clear_scroll_offset(&mut self, view_id: ViewId) {
+        self.scroll_offsets.remove(&view_id);
+    }
+
+    /// Clears all scroll offsets.
+    pub fn clear_all_scroll_offsets(&mut self) {
+        self.scroll_offsets.clear();
+    }
+
+    /// Returns the current scroll offset for a view, if any.
+    ///
+    /// Returns the `current` value (not interpolated). For interpolated values,
+    /// use the generated quads from [`generate_animated_clipped_quads`].
+    pub fn scroll_offset(&self, view_id: ViewId) -> Option<(f32, f32)> {
+        self.scroll_offsets.get(&view_id).map(|o| o.current)
+    }
+
+    /// Advances all scroll offsets: `prev = current` for each.
+    ///
+    /// Call this **once at frame start**, before the physics loop. This captures
+    /// the starting position for interpolation. Then use [`set_scroll_offset_current`]
+    /// during physics ticks to update only `current`.
+    ///
+    /// # Correct Pattern
+    ///
+    /// ```ignore
+    /// engine.update_timing();
+    ///
+    /// // ONCE at frame start: save prev state
+    /// tree.tick_scroll_offsets();
+    ///
+    /// // Physics loop: only update current
+    /// while engine.consume_tick() {
+    ///     tick_physics();
+    ///     tree.set_scroll_offset_current_by_key("content", 0.0, -offset);
+    /// }
+    ///
+    /// // Render with interpolation
+    /// let alpha = engine.interpolation_alpha();
+    /// renderer.frame(...)
+    ///     .animated_clipped_view_tree(&tree, alpha)
+    ///     .present()?;
+    /// ```
+    ///
+    /// # Why This Pattern?
+    ///
+    /// After draining the accumulator, `alpha ≈ 0`. With correct timing:
+    /// - `prev` = position at frame start
+    /// - `current` = position after all physics ticks
+    /// - `lerp(prev, current, 0)` = prev = frame start position (correct!)
+    ///
+    /// As time passes and alpha increases toward 1.0, we smoothly interpolate
+    /// toward the next physics state.
+    pub fn tick_scroll_offsets(&mut self) {
+        for offset in self.scroll_offsets.values_mut() {
+            // Advance with current value (prev = current, current = current)
+            let (x, y) = offset.current;
+            offset.advance(x, y);
+        }
     }
 
     /// Returns true if this ViewTree should use render-to-texture.
@@ -673,9 +904,17 @@ impl ViewTree {
             ));
         }
 
+        // Apply scroll offset to children's coordinates (if this view is a scroll container)
+        // Non-animated: use current offset directly
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.current) {
+            (base_x + scroll_x, base_y + scroll_y)
+        } else {
+            (base_x, base_y)
+        };
+
         // Recurse into children with accumulated z (using base coordinates for layout)
         for child in &view.children {
-            self.generate_quads_recursive(child, base_x, base_y, effective_z, quads, apply_transform);
+            self.generate_quads_recursive(child, child_x, child_y, effective_z, quads, apply_transform);
         }
     }
 
@@ -780,10 +1019,18 @@ impl ViewTree {
             current_clip
         };
 
+        // Apply scroll offset to children's coordinates (if this view is a scroll container)
+        // Non-animated: use current offset directly
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.current) {
+            (base_x + scroll_x, base_y + scroll_y)
+        } else {
+            (base_x, base_y)
+        };
+
         // Recurse into children with accumulated z and potentially new clip rect
         // (using base coordinates for layout traversal)
         for child in &view.children {
-            self.generate_clipped_quads_recursive(child, base_x, base_y, effective_z, child_clip, quads);
+            self.generate_clipped_quads_recursive(child, child_x, child_y, effective_z, child_clip, quads);
         }
     }
 
@@ -859,16 +1106,25 @@ impl ViewTree {
     /// - Applies interactive style transitions (hover, focus, pressed, etc.)
     /// - Tracks clip rectangles from `Overflow::Hidden` views
     /// - Returns groups that can be rendered with scissor rects
+    /// - Interpolates scroll offsets between previous and current physics states
     ///
     /// Use this when you have both interactive elements AND overflow clipping.
+    ///
+    /// # Arguments
+    ///
+    /// * `alpha` - Interpolation factor (0.0-1.0) from [`Engine::interpolation_alpha`].
+    ///   Scroll offsets are linearly interpolated between their previous and current
+    ///   positions based on this value, enabling smooth scrolling independent of
+    ///   physics tick rate.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// let groups = tree.generate_animated_clipped_quads();
+    /// let alpha = engine.interpolation_alpha();
+    /// let groups = tree.generate_animated_clipped_quads(alpha);
     /// compositor.render_clipped_quads(encoder, target, &groups, clear, time)?;
     /// ```
-    pub fn generate_animated_clipped_quads(&self) -> Vec<ClippedQuadGroup> {
+    pub fn generate_animated_clipped_quads(&self, alpha: f32) -> Vec<ClippedQuadGroup> {
         let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
 
         if self.root_node.is_some() {
@@ -880,6 +1136,7 @@ impl ViewTree {
                 None,
                 &mut quads_with_z,
                 true,
+                alpha,
             );
         }
 
@@ -895,9 +1152,7 @@ impl ViewTree {
         }
 
         // Merge groups with the same clip_rect
-        let result = Self::merge_clip_groups(groups);
-
-        result
+        Self::merge_clip_groups(groups)
     }
 
     /// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
@@ -905,10 +1160,16 @@ impl ViewTree {
     /// Unlike [`generate_positioned_text`](Self::generate_positioned_text), this version
     /// propagates clip bounds from parent containers with `Overflow::Hidden`, enabling
     /// proper text clipping in scroll containers and virtualized lists.
-    pub fn generate_clipped_positioned_text(&self) -> Vec<PositionedText> {
+    ///
+    /// # Arguments
+    ///
+    /// * `alpha` - Interpolation factor (0.0-1.0) for scroll offset interpolation.
+    ///   Must match the alpha passed to [`generate_animated_clipped_quads`] to keep
+    ///   text and quads in sync.
+    pub fn generate_clipped_positioned_text(&self, alpha: f32) -> Vec<PositionedText> {
         let mut text_items = Vec::new();
         if self.root_node.is_some() {
-            self.generate_clipped_text_recursive(&self.root, 0.0, 0.0, 0.0, None, &mut text_items, true);
+            self.generate_clipped_text_recursive(&self.root, 0.0, 0.0, 0.0, None, &mut text_items, true, alpha);
         }
         text_items
     }
@@ -923,6 +1184,7 @@ impl ViewTree {
         inherited_clip: Option<[f32; 4]>,
         text_items: &mut Vec<PositionedText>,
         apply_transform: bool,
+        alpha: f32,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -1070,9 +1332,17 @@ impl ViewTree {
             });
         }
 
+        // Apply scroll offset to children's coordinates (if this view is a scroll container)
+        // Interpolate to match quad rendering and prevent text/quad desync
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.interpolate(alpha)) {
+            (base_x + scroll_x, base_y + scroll_y)
+        } else {
+            (base_x, base_y)
+        };
+
         // Recurse with updated clip bounds
         for child in &view.children {
-            self.generate_clipped_text_recursive(child, base_x, base_y, effective_z, child_clip, text_items, apply_transform);
+            self.generate_clipped_text_recursive(child, child_x, child_y, effective_z, child_clip, text_items, apply_transform, alpha);
         }
     }
 
@@ -1086,6 +1356,7 @@ impl ViewTree {
         current_clip: Option<[f32; 4]>,
         quads: &mut Vec<(f32, Option<[f32; 4]>, Quad)>,
         apply_transform: bool,
+        alpha: f32,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             return;
@@ -1182,10 +1453,18 @@ impl ViewTree {
             current_clip
         };
 
+        // Apply scroll offset to children's coordinates (if this view is a scroll container)
+        // Interpolate between prev and current for smooth scrolling
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.interpolate(alpha)) {
+            (base_x + scroll_x, base_y + scroll_y)
+        } else {
+            (base_x, base_y)
+        };
+
         // Recurse into children with accumulated z and potentially new clip rect
         for child in &view.children {
             self.generate_animated_clipped_quads_recursive(
-                child, base_x, base_y, effective_z, child_clip, quads, apply_transform,
+                child, child_x, child_y, effective_z, child_clip, quads, apply_transform, alpha,
             );
         }
     }
@@ -1365,9 +1644,17 @@ impl ViewTree {
             });
         }
 
+        // Apply scroll offset to children's coordinates (if this view is a scroll container)
+        // Non-animated: use current offset directly
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.current) {
+            (base_x + scroll_x, base_y + scroll_y)
+        } else {
+            (base_x, base_y)
+        };
+
         // Recurse with base coordinates for layout traversal
         for child in &view.children {
-            self.generate_text_recursive(child, base_x, base_y, effective_z, text_items, apply_transform);
+            self.generate_text_recursive(child, child_x, child_y, effective_z, text_items, apply_transform);
         }
     }
 
@@ -1742,11 +2029,25 @@ impl ViewTree {
             return None;
         }
 
+        // Apply scroll offset to children's coordinate space (matches rendering)
+        let (child_x, child_y) = if let Some(offset) = self.scroll_offsets.get(&view.id()) {
+            (x + offset.current.0, y + offset.current.1)
+        } else {
+            (x, y)
+        };
+
         // Check children first (depth-first, deepest match wins)
         for child in &view.children {
-            if let Some(child_id) = self.node_at_recursive(child, x, y, target_x, target_y) {
+            if let Some(child_id) = self.node_at_recursive(child, child_x, child_y, target_x, target_y) {
                 return Some(child_id);
             }
+        }
+
+        // Check if this view participates in hit testing
+        // If pointer_events is false, this view doesn't count as a hit
+        // (but children were already checked above)
+        if !view.style.pointer_events {
+            return None;
         }
 
         Some(view.id())
@@ -1774,8 +2075,15 @@ impl ViewTree {
             return Some(Rect::new(x, y, layout.size.width, layout.size.height));
         }
 
+        // Apply scroll offset to children's coordinate space (matches rendering)
+        let (child_x, child_y) = if let Some(offset) = self.scroll_offsets.get(&view.id()) {
+            (x + offset.current.0, y + offset.current.1)
+        } else {
+            (x, y)
+        };
+
         for child in &view.children {
-            if let Some(rect) = self.get_bounds_recursive(child, x, y, target_id) {
+            if let Some(rect) = self.get_bounds_recursive(child, child_x, child_y, target_id) {
                 return Some(rect);
             }
         }
@@ -2229,6 +2537,8 @@ impl ViewTree {
         let event = PointerEvent {
             x,
             y,
+            local_x: 0.0, // Keyboard activation, no specific local position
+            local_y: 0.0,
             button: 0,
             click_count: 1,
             pointer_type: PointerType::Keyboard,
@@ -2394,6 +2704,8 @@ impl ViewTree {
                 let pointer_event = PointerEvent {
                     x: bounds.x + bounds.width / 2.0,
                     y: bounds.y + bounds.height / 2.0,
+                    local_x: bounds.width / 2.0, // Center of view for keyboard activation
+                    local_y: bounds.height / 2.0,
                     button: 0,
                     click_count: 1,
                     pointer_type: PointerType::Mouse,
@@ -2426,10 +2738,12 @@ impl ViewTree {
             EventResult::Propagate => false,
             EventResult::Consume => true,
             EventResult::ConsumeAndCapture => {
+                eprintln!("[ViewTree] CAPTURE set to {:?}", view_id);
                 self.captured_view = Some(view_id);
                 true
             }
             EventResult::Release => {
+                eprintln!("[ViewTree] CAPTURE released");
                 self.captured_view = None;
                 true
             }
@@ -2448,7 +2762,15 @@ impl ViewTree {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
         let handler = get_handler(handlers)?;
-        Some(handler(event))
+
+        // Compute local coordinates relative to the view's bounds
+        let mut local_event = *event;
+        if let Some(bounds) = self.get_bounds(view_id) {
+            local_event.local_x = event.x - bounds.x;
+            local_event.local_y = event.y - bounds.y;
+        }
+
+        Some(handler(&local_event))
     }
 
     fn call_scroll_handler(&self, view_id: ViewId, event: &ScrollEvent) -> Option<EventResult> {
@@ -2973,6 +3295,8 @@ impl ViewTree {
                 let event = PointerEvent {
                     x,
                     y,
+                    local_x: 0.0, // Computed by call_handler when dispatched
+                    local_y: 0.0,
                     button: 0,
                     click_count: 0,
                     pointer_type: PointerType::Mouse,
@@ -3007,6 +3331,8 @@ impl ViewTree {
                 let event = PointerEvent {
                     x: self.cursor_position.0,
                     y: self.cursor_position.1,
+                    local_x: 0.0, // Computed by call_handler when dispatched
+                    local_y: 0.0,
                     button: button_num,
                     click_count,
                     pointer_type: PointerType::Mouse,
@@ -3569,9 +3895,17 @@ impl ViewTree {
             ));
         }
 
+        // Apply scroll offset to children's coordinates (if this view is a scroll container)
+        // Non-clipped animated: use current offset directly (no interpolation alpha available)
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.current) {
+            (base_x + scroll_x, base_y + scroll_y)
+        } else {
+            (base_x, base_y)
+        };
+
         // Recurse into children with accumulated z (using base coordinates for layout)
         for child in &view.children {
-            self.generate_animated_quads_recursive(child, base_x, base_y, effective_z, quads, apply_transform);
+            self.generate_animated_quads_recursive(child, child_x, child_y, effective_z, quads, apply_transform);
         }
     }
 

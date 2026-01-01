@@ -84,7 +84,7 @@ pub use atlas::{GlyphAtlas, GlyphLocation, GlyphUv};
 pub use clipboard::{EditableText, TextClipboard};
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
 pub use field::TextField;
-pub use renderer::{CursorAffinity, TextCursor, TextRenderer, TextSelection};
+pub use renderer::{BufferCacheStats, CursorAffinity, TextCursor, TextRenderer, TextSelection};
 pub use selection::{
     expand_selection, find_line_boundaries, find_paragraph_boundaries, find_word_boundaries,
     grapheme_at, line_end, line_start, next_grapheme, next_word, prev_grapheme, prev_word,

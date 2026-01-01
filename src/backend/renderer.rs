@@ -1298,21 +1298,33 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// Use this when your ViewTree contains elements that need overflow clipping,
     /// such as scroll containers or virtualized lists.
     ///
+    /// # Arguments
+    ///
+    /// * `tree` - The ViewTree to render
+    /// * `alpha` - Interpolation factor (0.0-1.0) from [`Engine::interpolation_alpha`].
+    ///   Used to interpolate scroll offsets for smooth scrolling.
+    ///
     /// # Example
     ///
     /// ```ignore
     /// // In your render loop:
-    /// engine.tick_view_tree_animations(&mut view_tree);
+    /// engine.update_timing();
+    /// while engine.consume_tick() {
+    ///     engine.tick_view_tree_animations(&mut view_tree);
+    ///     // Update scroll physics, then:
+    ///     view_tree.set_scroll_offset_by_key("content", 0.0, -offset);
+    /// }
     ///
+    /// let alpha = engine.interpolation_alpha();
     /// renderer.frame(clear_color, time)?
-    ///     .animated_clipped_view_tree(&view_tree)
+    ///     .animated_clipped_view_tree(&view_tree, alpha)
     ///     .present()?;
     /// ```
     ///
     /// Requires the `text` feature.
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn animated_clipped_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+    pub fn animated_clipped_view_tree(mut self, tree: &crate::layout::ViewTree, alpha: f32) -> Self {
         debug_assert!(
             !self.used_add_view_tree,
             "Cannot mix animated_clipped_view_tree() and add_view_tree() on the same frame."
@@ -1322,11 +1334,12 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Capture cursor for platform output
         self.platform_cursor = Some(tree.hovered_cursor());
 
-        // Generate clipped quad groups with animations
-        let groups = tree.generate_animated_clipped_quads();
+        // Generate clipped quad groups with animations and interpolated scroll offsets
+        let groups = tree.generate_animated_clipped_quads(alpha);
 
         // Queue text with clip bounds from Overflow::Hidden ancestors
-        let text = tree.generate_clipped_positioned_text();
+        // Uses same alpha as quads to keep text/quad scroll positions in sync
+        let text = tree.generate_clipped_positioned_text(alpha);
         self.renderer.compositor.queue_positioned_text(&text);
 
         self.clipped_groups = Some(groups);

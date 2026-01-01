@@ -45,7 +45,7 @@ mod view_tree;
 pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
-pub use taffy_layout::Layout;
+pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
 pub use types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
 pub use view_tree::ViewTree;

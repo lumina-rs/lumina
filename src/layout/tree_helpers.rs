@@ -10,7 +10,7 @@ use crate::api::text_content::TextOverflow;
 use crate::api::{Dimension, View, ViewId};
 
 use super::style_convert::convert_style_to_taffy;
-use super::taffy_layout::Layout;
+use super::taffy_layout::{Layout, NodeContext};
 use super::LayoutError;
 
 /// Recursively builds Taffy nodes from a View.
@@ -45,7 +45,8 @@ pub fn build_node_recursive(
 /// Recursively builds Taffy nodes from a View, applying text measurements as intrinsic sizes.
 ///
 /// This variant of `build_node_recursive` uses cached text measurements to set
-/// minimum sizes for Views with text content.
+/// minimum sizes for Views with text content. For text with wrapping enabled,
+/// it creates nodes with context for lazy measurement during layout.
 ///
 /// # Errors
 ///
@@ -58,19 +59,26 @@ pub fn build_node_with_text_recursive(
 ) -> Result<NodeId, LayoutError> {
     let mut taffy_style = convert_style_to_taffy(&view.style);
 
-    // If this view has measured text content, use it to set min_size
-    if let Some(&(text_width, text_height)) = text_measurements.get(&view.id()) {
-        // Add padding to text dimensions for proper sizing
-        let padding_h = view.style.padding[1] + view.style.padding[3]; // right + left
-        let padding_v = view.style.padding[0] + view.style.padding[2]; // top + bottom
+    // Check if this is wrapping text that needs lazy measurement
+    let needs_lazy_measure = view.text_content.as_ref().is_some_and(|tc| {
+        !tc.text.is_empty() && matches!(tc.overflow, TextOverflow::Wrap { .. })
+    });
 
-        // Set min_size based on text content + padding
-        // Only set if the style doesn't already have explicit min dimensions
-        if matches!(view.style.min_width, Dimension::Auto) {
-            taffy_style.min_size.width = taffy::Dimension::length(text_width + padding_h);
-        }
-        if matches!(view.style.min_height, Dimension::Auto) {
-            taffy_style.min_size.height = taffy::Dimension::length(text_height + padding_v);
+    // For non-wrapping text, use pre-measured sizes
+    if !needs_lazy_measure {
+        if let Some(&(text_width, text_height)) = text_measurements.get(&view.id()) {
+            // Add padding to text dimensions for proper sizing
+            let padding_h = view.style.padding[1] + view.style.padding[3]; // right + left
+            let padding_v = view.style.padding[0] + view.style.padding[2]; // top + bottom
+
+            // Set min_size based on text content + padding
+            // Only set if the style doesn't already have explicit min dimensions
+            if matches!(view.style.min_width, Dimension::Auto) {
+                taffy_style.min_size.width = taffy::Dimension::length(text_width + padding_h);
+            }
+            if matches!(view.style.min_height, Dimension::Auto) {
+                taffy_style.min_size.height = taffy::Dimension::length(text_height + padding_v);
+            }
         }
     }
 
@@ -80,7 +88,19 @@ pub fn build_node_with_text_recursive(
     }
 
     let node = if child_nodes.is_empty() {
-        layout.create_node(taffy_style)?
+        // For wrapping text, create node with context for lazy measurement
+        if needs_lazy_measure {
+            let tc = view.text_content.as_ref().unwrap();
+            let context = NodeContext::Text {
+                text: tc.text.clone(),
+                font_size: tc.font_size,
+                line_height: tc.line_height,
+                wrap: true,
+            };
+            layout.create_node_with_context(taffy_style, context)?
+        } else {
+            layout.create_node(taffy_style)?
+        }
     } else {
         layout.create_node_with_children(taffy_style, &child_nodes)?
     };

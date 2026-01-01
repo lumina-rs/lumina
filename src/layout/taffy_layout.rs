@@ -7,9 +7,28 @@ use taffy::prelude::*;
 
 use super::LayoutError;
 
+/// Context attached to layout nodes that need custom measurement.
+///
+/// Used for text nodes with wrapping enabled, where the size depends
+/// on the available width determined during layout.
+#[derive(Clone, Debug)]
+pub enum NodeContext {
+    /// A text node that needs measurement during layout.
+    Text {
+        /// The text content to measure.
+        text: String,
+        /// Font size in logical pixels.
+        font_size: f32,
+        /// Line height in logical pixels.
+        line_height: f32,
+        /// Whether text should wrap.
+        wrap: bool,
+    },
+}
+
 /// Layout context that manages the Taffy layout tree.
 pub struct Layout {
-    taffy: TaffyTree,
+    taffy: TaffyTree<NodeContext>,
 }
 
 impl Layout {
@@ -27,6 +46,22 @@ impl Layout {
     /// Returns [`LayoutError::NodeCreation`] if the node could not be created.
     pub fn create_node(&mut self, style: Style) -> Result<NodeId, LayoutError> {
         Ok(self.taffy.new_leaf(style)?)
+    }
+
+    /// Creates a new layout node with context for custom measurement.
+    ///
+    /// Nodes created with context will have their measure function called
+    /// during layout to determine their size based on available space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeCreation`] if the node could not be created.
+    pub fn create_node_with_context(
+        &mut self,
+        style: Style,
+        context: NodeContext,
+    ) -> Result<NodeId, LayoutError> {
+        Ok(self.taffy.new_leaf_with_context(style, context)?)
     }
 
     /// Creates a new layout node with children.
@@ -67,6 +102,66 @@ impl Layout {
         Ok(())
     }
 
+    /// Computes layout with a custom measure function for text nodes.
+    ///
+    /// The measure function is called for nodes with [`NodeContext`] to determine
+    /// their size based on the available space. This enables text wrapping.
+    ///
+    /// # Arguments
+    ///
+    /// * `root` - The root node of the layout tree
+    /// * `available_space` - The available space for layout
+    /// * `measure` - Function that measures text given available width
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::ComputationFailed`] if layout computation failed.
+    pub fn compute_with_measure<F>(
+        &mut self,
+        root: NodeId,
+        available_space: Size<AvailableSpace>,
+        mut measure: F,
+    ) -> Result<(), LayoutError>
+    where
+        F: FnMut(&str, f32, f32, Option<f32>) -> (f32, f32),
+    {
+        self.taffy.compute_layout_with_measure(
+            root,
+            available_space,
+            |known_dimensions, available_space, _node_id, node_context, _style| {
+                let Some(NodeContext::Text { text, font_size, line_height, wrap }) = node_context else {
+                    // No context or non-text node - return zero size
+                    return Size { width: 0.0, height: 0.0 };
+                };
+
+                // Determine max width for text measurement
+                let max_width = if *wrap {
+                    // For wrapping text, use available width
+                    match available_space.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        AvailableSpace::MinContent => Some(0.0),
+                        AvailableSpace::MaxContent => None,
+                    }
+                } else {
+                    None
+                };
+
+                // Use known dimensions if already computed
+                let width = known_dimensions.width.unwrap_or_else(|| {
+                    let (w, _) = measure(text, *font_size, *line_height, max_width);
+                    w
+                });
+                let height = known_dimensions.height.unwrap_or_else(|| {
+                    let (_, h) = measure(text, *font_size, *line_height, max_width);
+                    h
+                });
+
+                Size { width, height }
+            },
+        )?;
+        Ok(())
+    }
+
     /// Returns the computed layout for a node.
     ///
     /// # Errors
@@ -79,7 +174,7 @@ impl Layout {
     }
 
     /// Returns a mutable reference to the underlying TaffyTree.
-    pub fn taffy_mut(&mut self) -> &mut TaffyTree {
+    pub fn taffy_mut(&mut self) -> &mut TaffyTree<NodeContext> {
         &mut self.taffy
     }
 }

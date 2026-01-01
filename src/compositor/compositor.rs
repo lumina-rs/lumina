@@ -2461,6 +2461,48 @@ impl Compositor {
         let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
+        // Compute global max_z across all groups for consistent normalization
+        let max_z = converted_groups
+            .iter()
+            .flat_map(|(_, instances)| instances.iter().map(|q| q.position[2]))
+            .fold(1.0_f32, |acc, z| acc.max(z));
+
+        // =========================================================================
+        // Pre-accumulate ALL instances before any render passes
+        // =========================================================================
+        // Buffer writes are immediate but render passes are deferred. Without this
+        // pre-accumulation, each group would overwrite the previous group's data.
+        self.state.scaled_quad_buffer.clear();
+        let mut group_ranges: Vec<(Option<[f32; 4]>, u32, u32)> = Vec::with_capacity(converted_groups.len());
+
+        for (clip_rect, instances) in &converted_groups {
+            if instances.is_empty() {
+                continue;
+            }
+            let start = self.state.scaled_quad_buffer.len() as u32;
+            self.state.scaled_quad_buffer.extend(instances.iter().map(|q| {
+                let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
+                // Normalize z to [0, 1] range to avoid GPU clipping
+                scaled.position[2] = if max_z > 0.0 {
+                    (q.position[2] / max_z) * 0.999 + 0.0005
+                } else {
+                    0.5
+                };
+                scaled
+            }));
+            let count = self.state.scaled_quad_buffer.len() as u32 - start;
+            group_ranges.push((*clip_rect, start, count));
+        }
+
+        // Single upload of all instance data
+        if !self.state.scaled_quad_buffer.is_empty() {
+            queue.write_buffer(
+                resources.background_buffer.raw_buffer(),
+                0,
+                bytemuck::cast_slice(&self.state.scaled_quad_buffer),
+            );
+        }
+
         // Prepare push constants
         let push_constants = SdfPushConstants::without_cursor(
             [width as f32, height as f32],
@@ -2494,28 +2536,8 @@ impl Compositor {
             occlusion_query_set: None,
         });
 
-        // Render each group with its scissor rect
-        for (clip_rect, instances) in &converted_groups {
-            let count = instances.len();
-
-            if count == 0 {
-                continue;
-            }
-
-            // Upload instance data
-            if needs_scaling {
-                self.state.scaled_quad_buffer.clear();
-                self.state.scaled_quad_buffer
-                    .extend(instances.iter().map(|i| i.scaled(scale)));
-                queue.write_buffer(
-                    resources.background_buffer.raw_buffer(),
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_quad_buffer),
-                );
-            } else {
-                queue.write_buffer(resources.background_buffer.raw_buffer(), 0, bytemuck::cast_slice(instances));
-            }
-
+        // Render each group with its scissor rect using pre-computed instance ranges
+        for (clip_rect, start, count) in &group_ranges {
             // Set scissor rect if clipping is enabled
             if let Some([x, y, w, h]) = clip_rect {
                 // Convert from logical to physical pixels
@@ -2536,14 +2558,14 @@ impl Compositor {
                 render_pass.set_scissor_rect(0, 0, width, height);
             }
 
-            // Draw this group
+            // Draw this group's instance range
             render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
             render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
             render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-            render_pass.draw(0..6, 0..count as u32);
+            render_pass.draw(0..6, *start..*start + *count);
         }
 
         // Drop render_pass before using encoder again

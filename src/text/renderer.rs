@@ -1,8 +1,67 @@
 //! Text rendering context with cosmic-text integration.
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
+
+/// Maximum number of cached text buffers before LRU eviction kicks in.
+const BUFFER_CACHE_MAX_ENTRIES: usize = 512;
+
+/// Cache key for shaped text buffers.
+///
+/// Uses bit representation of floats for exact equality comparison,
+/// avoiding floating-point comparison issues.
+#[derive(Clone, Eq, PartialEq, Hash)]
+struct BufferCacheKey {
+    /// Hash of text content.
+    content_hash: u64,
+    /// Font size as bits (for exact floating point comparison).
+    font_size_bits: u32,
+    /// Line height as bits.
+    line_height_bits: u32,
+    /// Max width as bits (None = no wrapping).
+    max_width_bits: Option<u32>,
+    /// Scale factor as bits (cache is invalidated on scale change).
+    scale_bits: u32,
+}
+
+impl BufferCacheKey {
+    fn new(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32) -> Self {
+        // Use a fast hash for the content
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        content.hash(&mut hasher);
+
+        Self {
+            content_hash: hasher.finish(),
+            font_size_bits: font_size.to_bits(),
+            line_height_bits: line_height.to_bits(),
+            max_width_bits: max_width.map(|w| w.to_bits()),
+            scale_bits: scale.to_bits(),
+        }
+    }
+}
+
+/// Entry in the buffer cache with LRU tracking.
+struct BufferCacheEntry {
+    buffer: Buffer,
+    /// Frame number when this entry was last accessed.
+    last_access_frame: u64,
+}
+
+/// Statistics for buffer cache performance monitoring.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BufferCacheStats {
+    /// Number of cache hits this session.
+    pub hits: u64,
+    /// Number of cache misses this session.
+    pub misses: u64,
+    /// Current number of cached buffers.
+    pub entries: usize,
+    /// Number of entries evicted due to LRU.
+    pub evictions: u64,
+}
 
 /// Cursor affinity indicates which side of a grapheme boundary the cursor prefers.
 ///
@@ -123,11 +182,27 @@ use crate::backend::buffers::SdfTextInstance;
 /// Handles text shaping, glyph rasterization, and atlas management. Supports
 /// HiDPI displays by internally scaling font metrics for crisp rendering while
 /// keeping all API coordinates in logical pixels.
+///
+/// ## Buffer Caching
+///
+/// Text shaping (via HarfBuzz) is expensive. This renderer caches shaped buffers
+/// keyed by content hash, font size, line height, and max width. Cache hits return
+/// cloned buffers without re-shaping.
+///
+/// The cache uses LRU eviction when it exceeds 512 entries. Call `advance_frame()`
+/// each frame to enable proper LRU tracking, or use `trim_buffer_cache()` to
+/// manually evict old entries.
 pub struct TextRenderer {
     font_system: FontSystem,
     swash_cache: SwashCache,
     /// Display scale factor (1.0 = standard, 2.0 = Retina)
     scale_factor: f32,
+    /// Cache of shaped text buffers to avoid re-shaping every frame.
+    buffer_cache: HashMap<BufferCacheKey, BufferCacheEntry>,
+    /// Current frame number for LRU tracking.
+    current_frame: u64,
+    /// Cache statistics.
+    cache_stats: BufferCacheStats,
 }
 
 impl TextRenderer {
@@ -137,6 +212,122 @@ impl TextRenderer {
             font_system: FontSystem::new(),
             swash_cache: SwashCache::new(),
             scale_factor: 1.0,
+            buffer_cache: HashMap::new(),
+            current_frame: 0,
+            cache_stats: BufferCacheStats::default(),
+        }
+    }
+
+    /// Advances the frame counter for LRU cache tracking.
+    ///
+    /// Call this once per frame to enable proper cache eviction based on
+    /// access recency. Entries not accessed for several frames will be
+    /// evicted when the cache is full.
+    pub fn advance_frame(&mut self) {
+        self.current_frame += 1;
+    }
+
+    /// Returns buffer cache statistics for performance monitoring.
+    ///
+    /// Use this to verify caching is working (high hit rate) and monitor
+    /// memory usage (entry count).
+    pub fn buffer_cache_stats(&self) -> BufferCacheStats {
+        BufferCacheStats {
+            entries: self.buffer_cache.len(),
+            ..self.cache_stats
+        }
+    }
+
+    /// Clears the buffer cache.
+    ///
+    /// Call this when fonts change, or to free memory. The cache will
+    /// rebuild automatically as text is rendered.
+    pub fn clear_buffer_cache(&mut self) {
+        self.buffer_cache.clear();
+        self.cache_stats = BufferCacheStats::default();
+    }
+
+    /// Trims buffer cache entries older than the specified number of frames.
+    ///
+    /// Similar to cosmic-text's shape run cache trimming. Call periodically
+    /// (e.g., every 60 frames) to prevent unbounded cache growth for
+    /// dynamic text content.
+    ///
+    /// # Arguments
+    /// * `max_age` - Maximum frame age. Entries not accessed within this
+    ///   many frames will be evicted.
+    pub fn trim_buffer_cache(&mut self, max_age: u64) {
+        let threshold = self.current_frame.saturating_sub(max_age);
+        let before = self.buffer_cache.len();
+        self.buffer_cache.retain(|_, entry| entry.last_access_frame >= threshold);
+        let evicted = before - self.buffer_cache.len();
+        self.cache_stats.evictions += evicted as u64;
+    }
+
+    /// Internal: Get or create a cached buffer.
+    fn get_or_create_buffer(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+    ) -> Buffer {
+        let key = BufferCacheKey::new(text, font_size, line_height, max_width, self.scale_factor);
+
+        // Check cache first
+        if let Some(entry) = self.buffer_cache.get_mut(&key) {
+            entry.last_access_frame = self.current_frame;
+            self.cache_stats.hits += 1;
+            return entry.buffer.clone();
+        }
+
+        self.cache_stats.misses += 1;
+
+        // Cache miss - create new buffer
+        let scale = self.scale_factor;
+        let metrics = Metrics::new(font_size * scale, line_height * scale);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+
+        if let Some(width) = max_width {
+            buffer.set_size(&mut self.font_system, Some(width * scale), None);
+        }
+
+        buffer.set_text(
+            &mut self.font_system,
+            text,
+            &Attrs::new(),
+            Shaping::Advanced,
+            None,
+        );
+
+        // Evict old entries if cache is full
+        if self.buffer_cache.len() >= BUFFER_CACHE_MAX_ENTRIES {
+            self.evict_lru_entries();
+        }
+
+        // Store in cache
+        let entry = BufferCacheEntry {
+            buffer: buffer.clone(),
+            last_access_frame: self.current_frame,
+        };
+        self.buffer_cache.insert(key, entry);
+
+        buffer
+    }
+
+    /// Evict least recently used entries to make room for new ones.
+    fn evict_lru_entries(&mut self) {
+        // Evict ~25% of entries (oldest by last_access_frame)
+        let target_size = BUFFER_CACHE_MAX_ENTRIES * 3 / 4;
+        let mut entries: Vec<_> = self.buffer_cache.iter()
+            .map(|(k, v)| (k.clone(), v.last_access_frame))
+            .collect();
+        entries.sort_by_key(|(_, frame)| *frame);
+
+        let to_remove = self.buffer_cache.len().saturating_sub(target_size);
+        for (key, _) in entries.into_iter().take(to_remove) {
+            self.buffer_cache.remove(&key);
+            self.cache_stats.evictions += 1;
         }
     }
 
@@ -154,7 +345,12 @@ impl TextRenderer {
     /// text_renderer.set_scale_factor(scale);
     /// ```
     pub fn set_scale_factor(&mut self, scale: f32) {
-        self.scale_factor = scale.max(0.001);
+        let new_scale = scale.max(0.001);
+        // Clear buffer cache if scale changed (all cached metrics are invalid)
+        if (new_scale - self.scale_factor).abs() > f32::EPSILON {
+            self.clear_buffer_cache();
+        }
+        self.scale_factor = new_scale;
     }
 
     /// Returns the current display scale factor.
@@ -202,20 +398,7 @@ impl TextRenderer {
     /// );
     /// ```
     pub fn create_buffer(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
-        // Scale font metrics for HiDPI (internal physical resolution)
-        let scale = self.scale_factor;
-        let metrics = Metrics::new(font_size * scale, line_height * scale);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
-
-        buffer.set_text(
-            &mut self.font_system,
-            text,
-            &Attrs::new(),
-            Shaping::Advanced,
-            None, // Use default alignment
-        );
-
-        buffer
+        self.get_or_create_buffer(text, font_size, line_height, None)
     }
 
     /// Creates a text buffer with rich text (multiple styled spans).
@@ -281,22 +464,7 @@ impl TextRenderer {
         line_height: f32,
         width: f32,
     ) -> Buffer {
-        // Scale font metrics for HiDPI (internal physical resolution)
-        let scale = self.scale_factor;
-        let metrics = Metrics::new(font_size * scale, line_height * scale);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
-
-        // Scale width to physical pixels for proper wrapping
-        buffer.set_size(&mut self.font_system, Some(width * scale), None);
-        buffer.set_text(
-            &mut self.font_system,
-            text,
-            &Attrs::new(),
-            Shaping::Advanced,
-            None,
-        );
-
-        buffer
+        self.get_or_create_buffer(text, font_size, line_height, Some(width))
     }
 
     /// Update the text content of an existing buffer.
@@ -2419,5 +2587,127 @@ mod tests {
             (h1 - h2).abs() < 5.0,
             "Logical heights should be similar: 1x={h1}, 2x={h2}"
         );
+    }
+
+    // =========================================================================
+    // Buffer Cache Tests
+    // =========================================================================
+
+    #[test]
+    fn buffer_cache_hits_on_identical_calls() {
+        let mut renderer = TextRenderer::new();
+
+        // First call - cache miss
+        let _ = renderer.create_buffer("Hello", 16.0, 20.0);
+        let stats1 = renderer.buffer_cache_stats();
+        assert_eq!(stats1.misses, 1);
+        assert_eq!(stats1.hits, 0);
+
+        // Second call - should be cache hit
+        let _ = renderer.create_buffer("Hello", 16.0, 20.0);
+        let stats2 = renderer.buffer_cache_stats();
+        assert_eq!(stats2.misses, 1);
+        assert_eq!(stats2.hits, 1);
+    }
+
+    #[test]
+    fn buffer_cache_misses_on_different_text() {
+        let mut renderer = TextRenderer::new();
+
+        let _ = renderer.create_buffer("Hello", 16.0, 20.0);
+        let _ = renderer.create_buffer("World", 16.0, 20.0);
+
+        let stats = renderer.buffer_cache_stats();
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.hits, 0);
+        assert_eq!(stats.entries, 2);
+    }
+
+    #[test]
+    fn buffer_cache_misses_on_different_font_size() {
+        let mut renderer = TextRenderer::new();
+
+        let _ = renderer.create_buffer("Hello", 16.0, 20.0);
+        let _ = renderer.create_buffer("Hello", 18.0, 20.0);
+
+        let stats = renderer.buffer_cache_stats();
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.entries, 2);
+    }
+
+    #[test]
+    fn buffer_cache_cleared_on_scale_change() {
+        let mut renderer = TextRenderer::new();
+
+        let _ = renderer.create_buffer("Hello", 16.0, 20.0);
+        assert_eq!(renderer.buffer_cache_stats().entries, 1);
+
+        renderer.set_scale_factor(2.0);
+        assert_eq!(renderer.buffer_cache_stats().entries, 0);
+    }
+
+    #[test]
+    fn buffer_cache_with_width() {
+        let mut renderer = TextRenderer::new();
+
+        // Different widths should be separate cache entries
+        let _ = renderer.create_buffer_with_width("Hello World", 16.0, 20.0, 100.0);
+        let _ = renderer.create_buffer_with_width("Hello World", 16.0, 20.0, 200.0);
+        let _ = renderer.create_buffer_with_width("Hello World", 16.0, 20.0, 100.0); // hit
+
+        let stats = renderer.buffer_cache_stats();
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.hits, 1);
+    }
+
+    #[test]
+    fn buffer_cache_clear() {
+        let mut renderer = TextRenderer::new();
+
+        let _ = renderer.create_buffer("One", 16.0, 20.0);
+        let _ = renderer.create_buffer("Two", 16.0, 20.0);
+        assert_eq!(renderer.buffer_cache_stats().entries, 2);
+
+        renderer.clear_buffer_cache();
+        assert_eq!(renderer.buffer_cache_stats().entries, 0);
+    }
+
+    #[test]
+    fn buffer_cache_trim() {
+        let mut renderer = TextRenderer::new();
+
+        // Create buffers on frame 0
+        let _ = renderer.create_buffer("Frame0", 16.0, 20.0);
+        renderer.advance_frame();
+
+        // Create buffer on frame 1
+        let _ = renderer.create_buffer("Frame1", 16.0, 20.0);
+        renderer.advance_frame();
+        renderer.advance_frame();
+        renderer.advance_frame();
+
+        // Now at frame 4, trim entries older than 2 frames
+        // Frame0 was created at frame 0, Frame1 at frame 1
+        // Trim threshold: frame 4 - 2 = 2, so Frame0 (0) and Frame1 (1) should be trimmed
+        renderer.trim_buffer_cache(2);
+
+        // Both should be evicted
+        assert_eq!(renderer.buffer_cache_stats().entries, 0);
+    }
+
+    #[test]
+    fn buffer_cache_advance_frame() {
+        let mut renderer = TextRenderer::new();
+
+        renderer.advance_frame();
+        renderer.advance_frame();
+
+        // Current frame should be 2
+        // Create a buffer and verify it uses current frame for LRU
+        let _ = renderer.create_buffer("Test", 16.0, 20.0);
+
+        // Access again on same frame - still a hit
+        let _ = renderer.create_buffer("Test", 16.0, 20.0);
+        assert_eq!(renderer.buffer_cache_stats().hits, 1);
     }
 }
