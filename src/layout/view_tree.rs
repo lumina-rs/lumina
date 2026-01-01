@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use glam::Vec2;
 use taffy::prelude::*;
 
-use crate::api::events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+use crate::api::events::{
+    EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent,
+};
 use crate::api::shortcuts::Key;
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
 use crate::api::{InteractionState, Overflow, PlatformOutput, Quad, Style, View, ViewId};
@@ -20,8 +22,12 @@ use super::animation::ViewAnimationState;
 use super::overlay::{OverlayLayer, OverlayResolver};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
-use super::tree_helpers::{build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive};
-use super::types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
+use super::tree_helpers::{
+    build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive,
+};
+use super::types::{
+    ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform,
+};
 
 // ==========================================================================
 // Scroll Offset Interpolation
@@ -221,11 +227,7 @@ impl ViewTree {
     fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
         self.view_to_node.clear();
         self.key_to_id.clear();
-        let root_node = build_node_recursive(
-            &self.root,
-            &mut self.layout,
-            &mut self.view_to_node,
-        )?;
+        let root_node = build_node_recursive(&self.root, &mut self.layout, &mut self.view_to_node)?;
         self.root_node = Some(root_node);
 
         // Populate key_to_id mapping (collect into Vec first to avoid borrow issues)
@@ -275,25 +277,35 @@ impl ViewTree {
         let old_key_to_id = std::mem::take(&mut self.key_to_id);
 
         // Save state that needs to be transferred by key
-        let old_hovered_key = self.hovered_view
+        let old_hovered_key = self
+            .hovered_view
             .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
-        let old_focused_key = self.focused_view
+        let old_focused_key = self
+            .focused_view
             .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
         let old_focus_visible = self.focus_visible;
 
         // Collect keyed pressed/selected/disabled views
-        let old_pressed_keys: Vec<_> = self.pressed_views.iter()
+        let old_pressed_keys: Vec<_> = self
+            .pressed_views
+            .iter()
             .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
             .collect();
-        let old_selected_keys: Vec<_> = self.selected_views.iter()
+        let old_selected_keys: Vec<_> = self
+            .selected_views
+            .iter()
             .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
             .collect();
-        let old_disabled_keys: Vec<_> = self.disabled_views.iter()
+        let old_disabled_keys: Vec<_> = self
+            .disabled_views
+            .iter()
             .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
             .collect();
 
         // Collect keyed animation states
-        let old_animation_keys: Vec<_> = self.animation_states.iter()
+        let old_animation_keys: Vec<_> = self
+            .animation_states
+            .iter()
             .filter_map(|(id, state)| {
                 self.find_key_for_id(&old_key_to_id, *id)
                     .map(|key| (key, state.clone()))
@@ -301,7 +313,8 @@ impl ViewTree {
             .collect();
 
         // Preserve captured view by key (for drag operations across rebuilds)
-        let old_captured_key = self.captured_view
+        let old_captured_key = self
+            .captured_view
             .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
 
         // Clear all state (ViewIds are about to become invalid)
@@ -363,8 +376,13 @@ impl ViewTree {
     }
 
     /// Finds the key for a ViewId by reverse lookup in a key→id map.
-    fn find_key_for_id(&self, key_to_id: &HashMap<Cow<'static, str>, ViewId>, id: ViewId) -> Option<Cow<'static, str>> {
-        key_to_id.iter()
+    fn find_key_for_id(
+        &self,
+        key_to_id: &HashMap<Cow<'static, str>, ViewId>,
+        id: ViewId,
+    ) -> Option<Cow<'static, str>> {
+        key_to_id
+            .iter()
             .find(|(_, v)| **v == id)
             .map(|(k, _)| k.clone())
     }
@@ -589,7 +607,8 @@ impl ViewTree {
         } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
             offset.advance(x, y);
         } else {
-            self.scroll_offsets.insert(view_id, InterpolatedOffset::new(x, y));
+            self.scroll_offsets
+                .insert(view_id, InterpolatedOffset::new(x, y));
         }
     }
 
@@ -648,7 +667,8 @@ impl ViewTree {
         } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
             offset.current = (x, y);
         } else {
-            self.scroll_offsets.insert(view_id, InterpolatedOffset::new(x, y));
+            self.scroll_offsets
+                .insert(view_id, InterpolatedOffset::new(x, y));
         }
     }
 
@@ -792,12 +812,17 @@ impl ViewTree {
     fn generate_quads_internal(&self, apply_transform: bool) -> Vec<Quad> {
         let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
         if self.root_node.is_some() {
-            self.generate_quads_recursive(&self.root, 0.0, 0.0, 0.0, &mut quads_with_z, apply_transform);
+            self.generate_quads_recursive(
+                &self.root,
+                0.0,
+                0.0,
+                0.0,
+                &mut quads_with_z,
+                apply_transform,
+            );
         }
         // Sort by z_index using stable sort to maintain tree order for equal z values
-        quads_with_z.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         // Strip z_index and return just the quads
         quads_with_z.into_iter().map(|(_, quad)| quad).collect()
     }
@@ -835,9 +860,18 @@ impl ViewTree {
         // Apply render transform if present AND requested
         let (x, y, width, height, opacity_mult, scale) = if apply_transform {
             if let Some(transform) = &self.render_transform {
-                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+                let bounds =
+                    self.cached_root_bounds
+                        .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
                 let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-                (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity, transform.scale)
+                (
+                    tx,
+                    ty,
+                    base_width * transform.scale,
+                    base_height * transform.scale,
+                    transform.opacity,
+                    transform.scale,
+                )
             } else {
                 (base_x, base_y, base_width, base_height, 1.0, 1.0)
             }
@@ -906,7 +940,9 @@ impl ViewTree {
 
         // Apply scroll offset to children's coordinates (if this view is a scroll container)
         // Non-animated: use current offset directly
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.current) {
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) =
+            self.scroll_offsets.get(&view.id()).map(|o| o.current)
+        {
             (base_x + scroll_x, base_y + scroll_y)
         } else {
             (base_x, base_y)
@@ -914,7 +950,14 @@ impl ViewTree {
 
         // Recurse into children with accumulated z (using base coordinates for layout)
         for child in &view.children {
-            self.generate_quads_recursive(child, child_x, child_y, effective_z, quads, apply_transform);
+            self.generate_quads_recursive(
+                child,
+                child_x,
+                child_y,
+                effective_z,
+                quads,
+                apply_transform,
+            );
         }
     }
 
@@ -939,9 +982,7 @@ impl ViewTree {
         }
 
         // Sort by z_index (stable sort maintains tree order for equal z values)
-        quads_with_z.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
         // Group by clip_rect (maintaining z-sorted order within each group)
         let mut groups: Vec<ClippedQuadGroup> = Vec::new();
@@ -979,9 +1020,17 @@ impl ViewTree {
 
         // Apply render transform if present
         let (x, y, width, height, opacity_mult) = if let Some(transform) = &self.render_transform {
-            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let bounds =
+                self.cached_root_bounds
+                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
             let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-            (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity)
+            (
+                tx,
+                ty,
+                base_width * transform.scale,
+                base_height * transform.scale,
+                transform.opacity,
+            )
         } else {
             (base_x, base_y, base_width, base_height, 1.0)
         };
@@ -1021,7 +1070,9 @@ impl ViewTree {
 
         // Apply scroll offset to children's coordinates (if this view is a scroll container)
         // Non-animated: use current offset directly
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.current) {
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) =
+            self.scroll_offsets.get(&view.id()).map(|o| o.current)
+        {
             (base_x + scroll_x, base_y + scroll_y)
         } else {
             (base_x, base_y)
@@ -1030,7 +1081,14 @@ impl ViewTree {
         // Recurse into children with accumulated z and potentially new clip rect
         // (using base coordinates for layout traversal)
         for child in &view.children {
-            self.generate_clipped_quads_recursive(child, child_x, child_y, effective_z, child_clip, quads);
+            self.generate_clipped_quads_recursive(
+                child,
+                child_x,
+                child_y,
+                effective_z,
+                child_clip,
+                quads,
+            );
         }
     }
 
@@ -1141,9 +1199,7 @@ impl ViewTree {
         }
 
         // Sort by z_index (stable sort maintains tree order for equal z values)
-        quads_with_z.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
         // Group by clip_rect (maintaining z-sorted order within each group)
         let mut groups: Vec<ClippedQuadGroup> = Vec::new();
@@ -1169,7 +1225,16 @@ impl ViewTree {
     pub fn generate_clipped_positioned_text(&self, alpha: f32) -> Vec<PositionedText> {
         let mut text_items = Vec::new();
         if self.root_node.is_some() {
-            self.generate_clipped_text_recursive(&self.root, 0.0, 0.0, 0.0, None, &mut text_items, true, alpha);
+            self.generate_clipped_text_recursive(
+                &self.root,
+                0.0,
+                0.0,
+                0.0,
+                None,
+                &mut text_items,
+                true,
+                alpha,
+            );
         }
         text_items
     }
@@ -1220,9 +1285,18 @@ impl ViewTree {
         // Apply render transform if present
         let (x, y, width, height, scale, opacity_mult) = if apply_transform {
             if let Some(transform) = &self.render_transform {
-                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                let bounds =
+                    self.cached_root_bounds
+                        .unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
                 let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-                (tx, ty, view_width * transform.scale, view_height * transform.scale, transform.scale, transform.opacity)
+                (
+                    tx,
+                    ty,
+                    view_width * transform.scale,
+                    view_height * transform.scale,
+                    transform.scale,
+                    transform.opacity,
+                )
             } else {
                 (base_x, base_y, view_width, view_height, 1.0, 1.0)
             }
@@ -1263,7 +1337,12 @@ impl ViewTree {
             // Apply render transform if present AND requested
             let (final_text_x, final_text_y) = if apply_transform {
                 if let Some(transform) = &self.render_transform {
-                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(
+                        0.0,
+                        0.0,
+                        view_width,
+                        view_height,
+                    ));
                     transform.apply_scale(layout_text_x, layout_text_y, &bounds)
                 } else {
                     (layout_text_x, layout_text_y)
@@ -1285,9 +1364,20 @@ impl ViewTree {
                 if needs_clipping {
                     if apply_transform {
                         if let Some(transform) = &self.render_transform {
-                            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
-                            let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                            Some([clip_x, clip_y, content_width * scale, content_height * scale])
+                            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(
+                                0.0,
+                                0.0,
+                                view_width,
+                                view_height,
+                            ));
+                            let (clip_x, clip_y) =
+                                transform.apply_scale(content_x, content_y, &bounds);
+                            Some([
+                                clip_x,
+                                clip_y,
+                                content_width * scale,
+                                content_height * scale,
+                            ])
                         } else {
                             Some([content_x, content_y, content_width, content_height])
                         }
@@ -1302,7 +1392,9 @@ impl ViewTree {
             // Effective width based on text overflow mode
             let effective_width = match tc.overflow {
                 TextOverflow::Wrap { .. } => text_width.min(content_width),
-                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => text_width,
+                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
+                    text_width
+                }
             };
 
             // Apply opacity to color
@@ -1334,7 +1426,11 @@ impl ViewTree {
 
         // Apply scroll offset to children's coordinates (if this view is a scroll container)
         // Interpolate to match quad rendering and prevent text/quad desync
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.interpolate(alpha)) {
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self
+            .scroll_offsets
+            .get(&view.id())
+            .map(|o| o.interpolate(alpha))
+        {
             (base_x + scroll_x, base_y + scroll_y)
         } else {
             (base_x, base_y)
@@ -1342,7 +1438,16 @@ impl ViewTree {
 
         // Recurse with updated clip bounds
         for child in &view.children {
-            self.generate_clipped_text_recursive(child, child_x, child_y, effective_z, child_clip, text_items, apply_transform, alpha);
+            self.generate_clipped_text_recursive(
+                child,
+                child_x,
+                child_y,
+                effective_z,
+                child_clip,
+                text_items,
+                apply_transform,
+                alpha,
+            );
         }
     }
 
@@ -1375,9 +1480,18 @@ impl ViewTree {
         // Apply render transform if present AND requested
         let (x, y, width, height, opacity_mult, scale) = if apply_transform {
             if let Some(transform) = &self.render_transform {
-                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+                let bounds =
+                    self.cached_root_bounds
+                        .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
                 let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-                (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity, transform.scale)
+                (
+                    tx,
+                    ty,
+                    base_width * transform.scale,
+                    base_height * transform.scale,
+                    transform.opacity,
+                    transform.scale,
+                )
             } else {
                 (base_x, base_y, base_width, base_height, 1.0, 1.0)
             }
@@ -1455,7 +1569,11 @@ impl ViewTree {
 
         // Apply scroll offset to children's coordinates (if this view is a scroll container)
         // Interpolate between prev and current for smooth scrolling
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.interpolate(alpha)) {
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self
+            .scroll_offsets
+            .get(&view.id())
+            .map(|o| o.interpolate(alpha))
+        {
             (base_x + scroll_x, base_y + scroll_y)
         } else {
             (base_x, base_y)
@@ -1464,7 +1582,14 @@ impl ViewTree {
         // Recurse into children with accumulated z and potentially new clip rect
         for child in &view.children {
             self.generate_animated_clipped_quads_recursive(
-                child, child_x, child_y, effective_z, child_clip, quads, apply_transform, alpha,
+                child,
+                child_x,
+                child_y,
+                effective_z,
+                child_clip,
+                quads,
+                apply_transform,
+                alpha,
             );
         }
     }
@@ -1493,7 +1618,14 @@ impl ViewTree {
     fn generate_positioned_text_internal(&self, apply_transform: bool) -> Vec<PositionedText> {
         let mut text_items = Vec::new();
         if self.root_node.is_some() {
-            self.generate_text_recursive(&self.root, 0.0, 0.0, 0.0, &mut text_items, apply_transform);
+            self.generate_text_recursive(
+                &self.root,
+                0.0,
+                0.0,
+                0.0,
+                &mut text_items,
+                apply_transform,
+            );
         }
         text_items
     }
@@ -1570,7 +1702,12 @@ impl ViewTree {
             // Apply render transform if present AND requested
             let (final_text_x, final_text_y, scale, opacity_mult) = if apply_transform {
                 if let Some(transform) = &self.render_transform {
-                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(
+                        0.0,
+                        0.0,
+                        view_width,
+                        view_height,
+                    ));
                     let (tx, ty) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
                     (tx, ty, transform.scale, transform.opacity)
                 } else {
@@ -1585,7 +1722,9 @@ impl ViewTree {
             // For Wrap mode, clamp to content_width so text wraps at the content boundary.
             let effective_width = match tc.overflow {
                 TextOverflow::Wrap { .. } => text_width.min(content_width),
-                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => text_width,
+                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
+                    text_width
+                }
             };
 
             // Only set clip_bounds for text that actually needs clipping
@@ -1600,9 +1739,19 @@ impl ViewTree {
             let clip_bounds = if needs_clipping {
                 if apply_transform {
                     if let Some(transform) = &self.render_transform {
-                        let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
+                        let bounds = self.cached_root_bounds.unwrap_or(Rect::new(
+                            0.0,
+                            0.0,
+                            view_width,
+                            view_height,
+                        ));
                         let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                        Some([clip_x, clip_y, content_width * scale, content_height * scale])
+                        Some([
+                            clip_x,
+                            clip_y,
+                            content_width * scale,
+                            content_height * scale,
+                        ])
                     } else {
                         Some([content_x, content_y, content_width, content_height])
                     }
@@ -1646,7 +1795,9 @@ impl ViewTree {
 
         // Apply scroll offset to children's coordinates (if this view is a scroll container)
         // Non-animated: use current offset directly
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.current) {
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) =
+            self.scroll_offsets.get(&view.id()).map(|o| o.current)
+        {
             (base_x + scroll_x, base_y + scroll_y)
         } else {
             (base_x, base_y)
@@ -1654,7 +1805,14 @@ impl ViewTree {
 
         // Recurse with base coordinates for layout traversal
         for child in &view.children {
-            self.generate_text_recursive(child, child_x, child_y, effective_z, text_items, apply_transform);
+            self.generate_text_recursive(
+                child,
+                child_x,
+                child_y,
+                effective_z,
+                text_items,
+                apply_transform,
+            );
         }
     }
 
@@ -1668,7 +1826,10 @@ impl ViewTree {
     /// Used for render-to-texture where the ViewTree is rendered at 100% scale
     /// to an offscreen texture, then the transform is applied during compositing.
     pub fn generate_render_data_untransformed(&self) -> (Vec<Quad>, Vec<PositionedText>) {
-        (self.generate_quads_untransformed(), self.generate_positioned_text_untransformed())
+        (
+            self.generate_quads_untransformed(),
+            self.generate_positioned_text_untransformed(),
+        )
     }
 
     /// Convenience method to generate animated quads and positioned text.
@@ -1677,14 +1838,20 @@ impl ViewTree {
     /// interactive style transitions (hover, focus, pressed, etc.) to the quads.
     /// Use this when your UI has interactive elements with style overrides.
     pub fn generate_animated_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
-        (self.generate_animated_quads(), self.generate_positioned_text())
+        (
+            self.generate_animated_quads(),
+            self.generate_positioned_text(),
+        )
     }
 
     /// Generates animated quads and text ignoring any render transform.
     ///
     /// Used for render-to-texture with animated styles.
     pub fn generate_animated_render_data_untransformed(&self) -> (Vec<Quad>, Vec<PositionedText>) {
-        (self.generate_animated_quads_untransformed(), self.generate_positioned_text_untransformed())
+        (
+            self.generate_animated_quads_untransformed(),
+            self.generate_positioned_text_untransformed(),
+        )
     }
 
     /// Merges render data from multiple trees into a single batch.
@@ -1819,7 +1986,9 @@ impl ViewTree {
     pub fn node_at(&self, x: f32, y: f32) -> Option<ViewId> {
         // Inverse-transform the test point if we have a render transform
         let (test_x, test_y) = if let Some(transform) = &self.render_transform {
-            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0));
+            let bounds = self
+                .cached_root_bounds
+                .unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0));
             transform.inverse_transform(x, y, &bounds)?
         } else {
             (x, y)
@@ -1944,7 +2113,9 @@ impl ViewTree {
         if view.id() == target {
             return true;
         }
-        view.children.iter().any(|c| self.view_contains_recursive(c, target))
+        view.children
+            .iter()
+            .any(|c| self.view_contains_recursive(c, target))
     }
 
     /// Finds the nearest scrollable ancestor of a view (including itself).
@@ -2038,7 +2209,9 @@ impl ViewTree {
 
         // Check children first (depth-first, deepest match wins)
         for child in &view.children {
-            if let Some(child_id) = self.node_at_recursive(child, child_x, child_y, target_x, target_y) {
+            if let Some(child_id) =
+                self.node_at_recursive(child, child_x, child_y, target_x, target_y)
+            {
                 return Some(child_id);
             }
         }
@@ -2205,9 +2378,10 @@ impl ViewTree {
         }
 
         if let Some(path) = self.get_view_path(view_id)
-            && !path.is_empty() {
-                return Some(path);
-            }
+            && !path.is_empty()
+        {
+            return Some(path);
+        }
 
         Some(self.get_style_summary(view_id))
     }
@@ -2372,7 +2546,8 @@ impl ViewTree {
             // Account for overlay's render transform when hit testing
             let hit = if let Some(transform) = self.overlays[i].tree.transform() {
                 // Transform bounds to screen coordinates
-                let (screen_x, screen_y) = transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
+                let (screen_x, screen_y) =
+                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
                 let screen_bounds = Rect::new(
                     screen_x,
                     screen_y,
@@ -2387,7 +2562,9 @@ impl ViewTree {
             if hit {
                 // Event hits overlay content - route to overlay's tree
                 // The overlay "owns" this event even if no handler consumes it
-                self.overlays[i].tree.handle_pointer_event(event.clone(), kind);
+                self.overlays[i]
+                    .tree
+                    .handle_pointer_event(event.clone(), kind);
                 return true;
             }
 
@@ -2427,7 +2604,11 @@ impl ViewTree {
     }
 
     /// Internal pointer event handling for the main tree.
-    fn handle_pointer_event_internal(&mut self, event: PointerEvent, kind: PointerEventKind) -> bool {
+    fn handle_pointer_event_internal(
+        &mut self,
+        event: PointerEvent,
+        kind: PointerEventKind,
+    ) -> bool {
         let view_id = if let Some(captured) = self.captured_view {
             captured
         } else {
@@ -2482,24 +2663,38 @@ impl ViewTree {
                 || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
 
             if is_context_menu
-                && let Some(result) = self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event)
-                    && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
-                        self.pointer_down_view = None;
-                        return true;
-                    }
+                && let Some(result) =
+                    self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event)
+                && matches!(
+                    result,
+                    EventResult::Consume | EventResult::ConsumeAndCapture
+                )
+            {
+                self.pointer_down_view = None;
+                return true;
+            }
 
             if event.click_count >= 2
-                && let Some(result) = self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event)
-                    && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
-                        self.pointer_down_view = None;
-                        return true;
-                    }
+                && let Some(result) =
+                    self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event)
+                && matches!(
+                    result,
+                    EventResult::Consume | EventResult::ConsumeAndCapture
+                )
+            {
+                self.pointer_down_view = None;
+                return true;
+            }
 
             if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
-                    self.pointer_down_view = None;
-                    return true;
-                }
+                && matches!(
+                    result,
+                    EventResult::Consume | EventResult::ConsumeAndCapture
+                )
+            {
+                self.pointer_down_view = None;
+                return true;
+            }
         }
 
         if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_up.as_ref(), &event) {
@@ -2546,14 +2741,19 @@ impl ViewTree {
         };
 
         if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event) {
-            return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+            return matches!(
+                result,
+                EventResult::Consume | EventResult::ConsumeAndCapture
+            );
         }
         false
     }
 
     fn update_hover(&mut self, x: f32, y: f32, event: &PointerEvent) {
         // Use interactive_view_at so hover states apply to buttons, not their children
-        let new_hovered = self.interactive_view_at(x, y).or_else(|| self.node_at(x, y));
+        let new_hovered = self
+            .interactive_view_at(x, y)
+            .or_else(|| self.node_at(x, y));
 
         if new_hovered != self.hovered_view {
             if let Some(old_id) = self.hovered_view {
@@ -2571,7 +2771,8 @@ impl ViewTree {
     fn compute_click_count(&mut self, x: f32, y: f32) -> u8 {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_click_time);
-        let distance = ((x - self.last_click_pos.0).powi(2) + (y - self.last_click_pos.1).powi(2)).sqrt();
+        let distance =
+            ((x - self.last_click_pos.0).powi(2) + (y - self.last_click_pos.1).powi(2)).sqrt();
 
         if elapsed < self.double_click_interval && distance < self.double_click_distance {
             self.click_count = (self.click_count + 1).min(3);
@@ -2600,7 +2801,8 @@ impl ViewTree {
             // Account for overlay's render transform when hit testing
             let hit = if let Some(transform) = self.overlays[i].tree.transform() {
                 // Transform bounds to screen coordinates
-                let (screen_x, screen_y) = transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
+                let (screen_x, screen_y) =
+                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
                 let screen_bounds = Rect::new(
                     screen_x,
                     screen_y,
@@ -2640,7 +2842,10 @@ impl ViewTree {
         };
 
         if let Some(result) = self.call_scroll_handler(view_id, &event) {
-            return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+            return matches!(
+                result,
+                EventResult::Consume | EventResult::ConsumeAndCapture
+            );
         }
         false
     }
@@ -2670,7 +2875,12 @@ impl ViewTree {
     /// Internal key event handling for the main tree.
     fn handle_key_event_internal(&mut self, event: KeyEvent) -> bool {
         // Tab navigation (works even without focused view)
-        if let KeyEvent::Down { key: Key::Tab, modifiers, .. } = &event {
+        if let KeyEvent::Down {
+            key: Key::Tab,
+            modifiers,
+            ..
+        } = &event
+        {
             self.focus_visible = true;
             if self.focus_next(modifiers.shift).is_some() {
                 return true;
@@ -2699,33 +2909,52 @@ impl ViewTree {
         }
 
         // Space/Enter on focused element triggers click (accessibility)
-        if let KeyEvent::Down { key: Key::Space | Key::Enter, modifiers } = &event
-            && let Some(bounds) = self.get_bounds(focused_id) {
-                let pointer_event = PointerEvent {
-                    x: bounds.x + bounds.width / 2.0,
-                    y: bounds.y + bounds.height / 2.0,
-                    local_x: bounds.width / 2.0, // Center of view for keyboard activation
-                    local_y: bounds.height / 2.0,
-                    button: 0,
-                    click_count: 1,
-                    pointer_type: PointerType::Mouse,
-                    modifiers: *modifiers,
-                };
-                if let Some(result) = self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)
-                    && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture) {
-                        return true;
-                    }
+        if let KeyEvent::Down {
+            key: Key::Space | Key::Enter,
+            modifiers,
+        } = &event
+            && let Some(bounds) = self.get_bounds(focused_id)
+        {
+            let pointer_event = PointerEvent {
+                x: bounds.x + bounds.width / 2.0,
+                y: bounds.y + bounds.height / 2.0,
+                local_x: bounds.width / 2.0, // Center of view for keyboard activation
+                local_y: bounds.height / 2.0,
+                button: 0,
+                click_count: 1,
+                pointer_type: PointerType::Mouse,
+                modifiers: *modifiers,
+            };
+            if let Some(result) =
+                self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)
+                && matches!(
+                    result,
+                    EventResult::Consume | EventResult::ConsumeAndCapture
+                )
+            {
+                return true;
             }
+        }
 
         match &event {
             KeyEvent::Down { .. } => {
-                if let Some(result) = self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event) {
-                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                if let Some(result) =
+                    self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
+                {
+                    return matches!(
+                        result,
+                        EventResult::Consume | EventResult::ConsumeAndCapture
+                    );
                 }
             }
             KeyEvent::Up { .. } => {
-                if let Some(result) = self.call_key_handler(focused_id, |h| h.on_key_up.as_ref(), &event) {
-                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                if let Some(result) =
+                    self.call_key_handler(focused_id, |h| h.on_key_up.as_ref(), &event)
+                {
+                    return matches!(
+                        result,
+                        EventResult::Consume | EventResult::ConsumeAndCapture
+                    );
                 }
             }
             KeyEvent::Char { .. } => {}
@@ -2738,12 +2967,10 @@ impl ViewTree {
             EventResult::Propagate => false,
             EventResult::Consume => true,
             EventResult::ConsumeAndCapture => {
-                eprintln!("[ViewTree] CAPTURE set to {:?}", view_id);
                 self.captured_view = Some(view_id);
                 true
             }
             EventResult::Release => {
-                eprintln!("[ViewTree] CAPTURE released");
                 self.captured_view = None;
                 true
             }
@@ -2757,7 +2984,9 @@ impl ViewTree {
         event: &PointerEvent,
     ) -> Option<EventResult>
     where
-        F: Fn(&'a crate::api::EventHandlers) -> Option<&'a Box<dyn Fn(&PointerEvent) -> EventResult>>,
+        F: Fn(
+            &'a crate::api::EventHandlers,
+        ) -> Option<&'a Box<dyn Fn(&PointerEvent) -> EventResult>>,
     {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
@@ -3051,19 +3280,17 @@ impl ViewTree {
         }
 
         // Find current view's bounds
-        let Some(current) = group_members.iter().find(|(vid, _, _, _, _)| *vid == focused_id)
+        let Some(current) = group_members
+            .iter()
+            .find(|(vid, _, _, _, _)| *vid == focused_id)
         else {
             return false;
         };
         let current_bounds = current.4;
 
         // Find nearest neighbor in the specified direction
-        let next = self.find_nearest_in_direction(
-            current_bounds,
-            &group_members,
-            focused_id,
-            direction,
-        );
+        let next =
+            self.find_nearest_in_direction(current_bounds, &group_members, focused_id, direction);
 
         if let Some(next_id) = next {
             self.focus_visible = true;
@@ -3412,7 +3639,11 @@ impl ViewTree {
 
         if is_continuation {
             // Cycle through 1, 2, 3, then back to 1
-            self.click_count = if self.click_count >= 3 { 1 } else { self.click_count + 1 };
+            self.click_count = if self.click_count >= 3 {
+                1
+            } else {
+                self.click_count + 1
+            };
         } else {
             self.click_count = 1;
         }
@@ -3602,7 +3833,8 @@ impl ViewTree {
         }
 
         // Remove overlays that finished closing
-        self.overlays.retain(|o| !(o.is_closing && o.animation_progress < 0.01));
+        self.overlays
+            .retain(|o| !(o.is_closing && o.animation_progress < 0.01));
 
         any_animating
     }
@@ -3628,7 +3860,10 @@ impl ViewTree {
     }
 
     /// Collects interactive view data without mutating self.
-    fn collect_interactive_views(view: &View, pending: &mut Vec<(ViewId, [crate::api::Transition; 5])>) {
+    fn collect_interactive_views(
+        view: &View,
+        pending: &mut Vec<(ViewId, [crate::api::Transition; 5])>,
+    ) {
         if let Some(interactive) = &view.interactive {
             pending.push((
                 view.id(),
@@ -3780,12 +4015,17 @@ impl ViewTree {
     fn generate_animated_quads_internal(&self, apply_transform: bool) -> Vec<Quad> {
         let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
         if self.root_node.is_some() {
-            self.generate_animated_quads_recursive(&self.root, 0.0, 0.0, 0.0, &mut quads_with_z, apply_transform);
+            self.generate_animated_quads_recursive(
+                &self.root,
+                0.0,
+                0.0,
+                0.0,
+                &mut quads_with_z,
+                apply_transform,
+            );
         }
         // Sort by z_index using stable sort to maintain tree order for equal z values
-        quads_with_z.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         // Strip z_index and return just the quads
         quads_with_z.into_iter().map(|(_, quad)| quad).collect()
     }
@@ -3820,9 +4060,18 @@ impl ViewTree {
         // Apply render transform if present AND requested
         let (x, y, width, height, opacity_mult, scale) = if apply_transform {
             if let Some(transform) = &self.render_transform {
-                let bounds = self.cached_root_bounds.unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+                let bounds =
+                    self.cached_root_bounds
+                        .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
                 let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-                (tx, ty, base_width * transform.scale, base_height * transform.scale, transform.opacity, transform.scale)
+                (
+                    tx,
+                    ty,
+                    base_width * transform.scale,
+                    base_height * transform.scale,
+                    transform.opacity,
+                    transform.scale,
+                )
             } else {
                 (base_x, base_y, base_width, base_height, 1.0, 1.0)
             }
@@ -3897,7 +4146,9 @@ impl ViewTree {
 
         // Apply scroll offset to children's coordinates (if this view is a scroll container)
         // Non-clipped animated: use current offset directly (no interpolation alpha available)
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self.scroll_offsets.get(&view.id()).map(|o| o.current) {
+        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) =
+            self.scroll_offsets.get(&view.id()).map(|o| o.current)
+        {
             (base_x + scroll_x, base_y + scroll_y)
         } else {
             (base_x, base_y)
@@ -3905,7 +4156,14 @@ impl ViewTree {
 
         // Recurse into children with accumulated z (using base coordinates for layout)
         for child in &view.children {
-            self.generate_animated_quads_recursive(child, child_x, child_y, effective_z, quads, apply_transform);
+            self.generate_animated_quads_recursive(
+                child,
+                child_x,
+                child_y,
+                effective_z,
+                quads,
+                apply_transform,
+            );
         }
     }
 
@@ -3920,25 +4178,26 @@ impl ViewTree {
 
         // If view has interactive styles, apply them
         if let Some(interactive) = &view.interactive
-            && let Some(anim_state) = self.animation_states.get(&view.id()) {
-                // Apply in precedence order (later overrides earlier)
-                // The order matches CSS specificity: more specific states win
-                if let Some(selected) = &interactive.selected {
-                    style = style.apply_override(selected, anim_state.selected.position());
-                }
-                if let Some(hover) = &interactive.hover {
-                    style = style.apply_override(hover, anim_state.hover.position());
-                }
-                if let Some(focused) = &interactive.focused {
-                    style = style.apply_override(focused, anim_state.focused.position());
-                }
-                if let Some(pressed) = &interactive.pressed {
-                    style = style.apply_override(pressed, anim_state.pressed.position());
-                }
-                if let Some(disabled) = &interactive.disabled {
-                    style = style.apply_override(disabled, anim_state.disabled.position());
-                }
+            && let Some(anim_state) = self.animation_states.get(&view.id())
+        {
+            // Apply in precedence order (later overrides earlier)
+            // The order matches CSS specificity: more specific states win
+            if let Some(selected) = &interactive.selected {
+                style = style.apply_override(selected, anim_state.selected.position());
             }
+            if let Some(hover) = &interactive.hover {
+                style = style.apply_override(hover, anim_state.hover.position());
+            }
+            if let Some(focused) = &interactive.focused {
+                style = style.apply_override(focused, anim_state.focused.position());
+            }
+            if let Some(pressed) = &interactive.pressed {
+                style = style.apply_override(pressed, anim_state.pressed.position());
+            }
+            if let Some(disabled) = &interactive.disabled {
+                style = style.apply_override(disabled, anim_state.disabled.position());
+            }
+        }
 
         style
     }
