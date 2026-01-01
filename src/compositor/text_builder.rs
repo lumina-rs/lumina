@@ -384,6 +384,89 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Applies rotation to the text.
+    ///
+    /// # Arguments
+    /// * `radians` - Rotation angle in radians (positive = counter-clockwise)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// compositor.text("Rotated")
+    ///     .at(50.0, 50.0)
+    ///     .size(32.0)
+    ///     .rotation(-0.1)  // Slight clockwise tilt
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn rotation(mut self, radians: f32) -> Self {
+        let base = self.make_base_style();
+        let style = self.style.get_or_insert(base);
+        style.transform.rotation = radians;
+        self
+    }
+
+    /// Applies scale to the text.
+    ///
+    /// Use this for animating text size without exhausting the glyph atlas.
+    /// Unlike changing font size (which creates new cache entries), scaling
+    /// reuses existing cached glyphs and transforms them on the GPU.
+    ///
+    /// # Arguments
+    /// * `x` - Horizontal scale factor (1.0 = normal)
+    /// * `y` - Vertical scale factor (1.0 = normal)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Animate text size with a spring
+    /// let scale = spring.position().x;  // e.g., 0.8 to 1.2
+    /// compositor.text("Pulsing!")
+    ///     .at(100.0, 100.0)
+    ///     .size(24.0)
+    ///     .scale(scale, scale)
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn scale(mut self, x: f32, y: f32) -> Self {
+        let base = self.make_base_style();
+        let style = self.style.get_or_insert(base);
+        style.transform.scale = (x, y);
+        self
+    }
+
+    /// Sets the transform origin for rotation and scale.
+    ///
+    /// The origin is relative to each glyph's position. By default, transforms
+    /// are applied around the bottom-left (near baseline). Use this to transform
+    /// around the text center or another point.
+    ///
+    /// # Arguments
+    /// * `x` - Horizontal offset from glyph position
+    /// * `y` - Vertical offset from glyph position
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Rotate around the center of the text
+    /// compositor.text("Centered Rotation")
+    ///     .at(100.0, 100.0)
+    ///     .size(24.0)
+    ///     .transform_origin(50.0, 12.0)  // Approximate center
+    ///     .rotation(0.5)
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn transform_origin(mut self, x: f32, y: f32) -> Self {
+        let base = self.make_base_style();
+        let style = self.style.get_or_insert(base);
+        style.transform.origin = (x, y);
+        self
+    }
+
     /// Creates a base TextStyle from current color.
     fn make_base_style(&self) -> TextStyle {
         TextStyle::new().fill(self.color.into())
@@ -647,5 +730,65 @@ mod tests {
         assert_eq!(queued.font_size, 24.0);
         assert!((queued.z_index - 10.0).abs() < 0.001);
         assert!(queued.vibrant.is_some());
+    }
+
+    #[test]
+    fn text_builder_rotation() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Rotated").rotation(-0.1).queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert!(queued.style.is_some());
+        let style = queued.style.as_ref().unwrap();
+        assert!((style.transform.rotation + 0.1).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_builder_scale() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Scaled").scale(1.5, 2.0).queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert!(queued.style.is_some());
+        let style = queued.style.as_ref().unwrap();
+        assert_eq!(style.transform.scale, (1.5, 2.0));
+    }
+
+    #[test]
+    fn text_builder_transform_origin() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Origin")
+            .transform_origin(10.0, 20.0)
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert!(queued.style.is_some());
+        let style = queued.style.as_ref().unwrap();
+        assert_eq!(style.transform.origin, (10.0, 20.0));
+    }
+
+    #[test]
+    fn text_builder_combined_transforms() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("All Transforms")
+            .italic(-0.2)
+            .rotation(0.1)
+            .scale(1.2, 1.2)
+            .transform_origin(5.0, 10.0)
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert!(queued.style.is_some());
+        let style = queued.style.as_ref().unwrap();
+        assert!((style.transform.skew + 0.2).abs() < 0.001);
+        assert!((style.transform.rotation - 0.1).abs() < 0.001);
+        assert_eq!(style.transform.scale, (1.2, 1.2));
+        assert_eq!(style.transform.origin, (5.0, 10.0));
     }
 }

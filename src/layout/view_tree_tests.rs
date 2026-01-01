@@ -2357,6 +2357,8 @@ fn overlay_pointer_event_hits_overlay_content() {
     let event = PointerEvent {
         x: 150.0,
         y: 150.0,
+        local_x: 150.0,
+        local_y: 150.0,
         button: 0,
         click_count: 1,
         pointer_type: PointerType::Mouse,
@@ -2391,6 +2393,8 @@ fn overlay_blocking_prevents_main_tree_events() {
     let event = PointerEvent {
         x: 500.0,
         y: 500.0,
+        local_x: 500.0,
+        local_y: 500.0,
         button: 0,
         click_count: 1,
         pointer_type: PointerType::Mouse,
@@ -2425,6 +2429,8 @@ fn overlay_non_blocking_allows_passthrough() {
     let event = PointerEvent {
         x: 500.0,
         y: 500.0,
+        local_x: 500.0,
+        local_y: 500.0,
         button: 0,
         click_count: 1,
         pointer_type: PointerType::Mouse,

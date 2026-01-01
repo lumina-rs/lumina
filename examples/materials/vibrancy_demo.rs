@@ -8,6 +8,10 @@
 //! - Per-element backdrop regions
 //! - Reduced transparency accessibility mode
 //!
+//! This demo uses the high-level `Renderer` API with ViewTree for panels.
+//! Backdrop blur is enabled via style properties (`backdrop` and `backdrop_blur`),
+//! and algorithm/vibrancy settings are configured via `renderer.compositor_mut()`.
+//!
 //! Controls:
 //!   1/2/3     - Switch blur algorithm (Gaussian/Kawase/DualFilter)
 //!   Up/Down   - Adjust blur radius
@@ -22,11 +26,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::api::Color;
-use lumina::Quad;
-use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{
-    BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm, Compositor, RenderRequest,
+use lumina::backend::RenderError;
+use lumina::compositor::{BackdropConfig, BlurAlgorithm};
+use lumina::{
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, Quad, Renderer, View,
+    ViewTree,
 };
 
 use winit::application::ApplicationHandler;
@@ -35,89 +39,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-// 1.5× the backdrop demo size
 const WINDOW_WIDTH: u32 = 1920;
 const WINDOW_HEIGHT: u32 = 1080;
 const FPS_SAMPLE_COUNT: usize = 120;
 
-/// GPU state for rendering.
-struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&surface_caps),
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
-        surface.configure(&device, &surface_config);
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_config,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-}
-
 /// Material preset with display info.
 #[derive(Clone, Copy)]
 struct MaterialPreset {
-    #[allow(dead_code)] // Used for documentation/future text rendering
     name: &'static str,
     config: BackdropConfig,
 }
@@ -154,8 +82,7 @@ impl MaterialPreset {
 
 struct VibrancyApp {
     window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
+    renderer: Option<Renderer<'static>>,
     start_time: Instant,
     frame_times: VecDeque<f64>,
     frame_count: u64,
@@ -173,14 +100,16 @@ struct VibrancyApp {
 
     // Presets for the four panels
     presets: [MaterialPreset; 4],
+
+    // ViewTree for foreground panels
+    view_tree: Option<ViewTree>,
 }
 
 impl VibrancyApp {
     fn new() -> Self {
         Self {
             window: None,
-            gpu: None,
-            compositor: None,
+            renderer: None,
             start_time: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
@@ -201,6 +130,8 @@ impl VibrancyApp {
                 MaterialPreset::ultra_thin(),
                 MaterialPreset::thick(),
             ],
+
+            view_tree: None,
         }
     }
 
@@ -215,8 +146,20 @@ impl VibrancyApp {
             reduced_transparency: self.reduced_transparency,
             ..Default::default()
         };
-        if let Some(ref mut compositor) = self.compositor {
-            compositor.set_backdrop_config(config);
+        if let Some(ref mut renderer) = self.renderer {
+            renderer.compositor_mut().set_backdrop_config(config);
+        }
+    }
+
+    fn rebuild_view_tree(&mut self) {
+        if let Some(renderer) = &self.renderer {
+            let (w, h) = renderer.size();
+            self.view_tree = Some(create_panel_view_tree(
+                w,
+                h,
+                self.blur_radius,
+                &self.presets,
+            ));
         }
     }
 
@@ -251,18 +194,131 @@ impl VibrancyApp {
     }
 }
 
-/// Creates a muted gradient background to showcase vibrancy effects.
+/// Creates a ViewTree with the four material showcase panels and central info panel.
+fn create_panel_view_tree(
+    width: f32,
+    height: f32,
+    blur_radius: f32,
+    presets: &[MaterialPreset; 4],
+) -> ViewTree {
+    let panel_width = 380.0;
+    let panel_height = 280.0;
+    let margin = 40.0;
+    let top_margin = 180.0;
+
+    // Calculate positions for 2x2 grid
+    let positions = [
+        (margin, top_margin),                                            // Top-left
+        (width - panel_width - margin, top_margin),                      // Top-right
+        (margin, height - panel_height - margin),                        // Bottom-left
+        (width - panel_width - margin, height - panel_height - margin),  // Bottom-right
+    ];
+
+    // Create the four material panels
+    let panels: Vec<View> = positions
+        .iter()
+        .zip(presets.iter())
+        .map(|((x, y), preset)| {
+            let tint = preset.config.tint;
+
+            // Inner content areas
+            let inner_views: Vec<View> = (0..3)
+                .map(|_| {
+                    View::new()
+                        .with_style(|mut s| {
+                            s.background = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
+                            s.width = Dimension::Percent(100.0);
+                            s.height = Dimension::Px(50.0);
+                            s.corner_radii = [12.0, 12.0, 12.0, 12.0];
+                            s
+                        })
+                })
+                .collect();
+
+            View::new()
+                .label(preset.name)
+                .with_style(|mut s| {
+                    s.position = Position::Absolute;
+                    s.inset_left = Some(*x);
+                    s.inset_top = Some(*y);
+                    s.width = Dimension::Px(panel_width);
+                    s.height = Dimension::Px(panel_height);
+                    s.background = tint;
+                    s.corner_radii = [24.0, 24.0, 24.0, 24.0];
+                    s.border_width = 1.0;
+                    s.border_color = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
+                    s.shadow_softness = 16.0;
+                    s.shadow_color = Color::from_rgba(0.0, 0.0, 0.0, 0.4);
+                    s.shadow_offset = [0.0, 8.0];
+                    s.flex_direction = FlexDirection::Column;
+                    s.padding = [70.0, 20.0, 20.0, 20.0]; // Extra top padding for label space
+                    s.gap = 10.0;
+                    // Enable backdrop blur
+                    s.backdrop = true;
+                    s.backdrop_blur = blur_radius;
+                    s
+                })
+                .children(inner_views)
+        })
+        .collect();
+
+    // Central info panel
+    let info_width = 500.0;
+    let info_height = 100.0;
+    let info_x = (width - info_width) / 2.0;
+    let info_y = (height - info_height) / 2.0;
+
+    let info_panel = View::new()
+        .label("Algorithm Info")
+        .with_style(|mut s| {
+            s.position = Position::Absolute;
+            s.inset_left = Some(info_x);
+            s.inset_top = Some(info_y);
+            s.width = Dimension::Px(info_width);
+            s.height = Dimension::Px(info_height);
+            s.background = Color::from_rgba(0.1, 0.1, 0.15, 0.85);
+            s.corner_radii = [20.0, 20.0, 20.0, 20.0];
+            s.border_width = 2.0;
+            s.border_color = Color::from_rgba(1.0, 1.0, 1.0, 0.4);
+            s.shadow_softness = 24.0;
+            s.shadow_color = Color::from_rgba(0.0, 0.0, 0.0, 0.5);
+            s.shadow_offset = [0.0, 12.0];
+            // Enable backdrop blur for info panel too
+            s.backdrop = true;
+            s.backdrop_blur = blur_radius;
+            s
+        });
+
+    // Root view
+    let root = View::new()
+        .label("Root")
+        .with_style(|mut s| {
+            s.width = Dimension::Px(width);
+            s.height = Dimension::Px(height);
+            s.justify_content = JustifyContent::Center;
+            s.align_items = AlignItems::Center;
+            s
+        })
+        .children(panels)
+        .child(info_panel);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(width, height).unwrap();
+    tree
+}
+
+/// Creates animated background quads for vibrancy showcase.
 fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(80);
 
-    // Simple 2-stop gradient background (muted blue-gray to warm gray)
+    // Gradient background (muted blue-gray to warm gray)
     instances.push(
         Quad::new()
             .at(0.0, 0.0)
             .size(width, height)
             .gradient(
-                Color::from_rgb(0.18, 0.20, 0.28),  // Muted blue-gray
-                Color::from_rgb(0.25, 0.20, 0.22),  // Muted warm gray
+                Color::from_rgb(0.18, 0.20, 0.28),
+                Color::from_rgb(0.25, 0.20, 0.22),
             )
             .gradient_angle_degrees(150.0),
     );
@@ -273,10 +329,9 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
         let x = (phase.sin() * 0.45 + 0.5) * width - 40.0;
         let y = ((phase * 0.6).cos() * 0.45 + 0.5) * height - 30.0;
 
-        // Vary saturation - vibrancy should boost low-saturation more
-        let saturation = 0.2 + (i as f32 / 40.0) * 0.5;  // Reduced max saturation
+        let saturation = 0.2 + (i as f32 / 40.0) * 0.5;
         let hue = ((i as f32 / 40.0) * 2.0 + time * 0.15) % 1.0;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.42);  // Darker
+        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.42);
 
         instances.push(
             Quad::new()
@@ -291,8 +346,6 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
     for i in 0..6 {
         let x = 100.0 + i as f32 * 300.0;
         let y = height - 150.0 + (time * 2.0 + i as f32).sin() * 30.0;
-
-        // Alternating bright white and deep black
         let brightness = if i % 2 == 0 { 1.0 } else { 0.05 };
 
         instances.push(
@@ -312,7 +365,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
     let step_width = gradient_width / gradient_steps as f32;
     for i in 0..gradient_steps {
         let t = i as f32 / (gradient_steps - 1) as f32;
-        let gray = 0.2 + t * 0.3; // Very subtle gradient
+        let gray = 0.2 + t * 0.3;
         instances.push(
             Quad::new()
                 .at(100.0 + i as f32 * step_width, gradient_y)
@@ -320,78 +373,6 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
                 .color(Color::new(gray, gray, gray + 0.02, 1.0)),
         );
     }
-
-    instances
-}
-
-/// Creates the four material showcase panels.
-fn create_foreground_panels(
-    width: f32,
-    height: f32,
-    presets: &[MaterialPreset; 4],
-    active_config: &BackdropConfig,
-) -> Vec<Quad> {
-    let mut instances = Vec::with_capacity(20);
-
-    let panel_width = 380.0;
-    let panel_height = 280.0;
-    let margin = 40.0;
-    let top_margin = 180.0;
-
-    // Calculate positions for 2x2 grid
-    let positions = [
-        (margin, top_margin),                                    // Top-left: Frosted Glass
-        (width - panel_width - margin, top_margin),              // Top-right: Vibrant Dark
-        (margin, height - panel_height - margin),                // Bottom-left: Ultra Thin
-        (width - panel_width - margin, height - panel_height - margin), // Bottom-right: Thick
-    ];
-
-    for (i, (x, y)) in positions.iter().enumerate() {
-        let preset = &presets[i];
-
-        // Main panel
-        let tint = preset.config.tint;
-        instances.push(
-            Quad::new()
-                .at(*x, *y)
-                .size(panel_width, panel_height)
-                .color(tint)
-                .corner_radii([24.0, 24.0, 24.0, 24.0])
-                .border(1.0, Color::new(1.0, 1.0, 1.0, 0.3))
-                .shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 8.0]),
-        );
-
-        // Inner content areas to show layered effect
-        let inner_margin = 20.0;
-        for j in 0..3 {
-            let inner_y = *y + inner_margin + 70.0 + j as f32 * 60.0;
-            instances.push(
-                Quad::new()
-                    .at(*x + inner_margin, inner_y)
-                    .size(panel_width - inner_margin * 2.0, 50.0)
-                    .color(Color::new(1.0, 1.0, 1.0, 0.08))
-                    .corner_radii([12.0, 12.0, 12.0, 12.0]),
-            );
-        }
-    }
-
-    // Central info panel showing current algorithm
-    let info_width = 500.0;
-    let info_height = 100.0;
-    let info_x = (width - info_width) / 2.0;
-    let info_y = (height - info_height) / 2.0;
-
-    // Use current active config tint
-    let info_tint = active_config.tint;
-    instances.push(
-        Quad::new()
-            .at(info_x, info_y)
-            .size(info_width, info_height)
-            .color(Color::new(info_tint.r, info_tint.g, info_tint.b, info_tint.a * 0.95))
-            .corner_radii([20.0, 20.0, 20.0, 20.0])
-            .border(2.0, Color::new(1.0, 1.0, 1.0, 0.4))
-            .shadow(24.0, Color::new(0.0, 0.0, 0.0, 0.5), [0.0, 12.0]),
-    );
 
     instances
 }
@@ -426,27 +407,19 @@ impl ApplicationHandler for VibrancyApp {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
 
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
-
-        self.compositor = Some(
-            Compositor::new(
-                &gpu.device,
-                &gpu.queue,
-                size.width,
-                size.height,
-                gpu.surface_config.format,
-                scale_factor,
-            )
-            .expect("Failed to create compositor"),
-        );
-        self.update_backdrop_config();
+        // Create renderer - handles all GPU setup internally
+        let renderer =
+            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+                .expect("Failed to create renderer");
 
         self.window = Some(window);
-        self.gpu = Some(gpu);
+        self.renderer = Some(renderer);
         self.start_time = Instant::now();
+
+        // Apply initial config and build view tree
+        self.update_backdrop_config();
+        self.rebuild_view_tree();
 
         println!("\n========================================");
         println!("   Lumina Visual Vibrancy Demo");
@@ -471,6 +444,11 @@ impl ApplicationHandler for VibrancyApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Let renderer handle resize and scale factor
+        if let Some(renderer) = &mut self.renderer {
+            renderer.handle_window_event(&event);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -516,11 +494,13 @@ impl ApplicationHandler for VibrancyApp {
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
                             self.blur_radius = (self.blur_radius + 2.0).min(60.0);
                             self.update_backdrop_config();
+                            self.rebuild_view_tree();
                             println!("Blur radius: {:.1}", self.blur_radius);
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
                             self.blur_radius = (self.blur_radius - 2.0).max(1.0);
                             self.update_backdrop_config();
+                            self.rebuild_view_tree();
                             println!("Blur radius: {:.1}", self.blur_radius);
                         }
 
@@ -582,19 +562,14 @@ impl ApplicationHandler for VibrancyApp {
                     }
                 }
             }
-            WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
-                }
+            WindowEvent::Resized(_) => {
+                // Renderer already handled resize above
+                self.rebuild_view_tree();
             }
             WindowEvent::RedrawRequested => {
                 let frame_start = Instant::now();
 
-                let Some(gpu) = &mut self.gpu else {
-                    return;
-                };
-                let Some(compositor) = &mut self.compositor else {
+                let Some(renderer) = &mut self.renderer else {
                     return;
                 };
 
@@ -604,47 +579,20 @@ impl ApplicationHandler for VibrancyApp {
                     self.start_time.elapsed().as_secs_f32()
                 };
 
-                let (width, height) = compositor.logical_size();
+                let (width, height) = renderer.size();
 
-                // Background: Rich animated content
+                // Background: Animated procedural content
                 let background = create_background_instances(width, height, time);
 
-                // Foreground: Material showcase panels
-                let foreground = create_foreground_panels(
-                    width,
-                    height,
-                    &self.presets,
-                    compositor.backdrop_config(),
-                );
+                // Foreground: Static panels from ViewTree (with backdrop blur in style)
+                let foreground = self
+                    .view_tree
+                    .as_ref()
+                    .map(|tree| tree.generate_quads())
+                    .unwrap_or_default();
 
-                // Get surface texture
-                let output = match gpu.surface.get_current_texture() {
-                    Ok(tex) => tex,
-                    Err(wgpu::SurfaceError::Lost) => {
-                        let (pw, ph) = (gpu.surface_config.width, gpu.surface_config.height);
-                        gpu.resize(pw, ph);
-                        return;
-                    }
-                    Err(wgpu::SurfaceError::OutOfMemory) => {
-                        eprintln!("Out of GPU memory!");
-                        event_loop.exit();
-                        return;
-                    }
-                    Err(e) => {
-                        eprintln!("Surface error: {e}");
-                        return;
-                    }
-                };
-
-                let view = output
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
-
-                let mut encoder = gpu
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Render Encoder"),
-                    });
+                // Combine all quads - auto-backdrop detection sees the backdrop flag
+                let all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
 
                 let clear_color = wgpu::Color {
                     r: 0.08,
@@ -653,83 +601,27 @@ impl ApplicationHandler for VibrancyApp {
                     a: 1.0,
                 };
 
-                if compositor.backdrop_enabled() && compositor.is_initialized() {
-                    // Multi-pass rendering with blur - only blur under the panels
-                    let backdrop_config = *compositor.backdrop_config();
-
-                    // Create backdrop regions for each panel so the background
-                    // is visible and sharp outside the panels
-                    let panel_width = 380.0;
-                    let panel_height = 280.0;
-                    let margin = 40.0;
-                    let top_margin = 180.0;
-
-                    let positions = [
-                        (margin, top_margin),
-                        (width - panel_width - margin, top_margin),
-                        (margin, height - panel_height - margin),
-                        (width - panel_width - margin, height - panel_height - margin),
-                    ];
-
-                    // Central info panel
-                    let info_width = 500.0;
-                    let info_height = 100.0;
-                    let info_x = (width - info_width) / 2.0;
-                    let info_y = (height - info_height) / 2.0;
-
-                    let regions: Vec<_> = positions
-                        .iter()
-                        .map(|(x, y)| BackdropRegion::new(*x, *y, panel_width, panel_height, backdrop_config))
-                        .chain(std::iter::once(BackdropRegion::new(
-                            info_x, info_y, info_width, info_height, backdrop_config,
-                        )))
-                        .collect();
-
-                    compositor
-                        .render(
-                            &gpu.device,
-                            &gpu.queue,
-                            RenderRequest {
-                                encoder: &mut encoder,
-                                output: &view,
-                                quads: &background,
-                                clear_color,
-                                time,
-                                damage: None,
-                                texture: None,
-                                backdrop: Some(BackdropRequest {
-                                    regions: &regions,
-                                    foreground: &foreground,
-                                }),
-                                cursor: None,
-                            },
-                        )
-                        .expect("render_with_backdrop failed");
-                } else {
-                    // Single-pass rendering (no backdrop blur)
-                    let all_instances: Vec<_> =
-                        background.into_iter().chain(foreground).collect();
-                    compositor
-                        .render(
-                            &gpu.device,
-                            &gpu.queue,
-                            RenderRequest {
-                                encoder: &mut encoder,
-                                output: &view,
-                                quads: &all_instances,
-                                clear_color,
-                                time,
-                                damage: None,
-                                texture: None,
-                                backdrop: None,
-                                cursor: None,
-                            },
-                        )
-                        .expect("render failed");
+                // Renderer handles everything: surface, encoding, backdrop detection, present
+                if let Err(e) = renderer
+                    .frame(clear_color, time)
+                    .unwrap()
+                    .quads(&all_quads)
+                    .present()
+                {
+                    match e {
+                        RenderError::Surface(wgpu::SurfaceError::OutOfMemory) => {
+                            eprintln!("Out of GPU memory!");
+                            event_loop.exit();
+                            return;
+                        }
+                        RenderError::Surface(wgpu::SurfaceError::Lost) => {
+                            // Surface lost, renderer will reconfigure on next frame
+                        }
+                        e => {
+                            eprintln!("Render error: {e}");
+                        }
+                    }
                 }
-
-                gpu.queue.submit(std::iter::once(encoder.finish()));
-                output.present();
 
                 // Track frame time
                 let frame_time = frame_start.elapsed().as_secs_f64();
