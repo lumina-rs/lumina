@@ -29,6 +29,7 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 use crate::compositor::{Compositor, CompositorBuilder, RttComposite};
+use crate::layout::InteractionContext;
 #[cfg(feature = "text")]
 use crate::layout::{Rect, ViewTree};
 
@@ -157,6 +158,8 @@ pub struct HeadlessContext {
     width: u32,
     height: u32,
     format: wgpu::TextureFormat,
+    /// Interaction state for ViewTree rendering
+    interaction_state: InteractionContext,
 }
 
 impl HeadlessContext {
@@ -255,6 +258,7 @@ impl HeadlessContext {
             width: config.width,
             height: config.height,
             format: config.format,
+            interaction_state: InteractionContext::new(),
         })
     }
 
@@ -647,11 +651,13 @@ impl HeadlessContext {
                 });
                 let transform = tree.transform().cloned().unwrap_or_default();
 
-                // Use animated version like Frame API
-                let (quads, text) = tree.generate_animated_render_data_untransformed();
+                // Use animated version like Frame API with external interaction state
+                let (quads, text) = tree
+                    .generate_animated_render_data_untransformed(&self.interaction_state);
 
                 // Calculate base z-index
-                let base_z = quads.iter()
+                let base_z = quads
+                    .iter()
                     .map(|q| q.position[2])
                     .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
                     .unwrap_or(0.0);
@@ -679,14 +685,16 @@ impl HeadlessContext {
                     Err(e) => {
                         log::error!("Failed to render ViewTree to texture: {}", e);
                         // Fallback: add quads directly
-                        let (direct_quads, text) = tree.generate_animated_render_data();
+                        let (direct_quads, text) =
+                            tree.generate_animated_render_data(&self.interaction_state);
                         all_quads.extend(direct_quads);
                         self.compositor.queue_positioned_text(&text);
                     }
                 }
             } else {
                 // Direct rendering path - matches Frame API non-RTT path
-                let (quads, text) = tree.generate_animated_render_data();
+                let (quads, text) =
+                    tree.generate_animated_render_data(&self.interaction_state);
                 self.compositor.queue_positioned_text(&text);
                 all_quads.extend(quads);
             }

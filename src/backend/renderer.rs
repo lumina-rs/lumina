@@ -68,7 +68,7 @@ use crate::backend::textures::TextureManager;
 use crate::compositor::{
     Compositor, CompositorBuilder, CompositorError, FeedbackConfig, OpaqueRegion,
 };
-use crate::layout::Rect;
+use crate::layout::{InteractionContext, Rect};
 use crate::CursorPosition;
 #[cfg(feature = "text")]
 use crate::compositor::TextBuilder as CompositorTextBuilder;
@@ -219,6 +219,10 @@ pub struct Renderer<'window> {
 
     // Late-latching cursor position for cursor-relative effects
     cursor: CursorPosition,
+
+    // Interaction state for ViewTrees (hover, focus, pressed, animations).
+    // Managed internally by Renderer - users don't need to worry about it.
+    interaction_state: InteractionContext,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -381,6 +385,7 @@ impl<'window> Renderer<'window> {
             presentation_mode,
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
+            interaction_state: InteractionContext::new(),
         })
     }
 
@@ -606,6 +611,28 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn compositor_mut(&mut self) -> &mut Compositor {
         &mut self.compositor
+    }
+
+    /// Returns a reference to the interaction state.
+    ///
+    /// The Renderer manages an [`InteractionContext`] internally for ViewTree
+    /// rendering. This provides zero-cost interaction state management - users
+    /// who don't need external state control get the same behavior automatically.
+    ///
+    /// For advanced use cases (multiple independent ViewTrees with separate
+    /// interaction state), create and manage your own `InteractionContext`.
+    #[inline]
+    pub fn interaction_state(&self) -> &InteractionContext {
+        &self.interaction_state
+    }
+
+    /// Returns a mutable reference to the interaction state.
+    ///
+    /// Use this to directly manipulate hover, focus, pressed, or animation states
+    /// when you need programmatic control over ViewTree interactions.
+    #[inline]
+    pub fn interaction_state_mut(&mut self) -> &mut InteractionContext {
+        &mut self.interaction_state
     }
 
     /// Returns a reference to the texture manager.
@@ -1243,6 +1270,17 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
+    /// Gets the cursor style for the currently hovered view using external interaction state.
+    #[cfg(feature = "text")]
+    fn cursor_for_hovered_view(&self, tree: &crate::layout::ViewTree) -> crate::api::CursorStyle {
+        self.renderer
+            .interaction_state
+            .hovered()
+            .and_then(|key| tree.find_view_by_key(key))
+            .map(|id| tree.cursor_for_view(id))
+            .unwrap_or_default()
+    }
+
     /// Renders a ViewTree, including both quads and positioned text.
     ///
     /// This extracts quads and text from the tree, queues the text for rendering,
@@ -1274,7 +1312,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.used_view_tree = true;
 
         // Capture cursor for platform output
-        self.platform_cursor = Some(tree.hovered_cursor());
+        self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
 
         // Generate main tree data
         let (mut quads, text) = tree.generate_render_data();
@@ -1319,10 +1357,11 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.used_view_tree = true;
 
         // Capture cursor for platform output
-        self.platform_cursor = Some(tree.hovered_cursor());
+        self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
 
-        // Generate main tree data with animations
-        let (mut quads, text) = tree.generate_animated_render_data();
+        // Generate main tree data with animations using external interaction state
+        let (mut quads, text) = tree
+            .generate_animated_render_data(&self.renderer.interaction_state);
         self.renderer.compositor.queue_positioned_text(&text);
 
         // Render overlays on top
@@ -1374,10 +1413,12 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.used_view_tree = true;
 
         // Capture cursor for platform output
-        self.platform_cursor = Some(tree.hovered_cursor());
+        self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
 
         // Generate clipped quad groups with animations and interpolated scroll offsets
-        let groups = tree.generate_animated_clipped_quads(alpha);
+        // using external interaction state
+        let groups = tree
+            .generate_animated_clipped_quads(&self.renderer.interaction_state, alpha);
 
         // Queue text with clip bounds from Overflow::Hidden ancestors
         // Uses same alpha as quads to keep text/quad scroll positions in sync
@@ -1455,8 +1496,11 @@ impl<'r, 'window> Frame<'r, 'window> {
             }
 
             // 2. Render overlay tree content (with transition transforms)
+            // Use external interaction state for overlays as well
             let (overlay_quads, overlay_text) = if animated {
-                overlay.tree.generate_animated_render_data()
+                overlay
+                    .tree
+                    .generate_animated_render_data(&self.renderer.interaction_state)
             } else {
                 overlay.tree.generate_render_data()
             };
@@ -1529,7 +1573,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.compositor.queue_positioned_text(&offset_text);
 
             // Capture cursor from overlay tree (overlays are on top, so they take priority)
-            let overlay_cursor = overlay.tree.hovered_cursor();
+            let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
             if overlay_cursor != crate::api::CursorStyle::Default {
                 self.platform_cursor = Some(overlay_cursor);
             }
@@ -1567,7 +1611,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.used_add_view_tree = true;
 
         // Capture cursor for platform output (last tree with hover wins)
-        let cursor = tree.hovered_cursor();
+        let cursor = self.cursor_for_hovered_view(tree);
         if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
             self.platform_cursor = Some(cursor);
         }
@@ -1628,7 +1672,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.used_add_view_tree = true;
 
         // Capture cursor for platform output (last tree with hover wins)
-        let cursor = tree.hovered_cursor();
+        let cursor = self.cursor_for_hovered_view(tree);
         if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
             self.platform_cursor = Some(cursor);
         }
@@ -1636,10 +1680,13 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Check if this tree needs render-to-texture (has active RenderTransform)
         if tree.needs_rtt() {
             // Generate untransformed animated data and store for deferred RTT rendering
+            // Uses external interaction state for consistent animation handling
             let bounds = tree.cached_bounds().unwrap_or_default();
             let transform = tree.transform().cloned().unwrap_or_default();
-            let (quads, text) = tree.generate_animated_render_data_untransformed();
-            let base_z = quads.iter()
+            let (quads, text) = tree
+                .generate_animated_render_data_untransformed(&self.renderer.interaction_state);
+            let base_z = quads
+                .iter()
                 .map(|q| q.position[2])
                 .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
                 .unwrap_or(0.0);
@@ -1652,7 +1699,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             });
         } else {
             // Direct rendering path (no transform)
-            let (quads, text) = tree.generate_animated_render_data();
+            let (quads, text) =
+                tree.generate_animated_render_data(&self.renderer.interaction_state);
             self.renderer.compositor.queue_positioned_text(&text);
             self.extend_quads(quads);
         }

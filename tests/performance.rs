@@ -127,7 +127,7 @@ fn compositor_clears_pipeline_caches() {
     let mut compositor = Compositor::builder()
         .size(400, 300)
         .scale(1.0)
-        .build(ctx.device(), ctx.queue(), ctx.format())
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
     // Clear bind group caches should work without error
@@ -150,7 +150,7 @@ fn per_region_blur_pool_allocation() {
         .scale(1.0)
         .prewarm(PipelineSet::standard())
         .max_backdrop_regions(8)
-        .build(ctx.device(), ctx.queue(), ctx.format())
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
     // Verify pool was created with correct capacity
@@ -171,7 +171,7 @@ fn no_memory_leaks_on_repeated_renders() {
     let mut compositor = Compositor::builder()
         .size(400, 300)
         .scale(1.0)
-        .build(ctx.device(), ctx.queue(), ctx.format())
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {

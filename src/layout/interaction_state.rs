@@ -1,0 +1,585 @@
+//! Ephemeral interaction state that persists across ViewTree rebuilds.
+//!
+//! This module provides [`InteractionContext`], which tracks hover, focus,
+//! pressed, selected, disabled states and animations using stable string keys
+//! instead of `ViewId`s. This allows state to persist when the ViewTree is
+//! rebuilt in a declarative/reactive pattern.
+//!
+//! # Usage Pattern
+//!
+//! ```ignore
+//! use lumina::layout::{InteractionContext, ViewTree};
+//!
+//! struct App {
+//!     tree: ViewTree,
+//!     state: InteractionContext,  // Persists across rebuilds
+//! }
+//!
+//! impl App {
+//!     fn rebuild(&mut self) {
+//!         // Rebuild tree - state persists automatically via stable keys
+//!         self.tree = ViewTree::new(build_ui()).unwrap();
+//!         self.tree.compute_layout(800.0, 600.0).unwrap();
+//!         // self.state is still valid!
+//!     }
+//!
+//!     fn on_pointer_move(&mut self, x: f32, y: f32) {
+//!         if let Some(key) = self.tree.interactive_key_at(x, y) {
+//!             self.state.set_hovered(Some(key));
+//!         } else {
+//!             self.state.set_hovered(None);
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! # Migration from ViewTree Internal State
+//!
+//! This is designed as a non-breaking addition. ViewTree retains its internal
+//! state for backward compatibility. New code can opt into external state
+//! management for better separation of concerns.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
+use crate::api::{Transition, ViewId};
+
+use super::animation::ViewAnimationState;
+use super::view_tree::ViewTree;
+
+/// Ephemeral interaction state, keyed by stable strings.
+///
+/// This struct tracks all interaction state that should persist across
+/// ViewTree rebuilds. Unlike ViewTree's internal state (keyed by `ViewId`),
+/// this uses stable string keys that don't change when the tree is rebuilt.
+///
+/// # State Categories
+///
+/// - **Hover**: Which view the pointer is over
+/// - **Focus**: Which view has keyboard focus
+/// - **Pressed**: Views with pointer currently down
+/// - **Selected**: Views in selected state (e.g., list items)
+/// - **Disabled**: Views that are non-interactive
+/// - **Animations**: Spring-based animation progress for interactive styles
+#[derive(Debug, Clone)]
+pub struct InteractionContext {
+    /// Currently hovered view (by stable key).
+    hovered: Option<Cow<'static, str>>,
+
+    /// Currently focused view (by stable key).
+    focused: Option<Cow<'static, str>>,
+
+    /// True if focus came from keyboard navigation (show focus ring).
+    focus_visible: bool,
+
+    /// Views in pressed state (by stable key).
+    pressed: HashSet<Cow<'static, str>>,
+
+    /// Views in selected state (by stable key).
+    selected: HashSet<Cow<'static, str>>,
+
+    /// Views in disabled state (by stable key).
+    disabled: HashSet<Cow<'static, str>>,
+
+    /// Animation states for views with interactive styles (by stable key).
+    animations: HashMap<Cow<'static, str>, ViewAnimationState>,
+}
+
+impl Default for InteractionContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InteractionContext {
+    // =========================================================================
+    // Construction
+    // =========================================================================
+
+    /// Creates a new empty interaction context.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            hovered: None,
+            focused: None,
+            focus_visible: false,
+            pressed: HashSet::new(),
+            selected: HashSet::new(),
+            disabled: HashSet::new(),
+            animations: HashMap::new(),
+        }
+    }
+
+    /// Clears all state, returning to initial empty state.
+    pub fn clear(&mut self) {
+        self.hovered = None;
+        self.focused = None;
+        self.focus_visible = false;
+        self.pressed.clear();
+        self.selected.clear();
+        self.disabled.clear();
+        self.animations.clear();
+    }
+
+    // =========================================================================
+    // Hover State
+    // =========================================================================
+
+    /// Sets the currently hovered view by stable key.
+    ///
+    /// Pass `None` to clear hover state.
+    pub fn set_hovered(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
+        self.hovered = key.map(Into::into);
+    }
+
+    /// Returns the stable key of the currently hovered view, if any.
+    #[must_use]
+    pub fn hovered(&self) -> Option<&str> {
+        self.hovered.as_deref()
+    }
+
+    /// Checks if a view is currently hovered.
+    #[must_use]
+    pub fn is_hovered(&self, key: &str) -> bool {
+        self.hovered.as_deref() == Some(key)
+    }
+
+    /// Resolves the hovered key to a `ViewId` in the given tree.
+    ///
+    /// Returns `None` if no view is hovered or the key doesn't exist in the tree.
+    #[must_use]
+    pub fn resolve_hovered(&self, tree: &ViewTree) -> Option<ViewId> {
+        self.hovered
+            .as_ref()
+            .and_then(|key| tree.find_view_by_key(key))
+    }
+
+    // =========================================================================
+    // Focus State
+    // =========================================================================
+
+    /// Sets the currently focused view by stable key.
+    ///
+    /// Pass `None` to clear focus.
+    pub fn set_focused(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
+        self.focused = key.map(Into::into);
+    }
+
+    /// Returns the stable key of the currently focused view, if any.
+    #[must_use]
+    pub fn focused(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
+    /// Checks if a view currently has focus.
+    #[must_use]
+    pub fn is_focused(&self, key: &str) -> bool {
+        self.focused.as_deref() == Some(key)
+    }
+
+    /// Resolves the focused key to a `ViewId` in the given tree.
+    #[must_use]
+    pub fn resolve_focused(&self, tree: &ViewTree) -> Option<ViewId> {
+        self.focused
+            .as_ref()
+            .and_then(|key| tree.find_view_by_key(key))
+    }
+
+    /// Returns whether focus is visible (from keyboard navigation).
+    #[must_use]
+    pub fn is_focus_visible(&self) -> bool {
+        self.focus_visible
+    }
+
+    /// Sets whether focus is visible.
+    pub fn set_focus_visible(&mut self, visible: bool) {
+        self.focus_visible = visible;
+    }
+
+    // =========================================================================
+    // Pressed State
+    // =========================================================================
+
+    /// Sets whether a view is in pressed state.
+    pub fn set_pressed(&mut self, key: impl Into<Cow<'static, str>>, pressed: bool) {
+        let key = key.into();
+        if pressed {
+            self.pressed.insert(key);
+        } else {
+            self.pressed.remove(&key);
+        }
+    }
+
+    /// Checks if a view is in pressed state.
+    #[must_use]
+    pub fn is_pressed(&self, key: &str) -> bool {
+        self.pressed.contains(key)
+    }
+
+    /// Clears all pressed states.
+    pub fn clear_pressed(&mut self) {
+        self.pressed.clear();
+    }
+
+    /// Returns an iterator over all pressed view keys.
+    pub fn pressed_keys(&self) -> impl Iterator<Item = &str> {
+        self.pressed.iter().map(AsRef::as_ref)
+    }
+
+    /// Resolves all pressed keys to `ViewId`s in the given tree.
+    pub fn resolve_pressed<'a>(&'a self, tree: &'a ViewTree) -> impl Iterator<Item = ViewId> + 'a {
+        self.pressed
+            .iter()
+            .filter_map(|key| tree.find_view_by_key(key))
+    }
+
+    // =========================================================================
+    // Selected State
+    // =========================================================================
+
+    /// Sets whether a view is in selected state.
+    pub fn set_selected(&mut self, key: impl Into<Cow<'static, str>>, selected: bool) {
+        let key = key.into();
+        if selected {
+            self.selected.insert(key);
+        } else {
+            self.selected.remove(&key);
+        }
+    }
+
+    /// Checks if a view is in selected state.
+    #[must_use]
+    pub fn is_selected(&self, key: &str) -> bool {
+        self.selected.contains(key)
+    }
+
+    /// Toggles a view's selected state.
+    pub fn toggle_selected(&mut self, key: impl Into<Cow<'static, str>>) {
+        let key = key.into();
+        if self.selected.contains(&key) {
+            self.selected.remove(&key);
+        } else {
+            self.selected.insert(key);
+        }
+    }
+
+    /// Clears all selected states.
+    pub fn clear_selected(&mut self) {
+        self.selected.clear();
+    }
+
+    /// Returns an iterator over all selected view keys.
+    pub fn selected_keys(&self) -> impl Iterator<Item = &str> {
+        self.selected.iter().map(AsRef::as_ref)
+    }
+
+    /// Resolves all selected keys to `ViewId`s in the given tree.
+    pub fn resolve_selected<'a>(
+        &'a self,
+        tree: &'a ViewTree,
+    ) -> impl Iterator<Item = ViewId> + 'a {
+        self.selected
+            .iter()
+            .filter_map(|key| tree.find_view_by_key(key))
+    }
+
+    // =========================================================================
+    // Disabled State
+    // =========================================================================
+
+    /// Sets whether a view is disabled.
+    pub fn set_disabled(&mut self, key: impl Into<Cow<'static, str>>, disabled: bool) {
+        let key = key.into();
+        if disabled {
+            self.disabled.insert(key);
+        } else {
+            self.disabled.remove(&key);
+        }
+    }
+
+    /// Checks if a view is disabled.
+    #[must_use]
+    pub fn is_disabled(&self, key: &str) -> bool {
+        self.disabled.contains(key)
+    }
+
+    /// Returns an iterator over all disabled view keys.
+    pub fn disabled_keys(&self) -> impl Iterator<Item = &str> {
+        self.disabled.iter().map(AsRef::as_ref)
+    }
+
+    /// Resolves all disabled keys to `ViewId`s in the given tree.
+    pub fn resolve_disabled<'a>(
+        &'a self,
+        tree: &'a ViewTree,
+    ) -> impl Iterator<Item = ViewId> + 'a {
+        self.disabled
+            .iter()
+            .filter_map(|key| tree.find_view_by_key(key))
+    }
+
+    // =========================================================================
+    // Animation State
+    // =========================================================================
+
+    /// Gets the animation state for a view, creating one if it doesn't exist.
+    ///
+    /// The `create_fn` is called to create the initial state if the key doesn't
+    /// exist. This allows views to specify their own transition parameters.
+    pub fn get_or_create_animation(
+        &mut self,
+        key: impl Into<Cow<'static, str>>,
+        create_fn: impl FnOnce() -> ViewAnimationState,
+    ) -> &mut ViewAnimationState {
+        self.animations.entry(key.into()).or_insert_with(create_fn)
+    }
+
+    /// Gets the animation state for a view, if it exists.
+    #[must_use]
+    pub fn get_animation(&self, key: &str) -> Option<&ViewAnimationState> {
+        self.animations.get(key)
+    }
+
+    /// Gets mutable animation state for a view, if it exists.
+    pub fn get_animation_mut(&mut self, key: &str) -> Option<&mut ViewAnimationState> {
+        self.animations.get_mut(key)
+    }
+
+    /// Updates all animation springs and sets targets based on current state.
+    ///
+    /// Call this once per frame before rendering. Returns `true` if any
+    /// animation is still in progress.
+    pub fn update_animations(&mut self, dt: f32) -> bool {
+        let mut any_animating = false;
+
+        for (key, anim) in &mut self.animations {
+            // Set targets based on current interaction state
+            let is_hovered = self.hovered.as_deref() == Some(key.as_ref());
+            let is_focused = self.focused.as_deref() == Some(key.as_ref()) && self.focus_visible;
+            let is_pressed = self.pressed.contains(key);
+            let is_selected = self.selected.contains(key);
+            let is_disabled = self.disabled.contains(key);
+
+            anim.set_targets(is_hovered, is_focused, is_selected, is_pressed, is_disabled);
+
+            if anim.update(dt) {
+                any_animating = true;
+            }
+        }
+
+        any_animating
+    }
+
+    /// Returns whether any animation is currently in progress.
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        self.animations.values().any(ViewAnimationState::is_animating)
+    }
+
+    /// Removes animation state for views that no longer exist in the tree.
+    ///
+    /// Call this periodically (e.g., after tree rebuilds) to clean up stale
+    /// animation state for views that have been removed.
+    pub fn prune_animations(&mut self, tree: &ViewTree) {
+        self.animations
+            .retain(|key, _| tree.find_view_by_key(key).is_some());
+    }
+
+    /// Initializes animation state for all views with interactive styles.
+    ///
+    /// This walks the tree and creates animation state for any view that has
+    /// hover, focused, selected, pressed, or disabled style overrides.
+    pub fn init_animations_from_tree(&mut self, tree: &ViewTree, default_transition: Transition) {
+        tree.for_each_view(|view| {
+            if let (Some(key), Some(interactive)) = (view.get_key(), view.interactive_styles()) {
+                self.animations.entry(Cow::Owned(key.to_owned())).or_insert_with(|| {
+                    ViewAnimationState::new(
+                        interactive.hover_transition.unwrap_or(default_transition),
+                        interactive.focused_transition.unwrap_or(default_transition),
+                        interactive.selected_transition.unwrap_or(default_transition),
+                        interactive.pressed_transition.unwrap_or(default_transition),
+                        interactive.disabled_transition.unwrap_or(default_transition),
+                    )
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // Bulk State Queries
+    // =========================================================================
+
+    /// Gets the complete interaction state for a view by key.
+    ///
+    /// Returns a tuple of (hovered, focused, pressed, selected, disabled).
+    #[must_use]
+    pub fn state_for_key(&self, key: &str) -> (bool, bool, bool, bool, bool) {
+        (
+            self.is_hovered(key),
+            self.is_focused(key) && self.focus_visible,
+            self.is_pressed(key),
+            self.is_selected(key),
+            self.is_disabled(key),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_is_empty() {
+        let ctx = InteractionContext::new();
+        assert!(ctx.hovered().is_none());
+        assert!(ctx.focused().is_none());
+        assert!(!ctx.is_focus_visible());
+    }
+
+    #[test]
+    fn set_and_get_hovered() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_hovered(Some("button-1"));
+        assert_eq!(ctx.hovered(), Some("button-1"));
+        assert!(ctx.is_hovered("button-1"));
+        assert!(!ctx.is_hovered("button-2"));
+
+        ctx.set_hovered(None::<&str>);
+        assert!(ctx.hovered().is_none());
+    }
+
+    #[test]
+    fn set_and_get_focused() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_focused(Some("input-1"));
+        ctx.set_focus_visible(true);
+
+        assert_eq!(ctx.focused(), Some("input-1"));
+        assert!(ctx.is_focused("input-1"));
+        assert!(ctx.is_focus_visible());
+    }
+
+    #[test]
+    fn pressed_state() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_pressed("btn", true);
+        assert!(ctx.is_pressed("btn"));
+
+        ctx.set_pressed("btn", false);
+        assert!(!ctx.is_pressed("btn"));
+    }
+
+    #[test]
+    fn selected_toggle() {
+        let mut ctx = InteractionContext::new();
+        assert!(!ctx.is_selected("item"));
+
+        ctx.toggle_selected("item");
+        assert!(ctx.is_selected("item"));
+
+        ctx.toggle_selected("item");
+        assert!(!ctx.is_selected("item"));
+    }
+
+    #[test]
+    fn disabled_state() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_disabled("readonly", true);
+        assert!(ctx.is_disabled("readonly"));
+
+        ctx.set_disabled("readonly", false);
+        assert!(!ctx.is_disabled("readonly"));
+    }
+
+    #[test]
+    fn state_for_key_combines_all() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_hovered(Some("view"));
+        ctx.set_focused(Some("view"));
+        ctx.set_focus_visible(true);
+        ctx.set_pressed("view", true);
+        ctx.set_selected("view", true);
+        // Not disabled
+
+        let (h, f, p, s, d) = ctx.state_for_key("view");
+        assert!(h);
+        assert!(f);
+        assert!(p);
+        assert!(s);
+        assert!(!d);
+    }
+
+    #[test]
+    fn clear_resets_all() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_hovered(Some("a"));
+        ctx.set_focused(Some("b"));
+        ctx.set_pressed("c", true);
+        ctx.set_selected("d", true);
+        ctx.set_disabled("e", true);
+
+        ctx.clear();
+
+        assert!(ctx.hovered().is_none());
+        assert!(ctx.focused().is_none());
+        assert!(!ctx.is_pressed("c"));
+        assert!(!ctx.is_selected("d"));
+        assert!(!ctx.is_disabled("e"));
+    }
+
+    #[test]
+    fn animation_get_or_create() {
+        let mut ctx = InteractionContext::new();
+
+        // First call creates
+        let anim = ctx.get_or_create_animation("btn", ViewAnimationState::default);
+        assert_eq!(anim.hover.position(), 0.0);
+
+        // Second call returns existing
+        ctx.set_hovered(Some("btn"));
+        let anim = ctx.get_or_create_animation("btn", || panic!("should not create"));
+        anim.set_targets(true, false, false, false, false);
+    }
+
+    #[test]
+    fn update_animations_sets_targets() {
+        let mut ctx = InteractionContext::new();
+        ctx.get_or_create_animation("btn", ViewAnimationState::default);
+        ctx.set_hovered(Some("btn"));
+
+        // Update should set hover target to 1.0
+        ctx.update_animations(1.0 / 60.0);
+
+        let anim = ctx.get_animation("btn").unwrap();
+        assert_eq!(anim.hover.target, 1.0);
+        assert_eq!(anim.focused.target, 0.0);
+    }
+
+    #[test]
+    fn focus_visible_affects_state() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_focused(Some("input"));
+
+        // Without focus_visible, focused state is false in state_for_key
+        let (_, f, _, _, _) = ctx.state_for_key("input");
+        assert!(!f);
+
+        ctx.set_focus_visible(true);
+        let (_, f, _, _, _) = ctx.state_for_key("input");
+        assert!(f);
+    }
+
+    #[test]
+    fn owned_string_keys() {
+        let mut ctx = InteractionContext::new();
+
+        // Test with String (owned)
+        let key = String::from("dynamic-key");
+        ctx.set_hovered(Some(key.clone()));
+        assert!(ctx.is_hovered(&key));
+
+        // Test with &'static str
+        ctx.set_hovered(Some("static-key"));
+        assert!(ctx.is_hovered("static-key"));
+    }
+}

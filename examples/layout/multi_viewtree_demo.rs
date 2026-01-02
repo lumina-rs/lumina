@@ -326,25 +326,6 @@ impl App {
         }
     }
 
-    fn update_hover(&mut self) {
-        let (x, y) = self.cursor_pos;
-
-        match self.active_tree {
-            ActiveTree::Modal => {
-                if let Some(tree) = &mut self.modal_tree {
-                    let interactive = tree.interactive_view_at(x, y);
-                    tree.set_hovered(interactive);
-                }
-            }
-            ActiveTree::Main => {
-                if let Some(tree) = &mut self.main_tree {
-                    let interactive = tree.interactive_view_at(x, y);
-                    tree.set_hovered(interactive);
-                }
-            }
-        }
-    }
-
     fn render(&mut self) {
         let Some(renderer) = &mut self.renderer else {
             return;
@@ -473,7 +454,6 @@ impl ApplicationHandler for App {
                 if let Some(renderer) = &self.renderer {
                     self.cursor_pos = renderer.to_logical(position.x as f32, position.y as f32);
                 }
-                self.update_hover();
 
                 if let Some(window) = &self.window {
                     window.request_redraw();

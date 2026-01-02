@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::api::{Color, Style, StyleOverride, View};
+use crate::layout::InteractionContext;
 use std::time::Duration;
 
 // === Construction Tests ===
@@ -273,57 +274,8 @@ fn view_tree_get_margin() {
 }
 
 // === Focus Management Tests ===
-
-#[test]
-fn view_tree_focus_initially_none() {
-    let root = View::new();
-    let tree = ViewTree::new(root).expect("failed to create view tree");
-    assert!(tree.focused().is_none());
-}
-
-#[test]
-fn view_tree_set_focus() {
-    let root = View::new();
-    let root_id = root.id();
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-
-    tree.set_focus(Some(root_id));
-    assert_eq!(tree.focused(), Some(root_id));
-}
-
-#[test]
-fn view_tree_set_focus_none_clears_focus() {
-    let root = View::new();
-    let root_id = root.id();
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-
-    tree.set_focus(Some(root_id));
-    assert_eq!(tree.focused(), Some(root_id));
-
-    tree.set_focus(None);
-    assert!(tree.focused().is_none());
-}
-
-#[test]
-fn view_tree_focus_visible() {
-    let root = View::new();
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-
-    assert!(!tree.is_focus_visible());
-
-    tree.set_focus_visible(true);
-    assert!(tree.is_focus_visible());
-
-    tree.set_focus_visible(false);
-    assert!(!tree.is_focus_visible());
-}
-
-#[test]
-fn view_tree_hovered_initially_none() {
-    let root = View::new();
-    let tree = ViewTree::new(root).expect("failed to create view tree");
-    assert!(tree.hovered().is_none());
-}
+// Focus state is now managed by InteractionContext, not ViewTree.
+// See interaction_state.rs for focus state tests.
 
 // === Pointer Capture Tests ===
 
@@ -723,31 +675,36 @@ fn view_tree_outline_respects_corner_radii() {
 #[test]
 fn view_tree_animated_quads_with_outline() {
     use crate::api::{StyleOverride, Transition};
+    use crate::layout::ViewAnimationState;
 
     // View with focus style that adds outline
     let root = View::new()
+        .key("root")
         .with_style(|s| s.width(100.0).height(100.0).background(Color::WHITE))
         .focused_style(StyleOverride::new().outline(2.0, Color::BLUE))
         .transition(Transition::SNAPPY);
 
-    let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Create animation entry for the view
+    state.get_or_create_animation("root", ViewAnimationState::default);
 
     // Not focused - no outline
-    let quads = tree.generate_animated_quads();
+    let quads = tree.generate_animated_quads(&state);
     assert_eq!(quads.len(), 1, "unfocused view should have no outline");
 
-    // Set focus and tick animation
-    tree.set_focus(Some(root_id));
-    tree.set_focus_visible(true);
+    // Set focus in external state and tick animation
+    state.set_focused(Some("root"));
+    state.set_focus_visible(true);
 
     // Run animation to completion
     for _ in 0..100 {
-        tree.update_animations(1.0 / 60.0);
+        state.update_animations(1.0 / 60.0);
     }
 
-    let quads = tree.generate_animated_quads();
+    let quads = tree.generate_animated_quads(&state);
     assert_eq!(quads.len(), 2, "focused view should have outline quad");
 }
 
@@ -1012,10 +969,10 @@ fn focus_next_returns_none_without_focusable() {
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0));
 
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    let state = InteractionContext::new();
 
-    let result = tree.focus_next(false);
+    let result = tree.focus_next(&state, false);
     assert!(result.is_none());
 }
 
@@ -1032,12 +989,11 @@ fn focus_next_finds_focusable_view() {
         .style(Style::new().width(400.0).height(100.0))
         .child(btn);
 
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    let state = InteractionContext::new();
 
-    let result = tree.focus_next(false);
+    let result = tree.focus_next(&state, false);
     assert_eq!(result, Some(btn_id));
-    assert_eq!(tree.focused(), Some(btn_id));
 }
 
 #[test]
@@ -1045,12 +1001,15 @@ fn focus_next_respects_tab_index_order() {
     use crate::api::EventResult;
 
     let btn3 = View::new()
+        .key("btn3")
         .tab_index(3)
         .on_click(|_| EventResult::Consume);
     let btn1 = View::new()
+        .key("btn1")
         .tab_index(1)
         .on_click(|_| EventResult::Consume);
     let btn2 = View::new()
+        .key("btn2")
         .tab_index(2)
         .on_click(|_| EventResult::Consume);
 
@@ -1062,19 +1021,21 @@ fn focus_next_respects_tab_index_order() {
         .style(Style::new().width(400.0).height(100.0))
         .children(vec![btn3, btn1, btn2]); // Tree order: 3, 1, 2
 
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut state = InteractionContext::new();
 
     // First focus should go to tab_index(1)
-    let first = tree.focus_next(false);
+    let first = tree.focus_next(&state, false);
     assert_eq!(first, Some(btn1_id));
+    state.set_focused(Some("btn1"));
 
     // Second should go to tab_index(2)
-    let second = tree.focus_next(false);
+    let second = tree.focus_next(&state, false);
     assert_eq!(second, Some(btn2_id));
+    state.set_focused(Some("btn2"));
 
     // Third should go to tab_index(3)
-    let third = tree.focus_next(false);
+    let third = tree.focus_next(&state, false);
     assert_eq!(third, Some(btn3_id));
 }
 
@@ -1083,12 +1044,15 @@ fn focus_next_skips_negative_tab_index() {
     use crate::api::EventResult;
 
     let btn1 = View::new()
+        .key("btn1")
         .tab_index(1)
         .on_click(|_| EventResult::Consume);
     let skipped = View::new()
+        .key("skipped")
         .tab_index(-1)
         .on_click(|_| EventResult::Consume);
     let btn2 = View::new()
+        .key("btn2")
         .tab_index(2)
         .on_click(|_| EventResult::Consume);
 
@@ -1100,22 +1064,19 @@ fn focus_next_skips_negative_tab_index() {
         .style(Style::new().width(400.0).height(100.0))
         .children(vec![btn1, skipped, btn2]);
 
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut state = InteractionContext::new();
 
-    // Tab through - should never focus skipped_id
-    tree.focus_next(false);
-    assert_ne!(tree.focused(), Some(skipped_id));
-
-    tree.focus_next(false);
-    assert_ne!(tree.focused(), Some(skipped_id));
-
-    // Should cycle: btn1 -> btn2 -> btn1
-    let f1 = tree.focus_next(false);
+    // First tab should go to btn1 (tab_index 1)
+    let f1 = tree.focus_next(&state, false);
     assert_eq!(f1, Some(btn1_id));
+    assert_ne!(f1, Some(skipped_id));
+    state.set_focused(Some("btn1"));
 
-    let f2 = tree.focus_next(false);
+    // Second tab should go to btn2 (tab_index 2), skipping negative
+    let f2 = tree.focus_next(&state, false);
     assert_eq!(f2, Some(btn2_id));
+    assert_ne!(f2, Some(skipped_id));
 }
 
 #[test]
@@ -1123,9 +1084,11 @@ fn focus_next_reverse_navigates_backward() {
     use crate::api::EventResult;
 
     let btn1 = View::new()
+        .key("btn1")
         .tab_index(1)
         .on_click(|_| EventResult::Consume);
     let btn2 = View::new()
+        .key("btn2")
         .tab_index(2)
         .on_click(|_| EventResult::Consume);
 
@@ -1136,19 +1099,21 @@ fn focus_next_reverse_navigates_backward() {
         .style(Style::new().width(400.0).height(100.0))
         .children(vec![btn1, btn2]);
 
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut state = InteractionContext::new();
 
     // Forward: btn1
-    let first = tree.focus_next(false);
+    let first = tree.focus_next(&state, false);
     assert_eq!(first, Some(btn1_id));
+    state.set_focused(Some("btn1"));
 
     // Forward: btn2
-    let second = tree.focus_next(false);
+    let second = tree.focus_next(&state, false);
     assert_eq!(second, Some(btn2_id));
+    state.set_focused(Some("btn2"));
 
     // Reverse: btn1
-    let back = tree.focus_next(true);
+    let back = tree.focus_next(&state, true);
     assert_eq!(back, Some(btn1_id));
 }
 
@@ -1157,13 +1122,16 @@ fn focusable_false_excludes_from_navigation() {
     use crate::api::EventResult;
 
     let btn1 = View::new()
+        .key("btn1")
         .tab_index(1)
         .on_click(|_| EventResult::Consume);
     let not_focusable = View::new()
+        .key("not_focusable")
         .tab_index(2)
         .focusable(false)
         .on_click(|_| EventResult::Consume);
     let btn3 = View::new()
+        .key("btn3")
         .tab_index(3)
         .on_click(|_| EventResult::Consume);
 
@@ -1175,17 +1143,18 @@ fn focusable_false_excludes_from_navigation() {
         .style(Style::new().width(400.0).height(100.0))
         .children(vec![btn1, not_focusable, btn3]);
 
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut state = InteractionContext::new();
 
     // Focus btn1
-    tree.focus_next(false);
-    assert_eq!(tree.focused(), Some(btn1_id));
+    let first = tree.focus_next(&state, false);
+    assert_eq!(first, Some(btn1_id));
+    state.set_focused(Some("btn1"));
 
     // Next should skip not_focusable and go to btn3
-    tree.focus_next(false);
-    assert_eq!(tree.focused(), Some(btn3_id));
-    assert_ne!(tree.focused(), Some(not_focusable_id));
+    let second = tree.focus_next(&state, false);
+    assert_eq!(second, Some(btn3_id));
+    assert_ne!(second, Some(not_focusable_id));
 }
 
 #[test]
@@ -1200,18 +1169,23 @@ fn focusable_true_makes_view_focusable() {
         .style(Style::new().width(400.0).height(100.0))
         .child(btn);
 
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    let state = InteractionContext::new();
 
-    let result = tree.focus_next(false);
+    let result = tree.focus_next(&state, false);
     assert_eq!(result, Some(btn_id));
 }
 
 #[test]
-fn focus_visible_set_on_tab_navigation() {
+fn focus_visible_tracks_keyboard_navigation() {
+    // focus_visible is now tracked in InteractionContext, not ViewTree
+    // This test verifies handle_key_event sets it properly
     use crate::api::EventResult;
+    use crate::api::events::KeyEvent;
+    use crate::api::Key;
 
     let btn = View::new()
+        .key("btn")
         .on_click(|_| EventResult::Consume);
 
     let root = View::new()
@@ -1220,85 +1194,19 @@ fn focus_visible_set_on_tab_navigation() {
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(400.0, 100.0).unwrap();
+    let mut state = InteractionContext::new();
 
-    assert!(!tree.is_focus_visible());
+    assert!(!state.is_focus_visible());
 
-    tree.focus_next(false);
+    // Simulate Tab key press
+    let tab_event = KeyEvent::down(Key::Tab, Default::default());
+    tree.handle_key_event(&mut state, tab_event);
 
-    assert!(tree.is_focus_visible());
+    assert!(state.is_focus_visible());
 }
 
-#[test]
-fn navigate_in_group_returns_false_without_focus_group() {
-    use crate::api::EventResult;
-
-    let btn = View::new()
-        .on_click(|_| EventResult::Consume);
-    let btn_id = btn.id();
-
-    let root = View::new()
-        .style(Style::new().width(400.0).height(100.0))
-        .child(btn);
-
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
-    tree.set_focus(Some(btn_id));
-
-    let result = tree.navigate_in_group(FocusDirection::Right);
-    assert!(!result);
-}
-
-#[test]
-fn navigate_in_group_moves_focus_horizontally() {
-    use crate::api::EventResult;
-
-    let btn1 = View::new()
-        .style(Style::new().width(50.0).height(50.0))
-        .focus_group("toolbar")
-        .on_click(|_| EventResult::Consume);
-    let btn2 = View::new()
-        .style(Style::new().width(50.0).height(50.0))
-        .focus_group("toolbar")
-        .on_click(|_| EventResult::Consume);
-    let btn3 = View::new()
-        .style(Style::new().width(50.0).height(50.0))
-        .focus_group("toolbar")
-        .on_click(|_| EventResult::Consume);
-
-    let btn1_id = btn1.id();
-    let btn2_id = btn2.id();
-    let btn3_id = btn3.id();
-
-    let root = View::new()
-        .style(Style::new().width(400.0).height(100.0).row())
-        .children(vec![btn1, btn2, btn3]);
-
-    let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(400.0, 100.0).unwrap();
-
-    // Focus first button
-    tree.set_focus(Some(btn1_id));
-
-    // Arrow right should move to btn2
-    let moved = tree.navigate_in_group(FocusDirection::Right);
-    assert!(moved);
-    assert_eq!(tree.focused(), Some(btn2_id));
-
-    // Arrow right again should move to btn3
-    let moved2 = tree.navigate_in_group(FocusDirection::Right);
-    assert!(moved2);
-    assert_eq!(tree.focused(), Some(btn3_id));
-
-    // Arrow right at edge should not move
-    let moved3 = tree.navigate_in_group(FocusDirection::Right);
-    assert!(!moved3);
-    assert_eq!(tree.focused(), Some(btn3_id));
-
-    // Arrow left should move back to btn2
-    let moved4 = tree.navigate_in_group(FocusDirection::Left);
-    assert!(moved4);
-    assert_eq!(tree.focused(), Some(btn2_id));
-}
+// navigate_in_group was removed - focus navigation now uses external InteractionContext.
+// The navigate_in_group_from helper is used internally by handle_key_event.
 
 // === Merge Render Data Tests ===
 
@@ -1727,113 +1635,9 @@ fn view_tree_view_by_key_finds_nested_keyed_view() {
     assert_eq!(bounds.height, 30.0);
 }
 
-#[test]
-fn view_tree_set_root_preserves_hover_state_with_key() {
-    // Create initial tree with keyed view
-    let view1 = View::new()
-        .key("hoverable")
-        .style(Style::new().width(100.0).height(50.0))
-        .hover_style(StyleOverride::new().background(Color::RED));
-    let mut tree = ViewTree::new(view1).unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-
-    // Get the initial ViewId and simulate hover
-    let initial_id = tree.id_for_key("hoverable").unwrap();
-    tree.set_hovered(Some(initial_id));
-    assert_eq!(tree.hovered(), Some(initial_id));
-
-    // Rebuild with new tree (same key)
-    let view2 = View::new()
-        .key("hoverable")
-        .style(Style::new().width(100.0).height(50.0))
-        .hover_style(StyleOverride::new().background(Color::BLUE));
-    tree.set_root(view2).unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-
-    // Hover should be transferred to new ViewId
-    let new_id = tree.id_for_key("hoverable").unwrap();
-    assert_ne!(initial_id, new_id); // IDs should be different
-    assert_eq!(tree.hovered(), Some(new_id)); // But hover state transferred
-}
-
-#[test]
-fn view_tree_set_root_clears_hover_state_without_key() {
-    // Create initial tree WITHOUT key
-    let view1 = View::new()
-        .style(Style::new().width(100.0).height(50.0))
-        .hover_style(StyleOverride::new().background(Color::RED));
-    let mut tree = ViewTree::new(view1).unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-
-    // Simulate hover on the view
-    let quads = tree.generate_quads();
-    if !quads.is_empty() {
-        // Find a view to hover
-        if let Some(view_id) = tree.node_at(50.0, 25.0) {
-            tree.set_hovered(Some(view_id));
-            assert!(tree.hovered().is_some());
-        }
-    }
-
-    // Rebuild with new tree (no key)
-    let view2 = View::new()
-        .style(Style::new().width(100.0).height(50.0))
-        .hover_style(StyleOverride::new().background(Color::BLUE));
-    tree.set_root(view2).unwrap();
-
-    // Hover should be cleared (no key to transfer)
-    assert!(tree.hovered().is_none());
-}
-
-#[test]
-fn view_tree_set_root_preserves_focus_state_with_key() {
-    let view1 = View::new()
-        .key("focusable-input")
-        .style(Style::new().width(200.0).height(40.0))
-        .focusable(true);
-    let mut tree = ViewTree::new(view1).unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-
-    let initial_id = tree.id_for_key("focusable-input").unwrap();
-    tree.set_focus(Some(initial_id));
-    assert_eq!(tree.focused(), Some(initial_id));
-
-    // Rebuild
-    let view2 = View::new()
-        .key("focusable-input")
-        .style(Style::new().width(200.0).height(40.0))
-        .focusable(true);
-    tree.set_root(view2).unwrap();
-
-    let new_id = tree.id_for_key("focusable-input").unwrap();
-    assert_ne!(initial_id, new_id);
-    assert_eq!(tree.focused(), Some(new_id));
-}
-
-#[test]
-fn view_tree_set_root_preserves_selected_state_with_key() {
-    let view1 = View::new()
-        .key("list-item-1")
-        .style(Style::new().width(100.0).height(30.0))
-        .selected_style(StyleOverride::new().background(Color::BLUE));
-    let mut tree = ViewTree::new(view1).unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-
-    let initial_id = tree.id_for_key("list-item-1").unwrap();
-    tree.set_selected(initial_id, true);
-    assert!(tree.is_selected(initial_id));
-
-    // Rebuild
-    let view2 = View::new()
-        .key("list-item-1")
-        .style(Style::new().width(100.0).height(30.0))
-        .selected_style(StyleOverride::new().background(Color::GREEN));
-    tree.set_root(view2).unwrap();
-
-    let new_id = tree.id_for_key("list-item-1").unwrap();
-    assert_ne!(initial_id, new_id);
-    assert!(tree.is_selected(new_id));
-}
+// State preservation tests removed - interaction state is now managed externally
+// via InteractionContext, which persists across ViewTree rebuilds automatically
+// since it's keyed by stable strings, not ViewIds.
 
 #[test]
 fn view_tree_multiple_keys_in_hierarchy() {
@@ -2366,7 +2170,8 @@ fn overlay_pointer_event_hits_overlay_content() {
     };
 
     // Should be handled by overlay (returns true)
-    let handled = tree.handle_pointer_event(event, PointerEventKind::Down);
+    let mut state = InteractionContext::new();
+    let handled = tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(handled);
 }
 
@@ -2402,7 +2207,8 @@ fn overlay_blocking_prevents_main_tree_events() {
     };
 
     // Should be blocked (returns true, but main tree doesn't see it)
-    let handled = tree.handle_pointer_event(event, PointerEventKind::Down);
+    let mut state = InteractionContext::new();
+    let handled = tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(handled); // Blocked by overlay
 }
 
@@ -2438,7 +2244,8 @@ fn overlay_non_blocking_allows_passthrough() {
     };
 
     // Should pass through to main tree (which has no handler, so returns false)
-    let handled = tree.handle_pointer_event(event, PointerEventKind::Down);
+    let mut state = InteractionContext::new();
+    let handled = tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(!handled);
 }
 
@@ -2470,7 +2277,8 @@ fn overlay_scroll_routes_to_overlay() {
     };
 
     // Should be handled (overlay owns the event)
-    let handled = tree.handle_scroll_event(event);
+    let mut state = InteractionContext::new();
+    let handled = tree.handle_scroll_event(&mut state, event);
     assert!(handled);
 }
 
@@ -2502,7 +2310,8 @@ fn overlay_scroll_blocked_outside_blocking_overlay() {
     };
 
     // Should be blocked
-    let handled = tree.handle_scroll_event(event);
+    let mut state = InteractionContext::new();
+    let handled = tree.handle_scroll_event(&mut state, event);
     assert!(handled);
 }
 
@@ -2531,7 +2340,8 @@ fn overlay_key_event_routes_to_focus_trap() {
     };
 
     // Will return false (no focusable elements in overlay), but the routing happened
-    let _handled = tree.handle_key_event(event);
+    let mut state = InteractionContext::new();
+    let _handled = tree.handle_key_event(&mut state, event);
     // Test passes if no panic - routing is working
 }
 
@@ -2559,209 +2369,9 @@ fn overlay_key_event_passes_through_without_focus_trap() {
         modifiers: Modifiers::default(),
     };
 
-    let _handled = tree.handle_key_event(event);
+    let mut state = InteractionContext::new();
+    let _handled = tree.handle_key_event(&mut state, event);
     // Test passes if no panic - events are reaching main tree
-}
-
-// =============================================================================
-// State Transfer Tests
-// =============================================================================
-
-#[test]
-fn transfer_state_preserves_hovered_view() {
-    // Create old tree with a keyed button that's hovered
-    let mut old_tree = ViewTree::new(
-        View::new()
-            .key("container")
-            .style(Style::new().width(200.0).height(100.0))
-            .child(
-                View::new()
-                    .key("button")
-                    .style(Style::new().width(100.0).height(50.0))
-                    .hover_style(StyleOverride::new().background(Color::RED))
-            )
-    ).unwrap();
-    old_tree.compute_layout(200.0, 100.0).unwrap();
-
-    // Simulate hover on the button
-    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
-    old_tree.handle_pointer_event(event, PointerEventKind::Move);
-    assert!(old_tree.hovered_view.is_some());
-
-    // Create new tree with same structure
-    let mut new_tree = ViewTree::new(
-        View::new()
-            .key("container")
-            .style(Style::new().width(200.0).height(100.0))
-            .child(
-                View::new()
-                    .key("button")
-                    .style(Style::new().width(100.0).height(50.0))
-                    .hover_style(StyleOverride::new().background(Color::BLUE))
-            )
-    ).unwrap();
-    new_tree.compute_layout(200.0, 100.0).unwrap();
-
-    // Transfer state
-    new_tree.transfer_state_from(&old_tree);
-
-    // New tree should have hovered_view set
-    assert!(new_tree.hovered_view.is_some());
-}
-
-#[test]
-fn transfer_state_preserves_animation_states() {
-    // Create old tree with animation state
-    let mut old_tree = ViewTree::new(
-        View::new()
-            .key("button")
-            .style(Style::new().width(100.0).height(50.0))
-            .hover_style(StyleOverride::new().background(Color::RED))
-    ).unwrap();
-    old_tree.compute_layout(100.0, 50.0).unwrap();
-
-    // Simulate hover to create animation state
-    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
-    old_tree.handle_pointer_event(event, PointerEventKind::Move);
-    old_tree.update_animations(0.1); // Tick to initialize
-
-    assert!(!old_tree.animation_states.is_empty());
-
-    // Create new tree
-    let mut new_tree = ViewTree::new(
-        View::new()
-            .key("button")
-            .style(Style::new().width(100.0).height(50.0))
-            .hover_style(StyleOverride::new().background(Color::BLUE))
-    ).unwrap();
-    new_tree.compute_layout(100.0, 50.0).unwrap();
-
-    assert!(new_tree.animation_states.is_empty());
-
-    // Transfer state
-    new_tree.transfer_state_from(&old_tree);
-
-    // New tree should have animation states
-    assert!(!new_tree.animation_states.is_empty());
-}
-
-#[test]
-fn transfer_state_only_matches_keyed_views() {
-    // Create old tree with keyed and unkeyed views
-    let mut old_tree = ViewTree::new(
-        View::new()
-            .style(Style::new().width(200.0).height(100.0))
-            .child(
-                View::new()
-                    .key("button")
-                    .style(Style::new().width(100.0).height(50.0))
-                    .hover_style(StyleOverride::new().background(Color::RED))
-            )
-    ).unwrap();
-    old_tree.compute_layout(200.0, 100.0).unwrap();
-
-    // Hover on button
-    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
-    old_tree.handle_pointer_event(event, PointerEventKind::Move);
-    assert!(old_tree.hovered_view.is_some());
-
-    // Create new tree with matching key
-    let mut new_tree = ViewTree::new(
-        View::new()
-            .style(Style::new().width(200.0).height(100.0))
-            .child(
-                View::new()
-                    .key("button")
-                    .style(Style::new().width(100.0).height(50.0))
-                    .hover_style(StyleOverride::new().background(Color::BLUE))
-            )
-    ).unwrap();
-    new_tree.compute_layout(200.0, 100.0).unwrap();
-
-    new_tree.transfer_state_from(&old_tree);
-    assert!(new_tree.hovered_view.is_some());
-}
-
-#[test]
-fn transfer_state_ignores_missing_keys() {
-    // Create old tree with keyed view
-    let mut old_tree = ViewTree::new(
-        View::new()
-            .key("old-button")
-            .style(Style::new().width(100.0).height(50.0))
-            .hover_style(StyleOverride::new().background(Color::RED))
-    ).unwrap();
-    old_tree.compute_layout(100.0, 50.0).unwrap();
-
-    // Hover on button
-    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
-    old_tree.handle_pointer_event(event, PointerEventKind::Move);
-
-    // Create new tree with different key
-    let mut new_tree = ViewTree::new(
-        View::new()
-            .key("new-button")
-            .style(Style::new().width(100.0).height(50.0))
-            .hover_style(StyleOverride::new().background(Color::BLUE))
-    ).unwrap();
-    new_tree.compute_layout(100.0, 50.0).unwrap();
-
-    new_tree.transfer_state_from(&old_tree);
-
-    // New tree should NOT have hovered_view (keys don't match)
-    assert!(new_tree.hovered_view.is_none());
-}
-
-#[test]
-fn set_overlay_transfers_state_on_replace() {
-    use crate::layout::OverlayLayer;
-
-    let mut main_tree = ViewTree::new(
-        View::new().style(Style::new().width(800.0).height(600.0))
-    ).unwrap();
-    main_tree.compute_layout(800.0, 600.0).unwrap();
-
-    // Create first overlay with a keyed button
-    let mut overlay1 = ViewTree::new(
-        View::new()
-            .style(Style::new().width(200.0).height(100.0))
-            .child(
-                View::new()
-                    .key("modal-button")
-                    .style(Style::new().width(100.0).height(50.0))
-                    .hover_style(StyleOverride::new().background(Color::RED))
-            )
-    ).unwrap();
-    overlay1.compute_layout(200.0, 100.0).unwrap();
-
-    main_tree.set_overlay(OverlayLayer::new("modal", overlay1));
-
-    // Hover on the button in the overlay
-    let event = PointerEvent { x: 50.0, y: 25.0, ..Default::default() };
-    main_tree.handle_pointer_event(event, PointerEventKind::Move);
-
-    // The overlay's button should be hovered
-    let overlay_hovered = main_tree.overlay("modal").unwrap().tree.hovered_view;
-    assert!(overlay_hovered.is_some());
-
-    // Now replace with a new overlay (simulating re-render)
-    let mut overlay2 = ViewTree::new(
-        View::new()
-            .style(Style::new().width(200.0).height(100.0))
-            .child(
-                View::new()
-                    .key("modal-button")
-                    .style(Style::new().width(100.0).height(50.0))
-                    .hover_style(StyleOverride::new().background(Color::BLUE))
-            )
-    ).unwrap();
-    overlay2.compute_layout(200.0, 100.0).unwrap();
-
-    main_tree.set_overlay(OverlayLayer::new("modal", overlay2));
-
-    // State should be transferred - button should still be hovered
-    let new_overlay_hovered = main_tree.overlay("modal").unwrap().tree.hovered_view;
-    assert!(new_overlay_hovered.is_some());
 }
 
 // === Overlay Animation Tests ===
@@ -3025,7 +2635,7 @@ fn close_overlay_returns_false_if_already_closing() {
 }
 
 #[test]
-fn update_animations_ticks_overlay_springs() {
+fn update_overlay_animations_ticks_springs() {
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(View::new()).unwrap();
@@ -3036,9 +2646,9 @@ fn update_animations_ticks_overlay_springs() {
     // Initially at progress 0
     assert_eq!(tree.overlay("modal").unwrap().animation_progress, 0.0);
 
-    // Tick animations (large dt to force progress)
+    // Tick overlay animations (large dt to force progress)
     for _ in 0..100 {
-        tree.update_animations(0.016); // ~60fps
+        tree.update_overlay_animations(0.016); // ~60fps
     }
 
     // Should have progressed toward 1.0
@@ -3047,7 +2657,7 @@ fn update_animations_ticks_overlay_springs() {
 }
 
 #[test]
-fn update_animations_removes_closing_overlay_when_done() {
+fn update_overlay_animations_removes_closing_overlay_when_done() {
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(View::new()).unwrap();
@@ -3056,7 +2666,7 @@ fn update_animations_removes_closing_overlay_when_done() {
     // Create overlay and animate it in first
     tree.set_overlay(OverlayLayer::new("modal", overlay_tree));
     for _ in 0..100 {
-        tree.update_animations(0.016);
+        tree.update_overlay_animations(0.016);
     }
 
     // Should be fully visible
@@ -3068,7 +2678,7 @@ fn update_animations_removes_closing_overlay_when_done() {
 
     // Tick until animation completes
     for _ in 0..200 {
-        tree.update_animations(0.016);
+        tree.update_overlay_animations(0.016);
     }
 
     // Overlay should be removed after animation completes

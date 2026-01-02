@@ -6,6 +6,7 @@
 
 use crate::api::{Overflow, Quad, Style, View};
 
+use super::interaction_state::InteractionContext;
 use super::types::{ClippedQuadGroup, Rect};
 use super::view_tree::ViewTree;
 
@@ -279,16 +280,69 @@ fn generate_clipped_quads_recursive(
     }
 }
 
+/// Generates an animated outline quad if the style has an outline.
+#[allow(clippy::too_many_arguments)]
+fn generate_animated_outline_quad(
+    effective_style: &Style,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    effective_z: f32,
+    opacity_mult: f32,
+    scale: f32,
+    quads: &mut Vec<(f32, Quad)>,
+) {
+    if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
+        let scaled_outline_width = effective_style.outline_width * scale;
+        let scaled_outline_offset = effective_style.outline_offset * scale;
+        let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
+
+        // Expand corner radii to maintain consistent gap around corners
+        let outline_radii = [
+            (effective_style.corner_radii[0] + total_offset).max(0.0),
+            (effective_style.corner_radii[1] + total_offset).max(0.0),
+            (effective_style.corner_radii[2] + total_offset).max(0.0),
+            (effective_style.corner_radii[3] + total_offset).max(0.0),
+        ];
+
+        let outline_z = effective_z + 0.001;
+
+        let mut outline_color = effective_style.outline_color;
+        outline_color.a *= opacity_mult;
+
+        quads.push((
+            outline_z,
+            Quad {
+                position: [x - total_offset, y - total_offset, outline_z],
+                size: [width + total_offset * 2.0, height + total_offset * 2.0],
+                style: Style::new()
+                    .border(scaled_outline_width, outline_color)
+                    .corner_radii(outline_radii),
+            },
+        ));
+    }
+}
+
 // ==========================================================================
-// Animated Quad Generation
+// Animated Quad Generation with External State
 // ==========================================================================
 
-/// Generates Quads with animated styles applied.
-pub fn generate_animated_quads(tree: &ViewTree, apply_transform: bool) -> Vec<Quad> {
+/// Generates Quads with animated styles using external interaction state.
+///
+/// This is the external-state variant of [`generate_animated_quads`]. It uses
+/// the provided [`InteractionContext`] for animation state lookup instead of
+/// ViewTree's internal state.
+pub fn generate_animated_quads(
+    tree: &ViewTree,
+    state: &InteractionContext,
+    apply_transform: bool,
+) -> Vec<Quad> {
     let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
     if tree.has_root_node() {
         generate_animated_quads_recursive(
             tree,
+            state,
             tree.root(),
             0.0,
             0.0,
@@ -303,9 +357,11 @@ pub fn generate_animated_quads(tree: &ViewTree, apply_transform: bool) -> Vec<Qu
     quads_with_z.into_iter().map(|(_, quad)| quad).collect()
 }
 
-/// Recursively generates animated quads for a view and its children.
+/// Recursively generates animated quads using external state.
+#[allow(clippy::too_many_arguments)]
 fn generate_animated_quads_recursive(
     tree: &ViewTree,
+    state: &InteractionContext,
     view: &View,
     parent_x: f32,
     parent_y: f32,
@@ -349,8 +405,8 @@ fn generate_animated_quads_recursive(
         (base_x, base_y, base_width, base_height, 1.0, 1.0)
     };
 
-    // Compute effective style with animations applied
-    let mut effective_style = tree.compute_effective_style(view);
+    // Compute effective style with animations applied (using external state)
+    let mut effective_style = tree.compute_effective_style(view, state);
 
     // Apply render transform to style
     effective_style.background.a *= opacity_mult;
@@ -398,65 +454,31 @@ fn generate_animated_quads_recursive(
 
     // Recurse into children with accumulated z (using base coordinates for layout)
     for child in &view.children {
-        generate_animated_quads_recursive(tree, child, child_x, child_y, effective_z, quads, apply_transform);
-    }
-}
-
-/// Generates an animated outline quad if the style has an outline.
-#[allow(clippy::too_many_arguments)]
-fn generate_animated_outline_quad(
-    effective_style: &Style,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    effective_z: f32,
-    opacity_mult: f32,
-    scale: f32,
-    quads: &mut Vec<(f32, Quad)>,
-) {
-    if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
-        let scaled_outline_width = effective_style.outline_width * scale;
-        let scaled_outline_offset = effective_style.outline_offset * scale;
-        let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
-
-        // Expand corner radii to maintain consistent gap around corners
-        let outline_radii = [
-            (effective_style.corner_radii[0] + total_offset).max(0.0),
-            (effective_style.corner_radii[1] + total_offset).max(0.0),
-            (effective_style.corner_radii[2] + total_offset).max(0.0),
-            (effective_style.corner_radii[3] + total_offset).max(0.0),
-        ];
-
-        let outline_z = effective_z + 0.001;
-
-        let mut outline_color = effective_style.outline_color;
-        outline_color.a *= opacity_mult;
-
-        quads.push((
-            outline_z,
-            Quad {
-                position: [x - total_offset, y - total_offset, outline_z],
-                size: [width + total_offset * 2.0, height + total_offset * 2.0],
-                style: Style::new()
-                    .border(scaled_outline_width, outline_color)
-                    .corner_radii(outline_radii),
-            },
-        ));
+        generate_animated_quads_recursive(
+            tree, state, child, child_x, child_y, effective_z, quads, apply_transform,
+        );
     }
 }
 
 // ==========================================================================
-// Animated Clipped Quad Generation
+// Animated Clipped Quad Generation with External State
 // ==========================================================================
 
-/// Generates animated quads with clip rect tracking for scissor-based clipping.
-pub fn generate_animated_clipped_quads(tree: &ViewTree, alpha: f32) -> Vec<ClippedQuadGroup> {
+/// Generates animated clipped quads using external interaction state.
+///
+/// This is the external-state variant of [`generate_animated_clipped_quads`].
+/// It uses the provided [`InteractionContext`] for animation state lookup.
+pub fn generate_animated_clipped_quads(
+    tree: &ViewTree,
+    state: &InteractionContext,
+    alpha: f32,
+) -> Vec<ClippedQuadGroup> {
     let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
 
     if tree.has_root_node() {
         generate_animated_clipped_quads_recursive(
             tree,
+            state,
             tree.root(),
             0.0,
             0.0,
@@ -481,10 +503,11 @@ pub fn generate_animated_clipped_quads(tree: &ViewTree, alpha: f32) -> Vec<Clipp
     merge_clip_groups(groups)
 }
 
-/// Recursively generates animated quads with clip rect tracking.
+/// Recursively generates animated clipped quads using external state.
 #[allow(clippy::too_many_arguments)]
 fn generate_animated_clipped_quads_recursive(
     tree: &ViewTree,
+    state: &InteractionContext,
     view: &View,
     parent_x: f32,
     parent_y: f32,
@@ -530,8 +553,8 @@ fn generate_animated_clipped_quads_recursive(
         (base_x, base_y, base_width, base_height, 1.0, 1.0)
     };
 
-    // Compute effective style with animations applied
-    let mut effective_style = tree.compute_effective_style(view);
+    // Compute effective style with animations applied (using external state)
+    let mut effective_style = tree.compute_effective_style(view, state);
 
     // Apply render transform to style
     effective_style.background.a *= opacity_mult;
@@ -609,6 +632,7 @@ fn generate_animated_clipped_quads_recursive(
     for child in &view.children {
         generate_animated_clipped_quads_recursive(
             tree,
+            state,
             child,
             child_x,
             child_y,

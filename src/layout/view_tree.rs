@@ -16,9 +16,7 @@ use crate::api::events::{
 };
 use crate::api::shortcuts::Key;
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{InteractionState, Overflow, PlatformOutput, Quad, Style, View, ViewId};
-
-use super::animation::ViewAnimationState;
+use crate::api::{Overflow, PlatformOutput, Quad, Style, View, ViewId};
 use super::overlay::{OverlayLayer, OverlayResolver};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
@@ -105,29 +103,13 @@ pub struct ViewTree {
     /// Cached text measurements for views with text content
     text_measurements: HashMap<ViewId, (f32, f32)>,
 
-    // === Interaction State ===
-    /// The view currently under the pointer (for hover effects)
-    hovered_view: Option<ViewId>,
-    /// The view that currently has keyboard focus
-    focused_view: Option<ViewId>,
-    /// True if focus came from keyboard (show focus ring)
-    focus_visible: bool,
+    // === Transient Pointer State (for click/drag detection) ===
     /// View where pointer was pressed (for click detection)
     pointer_down_view: Option<ViewId>,
     /// When the pointer went down
     pointer_down_time: Instant,
     /// View that has captured all pointer events (for drag operations)
     captured_view: Option<ViewId>,
-    /// Views currently in pressed state (pointer down)
-    pressed_views: HashSet<ViewId>,
-    /// Views currently selected (e.g., in a list)
-    selected_views: HashSet<ViewId>,
-    /// Views currently disabled (non-interactive)
-    disabled_views: HashSet<ViewId>,
-
-    // === Animation State ===
-    /// Animation state for views with interactive styles
-    animation_states: HashMap<ViewId, ViewAnimationState>,
 
     // === Render Transform ===
     /// Transform applied during render data generation (for overlays, modals, etc.)
@@ -174,6 +156,7 @@ pub struct ViewTree {
     /// When set, `compute_layout_with_text` automatically discovers overlays
     /// via `query_user_data` and creates corresponding layers.
     overlay_resolver: Option<Box<dyn OverlayResolver>>,
+
 }
 
 impl ViewTree {
@@ -196,18 +179,10 @@ impl ViewTree {
             key_to_id: HashMap::new(),
             root_node: None,
             text_measurements: HashMap::new(),
-            // Interaction state
-            hovered_view: None,
-            focused_view: None,
-            focus_visible: false,
+            // Transient pointer state
             pointer_down_view: None,
             pointer_down_time: now,
             captured_view: None,
-            pressed_views: HashSet::new(),
-            selected_views: HashSet::new(),
-            disabled_views: HashSet::new(),
-            // Animation state
-            animation_states: HashMap::new(),
             // Render transform
             render_transform: None,
             cached_root_bounds: None,
@@ -272,107 +247,29 @@ impl ViewTree {
 
     /// Updates the root view and rebuilds the layout tree.
     ///
-    /// State is preserved for views with stable keys. When a view in the new tree
-    /// has the same key as a view in the old tree, its interaction state (hover,
-    /// focus, pressed, animation) is transferred automatically.
+    /// Interaction state (hover, focus, pressed, selected, disabled, animations)
+    /// is managed externally via [`InteractionContext`] - it persists across
+    /// rebuilds automatically since it's keyed by stable strings, not `ViewId`s.
     ///
-    /// Views without keys lose all state on rebuild.
+    /// Pointer capture state is preserved for drag operations across rebuilds.
     ///
     /// # Errors
     ///
     /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
     pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
-        // Save old key→ViewId mapping for state transfer
-        let old_key_to_id = std::mem::take(&mut self.key_to_id);
-
-        // Save state that needs to be transferred by key
-        let old_hovered_key = self
-            .hovered_view
-            .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
-        let old_focused_key = self
-            .focused_view
-            .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
-        let old_focus_visible = self.focus_visible;
-
-        // Collect keyed pressed/selected/disabled views
-        let old_pressed_keys: Vec<_> = self
-            .pressed_views
-            .iter()
-            .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
-            .collect();
-        let old_selected_keys: Vec<_> = self
-            .selected_views
-            .iter()
-            .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
-            .collect();
-        let old_disabled_keys: Vec<_> = self
-            .disabled_views
-            .iter()
-            .filter_map(|id| self.find_key_for_id(&old_key_to_id, *id))
-            .collect();
-
-        // Collect keyed animation states
-        let old_animation_keys: Vec<_> = self
-            .animation_states
-            .iter()
-            .filter_map(|(id, state)| {
-                self.find_key_for_id(&old_key_to_id, *id)
-                    .map(|key| (key, state.clone()))
-            })
-            .collect();
-
         // Preserve captured view by key (for drag operations across rebuilds)
+        let old_key_to_id = std::mem::take(&mut self.key_to_id);
         let old_captured_key = self
             .captured_view
-            .and_then(|id| self.find_key_for_id(&old_key_to_id, id));
+            .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
 
-        // Clear all state (ViewIds are about to become invalid)
-        self.animation_states.clear();
-        self.hovered_view = None;
-        self.focused_view = None;
-        self.focus_visible = false;
-        self.pressed_views.clear();
-        self.selected_views.clear();
-        self.disabled_views.clear();
+        // Clear transient click-detection state (ViewIds are about to become invalid)
         self.captured_view = None;
         self.pointer_down_view = None;
 
         // Rebuild with new root
         self.root = root;
         self.build_layout_tree()?;
-
-        // Transfer state to new ViewIds using keys
-        if let Some(key) = old_hovered_key
-            && let Some(&new_id) = self.key_to_id.get(&key)
-        {
-            self.hovered_view = Some(new_id);
-        }
-        if let Some(key) = old_focused_key
-            && let Some(&new_id) = self.key_to_id.get(&key)
-        {
-            self.focused_view = Some(new_id);
-            self.focus_visible = old_focus_visible;
-        }
-        for key in old_pressed_keys {
-            if let Some(&new_id) = self.key_to_id.get(&key) {
-                self.pressed_views.insert(new_id);
-            }
-        }
-        for key in old_selected_keys {
-            if let Some(&new_id) = self.key_to_id.get(&key) {
-                self.selected_views.insert(new_id);
-            }
-        }
-        for key in old_disabled_keys {
-            if let Some(&new_id) = self.key_to_id.get(&key) {
-                self.disabled_views.insert(new_id);
-            }
-        }
-        for (key, state) in old_animation_keys {
-            if let Some(&new_id) = self.key_to_id.get(&key) {
-                self.animation_states.insert(new_id, state);
-            }
-        }
 
         // Restore captured view by key (preserves drag across rebuilds)
         if let Some(key) = old_captured_key
@@ -386,7 +283,6 @@ impl ViewTree {
 
     /// Finds the key for a ViewId by reverse lookup in a key→id map.
     fn find_key_for_id(
-        &self,
         key_to_id: &HashMap<Cow<'static, str>, ViewId>,
         id: ViewId,
     ) -> Option<Cow<'static, str>> {
@@ -870,35 +766,6 @@ impl ViewTree {
     // Animated Clipped Quad Generation
     // ==========================================================================
 
-    /// Generates animated quads with clip rect tracking for scissor-based clipping.
-    ///
-    /// This combines the functionality of [`generate_animated_quads`](Self::generate_animated_quads)
-    /// and [`generate_clipped_quads`](Self::generate_clipped_quads):
-    /// - Applies interactive style transitions (hover, focus, pressed, etc.)
-    /// - Tracks clip rectangles from `Overflow::Hidden` views
-    /// - Returns groups that can be rendered with scissor rects
-    /// - Interpolates scroll offsets between previous and current physics states
-    ///
-    /// Use this when you have both interactive elements AND overflow clipping.
-    ///
-    /// # Arguments
-    ///
-    /// * `alpha` - Interpolation factor (0.0-1.0) from [`Engine::interpolation_alpha`].
-    ///   Scroll offsets are linearly interpolated between their previous and current
-    ///   positions based on this value, enabling smooth scrolling independent of
-    ///   physics tick rate.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let alpha = engine.interpolation_alpha();
-    /// let groups = tree.generate_animated_clipped_quads(alpha);
-    /// compositor.render_clipped_quads(encoder, target, &groups, clear, time)?;
-    /// ```
-    pub fn generate_animated_clipped_quads(&self, alpha: f32) -> Vec<ClippedQuadGroup> {
-        view_tree_render::generate_animated_clipped_quads(self, alpha)
-    }
-
     /// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
     ///
     /// Unlike [`generate_positioned_text`](Self::generate_positioned_text), this version
@@ -1378,24 +1245,42 @@ impl ViewTree {
         )
     }
 
-    /// Convenience method to generate animated quads and positioned text.
+    /// Generates animated quads and text using external interaction state.
     ///
-    /// Like [`generate_render_data`](Self::generate_render_data), but applies
-    /// interactive style transitions (hover, focus, pressed, etc.) to the quads.
-    /// Use this when your UI has interactive elements with style overrides.
-    pub fn generate_animated_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
+    /// This is the external-state variant of [`generate_animated_render_data`].
+    /// It uses the provided [`InteractionContext`] for animation state lookup.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// struct App {
+    ///     tree: ViewTree,
+    ///     state: InteractionContext,
+    /// }
+    ///
+    /// impl App {
+    ///     fn render(&self) -> (Vec<Quad>, Vec<PositionedText>) {
+    ///         self.tree.generate_animated_render_data(&self.state)
+    ///     }
+    /// }
+    /// ```
+    pub fn generate_animated_render_data(
+        &self,
+        state: &super::InteractionContext,
+    ) -> (Vec<Quad>, Vec<PositionedText>) {
         (
-            self.generate_animated_quads(),
+            self.generate_animated_quads(state),
             self.generate_positioned_text(),
         )
     }
 
-    /// Generates animated quads and text ignoring any render transform.
-    ///
-    /// Used for render-to-texture with animated styles.
-    pub fn generate_animated_render_data_untransformed(&self) -> (Vec<Quad>, Vec<PositionedText>) {
+    /// Generates animated render data with external state, ignoring render transform.
+    pub fn generate_animated_render_data_untransformed(
+        &self,
+        state: &super::InteractionContext,
+    ) -> (Vec<Quad>, Vec<PositionedText>) {
         (
-            self.generate_animated_quads_untransformed(),
+            self.generate_animated_quads_untransformed(state),
             self.generate_positioned_text_untransformed(),
         )
     }
@@ -1445,18 +1330,22 @@ impl ViewTree {
     /// # Example
     ///
     /// ```ignore
-    /// let (quads, text) = ViewTree::merge_animated_render_data(&[&main_tree, &modal_tree]);
+    /// let state = InteractionContext::new();
+    /// let (quads, text) = ViewTree::merge_animated_render_data(&[&main_tree, &modal_tree], &state);
     /// compositor.queue_positioned_text(&text);
     /// renderer.frame(clear, time)?
     ///     .quads(&quads)
     ///     .present()?;
     /// ```
-    pub fn merge_animated_render_data(trees: &[&ViewTree]) -> (Vec<Quad>, Vec<PositionedText>) {
+    pub fn merge_animated_render_data(
+        trees: &[&ViewTree],
+        state: &super::InteractionContext,
+    ) -> (Vec<Quad>, Vec<PositionedText>) {
         let mut all_quads = Vec::new();
         let mut all_text = Vec::new();
 
         for tree in trees {
-            let (quads, text) = tree.generate_animated_render_data();
+            let (quads, text) = tree.generate_animated_render_data(state);
             all_quads.extend(quads);
             all_text.extend(text);
         }
@@ -1511,8 +1400,9 @@ impl ViewTree {
     pub fn generate_animated_instances(
         &self,
         compositor: &mut crate::compositor::Compositor,
+        state: &super::InteractionContext,
     ) -> Vec<crate::backend::buffers::QuadInstance> {
-        self.generate_animated_quads()
+        self.generate_animated_quads(state)
             .iter()
             .map(|q| q.to_instance(compositor))
             .collect()
@@ -1579,6 +1469,46 @@ impl ViewTree {
     /// Use this when you only need the ID, not the bounds.
     pub fn id_for_key(&self, key: &str) -> Option<ViewId> {
         self.key_to_id.get(key).copied()
+    }
+
+    /// Alias for [`id_for_key`](Self::id_for_key).
+    ///
+    /// Provided for API consistency with [`InteractionContext`](super::InteractionContext).
+    #[inline]
+    pub fn find_view_by_key(&self, key: &str) -> Option<ViewId> {
+        self.id_for_key(key)
+    }
+
+    /// Iterates over all views in the tree, calling the provided function for each.
+    ///
+    /// Views are visited in depth-first pre-order (parent before children).
+    /// This is useful for initializing state or collecting information about
+    /// all views in the tree.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// tree.for_each_view(|view| {
+    ///     if view.has_interactive_styles() {
+    ///         println!("Interactive view: {:?}", view.key());
+    ///     }
+    /// });
+    /// ```
+    pub fn for_each_view<F>(&self, mut f: F)
+    where
+        F: FnMut(&View),
+    {
+        Self::for_each_view_recursive(&self.root, &mut f);
+    }
+
+    fn for_each_view_recursive<F>(view: &View, f: &mut F)
+    where
+        F: FnMut(&View),
+    {
+        f(view);
+        for child in &view.children {
+            Self::for_each_view_recursive(child, f);
+        }
     }
 
     /// Iterates over views with user data of type T.
@@ -1725,6 +1655,25 @@ impl ViewTree {
     pub fn interactive_view_at(&self, x: f32, y: f32) -> Option<ViewId> {
         let hit = self.node_at(x, y)?;
         self.find_interactive_ancestor(hit)
+    }
+
+    /// Hit tests and returns the stable key of the nearest interactive view.
+    ///
+    /// This is designed for use with [`InteractionContext`](super::InteractionContext).
+    /// Returns the stable key of the interactive view at the given position,
+    /// or `None` if no interactive view was hit or it has no key.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Update external interaction state on pointer move
+    /// let key = tree.interactive_key_at(event.x, event.y);
+    /// state.set_hovered(key);
+    /// ```
+    pub fn interactive_key_at(&self, x: f32, y: f32) -> Option<&str> {
+        let view_id = self.interactive_view_at(x, y)?;
+        let view = self.find_view_recursive(&self.root, view_id)?;
+        view.get_key()
     }
 
     fn node_at_recursive(
@@ -2068,201 +2017,8 @@ impl ViewTree {
     }
 
     // ==========================================================================
-    // Event Handling
+    // Event Dispatch (Public API)
     // ==========================================================================
-
-    /// Handle a pointer event, dispatching to appropriate views.
-    ///
-    /// Events are routed through overlay layers first (front to back), then to
-    /// the main tree if not consumed. For blocking overlays, clicking outside
-    /// the overlay content triggers backdrop click handling.
-    ///
-    /// Events are dispatched to the nearest interactive ancestor of the hit view.
-    /// For example, clicking on a text label inside a button will dispatch to the
-    /// button (which has hover/pressed styles), not the text label.
-    ///
-    /// Returns true if the event was consumed.
-    pub fn handle_pointer_event(&mut self, event: PointerEvent, kind: PointerEventKind) -> bool {
-        // Route to overlays first (front to back = reverse order)
-        for i in (0..self.overlays.len()).rev() {
-            // Extract info without holding borrow across mutable call
-            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
-            let blocks_pointer = self.overlays[i].blocks_pointer;
-
-            // Account for overlay's render transform when hit testing
-            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
-                // Transform bounds to screen coordinates
-                let (screen_x, screen_y) =
-                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
-                let screen_bounds = Rect::new(
-                    screen_x,
-                    screen_y,
-                    local_bounds.width * transform.scale,
-                    local_bounds.height * transform.scale,
-                );
-                screen_bounds.contains(event.x, event.y)
-            } else {
-                local_bounds.contains(event.x, event.y)
-            };
-
-            if hit {
-                // Event hits overlay content - route to overlay's tree
-                // The overlay "owns" this event even if no handler consumes it
-                self.overlays[i]
-                    .tree
-                    .handle_pointer_event(event, kind);
-                return true;
-            }
-
-            // Blocking overlay: pointer is outside overlay content
-            if blocks_pointer {
-                // Clear hover state in main tree since pointer is over backdrop
-                if self.hovered_view.is_some() {
-                    self.clear_hover(&event);
-                }
-
-                if kind == PointerEventKind::Up {
-                    // Check if we should dismiss on backdrop click
-                    let key = self.overlays[i].key.clone();
-                    if let Some(resolver) = self.overlay_resolver.take() {
-                        let should_dismiss = resolver.handle_backdrop_click(self, &key);
-                        self.overlay_resolver = Some(resolver);
-
-                        if should_dismiss {
-                            self.remove_overlay(&key);
-                        }
-                    }
-                }
-                // Block event from reaching main tree (or lower overlays)
-                return true;
-            }
-        }
-
-        // Route to main tree
-        self.handle_pointer_event_internal(event, kind)
-    }
-
-    /// Clears hover state in the main tree (used when overlay blocks pointer).
-    fn clear_hover(&mut self, event: &PointerEvent) {
-        if let Some(old_id) = self.hovered_view.take() {
-            let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event);
-        }
-    }
-
-    /// Internal pointer event handling for the main tree.
-    fn handle_pointer_event_internal(
-        &mut self,
-        event: PointerEvent,
-        kind: PointerEventKind,
-    ) -> bool {
-        let view_id = if let Some(captured) = self.captured_view {
-            captured
-        } else {
-            // Use interactive_view_at to find the nearest interactive ancestor.
-            // This ensures clicks on child elements (like text labels inside buttons)
-            // trigger the parent button's event handlers.
-            match self.interactive_view_at(event.x, event.y) {
-                Some(id) => id,
-                // Fall back to deepest view if no interactive ancestor exists
-                None => match self.node_at(event.x, event.y) {
-                    Some(id) => id,
-                    None => return false,
-                },
-            }
-        };
-
-        match kind {
-            PointerEventKind::Down => self.handle_pointer_down(view_id, event),
-            PointerEventKind::Up => self.handle_pointer_up(view_id, event),
-            PointerEventKind::Move => self.handle_pointer_move(view_id, event),
-        }
-    }
-
-    fn handle_pointer_down(&mut self, view_id: ViewId, event: PointerEvent) -> bool {
-        self.pointer_down_view = Some(view_id);
-        self.pointer_down_time = Instant::now();
-
-        // Track pressed state for interactive styles
-        self.pressed_views.insert(view_id);
-
-        self.set_focus(Some(view_id));
-        self.focus_visible = false;
-
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event) {
-            return self.handle_result(result, view_id);
-        }
-        false
-    }
-
-    fn handle_pointer_up(&mut self, view_id: ViewId, mut event: PointerEvent) -> bool {
-        let was_captured = self.captured_view.is_some();
-
-        // Clear pressed state for the view that was pressed
-        if let Some(down_view) = self.pointer_down_view {
-            self.pressed_views.remove(&down_view);
-        }
-
-        if self.pointer_down_view == Some(view_id) {
-            event.click_count = self.compute_click_count(event.x, event.y);
-
-            let is_context_menu = event.button == 1
-                || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
-
-            if is_context_menu
-                && let Some(result) =
-                    self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event)
-                && matches!(
-                    result,
-                    EventResult::Consume | EventResult::ConsumeAndCapture
-                )
-            {
-                self.pointer_down_view = None;
-                return true;
-            }
-
-            if event.click_count >= 2
-                && let Some(result) =
-                    self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event)
-                && matches!(
-                    result,
-                    EventResult::Consume | EventResult::ConsumeAndCapture
-                )
-            {
-                self.pointer_down_view = None;
-                return true;
-            }
-
-            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event)
-                && matches!(
-                    result,
-                    EventResult::Consume | EventResult::ConsumeAndCapture
-                )
-            {
-                self.pointer_down_view = None;
-                return true;
-            }
-        }
-
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_up.as_ref(), &event) {
-            if matches!(result, EventResult::Release) || was_captured {
-                self.captured_view = None;
-            }
-            self.pointer_down_view = None;
-            return self.handle_result(result, view_id);
-        }
-
-        self.pointer_down_view = None;
-        false
-    }
-
-    fn handle_pointer_move(&mut self, view_id: ViewId, event: PointerEvent) -> bool {
-        self.update_hover(event.x, event.y, &event);
-
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event) {
-            return self.handle_result(result, view_id);
-        }
-        false
-    }
 
     /// Dispatch a click event directly to a specific view.
     ///
@@ -2295,25 +2051,6 @@ impl ViewTree {
         false
     }
 
-    fn update_hover(&mut self, x: f32, y: f32, event: &PointerEvent) {
-        // Use interactive_view_at so hover states apply to buttons, not their children
-        let new_hovered = self
-            .interactive_view_at(x, y)
-            .or_else(|| self.node_at(x, y));
-
-        if new_hovered != self.hovered_view {
-            if let Some(old_id) = self.hovered_view {
-                let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event);
-            }
-
-            if let Some(new_id) = new_hovered {
-                let _ = self.call_handler(new_id, |h| h.on_mouse_enter.as_ref(), event);
-            }
-
-            self.hovered_view = new_hovered;
-        }
-    }
-
     fn compute_click_count(&mut self, x: f32, y: f32) -> u8 {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_click_time);
@@ -2331,52 +2068,6 @@ impl ViewTree {
         self.click_count
     }
 
-    /// Handle a scroll event.
-    ///
-    /// Events are routed through overlay layers first (front to back), then to
-    /// the main tree if not consumed. For blocking overlays, scroll events
-    /// outside the overlay content are blocked.
-    ///
-    /// Returns true if the event was consumed.
-    pub fn handle_scroll_event(&mut self, event: ScrollEvent) -> bool {
-        // Route to overlays first (front to back = reverse order)
-        for i in (0..self.overlays.len()).rev() {
-            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
-            let blocks_pointer = self.overlays[i].blocks_pointer;
-
-            // Account for overlay's render transform when hit testing
-            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
-                // Transform bounds to screen coordinates
-                let (screen_x, screen_y) =
-                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
-                let screen_bounds = Rect::new(
-                    screen_x,
-                    screen_y,
-                    local_bounds.width * transform.scale,
-                    local_bounds.height * transform.scale,
-                );
-                screen_bounds.contains(event.x, event.y)
-            } else {
-                local_bounds.contains(event.x, event.y)
-            };
-
-            if hit {
-                // Event hits overlay content - route to overlay's tree
-                // The overlay "owns" this event even if no handler consumes it
-                self.overlays[i].tree.handle_scroll_event(event);
-                return true;
-            }
-
-            // Blocking overlay: pointer is outside overlay content, block scroll
-            if blocks_pointer {
-                return true;
-            }
-        }
-
-        // Route to main tree
-        self.handle_scroll_event_internal(event)
-    }
-
     /// Internal scroll event handling for the main tree.
     ///
     /// Uses `scrollable_view_at` to bubble scroll events up to the nearest
@@ -2392,118 +2083,6 @@ impl ViewTree {
                 result,
                 EventResult::Consume | EventResult::ConsumeAndCapture
             );
-        }
-        false
-    }
-
-    /// Handle a keyboard event. Dispatches to focused view.
-    ///
-    /// If an overlay has `traps_focus` set, keyboard events are routed to that
-    /// overlay's tree instead of the main tree. This ensures modals and dropdowns
-    /// properly trap Tab navigation for accessibility.
-    ///
-    /// Handles Tab/Shift+Tab for focus navigation and arrow keys for
-    /// spatial navigation within focus groups.
-    ///
-    /// Returns true if the event was consumed.
-    pub fn handle_key_event(&mut self, event: KeyEvent) -> bool {
-        // Route to overlay with focus trap (front to back)
-        for i in (0..self.overlays.len()).rev() {
-            if self.overlays[i].traps_focus {
-                return self.overlays[i].tree.handle_key_event(event);
-            }
-        }
-
-        // Route to main tree
-        self.handle_key_event_internal(event)
-    }
-
-    /// Internal key event handling for the main tree.
-    fn handle_key_event_internal(&mut self, event: KeyEvent) -> bool {
-        // Tab navigation (works even without focused view)
-        if let KeyEvent::Down {
-            key: Key::Tab,
-            modifiers,
-            ..
-        } = &event
-        {
-            self.focus_visible = true;
-            if self.focus_next(modifiers.shift).is_some() {
-                return true;
-            }
-        }
-
-        let Some(focused_id) = self.focused_view else {
-            return false;
-        };
-
-        // Arrow key navigation within focus groups
-        if let KeyEvent::Down { key, .. } = &event {
-            let direction = match key {
-                Key::Left => Some(FocusDirection::Left),
-                Key::Right => Some(FocusDirection::Right),
-                Key::Up => Some(FocusDirection::Up),
-                Key::Down => Some(FocusDirection::Down),
-                _ => None,
-            };
-
-            if let Some(dir) = direction
-                && self.navigate_in_group(dir)
-            {
-                return true;
-            }
-        }
-
-        // Space/Enter on focused element triggers click (accessibility)
-        if let KeyEvent::Down {
-            key: Key::Space | Key::Enter,
-            modifiers,
-        } = &event
-            && let Some(bounds) = self.get_bounds(focused_id)
-        {
-            let pointer_event = PointerEvent {
-                x: bounds.x + bounds.width / 2.0,
-                y: bounds.y + bounds.height / 2.0,
-                local_x: bounds.width / 2.0, // Center of view for keyboard activation
-                local_y: bounds.height / 2.0,
-                button: 0,
-                click_count: 1,
-                pointer_type: PointerType::Mouse,
-                modifiers: *modifiers,
-            };
-            if let Some(result) =
-                self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)
-                && matches!(
-                    result,
-                    EventResult::Consume | EventResult::ConsumeAndCapture
-                )
-            {
-                return true;
-            }
-        }
-
-        match &event {
-            KeyEvent::Down { .. } => {
-                if let Some(result) =
-                    self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
-                {
-                    return matches!(
-                        result,
-                        EventResult::Consume | EventResult::ConsumeAndCapture
-                    );
-                }
-            }
-            KeyEvent::Up { .. } => {
-                if let Some(result) =
-                    self.call_key_handler(focused_id, |h| h.on_key_up.as_ref(), &event)
-                {
-                    return matches!(
-                        result,
-                        EventResult::Consume | EventResult::ConsumeAndCapture
-                    );
-                }
-            }
-            KeyEvent::Char { .. } => {}
         }
         false
     }
@@ -2571,94 +2150,448 @@ impl ViewTree {
     }
 
     // ==========================================================================
-    // Focus Management
+    // Event Handling
     // ==========================================================================
+    //
+    // All event handlers take an external `InteractionContext` for interaction
+    // state (hover, focus, pressed). This enables state to persist across
+    // ViewTree rebuilds when using a declarative/reactive UI pattern.
+    //
+    // See `docs/INTERACTION_STATE_SEPARATION.md` for design details.
 
-    /// Sets keyboard focus to the specified view.
-    pub fn set_focus(&mut self, view_id: Option<ViewId>) {
-        if self.focused_view == view_id {
-            return;
-        }
-
-        if let Some(old_id) = self.focused_view {
-            let _ = self.call_focus_handler(old_id, |h| h.on_blur.as_ref());
-        }
-
-        self.focused_view = view_id;
-
-        if let Some(new_id) = view_id {
-            let _ = self.call_focus_handler(new_id, |h| h.on_focus.as_ref());
-        }
-    }
-
-    fn call_focus_handler<'a, F>(&'a self, view_id: ViewId, get_handler: F) -> Option<EventResult>
-    where
-        F: Fn(&'a crate::api::EventHandlers) -> Option<&'a Box<dyn Fn() -> EventResult>>,
-    {
-        let view = self.find_view_recursive(&self.root, view_id)?;
-        let handlers = view.handlers.as_ref()?;
-        let handler = get_handler(handlers)?;
-        Some(handler())
-    }
-
-    /// Returns the currently focused view, if any.
-    pub fn focused(&self) -> Option<ViewId> {
-        self.focused_view
-    }
-
-    /// Returns whether focus ring should be visible (focus came from keyboard).
-    pub fn is_focus_visible(&self) -> bool {
-        self.focus_visible
-    }
-
-    /// Sets whether focus ring should be visible.
-    pub fn set_focus_visible(&mut self, visible: bool) {
-        self.focus_visible = visible;
-    }
-
-    // ==========================================================================
-    // Tab Navigation
-    // ==========================================================================
-
-    /// Moves focus to the next/previous focusable view.
+    /// Handle a pointer event.
     ///
-    /// Implements Tab (forward) and Shift+Tab (reverse) navigation.
-    /// Views are ordered by (tab_index, tree_order). Views with
-    /// `tab_index(-1)` are skipped.
-    ///
-    /// # Returns
-    ///
-    /// The newly focused view ID, or None if no focusable views exist.
+    /// Updates the provided [`InteractionContext`](super::InteractionContext)
+    /// with hover, focus, and pressed state changes.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // Handle Tab key press
-    /// if let KeyEvent::Down { key: Key::Tab, modifiers, .. } = &event {
-    ///     view_tree.focus_next(modifiers.shift);
-    /// }
+    /// use lumina::layout::{InteractionContext, ViewTree};
+    ///
+    /// let mut tree = ViewTree::new(build_ui()).unwrap();
+    /// let mut state = InteractionContext::new();
+    ///
+    /// // On pointer move, update external state
+    /// tree.handle_pointer_event(&mut state, event, PointerEventKind::Move);
     /// ```
-    pub fn focus_next(&mut self, reverse: bool) -> Option<ViewId> {
-        let mut focusable = self.collect_focusable_views();
+    pub fn handle_pointer_event(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: PointerEvent,
+        kind: PointerEventKind,
+    ) -> bool {
+        // Route to overlays first (front to back = reverse order)
+        for i in (0..self.overlays.len()).rev() {
+            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
+            let blocks_pointer = self.overlays[i].blocks_pointer;
 
-        // Filter out tab_index(-1) views
+            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
+                let (screen_x, screen_y) =
+                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
+                let screen_bounds = Rect::new(
+                    screen_x,
+                    screen_y,
+                    local_bounds.width * transform.scale,
+                    local_bounds.height * transform.scale,
+                );
+                screen_bounds.contains(event.x, event.y)
+            } else {
+                local_bounds.contains(event.x, event.y)
+            };
+
+            if hit {
+                // Overlays share the external InteractionContext
+                self.overlays[i]
+                    .tree
+                    .handle_pointer_event(state, event, kind);
+                return true;
+            }
+
+            if blocks_pointer {
+                // Clear hover in external state
+                state.set_hovered(None::<&str>);
+
+                if kind == PointerEventKind::Up {
+                    let key = self.overlays[i].key.clone();
+                    if let Some(resolver) = self.overlay_resolver.take() {
+                        let should_dismiss = resolver.handle_backdrop_click(self, &key);
+                        self.overlay_resolver = Some(resolver);
+                        if should_dismiss {
+                            self.remove_overlay(&key);
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+
+        // Route to main tree
+        self.handle_pointer_event_internal(state, event, kind)
+    }
+
+    fn handle_pointer_event_internal(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: PointerEvent,
+        kind: PointerEventKind,
+    ) -> bool {
+        let view_id = if let Some(captured) = self.captured_view {
+            captured
+        } else {
+            match self.interactive_view_at(event.x, event.y) {
+                Some(id) => id,
+                None => match self.node_at(event.x, event.y) {
+                    Some(id) => id,
+                    None => return false,
+                },
+            }
+        };
+
+        match kind {
+            PointerEventKind::Down => {
+                self.handle_pointer_down(state, view_id, event)
+            }
+            PointerEventKind::Up => self.handle_pointer_up(state, view_id, event),
+            PointerEventKind::Move => self.handle_pointer_move(state, view_id, event),
+        }
+    }
+
+    fn handle_pointer_down(
+        &mut self,
+        state: &mut super::InteractionContext,
+        view_id: ViewId,
+        event: PointerEvent,
+    ) -> bool {
+        self.pointer_down_view = Some(view_id);
+        self.pointer_down_time = Instant::now();
+
+        // Set pressed state by key in external state
+        if let Some(view) = self.find_view_recursive(&self.root, view_id)
+            && let Some(key) = view.get_key()
+        {
+            state.set_pressed(key.to_owned(), true);
+        }
+
+        // Set focus by key
+        if let Some(view) = self.find_view_recursive(&self.root, view_id)
+            && let Some(key) = view.get_key()
+        {
+            state.set_focused(Some(key.to_owned()));
+        }
+        state.set_focus_visible(false);
+
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event) {
+            return self.handle_result(result, view_id);
+        }
+        false
+    }
+
+    fn handle_pointer_up(
+        &mut self,
+        state: &mut super::InteractionContext,
+        view_id: ViewId,
+        mut event: PointerEvent,
+    ) -> bool {
+        let was_captured = self.captured_view.is_some();
+
+        // Clear pressed state for the view that was pressed
+        if let Some(down_view) = self.pointer_down_view
+            && let Some(view) = self.find_view_recursive(&self.root, down_view)
+            && let Some(key) = view.get_key()
+        {
+            state.set_pressed(key.to_owned(), false);
+        }
+
+        if self.pointer_down_view == Some(view_id) {
+            event.click_count = self.compute_click_count(event.x, event.y);
+
+            let is_context_menu = event.button == 1
+                || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
+
+            if is_context_menu
+                && let Some(result) =
+                    self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event)
+                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
+            {
+                self.pointer_down_view = None;
+                return true;
+            }
+
+            if event.click_count >= 2
+                && let Some(result) =
+                    self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event)
+                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
+            {
+                self.pointer_down_view = None;
+                return true;
+            }
+
+            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event)
+                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
+            {
+                self.pointer_down_view = None;
+                return true;
+            }
+        }
+
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_up.as_ref(), &event) {
+            if matches!(result, EventResult::Release) || was_captured {
+                self.captured_view = None;
+            }
+            self.pointer_down_view = None;
+            return self.handle_result(result, view_id);
+        }
+
+        self.pointer_down_view = None;
+        false
+    }
+
+    fn handle_pointer_move(
+        &mut self,
+        state: &mut super::InteractionContext,
+        view_id: ViewId,
+        event: PointerEvent,
+    ) -> bool {
+        self.update_hover(state, event.x, event.y, &event);
+
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event) {
+            return self.handle_result(result, view_id);
+        }
+        false
+    }
+
+    fn update_hover(
+        &mut self,
+        state: &mut super::InteractionContext,
+        x: f32,
+        y: f32,
+        event: &PointerEvent,
+    ) {
+        let new_key = self.interactive_key_at(x, y);
+
+        // Check if hover changed by comparing keys
+        let old_key = state.hovered();
+        if new_key != old_key {
+            // Call on_mouse_leave for old view
+            if let Some(old_key_str) = old_key
+                && let Some(old_id) = self.find_view_by_key(old_key_str)
+            {
+                let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event);
+            }
+
+            // Call on_mouse_enter for new view
+            if let Some(new_key_str) = new_key {
+                if let Some(new_id) = self.find_view_by_key(new_key_str) {
+                    let _ = self.call_handler(new_id, |h| h.on_mouse_enter.as_ref(), event);
+                }
+                state.set_hovered(Some(new_key_str.to_owned()));
+            } else {
+                state.set_hovered(None::<&str>);
+            }
+        }
+    }
+
+    /// Handle a scroll event using external interaction state.
+    ///
+    /// This is the external-state variant of [`handle_scroll_event`](Self::handle_scroll_event).
+    /// Scroll events update scroll offsets (structural) rather than interaction state,
+    /// so the state parameter is unused but kept for API consistency.
+    pub fn handle_scroll_event(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: ScrollEvent,
+    ) -> bool {
+        // Route to overlays first (front to back = reverse order)
+        for i in (0..self.overlays.len()).rev() {
+            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
+            let blocks_pointer = self.overlays[i].blocks_pointer;
+
+            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
+                let (screen_x, screen_y) =
+                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
+                let screen_bounds = Rect::new(
+                    screen_x,
+                    screen_y,
+                    local_bounds.width * transform.scale,
+                    local_bounds.height * transform.scale,
+                );
+                screen_bounds.contains(event.x, event.y)
+            } else {
+                local_bounds.contains(event.x, event.y)
+            };
+
+            if hit {
+                // Overlays share the external InteractionContext
+                self.overlays[i]
+                    .tree
+                    .handle_scroll_event(state, event);
+                return true;
+            }
+
+            if blocks_pointer {
+                return true;
+            }
+        }
+
+        // Route to main tree
+        self.handle_scroll_event_internal(event)
+    }
+
+    /// Handle a keyboard event using external interaction state.
+    ///
+    /// This is the external-state variant of [`handle_key_event`](Self::handle_key_event).
+    /// Tab/Shift+Tab navigation and Space/Enter activation update the provided
+    /// [`InteractionContext`](super::InteractionContext).
+    pub fn handle_key_event(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: KeyEvent,
+    ) -> bool {
+        // Route to overlay with focus trap (front to back)
+        for i in (0..self.overlays.len()).rev() {
+            if self.overlays[i].traps_focus {
+                // Overlays share the external InteractionContext
+                return self.overlays[i]
+                    .tree
+                    .handle_key_event(state, event);
+            }
+        }
+
+        self.handle_key_event_internal(state, event)
+    }
+
+    fn handle_key_event_internal(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: KeyEvent,
+    ) -> bool {
+        // Tab navigation
+        if let KeyEvent::Down {
+            key: Key::Tab,
+            modifiers,
+            ..
+        } = &event
+        {
+            state.set_focus_visible(true);
+            if let Some(next_id) = self.focus_next(state, modifiers.shift) {
+                // Update external state with new focus
+                if let Some(view) = self.find_view_recursive(&self.root, next_id)
+                    && let Some(key) = view.get_key()
+                {
+                    state.set_focused(Some(key.to_owned()));
+                }
+                return true;
+            }
+        }
+
+        // Get focused view from external state
+        let Some(focused_key) = state.focused() else {
+            return false;
+        };
+        let Some(focused_id) = self.find_view_by_key(focused_key) else {
+            return false;
+        };
+
+        // Arrow key navigation within focus groups
+        if let KeyEvent::Down { key, .. } = &event {
+            let direction = match key {
+                Key::Left => Some(FocusDirection::Left),
+                Key::Right => Some(FocusDirection::Right),
+                Key::Up => Some(FocusDirection::Up),
+                Key::Down => Some(FocusDirection::Down),
+                _ => None,
+            };
+
+            if let Some(dir) = direction
+                && let Some(next_id) = self.navigate_in_group_from(focused_id, dir)
+            {
+                state.set_focus_visible(true);
+                if let Some(view) = self.find_view_recursive(&self.root, next_id)
+                    && let Some(key) = view.get_key()
+                {
+                    state.set_focused(Some(key.to_owned()));
+                }
+                return true;
+            }
+        }
+
+        // Space/Enter on focused element triggers click
+        if let KeyEvent::Down {
+            key: Key::Space | Key::Enter,
+            modifiers,
+        } = &event
+            && let Some(bounds) = self.get_bounds(focused_id)
+        {
+            let pointer_event = PointerEvent {
+                x: bounds.x + bounds.width / 2.0,
+                y: bounds.y + bounds.height / 2.0,
+                local_x: bounds.width / 2.0,
+                local_y: bounds.height / 2.0,
+                button: 0,
+                click_count: 1,
+                pointer_type: PointerType::Mouse,
+                modifiers: *modifiers,
+            };
+            if let Some(result) =
+                self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)
+                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
+            {
+                return true;
+            }
+        }
+
+        match &event {
+            KeyEvent::Down { .. } => {
+                if let Some(result) =
+                    self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
+                {
+                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                }
+            }
+            KeyEvent::Up { .. } => {
+                if let Some(result) =
+                    self.call_key_handler(focused_id, |h| h.on_key_up.as_ref(), &event)
+                {
+                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                }
+            }
+            KeyEvent::Char { .. } => {}
+        }
+        false
+    }
+
+    /// Tab navigation using external focus state.
+    ///
+    /// Returns the ViewId of the next/previous focusable view based on
+    /// the currently focused view in `state`. Does not modify `state` -
+    /// caller should use the returned ViewId to update focus if desired.
+    ///
+    /// Views are ordered by (tab_index, tree_order). Views with
+    /// `tab_index(-1)` are skipped.
+    pub fn focus_next(
+        &self,
+        state: &super::InteractionContext,
+        reverse: bool,
+    ) -> Option<ViewId> {
+        let mut focusable = self.collect_focusable_views();
         focusable.retain(|(_, tab_index, _, _, _)| *tab_index != Some(-1));
 
         if focusable.is_empty() {
             return None;
         }
 
-        // Sort by (tab_index, tree_order)
         focusable.sort_by(|a, b| {
             let a_idx = a.1.unwrap_or(i32::MAX);
             let b_idx = b.1.unwrap_or(i32::MAX);
             a_idx.cmp(&b_idx).then(a.2.cmp(&b.2))
         });
 
-        // Find current position
-        let current_pos = self
-            .focused_view
-            .and_then(|id| focusable.iter().position(|(vid, _, _, _, _)| *vid == id));
+        // Find current position using external state
+        let current_pos = state.focused().and_then(|key| {
+            let view_id = self.find_view_by_key(key)?;
+            focusable.iter().position(|(vid, _, _, _, _)| *vid == view_id)
+        });
 
         let next_pos = match (current_pos, reverse) {
             (None, false) => 0,
@@ -2667,11 +2600,45 @@ impl ViewTree {
             (Some(pos), true) => (pos + focusable.len() - 1) % focusable.len(),
         };
 
-        let next_id = focusable[next_pos].0;
-        self.focus_visible = true;
-        self.set_focus(Some(next_id));
-        Some(next_id)
+        Some(focusable[next_pos].0)
     }
+
+    /// Spatial navigation that doesn't mutate internal focus state.
+    ///
+    /// Returns the ViewId of the nearest focusable view in the given direction.
+    fn navigate_in_group_from(
+        &self,
+        from_id: ViewId,
+        direction: FocusDirection,
+    ) -> Option<ViewId> {
+        let group = self
+            .find_view_recursive(&self.root, from_id)
+            .and_then(|v| v.focus_group.clone())?;
+
+        let focusable = self.collect_focusable_views();
+        let group_members: Vec<_> = focusable
+            .iter()
+            .filter(|(_, _, _, fg, _)| {
+                fg.as_ref()
+                    .is_some_and(|g| g == &group || g.starts_with(&format!("{}/", group)))
+            })
+            .collect();
+
+        if group_members.len() <= 1 {
+            return None;
+        }
+
+        let current = group_members
+            .iter()
+            .find(|(vid, _, _, _, _)| *vid == from_id)?;
+        let current_bounds = current.4;
+
+        self.find_nearest_in_direction(current_bounds, &group_members, from_id, direction)
+    }
+
+    // ==========================================================================
+    // Tab Navigation (internal helpers)
+    // ==========================================================================
 
     /// Collects all focusable views with their metadata for tab ordering.
     ///
@@ -2778,74 +2745,6 @@ impl ViewTree {
     /// Arrow keys move focus based on visual position within the group.
     /// Returns true if focus moved, false if at boundary or not in a group.
     ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Handle arrow keys for spatial navigation
-    /// if let KeyEvent::Down { key, .. } = &event {
-    ///     let direction = match key {
-    ///         Key::ArrowLeft => Some(FocusDirection::Left),
-    ///         Key::ArrowRight => Some(FocusDirection::Right),
-    ///         Key::ArrowUp => Some(FocusDirection::Up),
-    ///         Key::ArrowDown => Some(FocusDirection::Down),
-    ///         _ => None,
-    ///     };
-    ///     if let Some(dir) = direction {
-    ///         view_tree.navigate_in_group(dir);
-    ///     }
-    /// }
-    /// ```
-    pub fn navigate_in_group(&mut self, direction: FocusDirection) -> bool {
-        let Some(focused_id) = self.focused_view else {
-            return false;
-        };
-
-        // Get the focused view's focus group
-        let focused_group = self
-            .find_view_recursive(&self.root, focused_id)
-            .and_then(|v| v.focus_group.clone());
-
-        let Some(group) = focused_group else {
-            return false;
-        };
-
-        // Collect all views in the same group (or nested within it)
-        let focusable = self.collect_focusable_views();
-        let group_members: Vec<_> = focusable
-            .iter()
-            .filter(|(_, _, _, fg, _)| {
-                fg.as_ref().is_some_and(|g| {
-                    g == &group || g.starts_with(&format!("{}/", group))
-                })
-            })
-            .collect();
-
-        if group_members.len() <= 1 {
-            return false;
-        }
-
-        // Find current view's bounds
-        let Some(current) = group_members
-            .iter()
-            .find(|(vid, _, _, _, _)| *vid == focused_id)
-        else {
-            return false;
-        };
-        let current_bounds = current.4;
-
-        // Find nearest neighbor in the specified direction
-        let next =
-            self.find_nearest_in_direction(current_bounds, &group_members, focused_id, direction);
-
-        if let Some(next_id) = next {
-            self.focus_visible = true;
-            self.set_focus(Some(next_id));
-            true
-        } else {
-            false
-        }
-    }
-
     fn find_nearest_in_direction(
         &self,
         from: Rect,
@@ -2896,45 +2795,23 @@ impl ViewTree {
         }
     }
 
-    /// Returns the currently hovered view, if any.
-    pub fn hovered(&self) -> Option<ViewId> {
-        self.hovered_view
-    }
-
-    /// Sets the currently hovered view.
+    /// Returns the cursor style for the specified view.
     ///
-    /// Call this when the mouse moves over a view. Use [`node_at`](Self::node_at)
-    /// to determine which view is at a given position.
+    /// Returns the default cursor style if the view doesn't exist.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// let hovered = view_tree.node_at(mouse_x, mouse_y);
-    /// view_tree.set_hovered(hovered);
-    /// ```
-    pub fn set_hovered(&mut self, view_id: Option<ViewId>) {
-        self.hovered_view = view_id;
-    }
-
-    /// Returns the cursor style for the currently hovered view.
-    ///
-    /// If no view is hovered, returns the default cursor style.
-    /// Use this in your event loop to update the window cursor.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// match event {
-    ///     WindowEvent::CursorMoved { position, .. } => {
-    ///         let cursor = view_tree.hovered_cursor();
+    /// // Get cursor for hovered view
+    /// if let Some(hovered_key) = state.hovered() {
+    ///     if let Some(view_id) = tree.find_view_by_key(hovered_key) {
+    ///         let cursor = tree.cursor_for_view(view_id);
     ///         window.set_cursor(cursor.to_winit());
     ///     }
-    ///     // ...
     /// }
     /// ```
-    pub fn hovered_cursor(&self) -> crate::api::CursorStyle {
-        self.hovered_view
-            .and_then(|id| self.find_view_recursive(&self.root, id))
+    pub fn cursor_for_view(&self, view_id: ViewId) -> crate::api::CursorStyle {
+        self.find_view_recursive(&self.root, view_id)
             .map(|view| view.style.cursor)
             .unwrap_or_default()
     }
@@ -2990,13 +2867,18 @@ impl ViewTree {
         self.scale_factor
     }
 
-    /// Returns `PlatformOutput` with the current cursor style based on hover state.
+    /// Returns `PlatformOutput` with the cursor style based on hover state.
     ///
     /// This is used internally by [`handle_window_event`](Self::handle_window_event)
     /// to provide cursor feedback after pointer events.
     #[inline]
-    pub fn platform_output(&self) -> PlatformOutput {
-        PlatformOutput::with_cursor(Some(self.hovered_cursor()))
+    pub fn platform_output(&self, state: &super::InteractionContext) -> PlatformOutput {
+        let cursor = state
+            .hovered()
+            .and_then(|key| self.find_view_by_key(key))
+            .map(|id| self.cursor_for_view(id))
+            .unwrap_or_default();
+        PlatformOutput::with_cursor(Some(cursor))
     }
 
     /// Handles winit window events, converting and dispatching to the appropriate handlers.
@@ -3026,7 +2908,7 @@ impl ViewTree {
     ///
     ///     // ViewTree handles its concerns (input dispatch, interaction state)
     ///     if let Some(tree) = &mut self.view_tree {
-    ///         if let Some(output) = tree.handle_window_event(&event) {
+    ///         if let Some(output) = tree.handle_window_event(&mut self.interaction_state, &event) {
     ///             if let Some(cursor) = output.cursor {
     ///                 window.set_cursor(cursor.to_winit());
     ///             }
@@ -3036,6 +2918,7 @@ impl ViewTree {
     /// ```
     pub fn handle_window_event(
         &mut self,
+        state: &mut super::InteractionContext,
         event: &winit::event::WindowEvent,
     ) -> Option<PlatformOutput> {
         use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -3074,11 +2957,15 @@ impl ViewTree {
                     pointer_type: PointerType::Mouse,
                     modifiers: self.modifiers,
                 };
-                self.handle_pointer_event(event, PointerEventKind::Move);
-                Some(self.platform_output())
+                self.handle_pointer_event(state, event, PointerEventKind::Move);
+                Some(self.platform_output(state))
             }
 
-            WindowEvent::MouseInput { state, button, .. } => {
+            WindowEvent::MouseInput {
+                state: element_state,
+                button,
+                ..
+            } => {
                 let button_num = match button {
                     MouseButton::Left => 0,
                     MouseButton::Right => 1,
@@ -3088,13 +2975,13 @@ impl ViewTree {
                     MouseButton::Other(n) => *n as u8,
                 };
 
-                let kind = match state {
+                let kind = match element_state {
                     ElementState::Pressed => PointerEventKind::Down,
                     ElementState::Released => PointerEventKind::Up,
                 };
 
                 // Calculate click count for multi-click detection
-                let click_count = if *state == ElementState::Pressed {
+                let click_count = if *element_state == ElementState::Pressed {
                     self.update_click_count(button_num)
                 } else {
                     self.click_count
@@ -3110,8 +2997,8 @@ impl ViewTree {
                     pointer_type: PointerType::Mouse,
                     modifiers: self.modifiers,
                 };
-                self.handle_pointer_event(event, kind);
-                Some(self.platform_output())
+                self.handle_pointer_event(state, event, kind);
+                Some(self.platform_output(state))
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
@@ -3120,7 +3007,7 @@ impl ViewTree {
                     MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32, true),
                 };
 
-                let event = ScrollEvent {
+                let scroll_event = ScrollEvent {
                     x: self.cursor_position.0,
                     y: self.cursor_position.1,
                     delta_x,
@@ -3128,22 +3015,24 @@ impl ViewTree {
                     precise,
                     modifiers: self.modifiers,
                 };
-                self.handle_scroll_event(event);
+                self.handle_scroll_event(state, scroll_event);
                 Some(PlatformOutput::default())
             }
 
-            WindowEvent::KeyboardInput { event, .. } => {
-                let PhysicalKey::Code(code) = event.physical_key else {
+            WindowEvent::KeyboardInput {
+                event: key_input, ..
+            } => {
+                let PhysicalKey::Code(code) = key_input.physical_key else {
                     return None;
                 };
 
                 let key = Key::from_winit(code)?;
 
-                let key_event = match event.state {
+                let key_event = match key_input.state {
                     ElementState::Pressed => KeyEvent::down(key, self.modifiers),
                     ElementState::Released => KeyEvent::up(key, self.modifiers),
                 };
-                self.handle_key_event(key_event);
+                self.handle_key_event(state, key_event);
                 Some(PlatformOutput::default())
             }
 
@@ -3152,7 +3041,7 @@ impl ViewTree {
             WindowEvent::Ime(ime) => {
                 use crate::api::ime::ImeEvent;
                 let ime_event = ImeEvent::from_winit(ime);
-                self.handle_ime_event(ime_event);
+                self.handle_ime_event(state, ime_event);
                 Some(PlatformOutput::default())
             }
 
@@ -3198,8 +3087,16 @@ impl ViewTree {
     ///
     /// Dispatches IME events to the focused view's `on_ime` handler if present.
     /// This is called internally by [`handle_window_event`](Self::handle_window_event).
-    pub fn handle_ime_event(&mut self, event: crate::api::ime::ImeEvent) {
-        let Some(focused_id) = self.focused_view else {
+    pub fn handle_ime_event(
+        &mut self,
+        state: &super::InteractionContext,
+        event: crate::api::ime::ImeEvent,
+    ) {
+        let Some(focused_key) = state.focused() else {
+            return;
+        };
+
+        let Some(focused_id) = self.find_view_by_key(focused_key) else {
             return;
         };
 
@@ -3215,146 +3112,18 @@ impl ViewTree {
     }
 
     // ==========================================================================
-    // Selection & Disabled State Management
+    // Overlay Animation Updates
     // ==========================================================================
 
-    /// Sets the selected state for a view.
+    /// Updates overlay entry/exit animations.
     ///
-    /// Selected state is typically used for list items, toggle buttons, or
-    /// other elements that can be in a "chosen" state.
-    pub fn set_selected(&mut self, view_id: ViewId, selected: bool) {
-        if selected {
-            self.selected_views.insert(view_id);
-        } else {
-            self.selected_views.remove(&view_id);
-        }
-    }
-
-    /// Clears all selections.
-    pub fn clear_selection(&mut self) {
-        self.selected_views.clear();
-    }
-
-    /// Returns whether a view is selected.
-    pub fn is_selected(&self, view_id: ViewId) -> bool {
-        self.selected_views.contains(&view_id)
-    }
-
-    /// Returns an iterator over all selected view IDs.
-    pub fn selected_views(&self) -> impl Iterator<Item = &ViewId> {
-        self.selected_views.iter()
-    }
-
-    /// Sets the disabled state for a view.
+    /// Call this once per frame. Interaction state animations are managed by
+    /// [`InteractionContext::update_animations`] - this only handles overlay
+    /// spring animations.
     ///
-    /// Disabled views do not respond to hover/focus/pressed states visually,
-    /// though the disabled style override is applied.
-    pub fn set_disabled(&mut self, view_id: ViewId, disabled: bool) {
-        if disabled {
-            self.disabled_views.insert(view_id);
-        } else {
-            self.disabled_views.remove(&view_id);
-        }
-    }
-
-    /// Returns whether a view is disabled.
-    pub fn is_disabled(&self, view_id: ViewId) -> bool {
-        self.disabled_views.contains(&view_id)
-    }
-
-    /// Returns whether a view is currently pressed.
-    pub fn is_pressed(&self, view_id: ViewId) -> bool {
-        self.pressed_views.contains(&view_id)
-    }
-
-    /// Sets the pressed state for a view.
-    ///
-    /// Pressed state is typically set on mouse down and cleared on mouse up.
-    /// This triggers the pressed style override with smooth transitions.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// match event {
-    ///     MouseInput { state: Pressed, .. } => {
-    ///         if let Some(id) = view_tree.node_at(x, y) {
-    ///             view_tree.set_pressed(id, true);
-    ///         }
-    ///     }
-    ///     MouseInput { state: Released, .. } => {
-    ///         // Clear all pressed states
-    ///         view_tree.clear_pressed();
-    ///     }
-    ///     // ...
-    /// }
-    /// ```
-    pub fn set_pressed(&mut self, view_id: ViewId, pressed: bool) {
-        if pressed {
-            self.pressed_views.insert(view_id);
-        } else {
-            self.pressed_views.remove(&view_id);
-        }
-    }
-
-    /// Clears all pressed states.
-    pub fn clear_pressed(&mut self) {
-        self.pressed_views.clear();
-    }
-
-    // ==========================================================================
-    // Animation State Management
-    // ==========================================================================
-
-    /// Updates all style animations.
-    ///
-    /// Call this from your simulation loop (e.g., at 240Hz or your tick rate).
-    /// This updates animation states and spring physics for smooth transitions.
-    ///
-    /// # Returns
-    ///
-    /// `true` if any animations are still in progress, `false` if all are at rest.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // In your simulation loop
-    /// while engine.consume_tick() {
-    ///     let dt = engine.tick_rate().as_secs_f32();
-    ///     view_tree.update_animations(dt);
-    /// }
-    /// ```
-    pub fn update_animations(&mut self, dt: f32) -> bool {
+    /// Returns `true` if any overlay animations are in progress.
+    pub fn update_overlay_animations(&mut self, dt: f32) -> bool {
         let mut any_animating = false;
-
-        // First, ensure animation states exist for all interactive views
-        self.init_animation_states_if_needed();
-
-        // Collect state info to avoid borrow conflicts
-        let state_info: Vec<_> = self.animation_states.keys().copied().collect();
-
-        for view_id in state_info {
-            let is_hovered = self.hovered_view == Some(view_id);
-            // Focus style only applies when focus_visible is true (keyboard navigation)
-            let is_focused = self.focused_view == Some(view_id) && self.focus_visible;
-            let is_pressed = self.pressed_views.contains(&view_id);
-            let is_selected = self.selected_views.contains(&view_id);
-            let is_disabled = self.disabled_views.contains(&view_id);
-
-            if let Some(anim_state) = self.animation_states.get_mut(&view_id) {
-                // Disabled suppresses hover/focus/pressed visuals (but not selected)
-                anim_state.set_targets(
-                    is_hovered && !is_disabled,
-                    is_focused && !is_disabled,
-                    is_selected,
-                    is_pressed && !is_disabled,
-                    is_disabled,
-                );
-
-                if anim_state.update(dt) {
-                    any_animating = true;
-                }
-            }
-        }
 
         // Tick overlay entry/exit animations
         for overlay in &mut self.overlays {
@@ -3371,8 +3140,9 @@ impl ViewTree {
             }
             overlay.animation_progress = overlay.animation_spring.current;
 
-            // Tick overlay tree animations (hover/pressed states within the overlay)
-            any_animating |= overlay.tree.update_animations(dt);
+            // Note: Overlay interaction state animations are managed separately by the
+            // application's InteractionContext. This method only handles overlay entry/exit
+            // spring animations.
         }
 
         // Remove overlays that finished closing
@@ -3382,190 +3152,72 @@ impl ViewTree {
         any_animating
     }
 
-    /// Ensures animation states exist for all views with interactive styles.
-    fn init_animation_states_if_needed(&mut self) {
-        // Collect interactive view data first to avoid borrow conflicts
-        let mut pending: Vec<(ViewId, [crate::api::Transition; 5])> = Vec::new();
-        Self::collect_interactive_views(&self.root, &mut pending);
-
-        // Now create animation states for any views not already tracked
-        for (view_id, transitions) in pending {
-            self.animation_states.entry(view_id).or_insert_with(|| {
-                ViewAnimationState::new(
-                    transitions[0], // hover
-                    transitions[1], // focused
-                    transitions[2], // selected
-                    transitions[3], // pressed
-                    transitions[4], // disabled
-                )
-            });
-        }
-    }
-
-    /// Collects interactive view data without mutating self.
-    fn collect_interactive_views(
-        view: &View,
-        pending: &mut Vec<(ViewId, [crate::api::Transition; 5])>,
-    ) {
-        if let Some(interactive) = &view.interactive {
-            pending.push((
-                view.id(),
-                [
-                    interactive.transition_for_state(InteractionState::Hover),
-                    interactive.transition_for_state(InteractionState::Focused),
-                    interactive.transition_for_state(InteractionState::Selected),
-                    interactive.transition_for_state(InteractionState::Pressed),
-                    interactive.transition_for_state(InteractionState::Disabled),
-                ],
-            ));
-        }
-
-        for child in &view.children {
-            Self::collect_interactive_views(child, pending);
-        }
-    }
-
-    /// Returns whether any animations are currently in progress.
-    pub fn has_active_animations(&self) -> bool {
-        self.animation_states.values().any(|s| s.is_animating())
-    }
-
-    /// Transfers interaction state from another ViewTree, matching by stable key.
-    ///
-    /// This preserves hover, focus, pressed, and animation states when replacing
-    /// a ViewTree with a new one (e.g., when re-rendering an overlay).
-    ///
-    /// Only views with matching stable keys (set via [`View::key`]) will have
-    /// their state transferred. Views without keys or with non-matching keys
-    /// start fresh.
-    pub fn transfer_state_from(&mut self, old: &ViewTree) {
-        // Build key→ViewId maps for both trees
-        let old_keys: HashMap<String, ViewId> = Self::collect_keys_from_view(&old.root)
-            .into_iter()
-            .map(|(k, id)| (k.to_string(), id))
-            .collect();
-
-        let new_keys: HashMap<String, ViewId> = Self::collect_keys_from_view(&self.root)
-            .into_iter()
-            .map(|(k, id)| (k.to_string(), id))
-            .collect();
-
-        // Build old_id → new_id mapping for matched keys
-        let mut id_map: HashMap<ViewId, ViewId> = HashMap::new();
-        for (key, new_id) in &new_keys {
-            if let Some(&old_id) = old_keys.get(key) {
-                id_map.insert(old_id, *new_id);
-            }
-        }
-
-        // Transfer animation states
-        for (old_id, new_id) in &id_map {
-            if let Some(anim_state) = old.animation_states.get(old_id) {
-                self.animation_states.insert(*new_id, anim_state.clone());
-            }
-        }
-
-        // Transfer hovered_view
-        if let Some(old_hovered) = old.hovered_view
-            && let Some(&new_id) = id_map.get(&old_hovered)
-        {
-            self.hovered_view = Some(new_id);
-        }
-
-        // Transfer focused_view
-        if let Some(old_focused) = old.focused_view
-            && let Some(&new_id) = id_map.get(&old_focused)
-        {
-            self.focused_view = Some(new_id);
-            self.focus_visible = old.focus_visible;
-        }
-
-        // Transfer pointer_down_view (needed for press/release tracking)
-        if let Some(old_down) = old.pointer_down_view
-            && let Some(&new_id) = id_map.get(&old_down)
-        {
-            self.pointer_down_view = Some(new_id);
-            self.pointer_down_time = old.pointer_down_time;
-        }
-
-        // Transfer captured_view (needed for drag operations)
-        if let Some(old_captured) = old.captured_view
-            && let Some(&new_id) = id_map.get(&old_captured)
-        {
-            self.captured_view = Some(new_id);
-        }
-
-        // Transfer pressed_views
-        for old_id in &old.pressed_views {
-            if let Some(&new_id) = id_map.get(old_id) {
-                self.pressed_views.insert(new_id);
-            }
-        }
-
-        // Transfer selected_views
-        for old_id in &old.selected_views {
-            if let Some(&new_id) = id_map.get(old_id) {
-                self.selected_views.insert(new_id);
-            }
-        }
-
-        // Transfer disabled_views
-        for old_id in &old.disabled_views {
-            if let Some(&new_id) = id_map.get(old_id) {
-                self.disabled_views.insert(new_id);
-            }
-        }
-    }
-
     // ==========================================================================
     // Animated Quad Generation
     // ==========================================================================
 
-    /// Generates Quads with animated styles applied.
+    /// Generates animated quads using external interaction state.
     ///
-    /// This is the animation-aware version of [`generate_quads`]. It applies
-    /// style interpolation based on current animation state for hover, focus,
-    /// selected, pressed, and disabled states.
-    ///
-    /// Z-indices are cumulative (see [`generate_quads`](Self::generate_quads)).
+    /// This is the external-state variant of [`generate_animated_quads`]. It uses
+    /// the provided [`InteractionContext`] for animation state lookup instead of
+    /// ViewTree's internal state.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // Update animations at your tick rate
-    /// view_tree.update_animations(dt);
+    /// // External state pattern
+    /// let mut state = InteractionContext::new();
+    /// state.update_animations(dt);
     ///
-    /// // Generate quads with animated styles
-    /// let quads = view_tree.generate_animated_quads();
-    /// compositor.render(&device, &queue, RenderRequest {
-    ///     quads: &quads,
-    ///     ..Default::default()
-    /// })?;
+    /// let quads = view_tree.generate_animated_quads(&state);
     /// ```
-    pub fn generate_animated_quads(&self) -> Vec<Quad> {
-        view_tree_render::generate_animated_quads(self, true)
+    pub fn generate_animated_quads(
+        &self,
+        state: &super::InteractionContext,
+    ) -> Vec<Quad> {
+        view_tree_render::generate_animated_quads(self, state, true)
     }
 
-    /// Generates animated quads ignoring any render transform.
+    /// Generates animated quads with external state, ignoring render transform.
+    pub fn generate_animated_quads_untransformed(
+        &self,
+        state: &super::InteractionContext,
+    ) -> Vec<Quad> {
+        view_tree_render::generate_animated_quads(self, state, false)
+    }
+
+    /// Generates animated clipped quads using external interaction state.
     ///
-    /// Used for render-to-texture where the ViewTree is rendered at 100% scale
-    /// to an offscreen texture, then the transform is applied during compositing.
-    pub fn generate_animated_quads_untransformed(&self) -> Vec<Quad> {
-        view_tree_render::generate_animated_quads(self, false)
+    /// This is the external-state variant of [`generate_animated_clipped_quads`].
+    pub fn generate_animated_clipped_quads(
+        &self,
+        state: &super::InteractionContext,
+        alpha: f32,
+    ) -> Vec<super::ClippedQuadGroup> {
+        view_tree_render::generate_animated_clipped_quads(self, state, alpha)
     }
 
-    /// Computes the effective style for a view with animations applied.
+    /// Computes the effective style for a view using external interaction state.
     ///
     /// This applies style overrides in precedence order:
     /// selected → hover → focused → pressed → disabled
     ///
     /// Each override is interpolated by its animation progress (0.0 to 1.0).
-    pub(crate) fn compute_effective_style(&self, view: &View) -> Style {
+    /// Animation state is looked up from the provided [`InteractionContext`]
+    /// using the view's stable key.
+    ///
+    /// Used by `generate_animated_quads` and related methods.
+    pub(crate) fn compute_effective_style(
+        &self,
+        view: &View,
+        state: &super::InteractionContext,
+    ) -> Style {
         let mut style = view.style.clone();
 
-        // If view has interactive styles, apply them
+        // If view has interactive styles and a stable key, look up animation from external state
         if let Some(interactive) = &view.interactive
-            && let Some(anim_state) = self.animation_states.get(&view.id())
+            && let Some(key) = view.get_key()
+            && let Some(anim_state) = state.get_animation(key)
         {
             // Apply in precedence order (later overrides earlier)
             // The order matches CSS specificity: more specific states win
@@ -3636,8 +3288,8 @@ impl ViewTree {
     pub fn set_overlay(&mut self, mut layer: OverlayLayer) {
         // Check if layer with this key exists
         if let Some(pos) = self.overlays.iter().position(|o| o.key == layer.key) {
-            // Transfer interaction state from old tree to preserve hover/pressed/animations
-            layer.tree.transfer_state_from(&self.overlays[pos].tree);
+            // Note: Interaction state is managed externally via InteractionContext,
+            // so it persists automatically across overlay tree rebuilds.
 
             // Preserve overlay animation state
             layer.animation_spring = self.overlays[pos].animation_spring.clone();

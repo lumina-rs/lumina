@@ -150,7 +150,7 @@ pub use engine::{
 };
 
 // Layout re-exports (always available)
-pub use layout::{Backdrop, ClippedQuadGroup, FocusDirection, FocusState, Layout, LayoutError, OverlayLayer, OverlayResolver, PositionedText, Rect, RenderTransform, TextMeasurer, ViewAnimationState, ViewTree};
+pub use layout::{Backdrop, ClippedQuadGroup, FocusDirection, FocusState, InteractionContext, Layout, LayoutError, OverlayLayer, OverlayResolver, PositionedText, Rect, RenderTransform, TextMeasurer, ViewAnimationState, ViewTree};
 
 // Math re-exports (always available)
 pub use math::{distance_scale, world_to_screen};

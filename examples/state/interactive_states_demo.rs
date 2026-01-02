@@ -8,13 +8,9 @@
 //! 1. Define base styles with `View::style()`
 //! 2. Add state overrides with `hover_style()`, `focused_style()`, etc.
 //! 3. Configure transitions with `transition()`
-//! 4. Let ViewTree handle all state management and animation
+//! 4. Renderer handles all state management and animation automatically
 //!
 //! Controls:
-//! - Tab/Shift+Tab: Cycle focus between buttons
-//! - Space/Enter: Activate focused button (shows pressed state)
-//! - 1-4: Toggle selected state on buttons
-//! - D: Toggle disabled state on button 4
 //! - Mouse: Hover and click buttons
 //! - Q/Escape: Quit
 
@@ -22,13 +18,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::{
-    AlignItems, Color, Engine, FlexDirection, JustifyContent, LayoutError, Renderer, Style,
-    StyleOverride, Transition, View, ViewId, ViewTree,
+    AlignItems, Color, FlexDirection, JustifyContent, LayoutError, Renderer, Style, StyleOverride,
+    Transition, View, ViewTree,
 };
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 // Color palette
@@ -65,7 +61,6 @@ fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_col
                 .background(base_color)
                 .corner_radius(8.0)
                 .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.3), [0.0, 4.0])
-                // Center the text child
                 .center(),
         )
         // Hover: lighten and lift
@@ -132,20 +127,16 @@ fn create_hover_card(title: &str, description: &str) -> View {
         ])
 }
 
-/// Creates the main UI layout and returns the ViewTree and button IDs.
-fn create_ui(width: f32, height: f32) -> Result<(ViewTree, [ViewId; 4]), LayoutError> {
-    // Create buttons and capture their IDs
-    let button1 = create_button("Primary", BLUE, BLUE_LIGHT, BLUE_DARK);
-    let button2 = create_button("Success", GREEN, GREEN_LIGHT, GREEN_DARK);
-    let button3 = create_button("Special", PURPLE, PURPLE_LIGHT, PURPLE_DARK);
-    let button4 = create_button("Warning", ORANGE, ORANGE_LIGHT, ORANGE_DARK);
-
-    let button_ids = [button1.id(), button2.id(), button3.id(), button4.id()];
+/// Creates the main UI layout.
+fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
+    let button1 = create_button("Primary", BLUE, BLUE_LIGHT, BLUE_DARK).key("btn-1");
+    let button2 = create_button("Success", GREEN, GREEN_LIGHT, GREEN_DARK).key("btn-2");
+    let button3 = create_button("Special", PURPLE, PURPLE_LIGHT, PURPLE_DARK).key("btn-3");
+    let button4 = create_button("Warning", ORANGE, ORANGE_LIGHT, ORANGE_DARK).key("btn-4");
 
     let root = View::new()
         .style(
             Style::new()
-                // Root must use explicit pixel sizes, not percentages
                 .width(width)
                 .height(height)
                 .background(BG_DARK)
@@ -156,17 +147,14 @@ fn create_ui(width: f32, height: f32) -> Result<(ViewTree, [ViewId; 4]), LayoutE
                 .padding(32.0),
         )
         .children([
-            // Title
             View::new()
                 .text("Interactive States Demo")
                 .font_size(28.0)
                 .text_color(TEXT_WHITE),
-            // Subtitle
             View::new()
-                .text("Hover, click, or use keyboard to interact")
+                .text("Hover over buttons and cards to see transitions")
                 .font_size(14.0)
                 .text_color(TEXT_MUTED),
-            // Button row
             View::new()
                 .style(
                     Style::new()
@@ -175,7 +163,6 @@ fn create_ui(width: f32, height: f32) -> Result<(ViewTree, [ViewId; 4]), LayoutE
                         .margin_vh(24.0, 0.0),
                 )
                 .children([button1, button2, button3, button4]),
-            // Cards row
             View::new()
                 .style(
                     Style::new()
@@ -184,168 +171,46 @@ fn create_ui(width: f32, height: f32) -> Result<(ViewTree, [ViewId; 4]), LayoutE
                         .margin_vh(24.0, 0.0),
                 )
                 .children([
-                    create_hover_card("Hover Card 1", "Hover to see the lift effect"),
-                    create_hover_card("Hover Card 2", "Smooth shadow animation"),
-                    create_hover_card("Hover Card 3", "Spring-based transitions"),
+                    create_hover_card("Hover Card 1", "Hover to see the lift effect").key("card-1"),
+                    create_hover_card("Hover Card 2", "Smooth shadow animation").key("card-2"),
+                    create_hover_card("Hover Card 3", "Spring-based transitions").key("card-3"),
                 ]),
-            // Instructions
-            View::new()
-                .text("Tab/Shift+Tab: Focus | Space: Press | 1-4: Select | D: Disable")
-                .font_size(12.0)
-                .text_color(TEXT_MUTED),
         ]);
 
-    let tree = ViewTree::new(root)?;
-    Ok((tree, button_ids))
+    ViewTree::new(root)
 }
 
 struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer<'static>>,
-    engine: Engine,
     view_tree: Option<ViewTree>,
-    button_ids: Option<[ViewId; 4]>,
-    focus_index: Option<usize>,
     start_time: Instant,
-    mouse_pos: (f32, f32), // Logical coordinates
-    mouse_pressed: bool,
-    modifiers: ModifiersState,
+    last_frame: Instant,
+    mouse_pos: (f32, f32),
 }
 
 impl App {
     fn new() -> Self {
+        let now = Instant::now();
         Self {
             window: None,
             renderer: None,
-            engine: Engine::new(240), // 240Hz physics for smooth animations
             view_tree: None,
-            button_ids: None,
-            focus_index: None,
-            start_time: Instant::now(),
+            start_time: now,
+            last_frame: now,
             mouse_pos: (0.0, 0.0),
-            mouse_pressed: false,
-            modifiers: ModifiersState::empty(),
         }
     }
 
     fn update_hover(&mut self) {
-        let Some(tree) = &mut self.view_tree else {
+        let (Some(tree), Some(renderer)) = (&self.view_tree, &mut self.renderer) else {
             return;
         };
-        let Some(button_ids) = &self.button_ids else {
-            return;
-        };
-
-        // Find the interactive view at mouse position (bubbles up from children to parents)
-        let interactive = tree.interactive_view_at(self.mouse_pos.0, self.mouse_pos.1);
-        tree.set_hovered(interactive);
-
-        // Update pressed state based on mouse
-        for &id in button_ids {
-            if self.mouse_pressed && interactive == Some(id) {
-                tree.set_pressed(id, true);
-            } else {
-                tree.set_pressed(id, false);
-            }
-        }
-    }
-
-    fn cycle_focus(&mut self, forward: bool) {
-        let Some(tree) = &mut self.view_tree else {
-            return;
-        };
-        let Some(button_ids) = &self.button_ids else {
-            return;
-        };
-
-        // Find enabled buttons
-        let enabled_indices: Vec<usize> = (0..4)
-            .filter(|&i| !tree.is_disabled(button_ids[i]))
-            .collect();
-
-        if enabled_indices.is_empty() {
-            return;
-        }
-
-        let new_index = match self.focus_index {
-            Some(current) => {
-                let current_pos = enabled_indices.iter().position(|&i| i == current);
-                match current_pos {
-                    Some(pos) => {
-                        if forward {
-                            enabled_indices[(pos + 1) % enabled_indices.len()]
-                        } else {
-                            enabled_indices
-                                [(pos + enabled_indices.len() - 1) % enabled_indices.len()]
-                        }
-                    }
-                    None => enabled_indices[0],
-                }
-            }
-            None => enabled_indices[0],
-        };
-
-        self.focus_index = Some(new_index);
-        tree.set_focus(Some(button_ids[new_index]));
-        tree.set_focus_visible(true);
-    }
-
-    fn toggle_selected(&mut self, index: usize) {
-        let Some(tree) = &mut self.view_tree else {
-            return;
-        };
-        let Some(button_ids) = &self.button_ids else {
-            return;
-        };
-
-        if index < 4 {
-            let id = button_ids[index];
-            let is_selected = tree.is_selected(id);
-            tree.set_selected(id, !is_selected);
-        }
-    }
-
-    fn toggle_disabled(&mut self) {
-        let Some(tree) = &mut self.view_tree else {
-            return;
-        };
-        let Some(button_ids) = &self.button_ids else {
-            return;
-        };
-
-        // Toggle disabled on button 4
-        let id = button_ids[3];
-        let is_disabled = tree.is_disabled(id);
-        tree.set_disabled(id, !is_disabled);
-    }
-
-    fn activate_focused(&mut self) {
-        let Some(tree) = &mut self.view_tree else {
-            return;
-        };
-        let Some(button_ids) = &self.button_ids else {
-            return;
-        };
-
-        if let Some(idx) = self.focus_index {
-            let id = button_ids[idx];
-            if !tree.is_disabled(id) {
-                tree.set_pressed(id, true);
-            }
-        }
-    }
-
-    fn release_focused(&mut self) {
-        let Some(tree) = &mut self.view_tree else {
-            return;
-        };
-        let Some(button_ids) = &self.button_ids else {
-            return;
-        };
-
-        if let Some(idx) = self.focus_index {
-            tree.set_pressed(button_ids[idx], false);
-        }
+        // Find interactive view at cursor and update Renderer's interaction state
+        let key = tree
+            .interactive_key_at(self.mouse_pos.0, self.mouse_pos.1)
+            .map(|s| s.to_owned());
+        renderer.interaction_state_mut().set_hovered(key);
     }
 
     fn do_layout(&mut self) {
@@ -353,18 +218,17 @@ impl App {
             return;
         };
 
-        // Rebuild UI with new size (root uses explicit pixel dimensions)
         let (w, h) = renderer.size();
         match create_ui(w, h) {
-            Ok((mut tree, button_ids)) => {
-                // Layout with text measurement
+            Ok(mut tree) => {
                 if let Err(e) = renderer.layout_view_tree(&mut tree, w, h) {
                     eprintln!("Layout error: {e}");
                     return;
                 }
+                renderer
+                    .interaction_state_mut()
+                    .init_animations_from_tree(&tree, Transition::SMOOTH);
                 self.view_tree = Some(tree);
-                self.button_ids = Some(button_ids);
-                self.focus_index = None; // Reset focus on resize
             }
             Err(e) => eprintln!("Failed to create UI: {e}"),
         }
@@ -388,7 +252,6 @@ impl ApplicationHandler for App {
         );
         let size = window.inner_size();
 
-        // Renderer handles GPU init, scale factor, everything
         let mut renderer = pollster::block_on(Renderer::from_arc_window(
             window.clone(),
             size.width,
@@ -396,28 +259,25 @@ impl ApplicationHandler for App {
         ))
         .expect("Failed to create renderer");
 
-        // Create UI with logical viewport size
         let (w, h) = renderer.size();
-        let (mut tree, button_ids) = create_ui(w, h).expect("Failed to create UI");
-
-        // Layout with text measurement
+        let mut tree = create_ui(w, h).expect("Failed to create UI");
         renderer
             .layout_view_tree(&mut tree, w, h)
             .expect("Failed to layout");
 
-        self.button_ids = Some(button_ids);
+        // Initialize animation states for views with transitions
+        renderer
+            .interaction_state_mut()
+            .init_animations_from_tree(&tree, Transition::SMOOTH);
+
         self.view_tree = Some(tree);
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.start_time = Instant::now();
 
         println!("Lumina v{} - Interactive States Demo", lumina::VERSION);
-        println!("Controls:");
-        println!("  Tab/Shift+Tab: Cycle focus between buttons");
-        println!("  Space/Enter: Activate focused button");
-        println!("  1-4: Toggle selected state");
-        println!("  D: Toggle disabled on button 4");
-        println!("  Q/Escape: Quit");
+        println!("Hover over buttons and cards to see smooth transitions.");
+        println!("Press Q or Escape to quit.");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -425,62 +285,17 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
 
             WindowEvent::KeyboardInput { event, .. } => {
-                let pressed = event.state.is_pressed();
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) if pressed => {
+                if event.state.is_pressed() {
+                    if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
                         event_loop.exit();
                     }
-                    PhysicalKey::Code(KeyCode::Tab) if pressed => {
-                        // Shift+Tab goes backwards
-                        self.cycle_focus(!self.modifiers.shift_key());
-                    }
-                    PhysicalKey::Code(KeyCode::Space | KeyCode::Enter) => {
-                        if pressed {
-                            self.activate_focused();
-                        } else {
-                            self.release_focused();
-                        }
-                    }
-                    PhysicalKey::Code(KeyCode::Digit1) if pressed => self.toggle_selected(0),
-                    PhysicalKey::Code(KeyCode::Digit2) if pressed => self.toggle_selected(1),
-                    PhysicalKey::Code(KeyCode::Digit3) if pressed => self.toggle_selected(2),
-                    PhysicalKey::Code(KeyCode::Digit4) if pressed => self.toggle_selected(3),
-                    PhysicalKey::Code(KeyCode::KeyD) if pressed => self.toggle_disabled(),
-                    _ => {}
                 }
-            }
-
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.modifiers = modifiers.state();
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                // Convert physical to logical coordinates
                 if let Some(renderer) = &self.renderer {
                     self.mouse_pos = renderer.to_logical(position.x as f32, position.y as f32);
                     self.update_hover();
-                }
-            }
-
-            WindowEvent::MouseInput { state, button, .. } => {
-                if button == MouseButton::Left {
-                    self.mouse_pressed = state == ElementState::Pressed;
-                    self.update_hover();
-
-                    // Click to focus
-                    if state == ElementState::Pressed
-                        && let (Some(tree), Some(button_ids)) =
-                            (&mut self.view_tree, &self.button_ids)
-                        {
-                            // Use interactive_view_at to find the button even when clicking on text
-                            if let Some(id) =
-                                tree.interactive_view_at(self.mouse_pos.0, self.mouse_pos.1)
-                                && let Some(idx) = button_ids.iter().position(|&bid| bid == id) {
-                                    self.focus_index = Some(idx);
-                                    tree.set_focus(Some(id));
-                                    tree.set_focus_visible(false); // Mouse focus doesn't show ring
-                                }
-                        }
                 }
             }
 
@@ -495,19 +310,18 @@ impl ApplicationHandler for App {
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                let Some(tree) = &mut self.view_tree else {
+                let Some(tree) = &self.view_tree else {
                     return;
                 };
 
-                // Update timing and run animation ticks
-                self.engine.update_timing();
-                while self.engine.consume_tick() {
-                    self.engine.tick_view_tree_animations(tree);
-                }
+                // Tick animations with actual frame delta
+                let now = Instant::now();
+                let dt = now.duration_since(self.last_frame).as_secs_f32();
+                self.last_frame = now;
+                renderer.interaction_state_mut().update_animations(dt);
 
                 let time = self.start_time.elapsed().as_secs_f32();
 
-                // Render using high-level API
                 let result = renderer
                     .frame(
                         wgpu::Color {

@@ -317,9 +317,9 @@ impl Engine {
     // ViewTree Animation Integration
     // ========================================================================
 
-    /// Updates ViewTree animations using the engine's tick rate.
+    /// Updates interaction state animations using the engine's tick rate.
     ///
-    /// This is a convenience method that calls [`ViewTree::update_animations`]
+    /// This is a convenience method that calls [`InteractionContext::update_animations`]
     /// with the correct delta time based on the engine's configured tick rate.
     ///
     /// # Returns
@@ -329,24 +329,28 @@ impl Engine {
     /// # Example
     ///
     /// ```ignore
-    /// use lumina::{Engine, ViewTree};
+    /// use lumina::{Engine, InteractionContext, ViewTree};
     ///
     /// let mut engine = Engine::new(240);
     /// let mut view_tree = ViewTree::new(root_view)?;
+    /// let mut state = InteractionContext::new();
+    ///
+    /// // Initialize animation states for interactive views
+    /// state.init_animations_from_tree(&view_tree, Transition::SMOOTH);
     ///
     /// // In your simulation loop
     /// engine.update_timing();
     /// while engine.consume_tick() {
-    ///     engine.tick_view_tree_animations(&mut view_tree);
+    ///     engine.tick_animations(&mut state);
     /// }
     ///
     /// // Then render with animated styles
-    /// let quads = view_tree.generate_animated_quads();
+    /// let quads = view_tree.generate_animated_quads(&state);
     /// ```
     #[inline]
-    pub fn tick_view_tree_animations(&self, view_tree: &mut crate::layout::ViewTree) -> bool {
+    pub fn tick_animations(&self, state: &mut crate::layout::InteractionContext) -> bool {
         let dt = self.tick_rate.as_secs_f32();
-        view_tree.update_animations(dt)
+        state.update_animations(dt)
     }
 }
 
@@ -446,28 +450,27 @@ mod tests {
     }
 
     #[test]
-    fn test_tick_view_tree_animations_no_interactive_views() {
-        use crate::api::View;
-        use crate::layout::ViewTree;
+    fn test_tick_animations_no_state() {
+        use crate::layout::InteractionContext;
 
         let engine = Engine::new(240);
-        let view = View::new();
-        let mut tree = ViewTree::new(view).expect("failed to create view tree");
+        let mut state = InteractionContext::new();
 
-        // No interactive views, should return false (no animations)
-        let animating = engine.tick_view_tree_animations(&mut tree);
+        // No animations registered, should return false
+        let animating = engine.tick_animations(&mut state);
         assert!(!animating);
     }
 
     #[test]
-    fn test_tick_view_tree_animations_with_interactive_view() {
+    fn test_tick_animations_with_hover() {
         use crate::api::{Color, StyleOverride, Transition, View};
-        use crate::layout::ViewTree;
+        use crate::layout::{InteractionContext, ViewTree};
 
         let engine = Engine::new(240);
 
         // Create a view with interactive styles
         let view = View::new()
+            .key("interactive")
             .with_style(|mut s| {
                 s.width = 100.0.into();
                 s.height = 100.0.into();
@@ -477,17 +480,23 @@ mod tests {
             .hover_style(StyleOverride::new().background(Color::from_rgba(0.3, 0.5, 0.9, 1.0)))
             .transition(Transition::SNAPPY);
 
-        let mut tree = ViewTree::new(view).expect("failed to create view tree");
+        let tree = ViewTree::new(view).expect("failed to create view tree");
+        let mut state = InteractionContext::new();
 
-        // Initial tick - no state changes yet, should return false
-        let animating = engine.tick_view_tree_animations(&mut tree);
-        assert!(!animating);
+        // Initialize animation states from tree
+        state.init_animations_from_tree(&tree, Transition::SNAPPY);
+
+        // Set hover state to trigger animation
+        state.set_hovered(Some("interactive"));
+
+        // Tick should return true (animation in progress)
+        let animating = engine.tick_animations(&mut state);
+        assert!(animating);
     }
 
     #[test]
-    fn test_tick_view_tree_animations_uses_tick_rate() {
-        use crate::api::{Color, StyleOverride, Transition, View};
-        use crate::layout::ViewTree;
+    fn test_tick_animations_uses_tick_rate() {
+        use crate::layout::InteractionContext;
 
         // Create engines with different tick rates
         let engine_60hz = Engine::new(60);
@@ -497,24 +506,11 @@ mod tests {
         assert!((engine_60hz.tick_rate().as_secs_f32() - 1.0 / 60.0).abs() < 0.0001);
         assert!((engine_240hz.tick_rate().as_secs_f32() - 1.0 / 240.0).abs() < 0.0001);
 
-        // Create identical views
-        let create_view = || {
-            View::new()
-                .with_style(|mut s| {
-                    s.width = 100.0.into();
-                    s.height = 100.0.into();
-                    s.background = Color::from_rgba(0.2, 0.4, 0.8, 1.0);
-                    s
-                })
-                .hover_style(StyleOverride::new().background(Color::from_rgba(0.3, 0.5, 0.9, 1.0)))
-                .transition(Transition::SMOOTH)
-        };
-
-        let mut tree_60 = ViewTree::new(create_view()).expect("failed to create view tree");
-        let mut tree_240 = ViewTree::new(create_view()).expect("failed to create view tree");
+        let mut state_60 = InteractionContext::new();
+        let mut state_240 = InteractionContext::new();
 
         // Both should work without error
-        engine_60hz.tick_view_tree_animations(&mut tree_60);
-        engine_240hz.tick_view_tree_animations(&mut tree_240);
+        engine_60hz.tick_animations(&mut state_60);
+        engine_240hz.tick_animations(&mut state_240);
     }
 }

@@ -33,6 +33,7 @@
 
 mod animation;
 mod focus;
+mod interaction_state;
 mod overlay;
 pub(crate) mod style_convert;
 pub(crate) mod taffy_layout;
@@ -45,6 +46,7 @@ mod view_tree_render;
 // Re-export public types
 pub use animation::ViewAnimationState;
 pub use focus::FocusState;
+pub use interaction_state::InteractionContext;
 pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
