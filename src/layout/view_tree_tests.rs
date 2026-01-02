@@ -428,14 +428,14 @@ fn view_tree_generate_render_data() {
 
 #[test]
 fn view_tree_intersect_clip_rects_none() {
-    let result = ViewTree::intersect_clip_rects(None, [10.0, 10.0, 100.0, 100.0]);
+    let result = super::view_tree_render::intersect_clip_rects(None, [10.0, 10.0, 100.0, 100.0]);
     assert_eq!(result, [10.0, 10.0, 100.0, 100.0]);
 }
 
 #[test]
 fn view_tree_intersect_clip_rects_overlap() {
     let current = Some([0.0, 0.0, 100.0, 100.0]);
-    let result = ViewTree::intersect_clip_rects(current, [50.0, 50.0, 100.0, 100.0]);
+    let result = super::view_tree_render::intersect_clip_rects(current, [50.0, 50.0, 100.0, 100.0]);
     // Intersection should be [50, 50, 50, 50]
     assert_eq!(result[0], 50.0); // left
     assert_eq!(result[1], 50.0); // top
@@ -446,7 +446,7 @@ fn view_tree_intersect_clip_rects_overlap() {
 #[test]
 fn view_tree_intersect_clip_rects_no_overlap() {
     let current = Some([0.0, 0.0, 50.0, 50.0]);
-    let result = ViewTree::intersect_clip_rects(current, [100.0, 100.0, 50.0, 50.0]);
+    let result = super::view_tree_render::intersect_clip_rects(current, [100.0, 100.0, 50.0, 50.0]);
     // No overlap, should result in zero-size rect
     assert_eq!(result[2], 0.0); // width
     assert_eq!(result[3], 0.0); // height

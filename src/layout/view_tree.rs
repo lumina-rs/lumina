@@ -28,6 +28,7 @@ use super::tree_helpers::{
 use super::types::{
     ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform,
 };
+use super::view_tree_render;
 
 // ==========================================================================
 // Type Aliases
@@ -393,6 +394,45 @@ impl ViewTree {
             .iter()
             .find(|(_, v)| **v == id)
             .map(|(k, _)| k.clone())
+    }
+
+    // ==========================================================================
+    // Internal Accessors (for submodules)
+    // ==========================================================================
+
+    /// Returns true if the root node has been created.
+    pub(crate) fn has_root_node(&self) -> bool {
+        self.root_node.is_some()
+    }
+
+    /// Gets the Taffy node for a view ID.
+    pub(crate) fn get_node_for_view(&self, id: ViewId) -> Option<NodeId> {
+        self.view_to_node.get(&id).copied()
+    }
+
+    /// Gets the layout for a Taffy node.
+    pub(crate) fn get_layout(&self, node: NodeId) -> Result<&taffy::Layout, LayoutError> {
+        self.layout.get_layout(node)
+    }
+
+    /// Returns the render transform if set.
+    pub(crate) fn render_transform(&self) -> Option<&RenderTransform> {
+        self.render_transform.as_ref()
+    }
+
+    /// Returns the cached root bounds.
+    pub(crate) fn cached_root_bounds(&self) -> Option<Rect> {
+        self.cached_root_bounds
+    }
+
+    /// Gets the current (non-interpolated) scroll offset for a view.
+    pub(crate) fn get_scroll_offset_current(&self, id: ViewId) -> Option<(f32, f32)> {
+        self.scroll_offsets.get(&id).map(|o| o.current)
+    }
+
+    /// Gets the interpolated scroll offset for a view.
+    pub(crate) fn get_scroll_offset_interpolated(&self, id: ViewId, alpha: f32) -> Option<(f32, f32)> {
+        self.scroll_offsets.get(&id).map(|o| o.interpolate(alpha))
     }
 
     // ==========================================================================
@@ -804,7 +844,7 @@ impl ViewTree {
     /// a high-z container render above lower layers without requiring explicit
     /// z_index on each nested element.
     pub fn generate_quads(&self) -> Vec<Quad> {
-        self.generate_quads_internal(true)
+        view_tree_render::generate_quads(self, true)
     }
 
     /// Generates quads ignoring any render transform.
@@ -813,160 +853,7 @@ impl ViewTree {
     /// to an offscreen texture, then the transform is applied during compositing.
     /// This avoids font atlas exhaustion during scale animations.
     pub fn generate_quads_untransformed(&self) -> Vec<Quad> {
-        self.generate_quads_internal(false)
-    }
-
-    /// Internal quad generation with optional transform application.
-    fn generate_quads_internal(&self, apply_transform: bool) -> Vec<Quad> {
-        let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
-        if self.root_node.is_some() {
-            self.generate_quads_recursive(
-                &self.root,
-                0.0,
-                0.0,
-                0.0,
-                &mut quads_with_z,
-                apply_transform,
-            );
-        }
-        // Sort by z_index using stable sort to maintain tree order for equal z values
-        quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        // Strip z_index and return just the quads
-        quads_with_z.into_iter().map(|(_, quad)| quad).collect()
-    }
-
-    /// Recursively generates quads for a view and its children.
-    ///
-    /// The `parent_z` parameter accumulates z-indices from ancestor views,
-    /// ensuring children of high-z containers render above lower layers.
-    ///
-    /// When `apply_transform` is false, the render transform is ignored,
-    /// generating quads at 100% scale for render-to-texture.
-    fn generate_quads_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        parent_z: f32,
-        quads: &mut Vec<(f32, Quad)>,
-        apply_transform: bool,
-    ) {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            return;
-        };
-
-        let Ok(layout) = self.layout.get_layout(node) else {
-            return;
-        };
-
-        // Base coordinates in layout space
-        let base_x = parent_x + layout.location.x;
-        let base_y = parent_y + layout.location.y;
-        let base_width = layout.size.width;
-        let base_height = layout.size.height;
-
-        // Apply render transform if present AND requested
-        let (x, y, width, height, opacity_mult, scale) = if apply_transform {
-            if let Some(transform) = &self.render_transform {
-                let bounds =
-                    self.cached_root_bounds
-                        .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
-                let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-                (
-                    tx,
-                    ty,
-                    base_width * transform.scale,
-                    base_height * transform.scale,
-                    transform.opacity,
-                    transform.scale,
-                )
-            } else {
-                (base_x, base_y, base_width, base_height, 1.0, 1.0)
-            }
-        } else {
-            (base_x, base_y, base_width, base_height, 1.0, 1.0)
-        };
-
-        let style = &view.style;
-
-        // Effective z is this view's z_index plus all ancestors' z_indices
-        let effective_z = parent_z + style.z_index;
-
-        // Generate outline quad FIRST (renders behind the main element)
-        // Uses SDF border rendering for efficient stroke-only rendering.
-        // Requires material registration via Quad::to_instance(compositor).
-        if style.outline_width > 0.0 && style.outline_color.a > 0.0 {
-            let scaled_outline_width = style.outline_width * scale;
-            let scaled_outline_offset = style.outline_offset * scale;
-            let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
-            let outline_radii = [
-                (style.corner_radii[0] * scale + total_offset).max(0.0),
-                (style.corner_radii[1] * scale + total_offset).max(0.0),
-                (style.corner_radii[2] * scale + total_offset).max(0.0),
-                (style.corner_radii[3] * scale + total_offset).max(0.0),
-            ];
-            // Outline renders slightly in front to avoid being covered by parent backgrounds.
-            // Since the outline is physically outside the element bounds (due to offset),
-            // it will still appear as a ring around the element, not on top of it.
-            let outline_z = effective_z + 0.001;
-
-            let mut outline_color = style.outline_color;
-            outline_color.a *= opacity_mult;
-
-            quads.push((
-                outline_z,
-                Quad {
-                    position: [x - total_offset, y - total_offset, outline_z],
-                    size: [width + total_offset * 2.0, height + total_offset * 2.0],
-                    style: Style::new()
-                        .border(scaled_outline_width, outline_color)
-                        .corner_radii(outline_radii),
-                },
-            ));
-        }
-
-        // Only generate a quad if the view has visible content
-        if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
-            let mut quad_style = style.clone();
-            // Apply opacity transform
-            quad_style.background.a *= opacity_mult;
-            quad_style.border_color.a *= opacity_mult;
-            // Scale corner radii
-            for radius in &mut quad_style.corner_radii {
-                *radius *= scale;
-            }
-
-            quads.push((
-                effective_z,
-                Quad {
-                    position: [x, y, effective_z],
-                    size: [width, height],
-                    style: quad_style,
-                },
-            ));
-        }
-
-        // Apply scroll offset to children's coordinates (if this view is a scroll container)
-        // Non-animated: use current offset directly
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) =
-            self.scroll_offsets.get(&view.id()).map(|o| o.current)
-        {
-            (base_x + scroll_x, base_y + scroll_y)
-        } else {
-            (base_x, base_y)
-        };
-
-        // Recurse into children with accumulated z (using base coordinates for layout)
-        for child in &view.children {
-            self.generate_quads_recursive(
-                child,
-                child_x,
-                child_y,
-                effective_z,
-                quads,
-                apply_transform,
-            );
-        }
+        view_tree_render::generate_quads(self, false)
     }
 
     /// Generates Quads grouped by clip rect for scissor clipping.
@@ -976,189 +863,7 @@ impl ViewTree {
     ///
     /// Z-indices are cumulative (see [`generate_quads`](Self::generate_quads)).
     pub fn generate_clipped_quads(&self) -> Vec<ClippedQuadGroup> {
-        let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
-
-        if self.root_node.is_some() {
-            self.generate_clipped_quads_recursive(
-                &self.root,
-                0.0,
-                0.0,
-                0.0,
-                None,
-                &mut quads_with_z,
-            );
-        }
-
-        // Sort by z_index (stable sort maintains tree order for equal z values)
-        quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-        // Group by clip_rect (maintaining z-sorted order within each group)
-        let mut groups: Vec<ClippedQuadGroup> = Vec::new();
-        for (_, clip_rect, quad) in quads_with_z {
-            Self::add_quad_to_group(&mut groups, clip_rect, quad);
-        }
-
-        // Merge groups with the same clip_rect
-        Self::merge_clip_groups(groups)
-    }
-
-    /// Recursively generates quads with clip rect tracking.
-    fn generate_clipped_quads_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        parent_z: f32,
-        current_clip: Option<[f32; 4]>,
-        quads: &mut Vec<(f32, Option<[f32; 4]>, Quad)>,
-    ) {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            return;
-        };
-
-        let Ok(layout) = self.layout.get_layout(node) else {
-            return;
-        };
-
-        // Base coordinates in layout space
-        let base_x = parent_x + layout.location.x;
-        let base_y = parent_y + layout.location.y;
-        let base_width = layout.size.width;
-        let base_height = layout.size.height;
-
-        // Apply render transform if present
-        let (x, y, width, height, opacity_mult) = if let Some(transform) = &self.render_transform {
-            let bounds =
-                self.cached_root_bounds
-                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
-            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-            (
-                tx,
-                ty,
-                base_width * transform.scale,
-                base_height * transform.scale,
-                transform.opacity,
-            )
-        } else {
-            (base_x, base_y, base_width, base_height, 1.0)
-        };
-
-        let style = &view.style;
-        let effective_z = parent_z + style.z_index;
-
-        // Generate quad for this view if it has visible content
-        if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
-            let mut quad_style = style.clone();
-            // Apply opacity transform
-            quad_style.background.a *= opacity_mult;
-            quad_style.border_color.a *= opacity_mult;
-            // Scale corner radii
-            if let Some(transform) = &self.render_transform {
-                for radius in &mut quad_style.corner_radii {
-                    *radius *= transform.scale;
-                }
-            }
-
-            let quad = Quad {
-                position: [x, y, effective_z],
-                size: [width, height],
-                style: quad_style,
-            };
-
-            quads.push((effective_z, current_clip, quad));
-        }
-
-        // Determine clip rect for children (in transformed space)
-        let child_clip = if style.overflow == Overflow::Hidden {
-            let view_bounds = [x, y, width, height];
-            Some(Self::intersect_clip_rects(current_clip, view_bounds))
-        } else {
-            current_clip
-        };
-
-        // Apply scroll offset to children's coordinates (if this view is a scroll container)
-        // Non-animated: use current offset directly
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) =
-            self.scroll_offsets.get(&view.id()).map(|o| o.current)
-        {
-            (base_x + scroll_x, base_y + scroll_y)
-        } else {
-            (base_x, base_y)
-        };
-
-        // Recurse into children with accumulated z and potentially new clip rect
-        // (using base coordinates for layout traversal)
-        for child in &view.children {
-            self.generate_clipped_quads_recursive(
-                child,
-                child_x,
-                child_y,
-                effective_z,
-                child_clip,
-                quads,
-            );
-        }
-    }
-
-    /// Adds a quad to the appropriate group based on clip rect.
-    fn add_quad_to_group(
-        groups: &mut Vec<ClippedQuadGroup>,
-        clip_rect: Option<[f32; 4]>,
-        quad: Quad,
-    ) {
-        for group in groups.iter_mut() {
-            if group.clip_rect == clip_rect {
-                group.quads.push(quad);
-                return;
-            }
-        }
-
-        groups.push(ClippedQuadGroup {
-            clip_rect,
-            quads: vec![quad],
-        });
-    }
-
-    /// Intersects two clip rects, returning the overlapping region.
-    fn intersect_clip_rects(current: Option<[f32; 4]>, new_bounds: [f32; 4]) -> [f32; 4] {
-        match current {
-            None => new_bounds,
-            Some([cx, cy, cw, ch]) => {
-                let [nx, ny, nw, nh] = new_bounds;
-
-                let left = cx.max(nx);
-                let top = cy.max(ny);
-                let right = (cx + cw).min(nx + nw);
-                let bottom = (cy + ch).min(ny + nh);
-
-                let width = (right - left).max(0.0);
-                let height = (bottom - top).max(0.0);
-
-                [left, top, width, height]
-            }
-        }
-    }
-
-    /// Merges groups with identical clip rects for rendering efficiency.
-    fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQuadGroup> {
-        let mut merged: Vec<ClippedQuadGroup> = Vec::new();
-
-        for group in groups.into_iter() {
-            let mut found_idx = None;
-            for (idx, existing) in merged.iter().enumerate() {
-                if existing.clip_rect == group.clip_rect {
-                    found_idx = Some(idx);
-                    break;
-                }
-            }
-            if let Some(idx) = found_idx {
-                merged[idx].quads.extend(group.quads);
-            } else {
-                merged.push(group);
-            }
-        }
-
-        merged
+        view_tree_render::generate_clipped_quads(self)
     }
 
     // ==========================================================================
@@ -1191,32 +896,7 @@ impl ViewTree {
     /// compositor.render_clipped_quads(encoder, target, &groups, clear, time)?;
     /// ```
     pub fn generate_animated_clipped_quads(&self, alpha: f32) -> Vec<ClippedQuadGroup> {
-        let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
-
-        if self.root_node.is_some() {
-            self.generate_animated_clipped_quads_recursive(
-                &self.root,
-                0.0,
-                0.0,
-                0.0,
-                None,
-                &mut quads_with_z,
-                true,
-                alpha,
-            );
-        }
-
-        // Sort by z_index (stable sort maintains tree order for equal z values)
-        quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-        // Group by clip_rect (maintaining z-sorted order within each group)
-        let mut groups: Vec<ClippedQuadGroup> = Vec::new();
-        for (_, clip_rect, quad) in quads_with_z {
-            Self::add_quad_to_group(&mut groups, clip_rect, quad);
-        }
-
-        // Merge groups with the same clip_rect
-        Self::merge_clip_groups(groups)
+        view_tree_render::generate_animated_clipped_quads(self, alpha)
     }
 
     /// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
@@ -1316,7 +996,7 @@ impl ViewTree {
         // Determine clip rect for children (in transformed space)
         let child_clip = if view.style.overflow == Overflow::Hidden {
             let view_bounds = [x, y, width, height];
-            Some(Self::intersect_clip_rects(inherited_clip, view_bounds))
+            Some(view_tree_render::intersect_clip_rects(inherited_clip, view_bounds))
         } else {
             inherited_clip
         };
@@ -1454,150 +1134,6 @@ impl ViewTree {
                 effective_z,
                 child_clip,
                 text_items,
-                apply_transform,
-                alpha,
-            );
-        }
-    }
-
-    /// Recursively generates animated quads with clip rect tracking.
-    #[allow(clippy::too_many_arguments)]
-    fn generate_animated_clipped_quads_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        parent_z: f32,
-        current_clip: Option<[f32; 4]>,
-        quads: &mut Vec<(f32, Option<[f32; 4]>, Quad)>,
-        apply_transform: bool,
-        alpha: f32,
-    ) {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            return;
-        };
-
-        let Ok(layout) = self.layout.get_layout(node) else {
-            return;
-        };
-
-        // Base coordinates in layout space
-        let base_x = parent_x + layout.location.x;
-        let base_y = parent_y + layout.location.y;
-        let base_width = layout.size.width;
-        let base_height = layout.size.height;
-
-        // Apply render transform if present AND requested
-        let (x, y, width, height, opacity_mult, scale) = if apply_transform {
-            if let Some(transform) = &self.render_transform {
-                let bounds =
-                    self.cached_root_bounds
-                        .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
-                let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-                (
-                    tx,
-                    ty,
-                    base_width * transform.scale,
-                    base_height * transform.scale,
-                    transform.opacity,
-                    transform.scale,
-                )
-            } else {
-                (base_x, base_y, base_width, base_height, 1.0, 1.0)
-            }
-        } else {
-            (base_x, base_y, base_width, base_height, 1.0, 1.0)
-        };
-
-        // Compute effective style with animations applied
-        let mut effective_style = self.compute_effective_style(view);
-
-        // Apply render transform to style
-        effective_style.background.a *= opacity_mult;
-        effective_style.border_color.a *= opacity_mult;
-        for radius in &mut effective_style.corner_radii {
-            *radius *= scale;
-        }
-
-        // Effective z is this view's z_index plus all ancestors' z_indices
-        let effective_z = parent_z + effective_style.z_index;
-
-        // Generate outline quad FIRST (renders behind the main element)
-        if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
-            let scaled_outline_width = effective_style.outline_width * scale;
-            let scaled_outline_offset = effective_style.outline_offset * scale;
-            let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
-
-            let outline_radii = [
-                (effective_style.corner_radii[0] + total_offset).max(0.0),
-                (effective_style.corner_radii[1] + total_offset).max(0.0),
-                (effective_style.corner_radii[2] + total_offset).max(0.0),
-                (effective_style.corner_radii[3] + total_offset).max(0.0),
-            ];
-
-            let outline_z = effective_z + 0.001;
-
-            let mut outline_color = effective_style.outline_color;
-            outline_color.a *= opacity_mult;
-
-            quads.push((
-                outline_z,
-                current_clip,
-                Quad {
-                    position: [x - total_offset, y - total_offset, outline_z],
-                    size: [width + total_offset * 2.0, height + total_offset * 2.0],
-                    style: Style::new()
-                        .border(scaled_outline_width, outline_color)
-                        .corner_radii(outline_radii),
-                },
-            ));
-        }
-
-        // Only generate a quad if the view has visible content
-        if effective_style.background.a > 0.0
-            || effective_style.material_id > 0
-            || effective_style.inline_material.is_some()
-        {
-            quads.push((
-                effective_z,
-                current_clip,
-                Quad {
-                    position: [x, y, effective_z],
-                    size: [width, height],
-                    style: effective_style,
-                },
-            ));
-        }
-
-        // Determine clip rect for children (in transformed space)
-        let child_clip = if view.style.overflow == Overflow::Hidden {
-            let view_bounds = [x, y, width, height];
-            Some(Self::intersect_clip_rects(current_clip, view_bounds))
-        } else {
-            current_clip
-        };
-
-        // Apply scroll offset to children's coordinates (if this view is a scroll container)
-        // Interpolate between prev and current for smooth scrolling
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self
-            .scroll_offsets
-            .get(&view.id())
-            .map(|o| o.interpolate(alpha))
-        {
-            (base_x + scroll_x, base_y + scroll_y)
-        } else {
-            (base_x, base_y)
-        };
-
-        // Recurse into children with accumulated z and potentially new clip rect
-        for child in &view.children {
-            self.generate_animated_clipped_quads_recursive(
-                child,
-                child_x,
-                child_y,
-                effective_z,
-                child_clip,
-                quads,
                 apply_transform,
                 alpha,
             );
@@ -4007,7 +3543,7 @@ impl ViewTree {
     /// })?;
     /// ```
     pub fn generate_animated_quads(&self) -> Vec<Quad> {
-        self.generate_animated_quads_internal(true)
+        view_tree_render::generate_animated_quads(self, true)
     }
 
     /// Generates animated quads ignoring any render transform.
@@ -4015,163 +3551,7 @@ impl ViewTree {
     /// Used for render-to-texture where the ViewTree is rendered at 100% scale
     /// to an offscreen texture, then the transform is applied during compositing.
     pub fn generate_animated_quads_untransformed(&self) -> Vec<Quad> {
-        self.generate_animated_quads_internal(false)
-    }
-
-    /// Internal animated quad generation with optional transform application.
-    fn generate_animated_quads_internal(&self, apply_transform: bool) -> Vec<Quad> {
-        let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
-        if self.root_node.is_some() {
-            self.generate_animated_quads_recursive(
-                &self.root,
-                0.0,
-                0.0,
-                0.0,
-                &mut quads_with_z,
-                apply_transform,
-            );
-        }
-        // Sort by z_index using stable sort to maintain tree order for equal z values
-        quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        // Strip z_index and return just the quads
-        quads_with_z.into_iter().map(|(_, quad)| quad).collect()
-    }
-
-    /// Recursively generates animated quads for a view and its children.
-    ///
-    /// When `apply_transform` is false, the render transform is ignored,
-    /// generating quads at 100% scale for render-to-texture.
-    fn generate_animated_quads_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        parent_z: f32,
-        quads: &mut Vec<(f32, Quad)>,
-        apply_transform: bool,
-    ) {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            return;
-        };
-
-        let Ok(layout) = self.layout.get_layout(node) else {
-            return;
-        };
-
-        // Base coordinates in layout space
-        let base_x = parent_x + layout.location.x;
-        let base_y = parent_y + layout.location.y;
-        let base_width = layout.size.width;
-        let base_height = layout.size.height;
-
-        // Apply render transform if present AND requested
-        let (x, y, width, height, opacity_mult, scale) = if apply_transform {
-            if let Some(transform) = &self.render_transform {
-                let bounds =
-                    self.cached_root_bounds
-                        .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
-                let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-                (
-                    tx,
-                    ty,
-                    base_width * transform.scale,
-                    base_height * transform.scale,
-                    transform.opacity,
-                    transform.scale,
-                )
-            } else {
-                (base_x, base_y, base_width, base_height, 1.0, 1.0)
-            }
-        } else {
-            (base_x, base_y, base_width, base_height, 1.0, 1.0)
-        };
-
-        // Compute effective style with animations applied
-        let mut effective_style = self.compute_effective_style(view);
-
-        // Apply render transform to style
-        effective_style.background.a *= opacity_mult;
-        effective_style.border_color.a *= opacity_mult;
-        for radius in &mut effective_style.corner_radii {
-            *radius *= scale;
-        }
-
-        // Effective z is this view's z_index plus all ancestors' z_indices
-        let effective_z = parent_z + effective_style.z_index;
-
-        // Generate outline quad FIRST (renders behind the main element)
-        // Outlines are used for focus rings and render outside the element bounds.
-        // Uses SDF border rendering for efficient stroke-only rendering.
-        // Requires material registration via Quad::to_instance(compositor).
-        if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
-            let scaled_outline_width = effective_style.outline_width * scale;
-            let scaled_outline_offset = effective_style.outline_offset * scale;
-            let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
-
-            // Expand corner radii to maintain consistent gap around corners
-            let outline_radii = [
-                (effective_style.corner_radii[0] + total_offset).max(0.0),
-                (effective_style.corner_radii[1] + total_offset).max(0.0),
-                (effective_style.corner_radii[2] + total_offset).max(0.0),
-                (effective_style.corner_radii[3] + total_offset).max(0.0),
-            ];
-
-            // Outline renders slightly in front to avoid being covered by parent backgrounds.
-            // Since the outline is physically outside the element bounds (due to offset),
-            // it will still appear as a ring around the element, not on top of it.
-            let outline_z = effective_z + 0.001;
-
-            let mut outline_color = effective_style.outline_color;
-            outline_color.a *= opacity_mult;
-
-            quads.push((
-                outline_z,
-                Quad {
-                    position: [x - total_offset, y - total_offset, outline_z],
-                    size: [width + total_offset * 2.0, height + total_offset * 2.0],
-                    style: Style::new()
-                        .border(scaled_outline_width, outline_color)
-                        .corner_radii(outline_radii),
-                },
-            ));
-        }
-
-        // Only generate a quad if the view has visible content
-        if effective_style.background.a > 0.0
-            || effective_style.material_id > 0
-            || effective_style.inline_material.is_some()
-        {
-            quads.push((
-                effective_z,
-                Quad {
-                    position: [x, y, effective_z],
-                    size: [width, height],
-                    style: effective_style,
-                },
-            ));
-        }
-
-        // Apply scroll offset to children's coordinates (if this view is a scroll container)
-        // Non-clipped animated: use current offset directly (no interpolation alpha available)
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) =
-            self.scroll_offsets.get(&view.id()).map(|o| o.current)
-        {
-            (base_x + scroll_x, base_y + scroll_y)
-        } else {
-            (base_x, base_y)
-        };
-
-        // Recurse into children with accumulated z (using base coordinates for layout)
-        for child in &view.children {
-            self.generate_animated_quads_recursive(
-                child,
-                child_x,
-                child_y,
-                effective_z,
-                quads,
-                apply_transform,
-            );
-        }
+        view_tree_render::generate_animated_quads(self, false)
     }
 
     /// Computes the effective style for a view with animations applied.
@@ -4180,7 +3560,7 @@ impl ViewTree {
     /// selected → hover → focused → pressed → disabled
     ///
     /// Each override is interpolated by its animation progress (0.0 to 1.0).
-    fn compute_effective_style(&self, view: &View) -> Style {
+    pub(crate) fn compute_effective_style(&self, view: &View) -> Style {
         let mut style = view.style.clone();
 
         // If view has interactive styles, apply them
