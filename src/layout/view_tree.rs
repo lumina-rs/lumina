@@ -30,6 +30,14 @@ use super::types::{
 };
 
 // ==========================================================================
+// Type Aliases
+// ==========================================================================
+
+/// Metadata for focusable views used in tab navigation.
+/// Fields: (ViewId, tab_index, tree_order, focus_group, bounds)
+type FocusableViewInfo = (ViewId, Option<i32>, usize, Option<String>, Rect);
+
+// ==========================================================================
 // Scroll Offset Interpolation
 // ==========================================================================
 
@@ -2078,10 +2086,10 @@ impl ViewTree {
     /// A view is interactive if it has interactive styles OR user_data
     /// (e.g., tooltip/dropdown registrations).
     pub fn find_interactive_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
-        self.find_interactive_ancestor_recursive(&self.root, view_id)
+        Self::find_interactive_ancestor_recursive(&self.root, view_id)
     }
 
-    fn find_interactive_ancestor_recursive(&self, view: &View, target: ViewId) -> Option<ViewId> {
+    fn find_interactive_ancestor_recursive(view: &View, target: ViewId) -> Option<ViewId> {
         // Check if this view is the target or contains it
         if view.id() == target {
             // Found the target - return it if interactive, otherwise None
@@ -2094,12 +2102,12 @@ impl ViewTree {
 
         // Check children
         for child in &view.children {
-            if let Some(found) = self.find_interactive_ancestor_recursive(child, target) {
+            if let Some(found) = Self::find_interactive_ancestor_recursive(child, target) {
                 return Some(found);
             }
             // If target was found in this subtree but wasn't interactive,
             // check if current view is interactive
-            if self.view_contains_recursive(child, target) {
+            if Self::view_contains_recursive(child, target) {
                 return if view.is_interactive() {
                     Some(view.id())
                 } else {
@@ -2111,13 +2119,13 @@ impl ViewTree {
         None
     }
 
-    fn view_contains_recursive(&self, view: &View, target: ViewId) -> bool {
+    fn view_contains_recursive(view: &View, target: ViewId) -> bool {
         if view.id() == target {
             return true;
         }
         view.children
             .iter()
-            .any(|c| self.view_contains_recursive(c, target))
+            .any(|c| Self::view_contains_recursive(c, target))
     }
 
     /// Finds the nearest scrollable ancestor of a view (including itself).
@@ -2129,10 +2137,10 @@ impl ViewTree {
     /// Returns the view itself if it has a scroll handler, otherwise walks up
     /// the tree to find the nearest scrollable ancestor.
     pub fn find_scrollable_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
-        self.find_scrollable_ancestor_recursive(&self.root, view_id)
+        Self::find_scrollable_ancestor_recursive(&self.root, view_id)
     }
 
-    fn find_scrollable_ancestor_recursive(&self, view: &View, target: ViewId) -> Option<ViewId> {
+    fn find_scrollable_ancestor_recursive(view: &View, target: ViewId) -> Option<ViewId> {
         // Check if this view is the target
         if view.id() == target {
             // Found the target - return it if scrollable, otherwise None
@@ -2145,12 +2153,12 @@ impl ViewTree {
 
         // Check children
         for child in &view.children {
-            if let Some(found) = self.find_scrollable_ancestor_recursive(child, target) {
+            if let Some(found) = Self::find_scrollable_ancestor_recursive(child, target) {
                 return Some(found);
             }
             // If target was found in this subtree but wasn't scrollable,
             // check if current view is scrollable
-            if self.view_contains_recursive(child, target) {
+            if Self::view_contains_recursive(child, target) {
                 return if view.has_scroll_handler() {
                     Some(view.id())
                 } else {
@@ -3132,7 +3140,7 @@ impl ViewTree {
     /// Collects all focusable views with their metadata for tab ordering.
     ///
     /// Returns: Vec<(ViewId, tab_index, tree_order, focus_group, bounds)>
-    fn collect_focusable_views(&self) -> Vec<(ViewId, Option<i32>, usize, Option<String>, Rect)> {
+    fn collect_focusable_views(&self) -> Vec<FocusableViewInfo> {
         let mut result = Vec::new();
         let mut tree_order = 0;
         self.collect_focusable_recursive(&self.root, 0.0, 0.0, &mut tree_order, &mut result);
@@ -3145,7 +3153,7 @@ impl ViewTree {
         parent_x: f32,
         parent_y: f32,
         tree_order: &mut usize,
-        result: &mut Vec<(ViewId, Option<i32>, usize, Option<String>, Rect)>,
+        result: &mut Vec<FocusableViewInfo>,
     ) {
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             *tree_order += 1;
@@ -3305,7 +3313,7 @@ impl ViewTree {
     fn find_nearest_in_direction(
         &self,
         from: Rect,
-        candidates: &[&(ViewId, Option<i32>, usize, Option<String>, Rect)],
+        candidates: &[&FocusableViewInfo],
         exclude: ViewId,
         direction: FocusDirection,
     ) -> Option<ViewId> {
@@ -3593,9 +3601,7 @@ impl ViewTree {
                     return None;
                 };
 
-                let Some(key) = Key::from_winit(code) else {
-                    return None;
-                };
+                let key = Key::from_winit(code)?;
 
                 let key_event = match event.state {
                     ElementState::Pressed => KeyEvent::down(key, self.modifiers),

@@ -216,7 +216,7 @@ impl App {
         let quads = self.desktop.build_scene(width, height);
 
         // Print stats periodically
-        if self.desktop.frame_count % 120 == 0 {
+        if self.desktop.frame_count.is_multiple_of(120) {
             let status = if self.desktop.culling_enabled {
                 "ON (automatic)"
             } else {

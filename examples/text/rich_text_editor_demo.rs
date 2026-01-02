@@ -655,7 +655,7 @@ fn build_stats_view(state: &EditorState) -> View {
         )
         .child(
             View::new()
-                .text(&format!("Text length: {} bytes", state.plain_text.len()))
+                .text(format!("Text length: {} bytes", state.plain_text.len()))
                 .font_size(12.0)
                 .text_color(Color::new(0.5, 0.5, 0.6, 1.0)),
         )
@@ -1147,8 +1147,8 @@ impl App {
 
     fn handle_mouse_at(&mut self, x: f32, y: f32) -> Option<TextCursor> {
         // Check if inside text area
-        if x < TEXT_AREA_X || x > TEXT_AREA_X + TEXT_AREA_WIDTH
-            || y < TEXT_AREA_Y || y > TEXT_AREA_Y + TEXT_AREA_HEIGHT
+        if !(TEXT_AREA_X..=TEXT_AREA_X + TEXT_AREA_WIDTH).contains(&x)
+            || !(TEXT_AREA_Y..=TEXT_AREA_Y + TEXT_AREA_HEIGHT).contains(&y)
         {
             return None;
         }
