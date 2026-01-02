@@ -65,20 +65,20 @@ pub fn build_node_with_text_recursive(
     });
 
     // For non-wrapping text, use pre-measured sizes
-    if !needs_lazy_measure {
-        if let Some(&(text_width, text_height)) = text_measurements.get(&view.id()) {
-            // Add padding to text dimensions for proper sizing
-            let padding_h = view.style.padding[1] + view.style.padding[3]; // right + left
-            let padding_v = view.style.padding[0] + view.style.padding[2]; // top + bottom
+    if !needs_lazy_measure
+        && let Some(&(text_width, text_height)) = text_measurements.get(&view.id())
+    {
+        // Add padding to text dimensions for proper sizing
+        let padding_h = view.style.padding[1] + view.style.padding[3]; // right + left
+        let padding_v = view.style.padding[0] + view.style.padding[2]; // top + bottom
 
-            // Set min_size based on text content + padding
-            // Only set if the style doesn't already have explicit min dimensions
-            if matches!(view.style.min_width, Dimension::Auto) {
-                taffy_style.min_size.width = taffy::Dimension::length(text_width + padding_h);
-            }
-            if matches!(view.style.min_height, Dimension::Auto) {
-                taffy_style.min_size.height = taffy::Dimension::length(text_height + padding_v);
-            }
+        // Set min_size based on text content + padding
+        // Only set if the style doesn't already have explicit min dimensions
+        if matches!(view.style.min_width, Dimension::Auto) {
+            taffy_style.min_size.width = taffy::Dimension::length(text_width + padding_h);
+        }
+        if matches!(view.style.min_height, Dimension::Auto) {
+            taffy_style.min_size.height = taffy::Dimension::length(text_height + padding_v);
         }
     }
 

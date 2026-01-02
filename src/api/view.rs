@@ -1775,8 +1775,10 @@ mod tests {
 
     #[test]
     fn event_handlers_debug_with_some() {
-        let mut handlers = EventHandlers::default();
-        handlers.on_click = Some(Box::new(|_| EventResult::Consume));
+        let handlers = EventHandlers {
+            on_click: Some(Box::new(|_| EventResult::Consume)),
+            ..Default::default()
+        };
         let debug_str = format!("{:?}", handlers);
         assert!(debug_str.contains("on_click: Some"));
     }
@@ -1979,9 +1981,11 @@ mod tests {
 
     #[test]
     fn interactive_styles_transition_for_state_uses_override() {
-        let mut styles = InteractiveStyles::default();
-        styles.transition = Transition::SMOOTH;
-        styles.hover_transition = Some(Transition::SNAPPY);
+        let styles = InteractiveStyles {
+            transition: Transition::SMOOTH,
+            hover_transition: Some(Transition::SNAPPY),
+            ..Default::default()
+        };
 
         assert_eq!(styles.transition_for_state(InteractionState::Hover), Transition::SNAPPY);
         assert_eq!(styles.transition_for_state(InteractionState::Focused), Transition::SMOOTH);
@@ -1989,8 +1993,10 @@ mod tests {
 
     #[test]
     fn interactive_styles_transition_for_state_falls_back() {
-        let mut styles = InteractiveStyles::default();
-        styles.transition = Transition::BOUNCY;
+        let styles = InteractiveStyles {
+            transition: Transition::BOUNCY,
+            ..Default::default()
+        };
 
         assert_eq!(styles.transition_for_state(InteractionState::Hover), Transition::BOUNCY);
         assert_eq!(styles.transition_for_state(InteractionState::Focused), Transition::BOUNCY);

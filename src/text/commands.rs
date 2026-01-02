@@ -138,10 +138,10 @@ impl EditCommand for InsertText {
         }
 
         // Don't merge if new text starts with whitespace/punctuation
-        if let Some(ch) = other.text.chars().next() {
-            if Self::is_merge_breaker(ch) {
-                return false;
-            }
+        if let Some(ch) = other.text.chars().next()
+            && Self::is_merge_breaker(ch)
+        {
+            return false;
         }
 
         true

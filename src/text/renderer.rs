@@ -1330,11 +1330,12 @@ impl TextRenderer {
                 break;
             }
             // Also handle cursor at start of next line (between lines)
-            if let Some((_, _, next_first, _)) = visual_lines.get(i + 1) {
-                if index > *last_byte && index < *next_first {
-                    current_visual_line = i;
-                    break;
-                }
+            if let Some((_, _, next_first, _)) = visual_lines.get(i + 1)
+                && index > *last_byte
+                && index < *next_first
+            {
+                current_visual_line = i;
+                break;
             }
             // Fallback: cursor is past this line
             if index >= *first_byte {
@@ -1498,11 +1499,12 @@ impl TextRenderer {
                 break;
             }
             // Also handle cursor at start of next line (between lines)
-            if let Some((_, _, next_first, _)) = visual_lines.get(i + 1) {
-                if index > *last_byte && index < *next_first {
-                    current_visual_line = i;
-                    break;
-                }
+            if let Some((_, _, next_first, _)) = visual_lines.get(i + 1)
+                && index > *last_byte
+                && index < *next_first
+            {
+                current_visual_line = i;
+                break;
             }
             // Fallback: cursor is past this line
             if index >= *first_byte {

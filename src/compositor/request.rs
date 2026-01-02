@@ -370,13 +370,17 @@ mod tests {
     fn backdrop_request_regions_with_different_configs() {
         use crate::compositor::config::BlurAlgorithm;
 
-        let mut config1 = BackdropConfig::default();
-        config1.blur_radius = 10.0;
-        config1.algorithm = BlurAlgorithm::Gaussian;
+        let config1 = BackdropConfig {
+            blur_radius: 10.0,
+            algorithm: BlurAlgorithm::Gaussian,
+            ..Default::default()
+        };
 
-        let mut config2 = BackdropConfig::default();
-        config2.blur_radius = 30.0;
-        config2.algorithm = BlurAlgorithm::Kawase;
+        let config2 = BackdropConfig {
+            blur_radius: 30.0,
+            algorithm: BlurAlgorithm::Kawase,
+            ..Default::default()
+        };
 
         let regions = [
             BackdropRegion::new(0.0, 0.0, 100.0, 100.0, config1),

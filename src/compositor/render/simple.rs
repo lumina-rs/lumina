@@ -52,14 +52,16 @@ pub(super) fn render_quad_batch(
     });
 
     // Apply damage-aware scissor if provided (only on first batch)
-    if is_first_batch {
-        if let Some(damage) = damage {
-            let physical_damage = damage.to_physical(scale);
-            if !physical_damage.is_full_viewport(width, height) {
-                let (x, y, w, h) = physical_damage.as_scissor_rect();
-                if let Some((cx, cy, cw, ch)) = crate::compositor::clamp_scissor_rect(x, y, w, h, width, height) {
-                    render_pass.set_scissor_rect(cx, cy, cw, ch);
-                }
+    if is_first_batch
+        && let Some(damage) = damage
+    {
+        let physical_damage = damage.to_physical(scale);
+        if !physical_damage.is_full_viewport(width, height) {
+            let (x, y, w, h) = physical_damage.as_scissor_rect();
+            if let Some((cx, cy, cw, ch)) =
+                crate::compositor::clamp_scissor_rect(x, y, w, h, width, height)
+            {
+                render_pass.set_scissor_rect(cx, cy, cw, ch);
             }
         }
     }

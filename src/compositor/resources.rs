@@ -213,47 +213,6 @@ impl ViewTreeTargetPool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn next_power_of_2_minimum() {
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(1), 64);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(32), 64);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(63), 64);
-    }
-
-    #[test]
-    fn next_power_of_2_exact() {
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(64), 64);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(128), 128);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(256), 256);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(512), 512);
-    }
-
-    #[test]
-    fn next_power_of_2_rounds_up() {
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(65), 128);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(100), 128);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(200), 256);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(380), 512);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(513), 1024);
-    }
-
-    #[test]
-    fn pool_starts_empty() {
-        let pool = ViewTreeTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
-        assert_eq!(pool.active_count(), 0);
-        assert_eq!(pool.available_count(), 0);
-    }
-
-    #[test]
-    fn max_active_targets_constant() {
-        // Verify constant for documentation
-        assert_eq!(DEFAULT_MAX_ACTIVE_TARGETS, 4);
-    }
-}
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::polygon_buffer::PolygonBuffer;
@@ -678,5 +637,46 @@ impl CompositorResources {
             && self.feedback_texture_a.is_some()
             && self.feedback_texture_b.is_some()
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_power_of_2_minimum() {
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(1), 64);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(32), 64);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(63), 64);
+    }
+
+    #[test]
+    fn next_power_of_2_exact() {
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(64), 64);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(128), 128);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(256), 256);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(512), 512);
+    }
+
+    #[test]
+    fn next_power_of_2_rounds_up() {
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(65), 128);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(100), 128);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(200), 256);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(380), 512);
+        assert_eq!(ViewTreeTargetPool::next_power_of_2(513), 1024);
+    }
+
+    #[test]
+    fn pool_starts_empty() {
+        let pool = ViewTreeTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(pool.active_count(), 0);
+        assert_eq!(pool.available_count(), 0);
+    }
+
+    #[test]
+    fn max_active_targets_constant() {
+        // Verify constant for documentation
+        assert_eq!(DEFAULT_MAX_ACTIVE_TARGETS, 4);
+    }
 }

@@ -620,8 +620,8 @@ impl ColorTheme {
 // ============================================================================
 
 struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
 }
@@ -668,7 +668,12 @@ impl GpuState {
         };
         surface.configure(&device, &surface_config);
 
-        Ok(Self { device, queue, surface, surface_config })
+        Ok(Self {
+            device: Arc::new(device),
+            queue: Arc::new(queue),
+            surface,
+            surface_config,
+        })
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -1352,7 +1357,7 @@ impl ApplicationHandler for VisualizerApp {
             .scale(scale_factor)
             .buffer_capacity(10000) // More capacity for complex scenes
             .with_feedback() // Enable feedback effects for tunnel/trails/warp
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
             .expect("Failed to create compositor");
 
         let (lw, lh) = compositor.logical_size();

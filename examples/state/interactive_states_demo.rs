@@ -521,7 +521,7 @@ impl ApplicationHandler for App {
                     .map(|frame| frame.animated_view_tree(tree).present());
 
                 match result {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(_)) => {}
                     Ok(Err(e)) => eprintln!("Render error: {e}"),
                     Err(e) => eprintln!("Frame error: {e}"),
                 }

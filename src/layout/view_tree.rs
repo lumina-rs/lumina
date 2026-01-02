@@ -333,16 +333,16 @@ impl ViewTree {
         self.build_layout_tree()?;
 
         // Transfer state to new ViewIds using keys
-        if let Some(key) = old_hovered_key {
-            if let Some(&new_id) = self.key_to_id.get(&key) {
-                self.hovered_view = Some(new_id);
-            }
+        if let Some(key) = old_hovered_key
+            && let Some(&new_id) = self.key_to_id.get(&key)
+        {
+            self.hovered_view = Some(new_id);
         }
-        if let Some(key) = old_focused_key {
-            if let Some(&new_id) = self.key_to_id.get(&key) {
-                self.focused_view = Some(new_id);
-                self.focus_visible = old_focus_visible;
-            }
+        if let Some(key) = old_focused_key
+            && let Some(&new_id) = self.key_to_id.get(&key)
+        {
+            self.focused_view = Some(new_id);
+            self.focus_visible = old_focus_visible;
         }
         for key in old_pressed_keys {
             if let Some(&new_id) = self.key_to_id.get(&key) {
@@ -366,10 +366,10 @@ impl ViewTree {
         }
 
         // Restore captured view by key (preserves drag across rebuilds)
-        if let Some(key) = old_captured_key {
-            if let Some(&new_id) = self.key_to_id.get(&key) {
-                self.captured_view = Some(new_id);
-            }
+        if let Some(key) = old_captured_key
+            && let Some(&new_id) = self.key_to_id.get(&key)
+        {
+            self.captured_view = Some(new_id);
         }
 
         Ok(())
@@ -770,15 +770,15 @@ impl ViewTree {
 
     /// Updates the cached root bounds from the current layout.
     fn update_cached_bounds(&mut self) {
-        if let Some(root_node) = self.root_node {
-            if let Ok(layout) = self.layout.get_layout(root_node) {
-                self.cached_root_bounds = Some(Rect::new(
-                    layout.location.x,
-                    layout.location.y,
-                    layout.size.width,
-                    layout.size.height,
-                ));
-            }
+        if let Some(root_node) = self.root_node
+            && let Ok(layout) = self.layout.get_layout(root_node)
+        {
+            self.cached_root_bounds = Some(Rect::new(
+                layout.location.x,
+                layout.location.y,
+                layout.size.width,
+                layout.size.height,
+            ));
         }
     }
 
@@ -2566,7 +2566,7 @@ impl ViewTree {
                 // The overlay "owns" this event even if no handler consumes it
                 self.overlays[i]
                     .tree
-                    .handle_pointer_event(event.clone(), kind);
+                    .handle_pointer_event(event, kind);
                 return true;
             }
 
@@ -2819,7 +2819,7 @@ impl ViewTree {
             if hit {
                 // Event hits overlay content - route to overlay's tree
                 // The overlay "owns" this event even if no handler consumes it
-                self.overlays[i].tree.handle_scroll_event(event.clone());
+                self.overlays[i].tree.handle_scroll_event(event);
                 return true;
             }
 
@@ -2903,10 +2903,10 @@ impl ViewTree {
                 _ => None,
             };
 
-            if let Some(dir) = direction {
-                if self.navigate_in_group(dir) {
-                    return true;
-                }
+            if let Some(dir) = direction
+                && self.navigate_in_group(dir)
+            {
+                return true;
             }
         }
 
@@ -3195,13 +3195,12 @@ impl ViewTree {
         }
 
         // Check for interactive handlers
-        if let Some(handlers) = &view.handlers {
-            if handlers.on_click.is_some()
+        if let Some(handlers) = &view.handlers
+            && (handlers.on_click.is_some()
                 || handlers.on_focus.is_some()
-                || handlers.on_key_down.is_some()
-            {
-                return true;
-            }
+                || handlers.on_key_down.is_some())
+        {
+            return true;
         }
 
         // Check for interactive role (requires a11y feature)
@@ -3666,10 +3665,10 @@ impl ViewTree {
             return;
         };
 
-        if let Some(ref handlers) = view.handlers {
-            if let Some(ref on_ime) = handlers.on_ime {
-                let _ = on_ime(&event);
-            }
+        if let Some(ref handlers) = view.handlers
+            && let Some(ref on_ime) = handlers.on_ime
+        {
+            let _ = on_ime(&event);
         }
     }
 
@@ -3925,33 +3924,33 @@ impl ViewTree {
         }
 
         // Transfer hovered_view
-        if let Some(old_hovered) = old.hovered_view {
-            if let Some(&new_id) = id_map.get(&old_hovered) {
-                self.hovered_view = Some(new_id);
-            }
+        if let Some(old_hovered) = old.hovered_view
+            && let Some(&new_id) = id_map.get(&old_hovered)
+        {
+            self.hovered_view = Some(new_id);
         }
 
         // Transfer focused_view
-        if let Some(old_focused) = old.focused_view {
-            if let Some(&new_id) = id_map.get(&old_focused) {
-                self.focused_view = Some(new_id);
-                self.focus_visible = old.focus_visible;
-            }
+        if let Some(old_focused) = old.focused_view
+            && let Some(&new_id) = id_map.get(&old_focused)
+        {
+            self.focused_view = Some(new_id);
+            self.focus_visible = old.focus_visible;
         }
 
         // Transfer pointer_down_view (needed for press/release tracking)
-        if let Some(old_down) = old.pointer_down_view {
-            if let Some(&new_id) = id_map.get(&old_down) {
-                self.pointer_down_view = Some(new_id);
-                self.pointer_down_time = old.pointer_down_time;
-            }
+        if let Some(old_down) = old.pointer_down_view
+            && let Some(&new_id) = id_map.get(&old_down)
+        {
+            self.pointer_down_view = Some(new_id);
+            self.pointer_down_time = old.pointer_down_time;
         }
 
         // Transfer captured_view (needed for drag operations)
-        if let Some(old_captured) = old.captured_view {
-            if let Some(&new_id) = id_map.get(&old_captured) {
-                self.captured_view = Some(new_id);
-            }
+        if let Some(old_captured) = old.captured_view
+            && let Some(&new_id) = id_map.get(&old_captured)
+        {
+            self.captured_view = Some(new_id);
         }
 
         // Transfer pressed_views
@@ -4282,11 +4281,11 @@ impl ViewTree {
     /// // Overlay will be removed automatically after animation completes
     /// ```
     pub fn close_overlay(&mut self, key: &str) -> bool {
-        if let Some(overlay) = self.overlays.iter_mut().find(|o| o.key == key) {
-            if !overlay.is_closing {
-                overlay.is_closing = true;
-                return true;
-            }
+        if let Some(overlay) = self.overlays.iter_mut().find(|o| o.key == key)
+            && !overlay.is_closing
+        {
+            overlay.is_closing = true;
+            return true;
         }
         false
     }

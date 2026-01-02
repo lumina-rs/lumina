@@ -176,14 +176,13 @@ impl UndoManager {
         let inverse = command.apply(text, cursor);
 
         // Try to merge with pending action if group is open
-        if !self.group_closed {
-            if let Some(ref mut pending) = self.pending_action {
-                if pending.can_merge(&command) {
-                    // Merge the new command into the pending action
-                    pending.merge(Box::new(command));
-                    return;
-                }
-            }
+        if !self.group_closed
+            && let Some(ref mut pending) = self.pending_action
+            && pending.can_merge(&command)
+        {
+            // Merge the new command into the pending action
+            pending.merge(Box::new(command));
+            return;
         }
 
         // Can't merge - flush any pending action to the undo stack

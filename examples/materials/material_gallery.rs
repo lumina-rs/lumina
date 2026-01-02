@@ -247,14 +247,13 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             BackdropConfig::vibrant_dark(),
         )
         .with_border(0.5, Color::new(1.0, 1.0, 1.0, 0.15)),
-        MaterialDef::glass("Black Glass", "Luxury dark with subtle depth", {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 16.0;
-            config.vibrancy = 1.2;
-            config.brightness = -0.25;
-            config.tint = Color::new(0.05, 0.05, 0.08, 0.92);
-            config.noise_intensity = 0.03;
-            config
+        MaterialDef::glass("Black Glass", "Luxury dark with subtle depth", BackdropConfig {
+            blur_radius: 16.0,
+            vibrancy: 1.2,
+            brightness: -0.25,
+            tint: Color::new(0.05, 0.05, 0.08, 0.92),
+            noise_intensity: 0.03,
+            ..Default::default()
         })
         .with_border(0.5, Color::new(1.0, 1.0, 1.0, 0.12))
         .with_shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), 0.0, 10.0)
@@ -262,22 +261,20 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             Color::new(1.0, 1.0, 1.0, 0.08),
             Color::new(1.0, 1.0, 1.0, 0.0),
         ),
-        MaterialDef::glass("Neon Cyan", "Cyberpunk panel with glowing edge", {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 16.0;
-            config.brightness = -0.3;
-            config.tint = Color::new(0.02, 0.08, 0.12, 0.9);
-            config
+        MaterialDef::glass("Neon Cyan", "Cyberpunk panel with glowing edge", BackdropConfig {
+            blur_radius: 16.0,
+            brightness: -0.3,
+            tint: Color::new(0.02, 0.08, 0.12, 0.9),
+            ..Default::default()
         })
         .category("Neon")
         .with_border(2.0, Color::new(0.0, 0.9, 1.0, 0.9))
         .with_shadow(20.0, Color::new(0.0, 0.9, 1.0, 0.5), 0.0, 0.0),
-        MaterialDef::glass("Neon Magenta", "Cyberpunk panel with magenta glow", {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 16.0;
-            config.brightness = -0.3;
-            config.tint = Color::new(0.1, 0.02, 0.08, 0.9);
-            config
+        MaterialDef::glass("Neon Magenta", "Cyberpunk panel with magenta glow", BackdropConfig {
+            blur_radius: 16.0,
+            brightness: -0.3,
+            tint: Color::new(0.1, 0.02, 0.08, 0.9),
+            ..Default::default()
         })
         .category("Neon")
         .with_border(2.0, Color::new(1.0, 0.0, 0.8, 0.9))
@@ -458,12 +455,11 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             },
         )
         .category("Conic"),
-        MaterialDef::glass("Force Field", "Energy shield with distortion", {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 6.0;
-            config.vibrancy = 1.2;
-            config.tint = Color::new(0.0, 0.0, 0.0, 0.0);
-            config
+        MaterialDef::glass("Force Field", "Energy shield with distortion", BackdropConfig {
+            blur_radius: 6.0,
+            vibrancy: 1.2,
+            tint: Color::new(0.0, 0.0, 0.0, 0.0),
+            ..Default::default()
         })
         .category("Effect")
         .with_simple_gradient(
@@ -472,12 +468,11 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         )
         .with_border(2.0, Color::new(0.4, 0.7, 1.0, 0.6))
         .with_distortion(1.5),
-        MaterialDef::glass("Underwater", "View through water", {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 12.0;
-            config.vibrancy = 1.2;
-            config.tint = Color::new(0.1, 0.3, 0.5, 0.5);
-            config
+        MaterialDef::glass("Underwater", "View through water", BackdropConfig {
+            blur_radius: 12.0,
+            vibrancy: 1.2,
+            tint: Color::new(0.1, 0.3, 0.5, 0.5),
+            ..Default::default()
         })
         .category("Effect")
         .with_simple_gradient(
@@ -548,13 +543,12 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             Color::BLACK.with_alpha(0.4),
         )
         .with_border(1.0, Color::WHITE.with_alpha(0.2)),
-        MaterialDef::glass("Frosted Ice", "Frozen window effect", {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 30.0;
-            config.vibrancy = 0.9;
-            config.tint = Color::new(0.85, 0.92, 0.98, 0.7);
-            config.noise_intensity = 0.04;
-            config
+        MaterialDef::glass("Frosted Ice", "Frozen window effect", BackdropConfig {
+            blur_radius: 30.0,
+            vibrancy: 0.9,
+            tint: Color::new(0.85, 0.92, 0.98, 0.7),
+            noise_intensity: 0.04,
+            ..Default::default()
         })
         .category("Effect")
         .with_simple_gradient(
@@ -570,8 +564,8 @@ fn create_material_definitions() -> Vec<MaterialDef> {
 // ============================================================================
 
 struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
 }
@@ -627,8 +621,8 @@ impl GpuState {
         surface.configure(&device, &surface_config);
 
         Self {
-            device,
-            queue,
+            device: Arc::new(device),
+            queue: Arc::new(queue),
             surface,
             surface_config,
         }
@@ -877,7 +871,7 @@ impl ApplicationHandler for MaterialGalleryApp {
             .prewarm(PipelineSet::rich())
             .max_backdrop_regions(16)
             .with_text()
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
             .expect("create compositor");
 
         // Create vibrant multi-stop background gradient
@@ -1163,6 +1157,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                         time,
                         texture: None,
                         cursor: None,
+                        rtt_composites: None,
                     },
                 )
                 .expect("render failed");

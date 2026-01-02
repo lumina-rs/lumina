@@ -214,7 +214,7 @@ impl App {
         ];
         for (i, (label, angle)) in angles.iter().enumerate() {
             renderer
-                .text(*label)
+                .text(label)
                 .at(sx + 20.0 + i as f32 * 130.0, sy + 50.0)
                 .size(20.0)
                 .color(theme.text)
@@ -297,7 +297,7 @@ impl App {
 
             if i == selected {
                 renderer
-                    .text(*item)
+                    .text(item)
                     .at(sx + 40.0, y)
                     .size(24.0)
                     .color(Color::new(1.0, 0.2, 0.3, 1.0))
@@ -306,7 +306,7 @@ impl App {
                 let fade =
                     0.4 + 0.1 * (1.0 - (i as f32 - selected as f32).abs() / menu.len() as f32);
                 renderer
-                    .text(*item)
+                    .text(item)
                     .at(sx + 40.0, y)
                     .size(24.0)
                     .color(Color::new(0.8, 0.8, 0.9, fade))
@@ -371,10 +371,10 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                        event_loop.exit();
-                    }
+                if event.state.is_pressed()
+                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+                {
+                    event_loop.exit();
                 }
             }
             WindowEvent::RedrawRequested => {

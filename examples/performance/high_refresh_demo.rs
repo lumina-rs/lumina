@@ -40,8 +40,8 @@ struct Ball {
 
 /// GPU state for rendering.
 struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
     surface_caps: wgpu::SurfaceCapabilities,
@@ -103,8 +103,8 @@ impl GpuState {
         surface.configure(&device, &surface_config);
 
         Ok(Self {
-            device,
-            queue,
+            device: Arc::new(device),
+            queue: Arc::new(queue),
             surface,
             surface_config,
             surface_caps,
@@ -517,7 +517,7 @@ impl ApplicationHandler for HighRefreshApp {
             .size(size.width, size.height)
             .scale(scale_factor)
             .with_text()
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
             .expect("Failed to create compositor");
 
         // Use logical size for layout

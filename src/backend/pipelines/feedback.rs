@@ -524,8 +524,10 @@ mod tests {
 
     #[test]
     fn feedback_uniforms_additive_mode() {
-        let mut config = FeedbackConfig::default();
-        config.additive_blend = true;
+        let config = FeedbackConfig {
+            additive_blend: true,
+            ..Default::default()
+        };
         let uniforms = FeedbackUniforms::from(&config);
         assert_eq!(uniforms.additive, 1);
     }

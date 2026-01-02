@@ -40,8 +40,8 @@ const WINDOW_HEIGHT: u32 = 600;
 
 struct GpuState {
     surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface_config: wgpu::SurfaceConfiguration,
 }
 
@@ -102,8 +102,8 @@ impl GpuState {
 
         Self {
             surface,
-            device,
-            queue,
+            device: Arc::new(device),
+            queue: Arc::new(queue),
             surface_config,
         }
     }
@@ -341,6 +341,7 @@ impl App {
                     time,
                     texture: None,
                     cursor: None,
+                    rtt_composites: None,
                 },
             )
             .expect("render failed");
@@ -371,7 +372,7 @@ impl ApplicationHandler for App {
             .scale(self.scale_factor)
             .prewarm(PipelineSet::rich())
             .max_backdrop_regions(8)
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
             .expect("create compositor");
 
         self.window = Some(window);

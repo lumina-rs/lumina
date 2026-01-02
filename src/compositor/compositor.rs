@@ -3551,7 +3551,7 @@ impl Compositor {
             let instances = text_renderer.prepare_buffer(
                 &buffer,
                 glyph_atlas,
-                &queue,
+                queue,
                 text.position,
                 text.color.into(),
             );

@@ -397,7 +397,8 @@ impl App {
         if let Some(id) = texture_id {
             frame = frame.with_texture_id(id);
         }
-        frame.quads(&quads).present()
+        frame.quads(&quads).present()?;
+        Ok(())
     }
 }
 

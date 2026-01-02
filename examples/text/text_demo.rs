@@ -20,8 +20,8 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 /// GPU state for rendering.
 struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
 }
@@ -79,8 +79,8 @@ impl GpuState {
         surface.configure(&device, &surface_config);
 
         Ok(Self {
-            device,
-            queue,
+            device: Arc::new(device),
+            queue: Arc::new(queue),
             surface,
             surface_config,
         })
@@ -277,7 +277,7 @@ impl ApplicationHandler for App {
             .size(size.width, size.height)
             .scale(scale_factor)
             .with_text() // Enable high-level text API
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
             .expect("Failed to create compositor");
 
         self.window = Some(window);
