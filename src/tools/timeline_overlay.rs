@@ -45,7 +45,7 @@
 //! ```
 
 use super::physics_recorder::PhysicsRecorder;
-use crate::backend::buffers::QuadInstance;
+use crate::{Color, Quad};
 
 /// Timeline overlay configuration.
 #[derive(Debug, Clone)]
@@ -340,7 +340,7 @@ impl TimelineOverlay {
     /// Generate quads for rendering.
     ///
     /// Returns an empty vector if the overlay is hidden.
-    pub fn render(&self, recorder: &PhysicsRecorder) -> Vec<QuadInstance> {
+    pub fn render(&self, recorder: &PhysicsRecorder) -> Vec<Quad> {
         if !self.visible {
             return vec![];
         }
@@ -387,9 +387,11 @@ impl TimelineOverlay {
         quads
     }
 
-    fn quad(&self, rect: Rect, color: [f32; 4], radius: f32) -> QuadInstance {
-        QuadInstance::at_size(rect.x, rect.y, rect.width, rect.height)
-            .color(color.into())
+    fn quad(&self, rect: Rect, color: [f32; 4], radius: f32) -> Quad {
+        Quad::new()
+            .at(rect.x, rect.y)
+            .size(rect.width, rect.height)
+            .color(Color::new(color[0], color[1], color[2], color[3]))
             .corner_radius(radius)
     }
 }

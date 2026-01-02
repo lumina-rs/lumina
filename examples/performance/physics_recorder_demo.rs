@@ -18,30 +18,32 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{Compositor, RenderRequest};
+use lumina::backend::RenderError;
 use lumina::math::Spring1D;
-use lumina::text::{GlyphAtlas, TextRenderer};
 use lumina::tools::{PhysicsRecorder, SpringSnapshot, TimelineHit, TimelineOverlay};
-use lumina::{Color, Quad, TextInstance};
+use lumina::{Color, Quad, Renderer};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+// ============================================================================
+// Animated Box
+// ============================================================================
+
 /// A box with spring-animated scale and position offset.
 struct AnimatedBox {
     base_x: f32,
     base_y: f32,
     size: f32,
-    color: [f32; 4],
+    color: Color,
     scale_spring: Spring1D,
     offset_spring: Spring1D,
 }
 
 impl AnimatedBox {
-    fn new(x: f32, y: f32, size: f32, color: [f32; 4]) -> Self {
+    fn new(x: f32, y: f32, size: f32, color: Color) -> Self {
         Self {
             base_x: x,
             base_y: y,
@@ -88,105 +90,24 @@ impl AnimatedBox {
         Quad::new()
             .at(x, y)
             .size(scaled_size, scaled_size)
-            .color(Color::new(self.color[0], self.color[1], self.color[2], self.color[3]))
+            .color(self.color)
             .corner_radii([12.0 * scale; 4])
             .border(2.0, Color::new(1.0, 1.0, 1.0, 0.5))
-            .shadow(12.0 * scale, Color::new(0.0, 0.0, 0.0, 0.4), [4.0 * scale, 6.0 * scale])
+            .shadow(
+                12.0 * scale,
+                Color::new(0.0, 0.0, 0.0, 0.4),
+                [4.0 * scale, 6.0 * scale],
+            )
     }
 }
 
-/// GPU state for rendering.
-struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    text_instance_buffer: wgpu::Buffer,
-}
+// ============================================================================
+// Application
+// ============================================================================
 
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                ..Default::default()
-            })
-            .await?;
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&surface_caps),
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
-        surface.configure(&device, &surface_config);
-
-        let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Text Instance Buffer"),
-            size: (4096 * std::mem::size_of::<TextInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_config,
-            text_instance_buffer,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-
-    fn size(&self) -> (u32, u32) {
-        (self.surface_config.width, self.surface_config.height)
-    }
-}
-
-struct PhysicsRecorderApp {
+struct App {
     window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
-    text_renderer: TextRenderer,
-    glyph_atlas: Option<GlyphAtlas>,
+    renderer: Option<Renderer<'static>>,
 
     // Animated elements
     boxes: Vec<AnimatedBox>,
@@ -203,7 +124,7 @@ struct PhysicsRecorderApp {
     last_frame: Instant,
 }
 
-impl PhysicsRecorderApp {
+impl App {
     fn new() -> Self {
         let mut recorder = PhysicsRecorder::new();
 
@@ -215,10 +136,7 @@ impl PhysicsRecorderApp {
 
         Self {
             window: None,
-            gpu: None,
-            compositor: None,
-            text_renderer: TextRenderer::new(),
-            glyph_atlas: None,
+            renderer: None,
             boxes: Vec::new(),
             recorder,
             timeline: TimelineOverlay::new(),
@@ -232,12 +150,12 @@ impl PhysicsRecorderApp {
         self.boxes.clear();
 
         let colors = [
-            [0.9, 0.3, 0.3, 1.0], // Red
-            [0.3, 0.9, 0.3, 1.0], // Green
-            [0.3, 0.3, 0.9, 1.0], // Blue
-            [0.9, 0.9, 0.3, 1.0], // Yellow
-            [0.9, 0.3, 0.9, 1.0], // Magenta
-            [0.3, 0.9, 0.9, 1.0], // Cyan
+            Color::from_rgb(0.9, 0.3, 0.3), // Red
+            Color::from_rgb(0.3, 0.9, 0.3), // Green
+            Color::from_rgb(0.3, 0.3, 0.9), // Blue
+            Color::from_rgb(0.9, 0.9, 0.3), // Yellow
+            Color::from_rgb(0.9, 0.3, 0.9), // Magenta
+            Color::from_rgb(0.3, 0.9, 0.9), // Cyan
         ];
 
         let box_size = 100.0;
@@ -293,28 +211,16 @@ impl PhysicsRecorderApp {
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
-        let gpu = match &self.gpu {
-            Some(g) => g,
-            None => return Ok(()),
-        };
-        let glyph_atlas = match &mut self.glyph_atlas {
-            Some(a) => a,
-            None => return Ok(()),
-        };
-        let compositor = match &mut self.compositor {
-            Some(c) => c,
-            None => return Ok(()),
+        let Some(renderer) = &mut self.renderer else {
+            return Ok(());
         };
 
-        // Build quad instances
-        let mut quads: Vec<Quad> = Vec::new();
+        let (width, height) = renderer.size();
 
-        // Add animated boxes
-        for b in &self.boxes {
-            quads.push(b.to_quad());
-        }
+        // Build quads for animated boxes
+        let mut quads: Vec<Quad> = self.boxes.iter().map(|b| b.to_quad()).collect();
 
-        // Add HUD background
+        // HUD background
         quads.push(
             Quad::new()
                 .at(10.0, 10.0)
@@ -327,21 +233,18 @@ impl PhysicsRecorderApp {
         // Add timeline overlay quads
         quads.extend(self.timeline.render(&self.recorder));
 
-        // Build text
-        let mut text_instances: Vec<TextInstance> = Vec::new();
+        // Build HUD text - queue text before frame()
         let text_x = 20.0;
         let mut text_y = 24.0;
         let line_height = 18.0;
 
         // Title
-        let title = self.text_renderer.create_buffer("Physics Recorder Demo", 16.0, 20.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &title,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            [1.0, 1.0, 1.0, 1.0],
-        ));
+        renderer
+            .text("Physics Recorder Demo")
+            .at(text_x, text_y)
+            .size(16.0)
+            .color(Color::WHITE)
+            .queue();
         text_y += line_height + 6.0;
 
         // Recording status
@@ -351,38 +254,38 @@ impl PhysicsRecorderApp {
             format!("[R] Stopped: {} frames", self.recorder.frame_count())
         };
         let rec_color = if self.recorder.is_recording() {
-            [1.0, 0.3, 0.3, 1.0]
+            Color::from_rgb(1.0, 0.3, 0.3)
         } else {
-            [0.6, 0.6, 0.6, 1.0]
+            Color::from_rgb(0.6, 0.6, 0.6)
         };
-        let rec_buf = self.text_renderer.create_buffer(&rec_status, 14.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &rec_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            rec_color,
-        ));
+        renderer
+            .text(&rec_status)
+            .at(text_x, text_y)
+            .size(14.0)
+            .color(rec_color)
+            .queue();
         text_y += line_height;
 
         // Timeline visibility
         let tl_status = format!(
             "[T] Timeline: {}",
-            if self.timeline.is_visible() { "Visible" } else { "Hidden" }
+            if self.timeline.is_visible() {
+                "Visible"
+            } else {
+                "Hidden"
+            }
         );
         let tl_color = if self.timeline.is_visible() {
-            [0.3, 1.0, 0.3, 1.0]
+            Color::from_rgb(0.3, 1.0, 0.3)
         } else {
-            [0.6, 0.6, 0.6, 1.0]
+            Color::from_rgb(0.6, 0.6, 0.6)
         };
-        let tl_buf = self.text_renderer.create_buffer(&tl_status, 14.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &tl_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y],
-            tl_color,
-        ));
+        renderer
+            .text(&tl_status)
+            .at(text_x, text_y)
+            .size(14.0)
+            .color(tl_color)
+            .queue();
         text_y += line_height;
 
         // Playback status
@@ -392,93 +295,57 @@ impl PhysicsRecorderApp {
                 self.recorder.playback_position_ms().unwrap_or(0) as f32 / 1000.0,
                 self.recorder.duration_ms() as f32 / 1000.0
             );
-            let pb_buf = self.text_renderer.create_buffer(&pb_status, 14.0, 18.0);
-            text_instances.extend(self.text_renderer.prepare_buffer(
-                &pb_buf,
-                glyph_atlas,
-                &gpu.queue,
-                [text_x, text_y],
-                [0.5, 0.8, 1.0, 1.0],
-            ));
+            renderer
+                .text(&pb_status)
+                .at(text_x, text_y)
+                .size(14.0)
+                .color(Color::from_rgb(0.5, 0.8, 1.0))
+                .queue();
             text_y += line_height;
         }
 
         // Instructions
-        let inst = "[S]ave  [L]oad  Click boxes to animate";
-        let inst_buf = self.text_renderer.create_buffer(inst, 12.0, 16.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &inst_buf,
-            glyph_atlas,
-            &gpu.queue,
-            [text_x, text_y + 4.0],
-            [0.5, 0.5, 0.5, 1.0],
-        ));
+        renderer
+            .text("[S]ave  [L]oad  Click boxes to animate")
+            .at(text_x, text_y + 4.0)
+            .size(12.0)
+            .color(Color::from_rgb(0.5, 0.5, 0.5))
+            .queue();
 
         // Time label on timeline
         if self.timeline.is_visible() {
             let time_label = self.timeline.time_label(&self.recorder);
             let (tx, ty) = self.timeline.time_label_position();
-            let time_buf = self.text_renderer.create_buffer(&time_label, 12.0, 14.0);
-            text_instances.extend(self.text_renderer.prepare_buffer(
-                &time_buf,
-                glyph_atlas,
-                &gpu.queue,
-                [tx, ty],
-                [1.0, 1.0, 1.0, 1.0],
-            ));
+            renderer
+                .text(&time_label)
+                .at(tx, ty)
+                .size(12.0)
+                .color(Color::WHITE)
+                .queue();
         }
 
-        // Render
-        let output = gpu.surface.get_current_texture()?;
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        // Instructions at bottom (above timeline if visible)
+        let instructions_y = if self.timeline.is_visible() {
+            height - 80.0
+        } else {
+            height - 30.0
+        };
+        renderer
+            .text("Space: Trigger all | R: Record | T: Timeline | S: Save | L: Load")
+            .at((width - 500.0) / 2.0, instructions_y)
+            .size(12.0)
+            .color(Color::from_rgba(0.5, 0.5, 0.5, 0.8))
+            .queue();
 
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
+        // Render frame
+        let clear_color = wgpu::Color {
+            r: 0.08,
+            g: 0.08,
+            b: 0.12,
+            a: 1.0,
+        };
 
-        compositor
-            .render(
-                &gpu.device,
-                &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &quads,
-                    clear_color: wgpu::Color {
-                        r: 0.08,
-                        g: 0.08,
-                        b: 0.12,
-                        a: 1.0,
-                    },
-                    time: 0.0,
-                    damage: None,
-                    texture: None,
-                    backdrop: None,
-                cursor: None,
-                },
-            )
-            .expect("render failed");
-
-        compositor
-            .render_text(
-                &mut encoder,
-                &gpu.device,
-                &gpu.queue,
-                &view,
-                glyph_atlas.texture_view(),
-                &gpu.text_instance_buffer,
-                &text_instances,
-                None, // damage
-            )
-            .expect("render_text failed");
-
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
-
+        renderer.frame(clear_color, 0.0)?.quads(&quads).present()?;
         Ok(())
     }
 
@@ -515,7 +382,11 @@ impl PhysicsRecorderApp {
         let path = PhysicsRecorder::default_output_path();
         match self.recorder.load_from_file(None) {
             Ok(()) => {
-                println!("Loaded recording from {} ({} frames)", path.display(), self.recorder.frame_count());
+                println!(
+                    "Loaded recording from {} ({} frames)",
+                    path.display(),
+                    self.recorder.frame_count()
+                );
                 self.timeline.set_visible(true);
                 self.recorder.scrub(0.0);
             }
@@ -524,44 +395,33 @@ impl PhysicsRecorderApp {
     }
 }
 
-impl ApplicationHandler for PhysicsRecorderApp {
+impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
 
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Physics Recorder Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(900, 700));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
-
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
-
-        self.compositor = Some(
-            Compositor::new(
-                &gpu.device,
-                &gpu.queue,
-                size.width,
-                size.height,
-                gpu.surface_config.format,
-                scale_factor,
-            )
-            .expect("Failed to create compositor"),
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    WindowAttributes::default()
+                        .with_title("Lumina Physics Recorder Demo")
+                        .with_inner_size(winit::dpi::LogicalSize::new(900, 700)),
+                )
+                .unwrap(),
         );
-        self.text_renderer.set_scale_factor(scale_factor);
 
-        self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
+        let size = window.inner_size();
+        let renderer =
+            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+                .expect("Failed to create renderer");
 
-        let (lw, lh) = self.compositor.as_ref().unwrap().logical_size();
+        let (lw, lh) = renderer.size();
         self.init_boxes(lw, lh);
         self.timeline.update_layout(lw, lh);
 
         self.window = Some(window);
-        self.gpu = Some(gpu);
+        self.renderer = Some(renderer);
         self.last_frame = Instant::now();
 
         println!("Physics Recorder Demo");
@@ -574,6 +434,10 @@ impl ApplicationHandler for PhysicsRecorderApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.handle_window_event(&event);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -625,13 +489,14 @@ impl ApplicationHandler for PhysicsRecorderApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = self
-                    .compositor
+                    .renderer
                     .as_ref()
-                    .map(|c| c.to_logical(position.x as f32, position.y as f32))
+                    .map(|r| r.to_logical(position.x as f32, position.y as f32))
                     .unwrap_or((position.x as f32, position.y as f32));
 
                 if self.mouse_down && self.timeline.is_dragging() {
-                    self.timeline.handle_mouse_move(self.mouse_pos.0, self.mouse_pos.1, &mut self.recorder);
+                    self.timeline
+                        .handle_mouse_move(self.mouse_pos.0, self.mouse_pos.1, &mut self.recorder);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -648,15 +513,12 @@ impl ApplicationHandler for PhysicsRecorderApp {
                     }
                 }
             }
-            WindowEvent::Resized(size) => {
-                if let Some(ref mut gpu) = self.gpu {
-                    gpu.resize(size.width, size.height);
-                    if let Some(ref mut compositor) = self.compositor {
-                        compositor.resize(&gpu.device, size.width, size.height);
-                        let (lw, lh) = compositor.logical_size();
-                        self.init_boxes(lw, lh);
-                        self.timeline.update_layout(lw, lh);
-                    }
+            WindowEvent::Resized(_) => {
+                // Renderer handles resize via handle_window_event
+                if let Some(renderer) = &self.renderer {
+                    let (lw, lh) = renderer.size();
+                    self.init_boxes(lw, lh);
+                    self.timeline.update_layout(lw, lh);
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -672,10 +534,7 @@ impl ApplicationHandler for PhysicsRecorderApp {
                 if let Err(e) = self.render() {
                     match e {
                         RenderError::Surface(wgpu::SurfaceError::Lost) => {
-                            if let Some(gpu) = &mut self.gpu {
-                                let (w, h) = gpu.size();
-                                gpu.resize(w, h);
-                            }
+                            // Renderer handles surface loss internally
                         }
                         RenderError::Surface(wgpu::SurfaceError::OutOfMemory) => {
                             eprintln!("Out of GPU memory!");
@@ -692,6 +551,12 @@ impl ApplicationHandler for PhysicsRecorderApp {
             _ => {}
         }
     }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
 }
 
 fn main() {
@@ -700,6 +565,6 @@ fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = PhysicsRecorderApp::new();
+    let mut app = App::new();
     event_loop.run_app(&mut app).unwrap();
 }
