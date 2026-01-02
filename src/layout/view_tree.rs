@@ -3270,7 +3270,7 @@ impl ViewTree {
         let group_members: Vec<_> = focusable
             .iter()
             .filter(|(_, _, _, fg, _)| {
-                fg.as_ref().map_or(false, |g| {
+                fg.as_ref().is_some_and(|g| {
                     g == &group || g.starts_with(&format!("{}/", group))
                 })
             })

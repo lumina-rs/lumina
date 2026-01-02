@@ -624,14 +624,14 @@ impl TextField {
     ///
     /// Returns `false` if undo is disabled or there's nothing to undo.
     pub fn can_undo(&self) -> bool {
-        self.undo.as_ref().map_or(false, |u| u.can_undo())
+        self.undo.as_ref().is_some_and(|u| u.can_undo())
     }
 
     /// Check if redo is available.
     ///
     /// Returns `false` if undo is disabled or there's nothing to redo.
     pub fn can_redo(&self) -> bool {
-        self.undo.as_ref().map_or(false, |u| u.can_redo())
+        self.undo.as_ref().is_some_and(|u| u.can_redo())
     }
 
     /// Break the current undo group.
