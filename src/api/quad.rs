@@ -88,6 +88,31 @@ impl Quad {
     }
 
     // =========================================================================
+    // Query Methods
+    // =========================================================================
+
+    /// Returns true if this quad is fully opaque (blocks content behind it).
+    ///
+    /// Used by the compositor for automatic occlusion culling - quads behind
+    /// opaque quads can be skipped entirely, improving performance.
+    ///
+    /// A quad is opaque when its style's fill has alpha >= 1.0:
+    /// - For solid fills: `background.a >= 1.0`
+    /// - For gradients: both ends have `a >= 1.0`
+    #[inline]
+    pub fn is_opaque(&self) -> bool {
+        self.style.is_opaque()
+    }
+
+    /// Returns the z-index (depth order) of this quad.
+    ///
+    /// Higher values render on top of lower values.
+    #[inline]
+    pub fn get_z_index(&self) -> f32 {
+        self.position[2]
+    }
+
+    // =========================================================================
     // Geometry (Quad's unique responsibility)
     // =========================================================================
 

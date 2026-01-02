@@ -39,8 +39,8 @@ const FPS_SAMPLE_COUNT: usize = 120;
 
 /// GPU state for rendering.
 struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
 }
@@ -73,6 +73,9 @@ impl GpuState {
                 trace: wgpu::Trace::Off,
             })
             .await?;
+
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
 
         let surface_caps = surface.get_capabilities(&adapter);
         let surface_format = surface_caps
@@ -425,8 +428,8 @@ impl ApplicationHandler for GameHudApp {
 
         self.compositor = Some(
             Compositor::new(
-                &gpu.device,
-                &gpu.queue,
+                gpu.device.clone(),
+                gpu.queue.clone(),
                 size.width,
                 size.height,
                 gpu.surface_config.format,

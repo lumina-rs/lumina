@@ -66,8 +66,9 @@ use thiserror::Error;
 use crate::api::Quad;
 use crate::backend::textures::TextureManager;
 use crate::compositor::{
-    Compositor, CompositorBuilder, CompositorError, FeedbackConfig,
+    Compositor, CompositorBuilder, CompositorError, FeedbackConfig, OpaqueRegion,
 };
+use crate::layout::Rect;
 use crate::CursorPosition;
 #[cfg(feature = "text")]
 use crate::compositor::TextBuilder as CompositorTextBuilder;
@@ -358,7 +359,11 @@ impl<'window> Renderer<'window> {
             builder = builder.with_feedback();
         }
 
-        let compositor = builder.build(device.clone(), queue.clone(), surface_format)?;
+        let mut compositor = builder.build(device.clone(), queue.clone(), surface_format)?;
+
+        // Enable automatic occlusion culling by default
+        // This automatically skips rendering quads that are fully hidden behind opaque quads
+        compositor.enable_occlusion_culling();
 
         // Create texture manager
         let textures = TextureManager::new(&device);
@@ -794,6 +799,7 @@ impl<'window> Renderer<'window> {
             clipped_groups: None,
             #[cfg(feature = "text")]
             platform_cursor: None,
+            filtered_quads: None,
         })
     }
 
@@ -1107,6 +1113,8 @@ pub struct Frame<'r, 'window> {
     /// Cursor from the last ViewTree processed (for PlatformOutput).
     #[cfg(feature = "text")]
     platform_cursor: Option<crate::api::CursorStyle>,
+    /// Filtered quads after occlusion culling (allocated only when quads are culled).
+    filtered_quads: Option<Vec<Quad>>,
 }
 
 /// Stores data for a ViewTree that needs render-to-texture.
@@ -1817,6 +1825,76 @@ impl<'r, 'window> Frame<'r, 'window> {
         };
         #[cfg(not(feature = "text"))]
         let quads = self.quads.unwrap_or(&[]);
+
+        // =================================================================
+        // Automatic occlusion culling
+        // =================================================================
+        // Build opaque regions from quads and filter out fully occluded quads.
+        // This is automatic - users don't need to manually track opaque regions.
+        let quads: &[Quad] = if self.renderer.compositor.occlusion_culling_enabled() {
+            // Clear tracker for this frame
+            self.renderer.compositor.clear_occlusion();
+
+            // Collect opaque quads and add them as opaque regions (front-to-back order)
+            // We iterate in reverse since quads are sorted by z ascending (back-to-front)
+            // but occlusion works front-to-back (high z occludes low z)
+            if let Some(tracker) = self.renderer.compositor.occlusion_tracker_mut() {
+                for quad in quads.iter().rev() {
+                    if quad.is_opaque() {
+                        let max_radius = quad.style.max_corner_radius();
+                        if let Some(region) = OpaqueRegion::from_quad_bounds(
+                            quad.position[0],
+                            quad.position[1],
+                            quad.size[0],
+                            quad.size[1],
+                            max_radius,
+                            quad.position[2] as i32,
+                        ) {
+                            tracker.add_opaque(region);
+                        }
+                    }
+                }
+            }
+
+            // Filter out fully occluded quads
+            // Only allocate if we actually cull something
+            let mut culled_any = false;
+            for quad in quads.iter() {
+                let bounds = Rect::new(
+                    quad.position[0],
+                    quad.position[1],
+                    quad.size[0],
+                    quad.size[1],
+                );
+                if !self.renderer.compositor.is_layer_visible(&bounds, quad.position[2] as i32) {
+                    culled_any = true;
+                    break;
+                }
+            }
+
+            if culled_any {
+                // Allocate filtered list
+                let filtered: Vec<Quad> = quads
+                    .iter()
+                    .filter(|quad| {
+                        let bounds = Rect::new(
+                            quad.position[0],
+                            quad.position[1],
+                            quad.size[0],
+                            quad.size[1],
+                        );
+                        self.renderer.compositor.is_layer_visible(&bounds, quad.position[2] as i32)
+                    })
+                    .cloned()
+                    .collect();
+                self.filtered_quads = Some(filtered);
+                self.filtered_quads.as_ref().map(|v| v.as_slice()).unwrap_or(&[])
+            } else {
+                quads
+            }
+        } else {
+            quads
+        };
 
         // Resolve texture - prefer direct bind group, fall back to ID lookup
         // Note: Avoid closure to prevent borrow conflict with compositor

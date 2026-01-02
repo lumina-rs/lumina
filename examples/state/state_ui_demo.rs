@@ -3,6 +3,8 @@
 //! Demonstrates Lumina's reactive state management integrated with the rendering system.
 //! This example shows how Signal/Effect/Computed can drive a live UI.
 //!
+//! Uses the high-level `Renderer` API for simplified GPU setup and rendering.
+//!
 //! Controls:
 //! - Up/Down: Adjust counter
 //! - Left/Right: Adjust temperature
@@ -13,99 +15,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{Compositor, RenderRequest};
-use lumina::text::{GlyphAtlas, TextRenderer};
-use lumina::{Color, Computed, Quad, Signal, TextInstance};
+use lumina::backend::RenderError;
+use lumina::{Color, Computed, Quad, Renderer, Signal};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-
-/// GPU state for rendering.
-struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    text_instance_buffer: wgpu::Buffer,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&surface_caps),
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
-        surface.configure(&device, &surface_config);
-
-        // Buffer for text instances (still needed for render_text)
-        let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Text Instance Buffer"),
-            size: (4096 * std::mem::size_of::<TextInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_config,
-            text_instance_buffer,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-}
 
 /// Reactive application state using Signals.
 struct ReactiveState {
@@ -169,10 +85,7 @@ impl ReactiveState {
 /// Application state.
 struct App {
     window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
-    text_renderer: TextRenderer,
-    glyph_atlas: Option<GlyphAtlas>,
+    renderer: Option<Renderer<'static>>,
     state: ReactiveState,
     start_time: Instant,
 }
@@ -181,28 +94,18 @@ impl App {
     fn new() -> Self {
         Self {
             window: None,
-            gpu: None,
-            compositor: None,
-            text_renderer: TextRenderer::new(),
-            glyph_atlas: None,
+            renderer: None,
             state: ReactiveState::new(),
             start_time: Instant::now(),
         }
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
-        let Some(ref gpu) = self.gpu else {
-            return Ok(());
-        };
-        let Some(ref mut compositor) = self.compositor else {
-            return Ok(());
-        };
-        let Some(ref mut atlas) = self.glyph_atlas else {
+        let Some(renderer) = &mut self.renderer else {
             return Ok(());
         };
 
-        // Use logical size for layout - compositor will scale to physical
-        let (w, h) = compositor.logical_size();
+        let (w, h) = renderer.size();
         let time = self.start_time.elapsed().as_secs_f32();
 
         // Read reactive state
@@ -217,15 +120,15 @@ impl App {
             (
                 Color::new(0.06, 0.06, 0.09, 1.0),
                 Color::new(0.12, 0.12, 0.16, 1.0),
-                [0.95, 0.95, 0.97, 1.0],
-                [0.55, 0.55, 0.6, 1.0],
+                Color::WHITE,
+                Color::new(0.55, 0.55, 0.6, 1.0),
             )
         } else {
             (
                 Color::new(0.94, 0.94, 0.96, 1.0),
                 Color::new(1.0, 1.0, 1.0, 1.0),
-                [0.1, 0.1, 0.12, 1.0],
-                [0.5, 0.5, 0.55, 1.0],
+                Color::new(0.1, 0.1, 0.12, 1.0),
+                Color::new(0.5, 0.5, 0.55, 1.0),
             )
         };
 
@@ -237,7 +140,6 @@ impl App {
         let card_y = (h - card_height) / 2.0;
 
         let mut quads = Vec::new();
-        let mut text_instances = Vec::new();
 
         // === Card 1: Counter ===
         let card1_x = margin;
@@ -254,49 +156,34 @@ impl App {
                 ),
         );
 
-        // Counter label
-        let label = self.text_renderer.create_buffer("COUNTER", 11.0, 16.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &label,
-            atlas,
-            &gpu.queue,
-            [card1_x + 24.0, card_y + 24.0],
-            muted_color,
-        ));
+        // Counter text
+        renderer
+            .text("COUNTER")
+            .at(card1_x + 24.0, card_y + 24.0)
+            .size(11.0)
+            .color(muted_color)
+            .queue();
 
-        // Counter value (large)
-        let value = self
-            .text_renderer
-            .create_buffer(&format!("{}", counter), 64.0, 72.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &value,
-            atlas,
-            &gpu.queue,
-            [card1_x + 24.0, card_y + 50.0],
-            text_color,
-        ));
+        renderer
+            .text(&format!("{}", counter))
+            .at(card1_x + 24.0, card_y + 50.0)
+            .size(64.0)
+            .color(text_color)
+            .queue();
 
-        // Doubled value
-        let doubled = self
-            .text_renderer
-            .create_buffer(&format!("x2 = {}", counter_doubled), 16.0, 22.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &doubled,
-            atlas,
-            &gpu.queue,
-            [card1_x + 24.0, card_y + 130.0],
-            [0.4, 0.65, 1.0, 1.0],
-        ));
+        renderer
+            .text(&format!("x2 = {}", counter_doubled))
+            .at(card1_x + 24.0, card_y + 130.0)
+            .size(16.0)
+            .color(Color::new(0.4, 0.65, 1.0, 1.0))
+            .queue();
 
-        // Hint
-        let hint = self.text_renderer.create_buffer("Up / Down", 12.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &hint,
-            atlas,
-            &gpu.queue,
-            [card1_x + 24.0, card_y + 155.0],
-            muted_color,
-        ));
+        renderer
+            .text("Up / Down")
+            .at(card1_x + 24.0, card_y + 155.0)
+            .size(12.0)
+            .color(muted_color)
+            .queue();
 
         // === Card 2: Temperature ===
         let card2_x = margin + card_width + card_gap;
@@ -313,54 +200,43 @@ impl App {
                 ),
         );
 
-        // Temp label
-        let label = self.text_renderer.create_buffer("TEMPERATURE", 11.0, 16.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &label,
-            atlas,
-            &gpu.queue,
-            [card2_x + 24.0, card_y + 24.0],
-            muted_color,
-        ));
+        // Temperature text
+        renderer
+            .text("TEMPERATURE")
+            .at(card2_x + 24.0, card_y + 24.0)
+            .size(11.0)
+            .color(muted_color)
+            .queue();
 
-        // Temp value
-        let value = self
-            .text_renderer
-            .create_buffer(&format!("{:.0}°C", temperature), 64.0, 72.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &value,
-            atlas,
-            &gpu.queue,
-            [card2_x + 24.0, card_y + 50.0],
-            text_color,
-        ));
+        renderer
+            .text(&format!("{:.0}°C", temperature))
+            .at(card2_x + 24.0, card_y + 50.0)
+            .size(64.0)
+            .color(text_color)
+            .queue();
 
-        // Status (computed)
+        // Status (computed) with color
         let status_color = match temp_status.as_str() {
-            "Freezing" => [0.4, 0.7, 1.0, 1.0],
-            "Cold" => [0.5, 0.8, 0.9, 1.0],
-            "Comfortable" => [0.4, 0.85, 0.5, 1.0],
-            "Warm" => [1.0, 0.7, 0.3, 1.0],
-            _ => [1.0, 0.4, 0.3, 1.0],
+            "Freezing" => Color::new(0.4, 0.7, 1.0, 1.0),
+            "Cold" => Color::new(0.5, 0.8, 0.9, 1.0),
+            "Comfortable" => Color::new(0.4, 0.85, 0.5, 1.0),
+            "Warm" => Color::new(1.0, 0.7, 0.3, 1.0),
+            _ => Color::new(1.0, 0.4, 0.3, 1.0),
         };
-        let status = self.text_renderer.create_buffer(&temp_status, 16.0, 22.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &status,
-            atlas,
-            &gpu.queue,
-            [card2_x + 24.0, card_y + 130.0],
-            status_color,
-        ));
 
-        // Hint
-        let hint = self.text_renderer.create_buffer("Left / Right", 12.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &hint,
-            atlas,
-            &gpu.queue,
-            [card2_x + 24.0, card_y + 155.0],
-            muted_color,
-        ));
+        renderer
+            .text(&temp_status)
+            .at(card2_x + 24.0, card_y + 130.0)
+            .size(16.0)
+            .color(status_color)
+            .queue();
+
+        renderer
+            .text("Left / Right")
+            .at(card2_x + 24.0, card_y + 155.0)
+            .size(12.0)
+            .color(muted_color)
+            .queue();
 
         // === Card 3: Theme ===
         let card3_x = margin + (card_width + card_gap) * 2.0;
@@ -377,15 +253,13 @@ impl App {
                 ),
         );
 
-        // Theme label
-        let label = self.text_renderer.create_buffer("THEME", 11.0, 16.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &label,
-            atlas,
-            &gpu.queue,
-            [card3_x + 24.0, card_y + 24.0],
-            muted_color,
-        ));
+        // Theme text
+        renderer
+            .text("THEME")
+            .at(card3_x + 24.0, card_y + 24.0)
+            .size(11.0)
+            .color(muted_color)
+            .queue();
 
         // Theme icon/indicator
         let indicator_size = 48.0;
@@ -405,102 +279,45 @@ impl App {
 
         // Theme name
         let theme_text = if is_dark { "Dark" } else { "Light" };
-        let name = self.text_renderer.create_buffer(theme_text, 28.0, 36.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &name,
-            atlas,
-            &gpu.queue,
-            [indicator_x + indicator_size + 16.0, indicator_y + 8.0],
-            text_color,
-        ));
+        renderer
+            .text(theme_text)
+            .at(indicator_x + indicator_size + 16.0, indicator_y + 8.0)
+            .size(28.0)
+            .color(text_color)
+            .queue();
 
-        // Hint
-        let hint = self.text_renderer.create_buffer("Space", 12.0, 18.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &hint,
-            atlas,
-            &gpu.queue,
-            [card3_x + 24.0, card_y + 155.0],
-            muted_color,
-        ));
+        renderer
+            .text("Space")
+            .at(card3_x + 24.0, card_y + 155.0)
+            .size(12.0)
+            .color(muted_color)
+            .queue();
 
         // === Title at top ===
-        let title = self
-            .text_renderer
-            .create_buffer("Reactive State Demo", 28.0, 36.0);
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &title,
-            atlas,
-            &gpu.queue,
-            [margin, margin],
-            text_color,
-        ));
+        renderer
+            .text("Reactive State Demo")
+            .at(margin, margin)
+            .size(28.0)
+            .color(text_color)
+            .queue();
 
         // === Footer ===
-        let footer = self.text_renderer.create_buffer(
-            "Signal + Computed values update the UI reactively  |  R: Reset  Q: Quit",
-            13.0,
-            18.0,
-        );
-        text_instances.extend(self.text_renderer.prepare_buffer(
-            &footer,
-            atlas,
-            &gpu.queue,
-            [margin, h - margin - 14.0],
-            muted_color,
-        ));
+        renderer
+            .text("Signal + Computed values update the UI reactively  |  R: Reset  Q: Quit")
+            .at(margin, h - margin - 14.0)
+            .size(13.0)
+            .color(muted_color)
+            .queue();
 
         // === Render ===
-        let output = gpu.surface.get_current_texture()?;
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
+        let clear_color = wgpu::Color {
+            r: bg_color.r as f64,
+            g: bg_color.g as f64,
+            b: bg_color.b as f64,
+            a: 1.0,
+        };
 
-        // Render quads using the unified RenderRequest API
-        compositor
-            .render(
-                &gpu.device,
-                &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &quads,
-                    clear_color: wgpu::Color {
-                        r: bg_color.r as f64,
-                        g: bg_color.g as f64,
-                        b: bg_color.b as f64,
-                        a: 1.0,
-                    },
-                    time,
-                    damage: None,
-                    texture: None,
-                    backdrop: None,
-                cursor: None,
-                },
-            )
-            .expect("render failed");
-
-        // Render text on top
-        compositor
-            .render_text(
-                &mut encoder,
-                &gpu.device,
-                &gpu.queue,
-                &view,
-                atlas.texture_view(),
-                &gpu.text_instance_buffer,
-                &text_instances,
-                None,
-            )
-            .expect("render_text failed");
-
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        renderer.frame(clear_color, time)?.quads(&quads).present()?;
 
         Ok(())
     }
@@ -514,29 +331,14 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
 
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
+        // Create renderer - handles all GPU setup internally
+        let renderer =
+            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+                .expect("Failed to create renderer");
 
-        // Create compositor with pre-warmed pipelines (modern API)
-        let compositor = Compositor::new(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        )
-        .expect("Failed to create compositor");
-
-        // Set scale factor on text renderer for HiDPI
-        self.text_renderer.set_scale_factor(scale_factor);
-
-        self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
         self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.compositor = Some(compositor);
+        self.renderer = Some(renderer);
         self.start_time = Instant::now();
 
         println!("Lumina Reactive State UI Demo");
@@ -549,6 +351,11 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Let renderer handle resize and scale factor
+        if let Some(renderer) = &mut self.renderer {
+            renderer.handle_window_event(&event);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -579,12 +386,6 @@ impl ApplicationHandler for App {
                         }
                         _ => {}
                     }
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {

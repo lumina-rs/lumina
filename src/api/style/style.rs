@@ -1649,6 +1649,46 @@ impl Style {
 
         result
     }
+
+    // === Query Methods ===
+
+    /// Returns true if this style's fill is fully opaque (alpha >= 1.0).
+    ///
+    /// A style is opaque when its background completely blocks content behind it:
+    /// - For solid fills: `background.a >= 1.0`
+    /// - For gradients: both `gradient_start.a >= 1.0` AND `gradient_end.a >= 1.0`
+    ///
+    /// This is used by the compositor for automatic occlusion culling -
+    /// content behind fully opaque elements can be skipped.
+    ///
+    /// Note: This does not account for textures with alpha or advanced gradients
+    /// with transparent stops. For maximum culling accuracy, ensure textures and
+    /// advanced gradients used on opaque backgrounds are themselves opaque.
+    #[inline]
+    pub fn is_opaque(&self) -> bool {
+        if self.gradient_enabled {
+            // For simple 2-color gradients, both ends must be opaque
+            // Advanced gradients (gradient_id != 0) are conservatively treated as non-opaque
+            // since we can't easily check all stops
+            self.advanced_gradient_id == 0
+                && self.gradient_start.a >= 1.0
+                && self.gradient_end.a >= 1.0
+        } else {
+            self.background.a >= 1.0
+        }
+    }
+
+    /// Returns the maximum corner radius from all four corners.
+    ///
+    /// Used by occlusion culling to compute the inscribed opaque rectangle
+    /// for rounded elements.
+    #[inline]
+    pub fn max_corner_radius(&self) -> f32 {
+        self.corner_radii
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max)
+    }
 }
 
 #[cfg(test)]

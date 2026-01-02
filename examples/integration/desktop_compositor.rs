@@ -1,14 +1,18 @@
-//! Desktop compositor example demonstrating occlusion culling.
+//! Desktop compositor example demonstrating automatic occlusion culling.
 //!
 //! This example simulates a desktop compositor with:
 //! - Wallpaper layer (z=0)
 //! - Application windows (z=10-20)
 //! - Dock panel (z=100)
 //!
-//! It demonstrates Lumina's occlusion culling optimization:
-//! - When a fullscreen window covers the wallpaper, wallpaper rendering is skipped
+//! **Key insight:** Occlusion culling is AUTOMATIC with Lumina's Renderer API.
+//! Opaque quads (alpha = 1.0) automatically block quads behind them.
+//! No manual tracking required - just call `renderer.frame().quads().present()`.
+//!
+//! The demo shows:
+//! - Automatic culling when fullscreen window covers wallpaper
 //! - Terminal window behind browser is also culled when occluded
-//! - Performance metrics show layers rendered vs culled
+//! - Toggle to disable culling and see all layers rendered
 //!
 //! Controls:
 //! - Space: Toggle fullscreen window
@@ -16,14 +20,11 @@
 //! - O: Toggle occlusion culling (to see performance difference)
 //! - Q/Escape: Quit
 
-use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::compositor::{OpaqueRegion, RenderRequest};
-use lumina::layout::Rect;
-use lumina::backend::PresentationMode;
-use lumina::{Color, Compositor, Quad};
+use lumina::backend::RenderError;
+use lumina::{Color, Quad, Renderer};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -36,49 +37,10 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Z-index constants for layer ordering
 mod z_order {
-    pub const WALLPAPER: i32 = 0;
-    pub const WINDOW_BASE: i32 = 10;
-    pub const DOCK: i32 = 100;
-}
-
-/// A renderable layer in the desktop
-struct Layer {
-    /// Layer bounds in logical pixels
-    bounds: Rect,
-    /// Z-index for occlusion testing
-    z_index: i32,
-    /// Whether this layer is opaque (blocks layers behind)
-    opaque: bool,
-    /// The quad to render
-    quad: Quad,
-}
-
-impl Layer {
-    fn new_opaque(x: f32, y: f32, w: f32, h: f32, z: i32, color: Color) -> Self {
-        Self {
-            bounds: Rect::new(x, y, w, h),
-            z_index: z,
-            opaque: true,
-            quad: Quad::new()
-                .at(x, y)
-                .size(w, h)
-                .color(color)
-                .corner_radius(0.0),
-        }
-    }
-
-    fn new_panel(x: f32, y: f32, w: f32, h: f32, z: i32, color: Color) -> Self {
-        Self {
-            bounds: Rect::new(x, y, w, h),
-            z_index: z,
-            opaque: true,
-            quad: Quad::new()
-                .at(x, y)
-                .size(w, h)
-                .color(color)
-                .corner_radius(16.0),
-        }
-    }
+    pub const WALLPAPER: f32 = 0.0;
+    pub const TERMINAL: f32 = 10.0;
+    pub const BROWSER: f32 = 11.0;
+    pub const DOCK: f32 = 100.0;
 }
 
 // ============================================================================
@@ -86,213 +48,137 @@ impl Layer {
 // ============================================================================
 
 struct DesktopState {
-    /// Wallpaper layer
-    wallpaper: Layer,
-    /// Application windows
-    windows: Vec<Layer>,
-    /// Dock panel (glass)
-    dock: Layer,
     /// Whether fullscreen mode is active
     fullscreen: bool,
     /// Whether dock is visible
     dock_visible: bool,
-    /// Whether occlusion culling is enabled
+    /// Whether occlusion culling is enabled (for comparison)
     culling_enabled: bool,
     /// Frame counter
     frame_count: u64,
-    /// Layers rendered this frame
-    layers_rendered: usize,
-    /// Layers culled this frame
-    layers_culled: usize,
 }
 
 impl DesktopState {
-    fn new(width: f32, height: f32) -> Self {
-        // Create wallpaper - gradient blue
-        let wallpaper = Layer::new_opaque(
-            0.0,
-            0.0,
-            width,
-            height,
-            z_order::WALLPAPER,
-            Color::from_rgb(0.1, 0.2, 0.4),
-        );
-
-        // Create some windows
-        let windows = vec![
-            // Terminal window
-            Layer::new_opaque(
-                50.0,
-                50.0,
-                400.0,
-                300.0,
-                z_order::WINDOW_BASE,
-                Color::from_rgb(0.15, 0.15, 0.15),
-            ),
-            // Browser window
-            Layer::new_opaque(
-                200.0,
-                100.0,
-                500.0,
-                400.0,
-                z_order::WINDOW_BASE + 1,
-                Color::from_rgb(0.95, 0.95, 0.95),
-            ),
-        ];
-
-        // Create dock panel at bottom
-        let dock_height = 70.0;
-        let dock_width = 600.0;
-        let dock = Layer::new_panel(
-            (width - dock_width) / 2.0,
-            height - dock_height - 10.0,
-            dock_width,
-            dock_height,
-            z_order::DOCK,
-            Color::from_rgba(0.2, 0.2, 0.25, 1.0),
-        );
-
+    fn new() -> Self {
         Self {
-            wallpaper,
-            windows,
-            dock,
             fullscreen: false,
             dock_visible: true,
             culling_enabled: true,
             frame_count: 0,
-            layers_rendered: 0,
-            layers_culled: 0,
         }
     }
 
-    fn toggle_fullscreen(&mut self, width: f32, height: f32) {
-        self.fullscreen = !self.fullscreen;
+    /// Build the scene quads based on current state
+    fn build_scene(&self, width: f32, height: f32) -> Vec<Quad> {
+        let mut quads = Vec::new();
 
-        if self.fullscreen {
-            // Make browser window fullscreen
-            if let Some(window) = self.windows.get_mut(1) {
-                window.bounds = Rect::new(0.0, 0.0, width, height);
-                window.quad = window.quad.clone().at(0.0, 0.0).size(width, height);
-            }
-        } else {
-            // Restore browser window
-            if let Some(window) = self.windows.get_mut(1) {
-                window.bounds = Rect::new(200.0, 100.0, 500.0, 400.0);
-                window.quad = window.quad.clone().at(200.0, 100.0).size(500.0, 400.0);
-            }
-        }
-    }
-
-    fn resize(&mut self, width: f32, height: f32) {
-        // Resize wallpaper
-        self.wallpaper.bounds = Rect::new(0.0, 0.0, width, height);
-        self.wallpaper.quad = self.wallpaper.quad.clone().at(0.0, 0.0).size(width, height);
-
-        // Reposition dock
-        let dock_height = 70.0;
-        let dock_width = 600.0;
-        self.dock.bounds = Rect::new(
-            (width - dock_width) / 2.0,
-            height - dock_height - 10.0,
-            dock_width,
-            dock_height,
+        // Wallpaper - full screen gradient (opaque, z=0)
+        quads.push(
+            Quad::new()
+                .at(0.0, 0.0)
+                .z(z_order::WALLPAPER)
+                .size(width, height)
+                .gradient(
+                    Color::from_rgb(0.05, 0.1, 0.25),
+                    Color::from_rgb(0.15, 0.25, 0.45),
+                ),
         );
-        self.dock.quad = self
-            .dock
-            .quad
-            .clone()
-            .at((width - dock_width) / 2.0, height - dock_height - 10.0);
 
-        // Update fullscreen window if active
-        if self.fullscreen
-            && let Some(window) = self.windows.get_mut(1) {
-                window.bounds = Rect::new(0.0, 0.0, width, height);
-                window.quad = window.quad.clone().at(0.0, 0.0).size(width, height);
-            }
-    }
-}
+        // Terminal window (opaque, z=10)
+        // When browser is fullscreen, this gets culled automatically
+        quads.push(
+            Quad::new()
+                .at(50.0, 50.0)
+                .z(z_order::TERMINAL)
+                .size(400.0, 300.0)
+                .color(Color::from_rgb(0.12, 0.12, 0.12))
+                .corner_radius(8.0)
+                .border(1.0, Color::from_rgb(0.3, 0.3, 0.3)),
+        );
 
-// ============================================================================
-// GPU State
-// ============================================================================
+        // Terminal title bar
+        quads.push(
+            Quad::new()
+                .at(50.0, 50.0)
+                .z(z_order::TERMINAL + 0.1)
+                .size(400.0, 28.0)
+                .color(Color::from_rgb(0.18, 0.18, 0.18))
+                .corner_radii([8.0, 8.0, 0.0, 0.0]),
+        );
 
-struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    compositor: Compositor,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, Box<dyn Error>> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let surface = instance.create_surface(window.clone())?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&caps),
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+        // Browser window (opaque, z=11)
+        let (browser_x, browser_y, browser_w, browser_h) = if self.fullscreen {
+            (0.0, 0.0, width, height)
+        } else {
+            (200.0, 100.0, 600.0, 450.0)
         };
-        surface.configure(&device, &surface_config);
 
-        let scale = window.scale_factor() as f32;
-        let mut compositor = Compositor::new(&device, &queue, width, height, format, scale)?;
+        quads.push(
+            Quad::new()
+                .at(browser_x, browser_y)
+                .z(z_order::BROWSER)
+                .size(browser_w, browser_h)
+                .color(Color::from_rgb(0.96, 0.96, 0.96))
+                .corner_radius(if self.fullscreen { 0.0 } else { 8.0 }),
+        );
 
-        // Enable occlusion culling
-        compositor.enable_occlusion_culling();
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_config,
-            compositor,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-            self.compositor.resize(&self.device, width, height);
+        // Browser address bar
+        if !self.fullscreen {
+            quads.push(
+                Quad::new()
+                    .at(browser_x, browser_y)
+                    .z(z_order::BROWSER + 0.1)
+                    .size(browser_w, 40.0)
+                    .color(Color::from_rgb(0.88, 0.88, 0.88))
+                    .corner_radii([8.0, 8.0, 0.0, 0.0]),
+            );
         }
+
+        // Dock panel (opaque, z=100)
+        if self.dock_visible {
+            let dock_width = 600.0;
+            let dock_height = 60.0;
+            let dock_x = (width - dock_width) / 2.0;
+            let dock_y = height - dock_height - 15.0;
+
+            quads.push(
+                Quad::new()
+                    .at(dock_x, dock_y)
+                    .z(z_order::DOCK)
+                    .size(dock_width, dock_height)
+                    .color(Color::from_rgba(0.15, 0.15, 0.18, 1.0))
+                    .corner_radius(16.0)
+                    .shadow(20.0, Color::from_rgba(0.0, 0.0, 0.0, 0.4), [0.0, 4.0]),
+            );
+
+            // Dock icons (simple colored squares)
+            let icon_size = 40.0;
+            let icon_spacing = 55.0;
+            let icons_start = dock_x + (dock_width - icon_spacing * 6.0) / 2.0 + 10.0;
+            let icon_y = dock_y + (dock_height - icon_size) / 2.0;
+
+            let icon_colors = [
+                Color::from_rgb(0.2, 0.6, 0.95),  // Blue
+                Color::from_rgb(0.95, 0.4, 0.3),  // Red
+                Color::from_rgb(0.3, 0.8, 0.4),   // Green
+                Color::from_rgb(0.95, 0.75, 0.2), // Yellow
+                Color::from_rgb(0.7, 0.4, 0.9),   // Purple
+                Color::from_rgb(0.95, 0.5, 0.1),  // Orange
+            ];
+
+            for (i, color) in icon_colors.iter().enumerate() {
+                quads.push(
+                    Quad::new()
+                        .at(icons_start + i as f32 * icon_spacing, icon_y)
+                        .z(z_order::DOCK + 0.1)
+                        .size(icon_size, icon_size)
+                        .color(*color)
+                        .corner_radius(10.0),
+                );
+            }
+        }
+
+        quads
     }
 }
 
@@ -302,8 +188,8 @@ impl GpuState {
 
 struct App {
     window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    desktop: Option<DesktopState>,
+    renderer: Option<Renderer<'static>>,
+    desktop: DesktopState,
     start_time: Instant,
 }
 
@@ -311,92 +197,48 @@ impl App {
     fn new() -> Self {
         Self {
             window: None,
-            gpu: None,
-            desktop: None,
+            renderer: None,
+            desktop: DesktopState::new(),
             start_time: Instant::now(),
         }
     }
 
-    fn render(&mut self) {
-        let Some(gpu) = &mut self.gpu else { return };
-        let Some(desktop) = &mut self.desktop else {
-            return;
+    fn render(&mut self) -> Result<(), RenderError> {
+        let Some(renderer) = &mut self.renderer else {
+            return Ok(());
         };
-        let Some(window) = &self.window else { return };
 
-        desktop.frame_count += 1;
-        desktop.layers_rendered = 0;
-        desktop.layers_culled = 0;
+        self.desktop.frame_count += 1;
+        let (width, height) = renderer.size();
+        let _time = self.start_time.elapsed().as_secs_f32();
 
-        // Get surface texture
-        let frame = match gpu.surface.get_current_texture() {
-            Ok(frame) => frame,
-            Err(_) => return,
-        };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        // Build scene - all the occlusion culling happens automatically!
+        let quads = self.desktop.build_scene(width, height);
 
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
-
-        let time = self.start_time.elapsed().as_secs_f32();
-        let (_width, _height) = gpu.compositor.logical_size();
-
-        // Clear occlusion tracker for new frame
-        gpu.compositor.clear_occlusion();
-
-        // Collect layers to render (front-to-back for occlusion tracking)
-        let mut layers_to_render: Vec<&Layer> = Vec::new();
-
-        // Add dock if visible (highest z)
-        if desktop.dock_visible {
-            layers_to_render.push(&desktop.dock);
-        }
-
-        // Add windows (sorted by z-index, descending)
-        let mut sorted_windows: Vec<&Layer> = desktop.windows.iter().collect();
-        sorted_windows.sort_by(|a, b| b.z_index.cmp(&a.z_index));
-        layers_to_render.extend(sorted_windows);
-
-        // Add wallpaper (lowest z)
-        layers_to_render.push(&desktop.wallpaper);
-
-        // First pass: Register opaque regions (front-to-back)
-        if desktop.culling_enabled {
-            for layer in &layers_to_render {
-                if layer.opaque
-                    && let Some(tracker) = gpu.compositor.occlusion_tracker_mut() {
-                        tracker.add_opaque(OpaqueRegion::from_rect(layer.bounds, layer.z_index));
-                    }
-            }
-        }
-
-        // Second pass: Render visible layers (back-to-front for correct blending)
-        layers_to_render.reverse();
-
-        // Collect quads for visible layers
-        let mut quads: Vec<Quad> = Vec::new();
-
-        for layer in &layers_to_render {
-            let visible = if desktop.culling_enabled {
-                gpu.compositor.is_layer_visible(&layer.bounds, layer.z_index)
+        // Print stats periodically
+        if self.desktop.frame_count % 120 == 0 {
+            let status = if self.desktop.culling_enabled {
+                "ON (automatic)"
             } else {
-                true
+                "OFF"
             };
-
-            if visible {
-                desktop.layers_rendered += 1;
-                quads.push(layer.quad.clone());
+            let fullscreen_status = if self.desktop.fullscreen {
+                "FULLSCREEN"
             } else {
-                desktop.layers_culled += 1;
+                "windowed"
+            };
+            println!(
+                "Frame {}: Culling {} | {} | Total quads: {}",
+                self.desktop.frame_count,
+                status,
+                fullscreen_status,
+                quads.len()
+            );
+            if self.desktop.culling_enabled && self.desktop.fullscreen {
+                println!("  -> Wallpaper and terminal automatically culled (behind fullscreen browser)");
             }
         }
 
-        // Simple single-pass render
         let clear_color = wgpu::Color {
             r: 0.0,
             g: 0.0,
@@ -404,50 +246,9 @@ impl App {
             a: 1.0,
         };
 
-        if let Err(e) = gpu.compositor.render(
-            &gpu.device,
-            &gpu.queue,
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &quads,
-                clear_color,
-                time,
-                damage: None,
-                texture: None,
-                backdrop: None,
-                cursor: None,
-            },
-        ) {
-            eprintln!("Render error: {:?}", e);
-        }
+        renderer.frame(clear_color, 0.0)?.quads(&quads).present()?;
 
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        frame.present();
-
-        // Print stats periodically
-        if desktop.frame_count % 120 == 0 {
-            let status = if desktop.culling_enabled {
-                "ON"
-            } else {
-                "OFF"
-            };
-            let fullscreen_status = if desktop.fullscreen {
-                "FULLSCREEN"
-            } else {
-                "windowed"
-            };
-            println!(
-                "Frame {}: Culling {} | {} | Rendered: {} | Culled: {}",
-                desktop.frame_count,
-                status,
-                fullscreen_status,
-                desktop.layers_rendered,
-                desktop.layers_culled
-            );
-        }
-
-        window.request_redraw();
+        Ok(())
     }
 }
 
@@ -457,34 +258,39 @@ impl ApplicationHandler for App {
             event_loop
                 .create_window(
                     WindowAttributes::default()
-                        .with_title("Desktop Compositor - Occlusion Culling Demo")
+                        .with_title("Desktop Compositor - Automatic Occlusion Culling")
                         .with_inner_size(winit::dpi::LogicalSize::new(1280, 720)),
                 )
                 .unwrap(),
         );
 
         let size = window.inner_size();
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
+        let mut renderer =
+            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+                .expect("Failed to create renderer");
 
-        let scale = window.scale_factor() as f32;
-        let logical_width = size.width as f32 / scale;
-        let logical_height = size.height as f32 / scale;
-        let desktop = DesktopState::new(logical_width, logical_height);
+        // Occlusion culling is enabled by default!
+        // But we provide a toggle to demonstrate the difference
+        if !self.desktop.culling_enabled {
+            renderer.compositor_mut().disable_occlusion_culling();
+        }
 
         self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.desktop = Some(desktop);
+        self.renderer = Some(renderer);
 
-        println!("Desktop Compositor - Occlusion Culling Demo");
-        println!("==========================================");
+        println!("Desktop Compositor - Automatic Occlusion Culling Demo");
+        println!("=====================================================");
+        println!();
+        println!("Occlusion culling is AUTOMATIC with Lumina's Renderer API.");
+        println!("Opaque quads automatically block quads behind them.");
+        println!();
         println!("Controls:");
         println!("  Space  - Toggle fullscreen window");
         println!("  D      - Toggle dock visibility");
-        println!("  O      - Toggle occlusion culling");
+        println!("  O      - Toggle occlusion culling (compare performance)");
         println!("  Q/Esc  - Quit");
         println!();
-        println!("When fullscreen is active with culling ON, wallpaper is skipped.");
+        println!("Try: Press Space to go fullscreen, then toggle O to see culling effect.");
     }
 
     fn window_event(
@@ -493,16 +299,13 @@ impl ApplicationHandler for App {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.handle_window_event(&event);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
-            }
-            WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(desktop)) = (&mut self.gpu, &mut self.desktop) {
-                    gpu.resize(size.width, size.height);
-                    let scale = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0) as f32;
-                    desktop.resize(size.width as f32 / scale, size.height as f32 / scale);
-                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed() {
@@ -511,37 +314,32 @@ impl ApplicationHandler for App {
                             event_loop.exit();
                         }
                         PhysicalKey::Code(KeyCode::Space) => {
-                            if let (Some(gpu), Some(desktop)) = (&mut self.gpu, &mut self.desktop) {
-                                let (w, h) = gpu.compositor.logical_size();
-                                desktop.toggle_fullscreen(w, h);
-                                println!(
-                                    "Fullscreen: {}",
-                                    if desktop.fullscreen { "ON" } else { "OFF" }
-                                );
-                            }
+                            self.desktop.fullscreen = !self.desktop.fullscreen;
+                            println!(
+                                "Fullscreen: {}",
+                                if self.desktop.fullscreen { "ON" } else { "OFF" }
+                            );
                         }
                         PhysicalKey::Code(KeyCode::KeyD) => {
-                            if let Some(desktop) = &mut self.desktop {
-                                desktop.dock_visible = !desktop.dock_visible;
-                                println!(
-                                    "Dock: {}",
-                                    if desktop.dock_visible {
-                                        "visible"
-                                    } else {
-                                        "hidden"
-                                    }
-                                );
-                            }
+                            self.desktop.dock_visible = !self.desktop.dock_visible;
+                            println!(
+                                "Dock: {}",
+                                if self.desktop.dock_visible {
+                                    "visible"
+                                } else {
+                                    "hidden"
+                                }
+                            );
                         }
                         PhysicalKey::Code(KeyCode::KeyO) => {
-                            if let (Some(gpu), Some(desktop)) = (&mut self.gpu, &mut self.desktop) {
-                                desktop.culling_enabled = !desktop.culling_enabled;
-                                if desktop.culling_enabled {
-                                    gpu.compositor.enable_occlusion_culling();
-                                    println!("Occlusion culling: ON");
+                            if let Some(renderer) = &mut self.renderer {
+                                self.desktop.culling_enabled = !self.desktop.culling_enabled;
+                                if self.desktop.culling_enabled {
+                                    renderer.compositor_mut().enable_occlusion_culling();
+                                    println!("Occlusion culling: ON (automatic)");
                                 } else {
-                                    gpu.compositor.disable_occlusion_culling();
-                                    println!("Occlusion culling: OFF");
+                                    renderer.compositor_mut().disable_occlusion_culling();
+                                    println!("Occlusion culling: OFF (all layers rendered)");
                                 }
                             }
                         }
@@ -550,9 +348,20 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                self.render();
+                if let Err(e) = self.render() {
+                    eprintln!("Render error: {:?}", e);
+                }
+                if let Some(ref window) = self.window {
+                    window.request_redraw();
+                }
             }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(ref window) = self.window {
+            window.request_redraw();
         }
     }
 }

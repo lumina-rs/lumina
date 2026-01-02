@@ -228,14 +228,12 @@ fn draw_taskbar(buffer: &mut lumina::platform::DumbBuffer, screen_w: u32, screen
     buffer.fill_rect(screen_w - 100, button_y, 92, button_height, 0xFF303030);
 }
 
-// Windowed version for development
+// Windowed version for development - uses high-level Renderer API
 #[cfg(not(all(target_os = "linux", feature = "platform-drm")))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::Arc;
-    use lumina::api::Color;
-    use lumina::backend::PresentationMode;
-    use lumina::compositor::{Compositor, RenderRequest};
-    use lumina::Quad;
+    use lumina::backend::RenderError;
+    use lumina::{Color, Quad, Renderer};
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, MouseButton, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -260,76 +258,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Self { x, y, width, height, title_color, content_color, active: false }
         }
 
-        /// Check if a point is within the title bar
         fn hit_test_title_bar(&self, px: f32, py: f32) -> bool {
             px >= self.x && px <= self.x + self.width &&
             py >= self.y && py <= self.y + TITLE_BAR_HEIGHT
         }
 
-        /// Check if a point is within the window (including title bar)
         fn hit_test(&self, px: f32, py: f32) -> bool {
             px >= self.x && px <= self.x + self.width &&
             py >= self.y && py <= self.y + TITLE_BAR_HEIGHT + self.height
         }
     }
 
-    /// State for an active drag operation
     struct DragState {
         window_idx: usize,
         offset_x: f32,
         offset_y: f32,
     }
 
-    struct GpuState {
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        surface: wgpu::Surface<'static>,
-        surface_config: wgpu::SurfaceConfiguration,
-    }
-
     struct App {
         window: Option<Arc<Window>>,
-        gpu: Option<GpuState>,
-        compositor: Option<Compositor>,
+        renderer: Option<Renderer<'static>>,
         windows: Vec<DemoWindow>,
-        cursor_pos: (f32, f32),
         drag_state: Option<DragState>,
     }
 
     impl App {
         fn new() -> Self {
-            // Create some demo windows
             let windows = vec![
                 DemoWindow::new(
                     100.0, 100.0, 600.0, 400.0,
-                    [0.36, 0.42, 0.75, 1.0], // #5c6bc0 (indigo)
-                    [0.98, 0.98, 0.98, 1.0], // #fafafa (light)
+                    [0.36, 0.42, 0.75, 1.0], // indigo
+                    [0.98, 0.98, 0.98, 1.0], // light
                 ),
                 DemoWindow::new(
                     300.0, 200.0, 500.0, 300.0,
-                    [0.39, 0.43, 0.45, 1.0], // #636e72 (gray)
-                    [0.12, 0.12, 0.12, 1.0], // #1e1e1e (dark)
+                    [0.39, 0.43, 0.45, 1.0], // gray
+                    [0.12, 0.12, 0.12, 1.0], // dark
                 ),
                 DemoWindow::new(
                     500.0, 150.0, 450.0, 350.0,
-                    [0.90, 0.30, 0.30, 1.0], // red-ish
+                    [0.90, 0.30, 0.30, 1.0], // red
                     [0.95, 0.95, 0.92, 1.0], // cream
                 ),
             ];
 
             Self {
                 window: None,
-                gpu: None,
-                compositor: None,
+                renderer: None,
                 windows,
-                cursor_pos: (0.0, 0.0),
                 drag_state: None,
             }
         }
 
-        /// Find the topmost window at a given point (returns index, searching back to front)
         fn window_at(&self, x: f32, y: f32) -> Option<usize> {
-            // Iterate in reverse (topmost windows are at the end)
             for (i, win) in self.windows.iter().enumerate().rev() {
                 if win.hit_test(x, y) {
                     return Some(i);
@@ -338,7 +319,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
 
-        /// Find the topmost window whose title bar is at the given point
         fn title_bar_at(&self, x: f32, y: f32) -> Option<usize> {
             for (i, win) in self.windows.iter().enumerate().rev() {
                 if win.hit_test_title_bar(x, y) {
@@ -348,13 +328,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
 
-        /// Bring a window to the front (move to end of list)
         fn bring_to_front(&mut self, idx: usize) {
             if idx < self.windows.len() - 1 {
                 let win = self.windows.remove(idx);
                 self.windows.push(win);
             }
-            // Update active state
             let last_idx = self.windows.len() - 1;
             for (i, w) in self.windows.iter_mut().enumerate() {
                 w.active = i == last_idx;
@@ -369,10 +347,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Quad::new()
                     .at(0.0, 0.0)
                     .size(screen_w, screen_h)
-                    .color(Color::new(0.176, 0.204, 0.212, 1.0)) // #2d3436
+                    .color(Color::new(0.176, 0.204, 0.212, 1.0))
             );
 
-            // Draw windows (in order, so later ones appear on top)
+            // Draw windows
             for win in &self.windows {
                 let total_height = win.height + TITLE_BAR_HEIGHT;
 
@@ -392,7 +370,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let title_color = if win.active {
                     Color::from(win.title_color)
                 } else {
-                    // Desaturate inactive windows
                     let gray = (win.title_color[0] + win.title_color[1] + win.title_color[2]) / 3.0;
                     let blend = 0.5;
                     Color::new(
@@ -411,34 +388,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .corner_radii([8.0, 8.0, 0.0, 0.0])
                 );
 
-                // Window buttons (close, minimize, maximize)
+                // Window buttons
                 let button_y = win.y + 8.0;
                 let button_size = 16.0;
 
-                // Close button (red)
                 quads.push(
                     Quad::new()
                         .at(win.x + win.width - 28.0, button_y)
                         .size(button_size, button_size)
-                        .color(Color::new(0.91, 0.30, 0.24, 1.0)) // #e74c3c
+                        .color(Color::new(0.91, 0.30, 0.24, 1.0))
                         .corner_radius(8.0)
                 );
-
-                // Maximize button (yellow)
                 quads.push(
                     Quad::new()
                         .at(win.x + win.width - 52.0, button_y)
                         .size(button_size, button_size)
-                        .color(Color::new(0.95, 0.61, 0.07, 1.0)) // #f39c12
+                        .color(Color::new(0.95, 0.61, 0.07, 1.0))
                         .corner_radius(8.0)
                 );
-
-                // Minimize button (green)
                 quads.push(
                     Quad::new()
                         .at(win.x + win.width - 76.0, button_y)
                         .size(button_size, button_size)
-                        .color(Color::new(0.15, 0.68, 0.38, 1.0)) // #27ae60
+                        .color(Color::new(0.15, 0.68, 0.38, 1.0))
                         .corner_radius(8.0)
                 );
 
@@ -469,7 +441,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .corner_radius(4.0)
             );
 
-            // Taskbar buttons for each window
+            // Taskbar window buttons
             let mut button_x = 60.0;
             for win in &self.windows {
                 let button_color = if win.active {
@@ -489,6 +461,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             quads
         }
+
+        fn render(&mut self) -> Result<(), RenderError> {
+            let (width, height) = match &self.renderer {
+                Some(r) => r.size(),
+                None => return Ok(()),
+            };
+
+            let quads = self.create_scene(width, height);
+
+            let clear_color = wgpu::Color {
+                r: 0.176,
+                g: 0.204,
+                b: 0.212,
+                a: 1.0,
+            };
+
+            self.renderer
+                .as_mut()
+                .unwrap()
+                .frame(clear_color, 0.0)?
+                .quads(&quads)
+                .present()?;
+            Ok(())
+        }
     }
 
     impl ApplicationHandler for App {
@@ -503,79 +499,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
             let size = window.inner_size();
-            let scale_factor = window.scale_factor() as f32;
 
-            // Create GPU state
-            let gpu = pollster::block_on(async {
-                let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-                    backends: wgpu::Backends::all(),
-                    ..Default::default()
-                });
-
-                let surface = instance.create_surface(window.clone()).unwrap();
-                let adapter = instance
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: wgpu::PowerPreference::HighPerformance,
-                        compatible_surface: Some(&surface),
-                        force_fallback_adapter: false,
-                    })
-                    .await
-                    .expect("Failed to find adapter");
-
-                let (device, queue) = adapter
-                    .request_device(&wgpu::DeviceDescriptor {
-                        label: Some("Lumina Device"),
-                        required_features: wgpu::Features::PUSH_CONSTANTS,
-                        required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                        memory_hints: wgpu::MemoryHints::Performance,
-                        experimental_features: wgpu::ExperimentalFeatures::default(),
-                        trace: wgpu::Trace::Off,
-                    })
-                    .await
-                    .expect("Failed to create device");
-
-                let caps = surface.get_capabilities(&adapter);
-                let format = caps
-                    .formats
-                    .iter()
-                    .find(|f| f.is_srgb())
-                    .copied()
-                    .unwrap_or(caps.formats[0]);
-
-                let surface_config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format,
-                    width: size.width,
-                    height: size.height,
-                    present_mode: PresentationMode::default().select_best(&caps),
-                    alpha_mode: caps.alpha_modes[0],
-                    view_formats: vec![],
-                    desired_maximum_frame_latency: 2,
-                };
-                surface.configure(&device, &surface_config);
-
-                GpuState {
-                    device,
-                    queue,
-                    surface,
-                    surface_config,
-                }
-            });
-
-            // Create compositor
-            let compositor = Compositor::new(
-                &gpu.device,
-                &gpu.queue,
-                size.width,
-                size.height,
-                gpu.surface_config.format,
-                scale_factor,
-            )
-            .expect("Failed to create compositor");
+            let renderer =
+                pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+                    .expect("Failed to create renderer");
 
             self.window = Some(window);
-            self.gpu = Some(gpu);
-            self.compositor = Some(compositor);
+            self.renderer = Some(renderer);
 
             // Mark the topmost window as active
             if let Some(last) = self.windows.last_mut() {
@@ -587,39 +517,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Drag windows by their title bars!");
             println!("Click anywhere on a window to bring it to front.");
             println!("Close the window to exit.");
-            println!();
         }
 
         fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+            // Let renderer handle resize, scale factor, and cursor updates
+            if let Some(renderer) = &mut self.renderer {
+                renderer.handle_window_event(&event);
+            }
+
             match event {
                 WindowEvent::CloseRequested => event_loop.exit(),
 
-                WindowEvent::Resized(size) => {
-                    if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor)
-                        && size.width > 0 && size.height > 0 {
-                            gpu.surface_config.width = size.width;
-                            gpu.surface_config.height = size.height;
-                            gpu.surface.configure(&gpu.device, &gpu.surface_config);
-                            compositor.resize(&gpu.device, size.width, size.height);
-                        }
-                }
-
-                WindowEvent::CursorMoved { position, .. } => {
-                    // Convert physical to logical coordinates
-                    let (x, y) = self
-                        .compositor
-                        .as_ref()
-                        .map(|c| c.to_logical(position.x as f32, position.y as f32))
-                        .unwrap_or((position.x as f32, position.y as f32));
-                    self.cursor_pos = (x, y);
-
-                    // If we're dragging, update the window position
+                WindowEvent::CursorMoved { .. } => {
+                    // Cursor position is updated by handle_window_event
+                    // Read it for drag handling
                     if let Some(ref drag) = self.drag_state {
-                        if let Some(win) = self.windows.get_mut(drag.window_idx) {
-                            win.x = x - drag.offset_x;
-                            win.y = y - drag.offset_y;
+                        if let Some(renderer) = &self.renderer {
+                            let (x, y) = renderer.cursor().read();
+                            if let Some(win) = self.windows.get_mut(drag.window_idx) {
+                                win.x = x - drag.offset_x;
+                                win.y = y - drag.offset_y;
+                            }
                         }
-                        // Request redraw during drag
                         if let Some(window) = &self.window {
                             window.request_redraw();
                         }
@@ -630,9 +549,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if button == MouseButton::Left {
                         match state {
                             ElementState::Pressed => {
-                                let (x, y) = self.cursor_pos;
+                                let (x, y) = self.renderer
+                                    .as_ref()
+                                    .map(|r| r.cursor().read())
+                                    .unwrap_or((0.0, 0.0));
 
-                                // Check if we clicked on a title bar
                                 if let Some(idx) = self.title_bar_at(x, y) {
                                     let win = &self.windows[idx];
                                     self.drag_state = Some(DragState {
@@ -640,14 +561,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         offset_x: x - win.x,
                                         offset_y: y - win.y,
                                     });
-                                    // Bring clicked window to front
                                     self.bring_to_front(idx);
-                                    // Update drag state index since we moved the window
                                     if let Some(ref mut drag) = self.drag_state {
                                         drag.window_idx = self.windows.len() - 1;
                                     }
                                 } else if let Some(idx) = self.window_at(x, y) {
-                                    // Clicked on window content - bring to front but don't drag
                                     self.bring_to_front(idx);
                                 }
 
@@ -663,60 +581,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 WindowEvent::RedrawRequested => {
-                    let Some(gpu) = &self.gpu else { return };
-                    let Some(compositor) = &self.compositor else { return };
-
-                    let (width, height) = compositor.logical_size();
-                    let quads = self.create_scene(width, height);
-
-                    let Some(compositor) = &mut self.compositor else { return };
-
-                    let output = match gpu.surface.get_current_texture() {
-                        Ok(tex) => tex,
-                        Err(wgpu::SurfaceError::Lost) => {
-                            gpu.surface.configure(&gpu.device, &gpu.surface_config);
-                            return;
-                        }
-                        Err(wgpu::SurfaceError::OutOfMemory) => {
-                            event_loop.exit();
-                            return;
-                        }
-                        Err(_) => return,
-                    };
-
-                    let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Render Encoder"),
-                    });
-
-                    let clear_color = wgpu::Color {
-                        r: 0.176,
-                        g: 0.204,
-                        b: 0.212,
-                        a: 1.0,
-                    };
-
-                    if let Err(e) = compositor.render(
-                        &gpu.device,
-                        &gpu.queue,
-                        RenderRequest {
-                            encoder: &mut encoder,
-                            output: &view,
-                            quads: &quads,
-                            clear_color,
-                            time: 0.0,
-                            damage: None,
-                            texture: None,
-                            backdrop: None,
-                cursor: None,
-                        },
-                    ) {
-                        eprintln!("Render error: {:?}", e);
+                    if let Err(e) = self.render() {
+                        eprintln!("Render error: {e}");
                     }
-
-                    gpu.queue.submit(std::iter::once(encoder.finish()));
-                    output.present();
-
                     if let Some(window) = &self.window {
                         window.request_redraw();
                     }

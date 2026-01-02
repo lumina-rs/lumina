@@ -6,7 +6,7 @@
 //! - Scale transforms
 //! - Animated transforms
 //!
-//! Uses ViewTree for layout structure and TextRenderer for transformed text.
+//! Uses the high-level `Renderer` API with `renderer.text()...queue()` for all text.
 //!
 //! Controls:
 //! - Q/Escape: Quit
@@ -14,23 +14,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{Compositor, RenderRequest};
-use lumina::text::{GlyphAtlas, TextRenderer, TextTransform};
-use lumina::{Color, TextInstance, View, ViewTree};
+use lumina::backend::RenderError;
+use lumina::{Color, Quad, Renderer};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-
-// ============================================================================
-// Layout Constants
-// ============================================================================
-
-const PADDING: f32 = 30.0;
-const SECTION_GAP: f32 = 16.0;
-const INNER_PADDING: f32 = 20.0;
 
 // ============================================================================
 // Theme
@@ -40,9 +30,9 @@ struct Theme {
     bg: Color,
     section_bg: Color,
     border: Color,
-    title: [f32; 4],
-    label: [f32; 4],
-    text: [f32; 4],
+    title: Color,
+    label: Color,
+    text: Color,
 }
 
 impl Theme {
@@ -51,140 +41,9 @@ impl Theme {
             bg: Color::new(0.05, 0.05, 0.07, 1.0),
             section_bg: Color::new(0.12, 0.12, 0.15, 1.0),
             border: Color::new(0.25, 0.25, 0.3, 1.0),
-            title: [1.0, 1.0, 1.0, 1.0],
-            label: [0.6, 0.6, 0.7, 1.0],
-            text: [0.9, 0.9, 1.0, 1.0],
-        }
-    }
-}
-
-// ============================================================================
-// View Builders - Using ViewTree for layout
-// ============================================================================
-
-/// Build section container with title
-fn build_section(w: f32, h: f32, theme: &Theme) -> View {
-    View::new().with_style(|s| {
-        s.width(w)
-            .height(h)
-            .background(theme.section_bg)
-            .corner_radius(12.0)
-            .border(1.0, theme.border)
-    })
-}
-
-/// Build the main layout structure
-fn build_ui(w: f32, h: f32, theme: &Theme) -> View {
-    let content_w = w - PADDING * 2.0;
-    let section_h = 90.0;
-    let menu_section_h = 180.0;
-    let anim_section_h = 80.0;
-
-    View::new()
-        .with_style(|s| {
-            s.width(w)
-                .height(h)
-                .background(theme.bg)
-                .padding(PADDING)
-                .column()
-                .gap(SECTION_GAP)
-        })
-        // Title area
-        .child(View::new().with_style(|s| s.width(content_w).height(50.0)))
-        // Section 1: Italic/Skew
-        .child(build_section(content_w, section_h, theme))
-        // Section 2: Scale
-        .child(build_section(content_w, section_h, theme))
-        // Section 3: Rotation
-        .child(build_section(content_w, section_h + 20.0, theme))
-        // Section 4: Animated
-        .child(build_section(content_w, anim_section_h, theme))
-        // Section 5: Menu Preview
-        .child(build_section(content_w, menu_section_h, theme))
-}
-
-// ============================================================================
-// GPU State
-// ============================================================================
-
-struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    text_instance_buffer: wgpu::Buffer,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&surface_caps),
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        };
-        surface.configure(&device, &surface_config);
-
-        let text_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Text Instance Buffer"),
-            size: (8192 * std::mem::size_of::<TextInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        Ok(Self {
-            device,
-            queue,
-            surface,
-            surface_config,
-            text_instance_buffer,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
+            title: Color::WHITE,
+            label: Color::new(0.6, 0.6, 0.7, 1.0),
+            text: Color::new(0.9, 0.9, 1.0, 1.0),
         }
     }
 }
@@ -195,10 +54,7 @@ impl GpuState {
 
 struct App {
     window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
-    text_renderer: TextRenderer,
-    glyph_atlas: Option<GlyphAtlas>,
+    renderer: Option<Renderer<'static>>,
     start_time: Instant,
 }
 
@@ -206,367 +62,278 @@ impl App {
     fn new() -> Self {
         Self {
             window: None,
-            gpu: None,
-            compositor: None,
-            text_renderer: TextRenderer::new(),
-            glyph_atlas: None,
+            renderer: None,
             start_time: Instant::now(),
         }
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
-        let Some(ref gpu) = self.gpu else {
-            return Ok(());
-        };
-        let Some(ref mut compositor) = self.compositor else {
-            return Ok(());
-        };
-        let Some(ref mut atlas) = self.glyph_atlas else {
+        let Some(renderer) = &mut self.renderer else {
             return Ok(());
         };
 
-        let (width, height) = compositor.logical_size();
+        let (width, _height) = renderer.size();
         let time = self.start_time.elapsed().as_secs_f32();
         let theme = Theme::dark();
 
-        // Build UI and compute layout
-        let ui = build_ui(width, height, &theme);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-        tree.compute_layout(width, height)
-            .expect("layout computation failed");
+        // Layout constants
+        let padding = 30.0;
+        let section_gap = 16.0;
+        let inner_pad = 20.0;
+        let content_w = width - padding * 2.0;
 
-        // Generate quads from ViewTree
-        let quads = tree.generate_quads();
+        // Section positions (calculated once)
+        let title_y = padding;
+        let s1_y = padding + 50.0 + section_gap;
+        let s2_y = s1_y + 90.0 + section_gap;
+        let s3_y = s2_y + 90.0 + section_gap;
+        let s4_y = s3_y + 110.0 + section_gap;
+        let s5_y = s4_y + 80.0 + section_gap;
 
-        // Get section positions from layout (node indices: 0=root, 1=title, 2-6=sections)
-        let title_y = PADDING;
-        let section1_y = PADDING + 50.0 + SECTION_GAP;
-        let section2_y = section1_y + 90.0 + SECTION_GAP;
-        let section3_y = section2_y + 90.0 + SECTION_GAP;
-        let section4_y = section3_y + 110.0 + SECTION_GAP;
-        let section5_y = section4_y + 80.0 + SECTION_GAP;
+        // Build section quads directly (like styled_text_demo)
+        let section_quad = |y: f32, h: f32| {
+            Quad::new()
+                .at(padding, y)
+                .size(content_w, h)
+                .color(theme.section_bg)
+                .corner_radius(12.0)
+                .border(1.0, theme.border)
+        };
 
-        let mut all_text = Vec::new();
+        let quads = vec![
+            section_quad(s1_y, 90.0),
+            section_quad(s2_y, 90.0),
+            section_quad(s3_y, 110.0),
+            section_quad(s4_y, 80.0),
+            section_quad(s5_y, 180.0),
+        ];
 
         // ========================================
         // Title
         // ========================================
-        let title_buffer = self
-            .text_renderer
-            .create_buffer("Text Transform Demo", 36.0, 44.0);
-        all_text.extend(self.text_renderer.prepare_buffer(
-            &title_buffer,
-            atlas,
-            &gpu.queue,
-            [PADDING, title_y],
-            theme.title,
-        ));
+        renderer
+            .text("Text Transform Demo")
+            .at(padding, title_y)
+            .size(36.0)
+            .color(theme.title)
+            .queue();
 
         // ========================================
         // Section 1: Italic/Skew
         // ========================================
-        let s1_x = PADDING + INNER_PADDING;
-        let s1_y = section1_y + INNER_PADDING;
+        let sx = padding + inner_pad;
+        let sy = s1_y + inner_pad;
 
-        let label1 = self.text_renderer.create_buffer("Italic/Skew:", 13.0, 18.0);
-        all_text.extend(self.text_renderer.prepare_buffer(
-            &label1,
-            atlas,
-            &gpu.queue,
-            [s1_x, s1_y],
-            theme.label,
-        ));
+        renderer
+            .text("Italic/Skew:")
+            .at(sx, sy)
+            .size(13.0)
+            .color(theme.label)
+            .queue();
 
-        // Text samples in a row
-        let row_y = s1_y + 28.0;
+        let row_y = sy + 28.0;
         let samples = [
-            ("Normal", 0.0, 0),
-            ("Light Italic", -0.15, 120),
-            ("Medium", -0.25, 280),
-            ("Heavy", -0.4, 400),
-            ("Reverse", 0.3, 500),
+            ("Normal", 0.0, 0.0),
+            ("Light Italic", -0.15, 120.0),
+            ("Medium", -0.25, 280.0),
+            ("Heavy", -0.4, 400.0),
+            ("Reverse", 0.3, 500.0),
         ];
 
         for (text, skew, offset) in samples {
-            let buf = self.text_renderer.create_buffer(text, 22.0, 30.0);
+            let mut builder = renderer.text(text).at(sx + offset, row_y).size(22.0);
+
             if skew == 0.0 {
-                all_text.extend(self.text_renderer.prepare_buffer(
-                    &buf,
-                    atlas,
-                    &gpu.queue,
-                    [s1_x + offset as f32, row_y],
-                    theme.text,
-                ));
+                builder = builder.color(theme.text);
+            } else if skew > 0.0 {
+                builder = builder.color(Color::new(1.0, 0.7, 0.5, 1.0)).italic(skew);
             } else {
-                all_text.extend(self.text_renderer.prepare_buffer_italic(
-                    &buf,
-                    atlas,
-                    &gpu.queue,
-                    [s1_x + offset as f32, row_y],
-                    if skew > 0.0 {
-                        [1.0, 0.7, 0.5, 1.0]
-                    } else {
-                        theme.text
-                    },
-                    skew,
-                ));
+                builder = builder.color(theme.text).italic(skew);
             }
+            builder.queue();
         }
 
         // ========================================
         // Section 2: Scale
         // ========================================
-        let s2_x = PADDING + INNER_PADDING;
-        let s2_y = section2_y + INNER_PADDING;
+        let sy = s2_y + inner_pad;
 
-        let label2 = self.text_renderer.create_buffer("Scale:", 13.0, 18.0);
-        all_text.extend(self.text_renderer.prepare_buffer(
-            &label2,
-            atlas,
-            &gpu.queue,
-            [s2_x, s2_y],
-            theme.label,
-        ));
+        renderer
+            .text("Scale:")
+            .at(sx, sy)
+            .size(13.0)
+            .color(theme.label)
+            .queue();
 
-        let row_y = s2_y + 28.0;
+        let row_y = sy + 28.0;
         let scale_samples = [
-            ("Condensed", 0.7, 1.0, 0),
-            ("Extended", 1.4, 1.0, 140),
-            ("Tall", 1.0, 1.4, 320),
-            ("Squished", 1.0, 0.6, 420),
+            ("Condensed", 0.7, 1.0, 0.0),
+            ("Extended", 1.4, 1.0, 140.0),
+            ("Tall", 1.0, 1.4, 320.0),
+            ("Squished", 1.0, 0.6, 420.0),
         ];
 
-        for (text, sx, sy, offset) in scale_samples {
-            let buf = self.text_renderer.create_buffer(text, 22.0, 30.0);
-            all_text.extend(self.text_renderer.prepare_buffer_with_transform(
-                &buf,
-                atlas,
-                &gpu.queue,
-                [s2_x + offset as f32, row_y],
-                theme.text,
-                TextTransform::scaled(sx, sy),
-            ));
+        for (text, scale_x, scale_y, offset) in scale_samples {
+            renderer
+                .text(text)
+                .at(sx + offset, row_y)
+                .size(22.0)
+                .color(theme.text)
+                .scale(scale_x, scale_y)
+                .queue();
         }
 
         // Combo: condensed + italic
-        let combo = self
-            .text_renderer
-            .create_buffer("Italic Condensed", 22.0, 30.0);
-        all_text.extend(self.text_renderer.prepare_buffer_with_transform(
-            &combo,
-            atlas,
-            &gpu.queue,
-            [s2_x + 550.0, row_y],
-            [0.5, 1.0, 0.7, 1.0],
-            TextTransform::new().with_skew(-0.2).with_scale(0.75, 1.0),
-        ));
+        renderer
+            .text("Italic Condensed")
+            .at(sx + 550.0, row_y)
+            .size(22.0)
+            .color(Color::new(0.5, 1.0, 0.7, 1.0))
+            .italic(-0.2)
+            .scale(0.75, 1.0)
+            .queue();
 
         // ========================================
         // Section 3: Rotation
         // ========================================
-        let s3_x = PADDING + INNER_PADDING;
-        let s3_y = section3_y + INNER_PADDING;
+        let sy = s3_y + inner_pad;
 
-        let label3 = self.text_renderer.create_buffer("Rotation:", 13.0, 18.0);
-        all_text.extend(self.text_renderer.prepare_buffer(
-            &label3,
-            atlas,
-            &gpu.queue,
-            [s3_x, s3_y],
-            theme.label,
-        ));
+        renderer
+            .text("Rotation:")
+            .at(sx, sy)
+            .size(13.0)
+            .color(theme.label)
+            .queue();
 
-        let angles: [(_, f32); 5] = [("-15°", -15.0), ("-5°", -5.0), ("+5°", 5.0), ("+15°", 15.0), ("+30°", 30.0)];
+        let angles: [(&str, f32); 5] = [
+            ("-15°", -15.0),
+            ("-5°", -5.0),
+            ("+5°", 5.0),
+            ("+15°", 15.0),
+            ("+30°", 30.0),
+        ];
         for (i, (label, angle)) in angles.iter().enumerate() {
-            let buf = self.text_renderer.create_buffer(label, 20.0, 28.0);
-            all_text.extend(self.text_renderer.prepare_buffer_with_transform(
-                &buf,
-                atlas,
-                &gpu.queue,
-                [s3_x + 20.0 + i as f32 * 130.0, s3_y + 50.0],
-                theme.text,
-                TextTransform::rotated((*angle).to_radians()),
-            ));
+            renderer
+                .text(*label)
+                .at(sx + 20.0 + i as f32 * 130.0, sy + 50.0)
+                .size(20.0)
+                .color(theme.text)
+                .rotation(angle.to_radians())
+                .queue();
         }
 
         // ========================================
         // Section 4: Animated
         // ========================================
-        let s4_x = PADDING + INNER_PADDING;
-        let s4_y = section4_y + INNER_PADDING;
+        let sy = s4_y + inner_pad;
 
-        let label4 = self.text_renderer.create_buffer("Animated:", 13.0, 18.0);
-        all_text.extend(self.text_renderer.prepare_buffer(
-            &label4,
-            atlas,
-            &gpu.queue,
-            [s4_x, s4_y],
-            theme.label,
-        ));
+        renderer
+            .text("Animated:")
+            .at(sx, sy)
+            .size(13.0)
+            .color(theme.label)
+            .queue();
 
         // Oscillating skew
         let skew = (time * 2.0).sin() * 0.3;
-        let wave = self.text_renderer.create_buffer("Wavering", 26.0, 34.0);
-        all_text.extend(self.text_renderer.prepare_buffer_with_transform(
-            &wave,
-            atlas,
-            &gpu.queue,
-            [s4_x, s4_y + 28.0],
-            [1.0, 0.8, 0.4, 1.0],
-            TextTransform::italic(skew),
-        ));
+        renderer
+            .text("Wavering")
+            .at(sx, sy + 28.0)
+            .size(26.0)
+            .color(Color::new(1.0, 0.8, 0.4, 1.0))
+            .italic(skew)
+            .queue();
 
         // Pulsing scale
         let scale = 1.0 + (time * 3.0).sin() * 0.2;
-        let pulse = self.text_renderer.create_buffer("Pulsing", 26.0, 34.0);
-        all_text.extend(self.text_renderer.prepare_buffer_with_transform(
-            &pulse,
-            atlas,
-            &gpu.queue,
-            [s4_x + 170.0, s4_y + 28.0],
-            [0.4, 0.8, 1.0, 1.0],
-            TextTransform::scaled(scale, scale),
-        ));
+        renderer
+            .text("Pulsing")
+            .at(sx + 170.0, sy + 28.0)
+            .size(26.0)
+            .color(Color::new(0.4, 0.8, 1.0, 1.0))
+            .scale(scale, scale)
+            .queue();
 
-        // Spinning
-        let spin = self.text_renderer.create_buffer("Spinning", 26.0, 34.0);
-        all_text.extend(self.text_renderer.prepare_buffer_with_transform(
-            &spin,
-            atlas,
-            &gpu.queue,
-            [s4_x + 350.0, s4_y + 28.0],
-            [1.0, 0.5, 0.8, 1.0],
-            TextTransform::rotated(time * 0.5),
-        ));
+        // Gentle rotation (back and forth)
+        renderer
+            .text("Rocking")
+            .at(sx + 350.0, sy + 28.0)
+            .size(26.0)
+            .color(Color::new(1.0, 0.5, 0.8, 1.0))
+            .rotation((time * 1.5).sin() * 0.15)
+            .queue();
 
         // Combined
-        let combined = self.text_renderer.create_buffer("Combined!", 26.0, 34.0);
-        all_text.extend(self.text_renderer.prepare_buffer_with_transform(
-            &combined,
-            atlas,
-            &gpu.queue,
-            [s4_x + 530.0, s4_y + 28.0],
-            [0.6, 1.0, 0.6, 1.0],
-            TextTransform::new()
-                .with_skew((time * 1.5).sin() * 0.2)
-                .with_scale(
-                    1.0 + (time * 2.0).cos() * 0.15,
-                    1.0 + (time * 2.0).cos() * 0.15,
-                )
-                .with_rotation((time * 0.3).sin() * 0.1),
-        ));
+        renderer
+            .text("Combined!")
+            .at(sx + 530.0, sy + 28.0)
+            .size(26.0)
+            .color(Color::new(0.6, 1.0, 0.6, 1.0))
+            .italic((time * 1.5).sin() * 0.2)
+            .scale(
+                1.0 + (time * 2.0).cos() * 0.15,
+                1.0 + (time * 2.0).cos() * 0.15,
+            )
+            .rotation((time * 0.3).sin() * 0.1)
+            .queue();
 
         // ========================================
         // Section 5: Menu Preview
         // ========================================
-        let s5_x = PADDING + INNER_PADDING;
-        let s5_y = section5_y + INNER_PADDING;
+        let sy = s5_y + inner_pad;
 
-        let label5 = self
-            .text_renderer
-            .create_buffer("Stylized Menu Preview:", 13.0, 18.0);
-        all_text.extend(self.text_renderer.prepare_buffer(
-            &label5,
-            atlas,
-            &gpu.queue,
-            [s5_x, s5_y],
-            theme.label,
-        ));
+        renderer
+            .text("Stylized Menu Preview:")
+            .at(sx, sy)
+            .size(13.0)
+            .color(theme.label)
+            .queue();
 
         let menu = ["NEW GAME", "CONTINUE", "OPTIONS", "EXIT"];
         let selected = ((time * 0.5) as usize) % menu.len();
 
         for (i, item) in menu.iter().enumerate() {
-            let buf = self.text_renderer.create_buffer(item, 24.0, 32.0);
-            let y = s5_y + 28.0 + i as f32 * 36.0;
+            let y = sy + 28.0 + i as f32 * 36.0;
 
             if i == selected {
-                all_text.extend(self.text_renderer.prepare_buffer(
-                    &buf,
-                    atlas,
-                    &gpu.queue,
-                    [s5_x + 40.0, y],
-                    [1.0, 0.2, 0.3, 1.0],
-                ));
+                renderer
+                    .text(*item)
+                    .at(sx + 40.0, y)
+                    .size(24.0)
+                    .color(Color::new(1.0, 0.2, 0.3, 1.0))
+                    .queue();
             } else {
                 let fade =
                     0.4 + 0.1 * (1.0 - (i as f32 - selected as f32).abs() / menu.len() as f32);
-                all_text.extend(self.text_renderer.prepare_buffer_italic(
-                    &buf,
-                    atlas,
-                    &gpu.queue,
-                    [s5_x + 40.0, y],
-                    [0.8, 0.8, 0.9, fade],
-                    -0.35,
-                ));
+                renderer
+                    .text(*item)
+                    .at(sx + 40.0, y)
+                    .size(24.0)
+                    .color(Color::new(0.8, 0.8, 0.9, fade))
+                    .italic(-0.35)
+                    .queue();
             }
         }
 
         // Footer
-        let footer = self
-            .text_renderer
-            .create_buffer("Press Q or Escape to quit", 12.0, 16.0);
-        all_text.extend(self.text_renderer.prepare_buffer(
-            &footer,
-            atlas,
-            &gpu.queue,
-            [PADDING, height - PADDING],
-            [0.4, 0.4, 0.5, 1.0],
-        ));
+        renderer
+            .text("Press Q or Escape to quit")
+            .at(padding, s5_y + 180.0 + section_gap)
+            .size(12.0)
+            .color(Color::new(0.4, 0.4, 0.5, 1.0))
+            .queue();
 
         // ========================================
         // Render
         // ========================================
-        let output = gpu.surface.get_current_texture()?;
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
+        let clear_color = wgpu::Color {
+            r: theme.bg.r as f64,
+            g: theme.bg.g as f64,
+            b: theme.bg.b as f64,
+            a: 1.0,
+        };
 
-        // Render quads from ViewTree
-        compositor
-            .render(
-                &gpu.device,
-                &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &quads,
-                    clear_color: wgpu::Color {
-                        r: theme.bg.r as f64,
-                        g: theme.bg.g as f64,
-                        b: theme.bg.b as f64,
-                        a: 1.0,
-                    },
-                    time,
-                    damage: None,
-                    texture: None,
-                    backdrop: None,
-                cursor: None,
-                },
-            )
-            .expect("render failed");
-
-        // Render text on top
-        compositor
-            .render_text(
-                &mut encoder,
-                &gpu.device,
-                &gpu.queue,
-                &view,
-                atlas.texture_view(),
-                &gpu.text_instance_buffer,
-                &all_text,
-                None,
-            )
-            .expect("render_text failed");
-
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        renderer.frame(clear_color, time)?.quads(&quads).present()?;
 
         Ok(())
     }
@@ -580,26 +347,13 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
 
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
+        let renderer =
+            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+                .expect("Failed to create renderer");
 
-        let compositor = Compositor::new(
-            &gpu.device,
-            &gpu.queue,
-            size.width,
-            size.height,
-            gpu.surface_config.format,
-            scale_factor,
-        )
-        .expect("Failed to create compositor");
-
-        self.text_renderer.set_scale_factor(scale_factor);
-        self.glyph_atlas = Some(GlyphAtlas::with_default_size(&gpu.device));
         self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.compositor = Some(compositor);
+        self.renderer = Some(renderer);
         self.start_time = Instant::now();
 
         println!("Lumina Text Transform Demo");
@@ -609,18 +363,18 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Let renderer handle resize and scale factor
+        if let Some(renderer) = &mut self.renderer {
+            renderer.handle_window_event(&event);
+        }
+
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed()
-                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
+                if event.state.is_pressed() {
+                    if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
                         event_loop.exit();
                     }
-            }
-            WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => {
