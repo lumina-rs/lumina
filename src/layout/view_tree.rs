@@ -1240,6 +1240,7 @@ impl ViewTree {
     }
 
     /// Recursively generates positioned text with inherited clip bounds.
+    #[allow(clippy::too_many_arguments)]
     fn generate_clipped_text_recursive(
         &self,
         view: &View,
@@ -1452,6 +1453,7 @@ impl ViewTree {
     }
 
     /// Recursively generates animated quads with clip rect tracking.
+    #[allow(clippy::too_many_arguments)]
     fn generate_animated_clipped_quads_recursive(
         &self,
         view: &View,

@@ -128,6 +128,7 @@ impl MaterialUniforms {
     /// * `stable_noise` - Use temporally stable noise
     /// * `blue_noise` - Use blue noise texture instead of procedural white noise
     /// * `time` - Current time for animated noise offset
+    #[allow(clippy::too_many_arguments)]
     pub fn from_config(
         tint: [f32; 4],
         vibrancy: f32,

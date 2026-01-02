@@ -39,6 +39,7 @@
 
 mod backdrop;
 mod builder;
+#[allow(clippy::module_inception)]
 mod compositor;
 mod config;
 mod error;

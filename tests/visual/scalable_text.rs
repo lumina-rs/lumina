@@ -94,7 +94,7 @@ fn golden_scalable_text_api() {
         .scale(1.0)
         .prewarm(PipelineSet::standard())
         .with_text()
-        .build(ctx.device(), ctx.queue(), ctx.format())
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
     println!("has_text_support: {}", compositor.has_text_support());
@@ -147,6 +147,7 @@ fn golden_scalable_text_api() {
             damage: None,
             texture: None,
             backdrop: None,
+            cursor: None,
         },
     ).expect("render failed");
 
@@ -183,7 +184,7 @@ fn golden_scalable_vs_direct_comparison() {
         .scale(1.0)
         .prewarm(PipelineSet::standard())
         .with_text()
-        .build(ctx.device(), ctx.queue(), ctx.format())
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
     // Also create direct SDF resources for comparison
@@ -289,6 +290,7 @@ fn golden_scalable_vs_direct_comparison() {
             damage: None,
             texture: None,
             backdrop: None,
+            cursor: None,
         },
     ).expect("render failed");
 
@@ -326,7 +328,7 @@ fn debug_render_sdf_text_path() {
         .scale(1.0)
         .prewarm(PipelineSet::standard())
         .with_text()
-        .build(ctx.device(), ctx.queue(), ctx.format())
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
     // Queue one simple scalable text
@@ -368,6 +370,7 @@ fn debug_render_sdf_text_path() {
             damage: None,
             texture: None,
             backdrop: None,
+            cursor: None,
         },
     );
 
@@ -408,7 +411,7 @@ fn golden_scalable_text_hidpi() {
         .scale(2.0) // HiDPI scale factor
         .prewarm(PipelineSet::standard())
         .with_text()
-        .build(ctx.device(), ctx.queue(), ctx.format())
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
     println!("has_text_support: {}", compositor.has_text_support());
@@ -464,6 +467,7 @@ fn golden_scalable_text_hidpi() {
             damage: None,
             texture: None,
             backdrop: None,
+            cursor: None,
         },
     ).expect("render failed");
 
@@ -500,7 +504,7 @@ fn golden_scalable_text_animated() {
         .scale(1.0)
         .prewarm(PipelineSet::standard())
         .with_text()
-        .build(ctx.device(), ctx.queue(), ctx.format())
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
     println!("Simulating 10 frames of animated text...");
@@ -556,6 +560,7 @@ fn golden_scalable_text_animated() {
                 damage: None,
                 texture: None,
                 backdrop: None,
+                cursor: None,
             },
         ).expect("render failed");
 

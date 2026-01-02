@@ -41,6 +41,7 @@ impl Compositor {
     ///
     /// This is used by both `render()` (after converting Quads) and
     /// `render_with_auto_backdrop()` (which already works with QuadInstances).
+    #[allow(clippy::too_many_arguments)]
     fn render_with_instances(
         &mut self,
         device: &wgpu::Device,

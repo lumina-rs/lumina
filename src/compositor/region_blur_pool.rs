@@ -171,6 +171,7 @@ impl TextureArrayPool {
     }
 
     /// Returns a texture array pair to the pool for future reuse.
+    #[allow(clippy::too_many_arguments)]
     pub fn release(
         &mut self,
         blur_a_array: wgpu::Texture,

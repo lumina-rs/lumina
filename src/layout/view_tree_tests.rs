@@ -2611,9 +2611,6 @@ fn transfer_state_preserves_hovered_view() {
 
 #[test]
 fn transfer_state_preserves_animation_states() {
-    use crate::layout::animation::ViewAnimationState;
-    use crate::api::Transition;
-
     // Create old tree with animation state
     let mut old_tree = ViewTree::new(
         View::new()

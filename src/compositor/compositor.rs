@@ -2043,6 +2043,7 @@ impl Compositor {
 
     /// Renders a range of quads to a view (helper for render_to_view unified batching).
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     fn render_quad_batch_to_view(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2119,6 +2120,7 @@ impl Compositor {
     /// * `width` - Target width in pixels
     /// * `height` - Target height in pixels
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_text_instance_range(
         &mut self,
         device: &wgpu::Device,
@@ -2195,6 +2197,7 @@ impl Compositor {
     /// Similar to `render_text_instance_range` but for styled text (with shadow/outline effects).
     /// Uses the StyledTextPipeline and styled_text_instance_buffer.
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_styled_text_instance_range(
         &mut self,
         device: &wgpu::Device,
@@ -2324,6 +2327,7 @@ impl Compositor {
     /// * `width` - Target width in pixels
     /// * `height` - Target height in pixels
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_vibrant_text_instance_range(
         &self,
         device: &wgpu::Device,
@@ -3505,6 +3509,7 @@ impl Compositor {
 
     /// Helper to render a text batch to an RTT target.
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     fn render_rtt_text_batch(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,

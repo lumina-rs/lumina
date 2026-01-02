@@ -8,6 +8,7 @@
 //! - Visual enums: [`BlendMode`], [`Overflow`], [`TextureId`]
 
 mod enums;
+#[allow(clippy::module_inception)]
 mod style;
 mod style_override;
 

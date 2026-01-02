@@ -626,6 +626,7 @@ impl TextureManager {
     /// Partial updates do NOT regenerate mipmaps. If the texture has mipmaps
     /// and you need them updated, call [`update`](Self::update) with the full
     /// pixel data after making your region updates.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_region(
         &self,
         queue: &wgpu::Queue,

@@ -42,8 +42,8 @@ const WINDOW_HEIGHT: u32 = 1080;
 const FPS_SAMPLE_COUNT: usize = 60;
 
 struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
 }
@@ -76,6 +76,8 @@ impl GpuState {
                 trace: wgpu::Trace::Off,
             })
             .await?;
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
 
         let surface_caps = surface.get_capabilities(&adapter);
         let surface_format = surface_caps
@@ -364,7 +366,7 @@ impl ApplicationHandler for MaterialsApp {
             .size(size.width, size.height)
             .scale(scale_factor)
             .prewarm(PipelineSet::all())
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
             .expect("Failed to create compositor");
         self.compositor = Some(compositor);
         self.update_config();

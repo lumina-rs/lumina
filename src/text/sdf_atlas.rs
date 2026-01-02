@@ -438,9 +438,8 @@ mod tests {
             v1: 0.4,
         };
         let copied = uv;
-        let cloned = uv.clone();
         assert_eq!(copied.u0, uv.u0);
-        assert_eq!(cloned.u0, uv.u0);
+        assert_eq!(copied.v0, uv.v0);
     }
 
     // =========================================================================
@@ -472,9 +471,8 @@ mod tests {
             plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
         };
         let copied = metrics;
-        let cloned = metrics.clone();
         assert_eq!(copied.width, metrics.width);
-        assert_eq!(cloned.width, metrics.width);
+        assert_eq!(copied.height, metrics.height);
     }
 
     // =========================================================================
@@ -553,9 +551,8 @@ mod tests {
             },
         };
         let copied = location;
-        let cloned = location.clone();
         assert_eq!(copied.x, location.x);
-        assert_eq!(cloned.x, location.x);
+        assert_eq!(copied.y, location.y);
     }
 
     // =========================================================================
@@ -599,9 +596,8 @@ mod tests {
     fn sdf_cache_key_copy_clone() {
         let key = SdfCacheKey::new(fontdb::ID::dummy(), 65);
         let copied = key;
-        let cloned = key.clone();
         assert_eq!(copied.glyph_id, key.glyph_id);
-        assert_eq!(cloned.glyph_id, key.glyph_id);
+        assert_eq!(copied.font_id, key.font_id);
     }
 
     // =========================================================================

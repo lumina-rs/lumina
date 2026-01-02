@@ -13,6 +13,10 @@ use crate::backend::buffers::QuadInstance;
 /// An offscreen render target for render-to-texture ViewTrees.
 pub struct ViewTreeTarget {
     /// The underlying texture.
+    ///
+    /// This field is not directly read, but MUST be kept alive because `view`
+    /// holds a reference to it. Dropping the texture would invalidate the view.
+    #[allow(dead_code)]
     pub texture: wgpu::Texture,
     /// View for reading/sampling from this target.
     pub view: wgpu::TextureView,
@@ -180,15 +184,6 @@ impl ViewTreeTargetPool {
         self.available.append(&mut self.active);
     }
 
-    /// Gets the texture view for an active target.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `index` is out of bounds.
-    pub fn get_view(&self, index: usize) -> &wgpu::TextureView {
-        &self.active[index].view
-    }
-
     /// Gets the full target info for an active target.
     pub fn get(&self, index: usize) -> &ViewTreeTarget {
         &self.active[index]
@@ -200,13 +195,18 @@ impl ViewTreeTargetPool {
     }
 
     /// Returns the number of available (pooled) targets.
+    ///
+    /// Useful for diagnostics and testing pool behavior.
+    #[allow(dead_code)]
     pub fn available_count(&self) -> usize {
         self.available.len()
     }
 
     /// Clears all targets from the pool.
     ///
-    /// Call when resizing the viewport or recreating the swapchain.
+    /// Call when resizing the viewport or recreating the swapchain,
+    /// or when you want to explicitly release GPU memory.
+    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.available.clear();
         self.active.clear();

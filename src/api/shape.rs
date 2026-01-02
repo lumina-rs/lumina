@@ -739,10 +739,10 @@ impl Shape {
         let n = sides.max(3).min(MAX_POLYGON_VERTICES as u8) as usize;
         let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
 
-        for i in 0..n {
+        for (i, vertex) in vertices.iter_mut().take(n).enumerate() {
             // Start at top (- PI/2), go counter-clockwise
             let angle = (i as f32 / n as f32) * TAU - FRAC_PI_2;
-            vertices[i] = (0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin());
+            *vertex = (0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin());
         }
 
         Self::Polygon {
@@ -1004,11 +1004,11 @@ impl Shape {
         let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
         let inner = inner_radius.clamp(0.1, 0.9);
 
-        for i in 0..(n * 2) {
+        for (i, vertex) in vertices.iter_mut().take(n * 2).enumerate() {
             // Start at top (- PI/2)
             let angle = (i as f32 / (n * 2) as f32) * TAU - FRAC_PI_2;
             let radius = if i % 2 == 0 { 0.5 } else { 0.5 * inner };
-            vertices[i] = (0.5 + radius * angle.cos(), 0.5 + radius * angle.sin());
+            *vertex = (0.5 + radius * angle.cos(), 0.5 + radius * angle.sin());
         }
 
         Self::Polygon {

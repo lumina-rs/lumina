@@ -228,6 +228,7 @@ pub fn to_mat3(q: [f32; 4]) -> [f32; 9] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::FRAC_1_SQRT_2;
 
     fn approx_eq(a: [f32; 4], b: [f32; 4], epsilon: f32) -> bool {
         (a[0] - b[0]).abs() < epsilon
@@ -250,7 +251,7 @@ mod tests {
     #[test]
     fn test_axis_angle_90_y() {
         let q = axis_angle_to_quaternion([0.0, 1.0, 0.0], 90.0);
-        let expected = [0.0, 0.707_106_8, 0.0, 0.707_106_8];
+        let expected = [0.0, FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2];
         assert!(approx_eq(q, expected, 1e-5));
     }
 

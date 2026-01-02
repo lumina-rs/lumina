@@ -1888,7 +1888,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     .cloned()
                     .collect();
                 self.filtered_quads = Some(filtered);
-                self.filtered_quads.as_ref().map(|v| v.as_slice()).unwrap_or(&[])
+                self.filtered_quads.as_deref().unwrap_or(&[])
             } else {
                 quads
             }

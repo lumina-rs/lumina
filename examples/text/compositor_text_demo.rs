@@ -31,8 +31,8 @@ use winit::window::{Window, WindowAttributes, WindowId};
 // ============================================================================
 
 struct GpuState {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
 }
@@ -64,6 +64,8 @@ impl GpuState {
                 trace: wgpu::Trace::Off,
             })
             .await?;
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
 
         let caps = surface.get_capabilities(&adapter);
         let format = caps
@@ -359,9 +361,9 @@ impl App {
             y += 40.0;
 
             // Color cycling text
-            let r = ((time * 2.0).sin() * 0.5 + 0.5);
-            let g = ((time * 2.0 + 2.0).sin() * 0.5 + 0.5);
-            let b = ((time * 2.0 + 4.0).sin() * 0.5 + 0.5);
+            let r = (time * 2.0).sin() * 0.5 + 0.5;
+            let g = (time * 2.0 + 2.0).sin() * 0.5 + 0.5;
+            let b = (time * 2.0 + 4.0).sin() * 0.5 + 0.5;
             compositor
                 .text("Rainbow colors!")
                 .at(right_x, y)
@@ -472,7 +474,7 @@ impl ApplicationHandler for App {
             .prewarm(PipelineSet::standard())
             .with_text() // Enable high-level text API
             .glyph_atlas_size(1024)
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
             .expect("Failed to create compositor with text");
 
         // Create compositor WITHOUT text support (for comparison)
@@ -481,7 +483,7 @@ impl ApplicationHandler for App {
             .scale(scale_factor)
             .prewarm(PipelineSet::standard())
             // Note: .with_text() NOT called - text API disabled
-            .build(&gpu.device, &gpu.queue, gpu.surface_config.format)
+            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
             .expect("Failed to create compositor without text");
 
         println!("Lumina v{}", lumina::VERSION);
