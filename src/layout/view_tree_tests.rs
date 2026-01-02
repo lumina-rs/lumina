@@ -3,7 +3,7 @@
 //! Separated from view_tree.rs to keep the main module under 1500 lines.
 
 use super::*;
-use crate::api::{Color, Style, StyleOverride, View};
+use crate::api::{Color, Style, View};
 use crate::layout::InteractionContext;
 use std::time::Duration;
 

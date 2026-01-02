@@ -2397,6 +2397,7 @@ impl ViewTree {
     /// This is the external-state variant of [`handle_scroll_event`](Self::handle_scroll_event).
     /// Scroll events update scroll offsets (structural) rather than interaction state,
     /// so the state parameter is unused but kept for API consistency.
+    #[allow(clippy::only_used_in_recursion)]
     pub fn handle_scroll_event(
         &mut self,
         state: &mut super::InteractionContext,
