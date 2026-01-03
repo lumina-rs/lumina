@@ -41,7 +41,11 @@ mod text_measurer;
 pub(crate) mod tree_helpers;
 mod types;
 mod view_tree;
+mod view_tree_events;
+mod view_tree_hit_test;
 mod view_tree_render;
+mod view_tree_text;
+mod view_tree_winit;
 
 // Re-export public types
 pub use animation::ViewAnimationState;

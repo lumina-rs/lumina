@@ -11,12 +11,8 @@ use std::time::{Duration, Instant};
 use glam::Vec2;
 use taffy::prelude::*;
 
-use crate::api::events::{
-    EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent,
-};
-use crate::api::shortcuts::Key;
-use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{Overflow, PlatformOutput, Quad, Style, View, ViewId};
+use crate::api::events::Modifiers;
+use crate::api::{Quad, Style, View, ViewId};
 use super::overlay::{OverlayLayer, OverlayResolver};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
@@ -24,9 +20,11 @@ use super::tree_helpers::{
     build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive,
 };
 use super::types::{
-    ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform,
+    ClippedQuadGroup, LayoutError, PositionedText, Rect, RenderTransform,
 };
+use super::view_tree_hit_test;
 use super::view_tree_render;
+use super::view_tree_text;
 
 // ==========================================================================
 // Type Aliases
@@ -34,7 +32,7 @@ use super::view_tree_render;
 
 /// Metadata for focusable views used in tab navigation.
 /// Fields: (ViewId, tab_index, tree_order, focus_group, bounds)
-type FocusableViewInfo = (ViewId, Option<i32>, usize, Option<String>, Rect);
+pub(super) type FocusableViewInfo = (ViewId, Option<i32>, usize, Option<String>, Rect);
 
 // ==========================================================================
 // Scroll Offset Interpolation
@@ -46,9 +44,9 @@ type FocusableViewInfo = (ViewId, Option<i32>, usize, Option<String>, Rect);
 /// interpolation between them based on the engine's alpha value. This decouples
 /// physics updates (fixed timestep) from rendering (variable frame rate).
 #[derive(Clone, Copy)]
-struct InterpolatedOffset {
-    prev: (f32, f32),
-    current: (f32, f32),
+pub(super) struct InterpolatedOffset {
+    pub(super) prev: (f32, f32),
+    pub(super) current: (f32, f32),
 }
 
 impl InterpolatedOffset {
@@ -91,72 +89,71 @@ impl InterpolatedOffset {
 /// use [`generate_text`](Self::generate_text) to produce text instances.
 pub struct ViewTree {
     /// The root view
-    root: View,
+    pub(super) root: View,
     /// Taffy layout engine
-    layout: Layout,
+    pub(super) layout: Layout,
     /// Mapping from ViewId to Taffy NodeId
-    view_to_node: HashMap<ViewId, NodeId>,
+    pub(super) view_to_node: HashMap<ViewId, NodeId>,
     /// Mapping from stable key to ViewId (for O(1) lookup by key)
-    key_to_id: HashMap<Cow<'static, str>, ViewId>,
+    pub(super) key_to_id: HashMap<Cow<'static, str>, ViewId>,
     /// Root node ID
-    root_node: Option<NodeId>,
+    pub(super) root_node: Option<NodeId>,
     /// Cached text measurements for views with text content
-    text_measurements: HashMap<ViewId, (f32, f32)>,
+    pub(super) text_measurements: HashMap<ViewId, (f32, f32)>,
 
     // === Transient Pointer State (for click/drag detection) ===
     /// View where pointer was pressed (for click detection)
-    pointer_down_view: Option<ViewId>,
+    pub(super) pointer_down_view: Option<ViewId>,
     /// When the pointer went down
-    pointer_down_time: Instant,
+    pub(super) pointer_down_time: Instant,
     /// View that has captured all pointer events (for drag operations)
-    captured_view: Option<ViewId>,
+    pub(super) captured_view: Option<ViewId>,
 
     // === Render Transform ===
     /// Transform applied during render data generation (for overlays, modals, etc.)
-    render_transform: Option<RenderTransform>,
+    pub(super) render_transform: Option<RenderTransform>,
     /// Cached bounds of the root view (computed during layout)
-    cached_root_bounds: Option<Rect>,
+    pub(super) cached_root_bounds: Option<Rect>,
 
     // === Scroll Transform ===
     /// Per-view scroll offsets applied at render time (for efficient scrolling).
     ///
     /// When a view has a scroll offset, its children are shifted by that amount
     /// during quad/text generation without requiring a layout rebuild.
-    scroll_offsets: HashMap<ViewId, InterpolatedOffset>,
+    pub(super) scroll_offsets: HashMap<ViewId, InterpolatedOffset>,
 
     // === Double-click Tracking ===
     /// When the last click occurred
-    last_click_time: Instant,
+    pub(super) last_click_time: Instant,
     /// Position of the last click
-    last_click_pos: (f32, f32),
+    pub(super) last_click_pos: (f32, f32),
     /// Current click count (1, 2, or 3)
-    click_count: u8,
+    pub(super) click_count: u8,
     /// System double-click interval (default 500ms)
-    double_click_interval: Duration,
+    pub(super) double_click_interval: Duration,
     /// Max movement for multi-click (default 4.0 pixels)
-    double_click_distance: f32,
+    pub(super) double_click_distance: f32,
     /// Button of the last click (for multi-click detection)
-    last_click_button: u8,
+    pub(super) last_click_button: u8,
 
     // === Winit Integration ===
     /// Current keyboard modifier state (for handle_window_event)
-    modifiers: Modifiers,
+    pub(super) modifiers: Modifiers,
     /// Current scale factor for physical-to-logical coordinate conversion
-    scale_factor: f32,
+    pub(super) scale_factor: f32,
     /// Current cursor position in logical coordinates
-    cursor_position: (f32, f32),
+    pub(super) cursor_position: (f32, f32),
 
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
     ///
     /// Layers are ordered back-to-front (first = bottom, last = top).
-    overlays: Vec<OverlayLayer>,
+    pub(super) overlays: Vec<OverlayLayer>,
     /// Resolver for discovering overlay registrations during layout.
     ///
     /// When set, `compute_layout_with_text` automatically discovers overlays
     /// via `query_user_data` and creates corresponding layers.
-    overlay_resolver: Option<Box<dyn OverlayResolver>>,
-
+    pub(super) overlay_resolver: Option<Box<dyn OverlayResolver>>,
 }
 
 impl ViewTree {
@@ -329,6 +326,16 @@ impl ViewTree {
     /// Gets the interpolated scroll offset for a view.
     pub(crate) fn get_scroll_offset_interpolated(&self, id: ViewId, alpha: f32) -> Option<(f32, f32)> {
         self.scroll_offsets.get(&id).map(|o| o.interpolate(alpha))
+    }
+
+    /// Gets the text measurement (width, height) for a view.
+    pub(crate) fn get_text_measurement(&self, id: ViewId) -> Option<(f32, f32)> {
+        self.text_measurements.get(&id).copied()
+    }
+
+    /// Finds a view by its ID.
+    pub(crate) fn find_view(&self, view_id: ViewId) -> Option<&View> {
+        self.find_view_recursive(&self.root, view_id)
     }
 
     // ==========================================================================
@@ -778,233 +785,7 @@ impl ViewTree {
     ///   Must match the alpha passed to [`generate_animated_clipped_quads`] to keep
     ///   text and quads in sync.
     pub fn generate_clipped_positioned_text(&self, alpha: f32) -> Vec<PositionedText> {
-        let mut text_items = Vec::new();
-        if self.root_node.is_some() {
-            self.generate_clipped_text_recursive(
-                &self.root,
-                0.0,
-                0.0,
-                0.0,
-                None,
-                &mut text_items,
-                true,
-                alpha,
-            );
-        }
-        text_items
-    }
-
-    /// Recursively generates positioned text with inherited clip bounds.
-    #[allow(clippy::too_many_arguments)]
-    fn generate_clipped_text_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        parent_z: f32,
-        inherited_clip: Option<[f32; 4]>,
-        text_items: &mut Vec<PositionedText>,
-        apply_transform: bool,
-        alpha: f32,
-    ) {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            return;
-        };
-
-        let Ok(layout) = self.layout.get_layout(node) else {
-            return;
-        };
-
-        // Base coordinates in layout space
-        let base_x = parent_x + layout.location.x;
-        let base_y = parent_y + layout.location.y;
-        let view_width = layout.size.width;
-        let view_height = layout.size.height;
-
-        // Effective z is this view's z_index plus all ancestors' z_indices
-        let effective_z = parent_z + view.style.z_index;
-
-        // Get padding for content area
-        let padding = [
-            layout.padding.top,
-            layout.padding.right,
-            layout.padding.bottom,
-            layout.padding.left,
-        ];
-
-        // Content area after padding (in layout space)
-        let content_x = base_x + padding[3];
-        let content_y = base_y + padding[0];
-        let content_width = view_width - padding[1] - padding[3];
-        let content_height = view_height - padding[0] - padding[2];
-
-        // Apply render transform if present
-        let (x, y, width, height, scale, opacity_mult) = if apply_transform {
-            if let Some(transform) = &self.render_transform {
-                let bounds =
-                    self.cached_root_bounds
-                        .unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
-                let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-                (
-                    tx,
-                    ty,
-                    view_width * transform.scale,
-                    view_height * transform.scale,
-                    transform.scale,
-                    transform.opacity,
-                )
-            } else {
-                (base_x, base_y, view_width, view_height, 1.0, 1.0)
-            }
-        } else {
-            (base_x, base_y, view_width, view_height, 1.0, 1.0)
-        };
-
-        // Determine clip rect for children (in transformed space)
-        let child_clip = if view.style.overflow == Overflow::Hidden {
-            let view_bounds = [x, y, width, height];
-            Some(view_tree_render::intersect_clip_rects(inherited_clip, view_bounds))
-        } else {
-            inherited_clip
-        };
-
-        if let Some(tc) = &view.text_content
-            && !tc.text.is_empty()
-        {
-            let (text_width, text_height) = self
-                .text_measurements
-                .get(&view.id())
-                .copied()
-                .unwrap_or((0.0, tc.line_height));
-
-            // Compute text position in layout space
-            let layout_text_x = match tc.align {
-                TextAlign::Start => content_x,
-                TextAlign::Center => content_x + (content_width - text_width) / 2.0,
-                TextAlign::End => content_x + content_width - text_width,
-            };
-
-            let layout_text_y = match tc.valign {
-                TextValign::Top => content_y,
-                TextValign::Center => content_y + (content_height - text_height) / 2.0,
-                TextValign::Bottom => content_y + content_height - text_height,
-            };
-
-            // Apply render transform if present AND requested
-            let (final_text_x, final_text_y) = if apply_transform {
-                if let Some(transform) = &self.render_transform {
-                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(
-                        0.0,
-                        0.0,
-                        view_width,
-                        view_height,
-                    ));
-                    transform.apply_scale(layout_text_x, layout_text_y, &bounds)
-                } else {
-                    (layout_text_x, layout_text_y)
-                }
-            } else {
-                (layout_text_x, layout_text_y)
-            };
-
-            // For clipped text, use inherited clip bounds (from Overflow::Hidden ancestors)
-            // as the primary clip. Fall back to content bounds for text overflow modes.
-            let clip_bounds = if inherited_clip.is_some() {
-                inherited_clip
-            } else {
-                // Only set local clip_bounds for text that actually needs clipping
-                let needs_clipping = matches!(
-                    tc.overflow,
-                    TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-                );
-                if needs_clipping {
-                    if apply_transform {
-                        if let Some(transform) = &self.render_transform {
-                            let bounds = self.cached_root_bounds.unwrap_or(Rect::new(
-                                0.0,
-                                0.0,
-                                view_width,
-                                view_height,
-                            ));
-                            let (clip_x, clip_y) =
-                                transform.apply_scale(content_x, content_y, &bounds);
-                            Some([
-                                clip_x,
-                                clip_y,
-                                content_width * scale,
-                                content_height * scale,
-                            ])
-                        } else {
-                            Some([content_x, content_y, content_width, content_height])
-                        }
-                    } else {
-                        Some([content_x, content_y, content_width, content_height])
-                    }
-                } else {
-                    None
-                }
-            };
-
-            // Effective width based on text overflow mode
-            let effective_width = match tc.overflow {
-                TextOverflow::Wrap { .. } => text_width.min(content_width),
-                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-                    text_width
-                }
-            };
-
-            // Apply opacity to color
-            let color = [
-                tc.color.r,
-                tc.color.g,
-                tc.color.b,
-                tc.color.a * opacity_mult,
-            ];
-
-            text_items.push(PositionedText {
-                view_id: view.id(),
-                text: tc.text.clone(),
-                x: final_text_x,
-                y: final_text_y,
-                z_index: effective_z,
-                width: effective_width * scale,
-                height: text_height.min(content_height) * scale,
-                font_size: tc.font_size * scale,
-                line_height: tc.line_height * scale,
-                color,
-                overflow: tc.overflow,
-                clip_bounds,
-                shadow: tc.shadow,
-                outline: tc.outline,
-                vibrant: None,
-            });
-        }
-
-        // Apply scroll offset to children's coordinates (if this view is a scroll container)
-        // Interpolate to match quad rendering and prevent text/quad desync
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = self
-            .scroll_offsets
-            .get(&view.id())
-            .map(|o| o.interpolate(alpha))
-        {
-            (base_x + scroll_x, base_y + scroll_y)
-        } else {
-            (base_x, base_y)
-        };
-
-        // Recurse with updated clip bounds
-        for child in &view.children {
-            self.generate_clipped_text_recursive(
-                child,
-                child_x,
-                child_y,
-                effective_z,
-                child_clip,
-                text_items,
-                apply_transform,
-                alpha,
-            );
-        }
+        view_tree_text::generate_clipped_positioned_text(self, alpha)
     }
 
     // ==========================================================================
@@ -1016,7 +797,7 @@ impl ViewTree {
     /// Call this after [`compute_layout_with_text`](Self::compute_layout_with_text)
     /// to get text positioning information.
     pub fn generate_positioned_text(&self) -> Vec<PositionedText> {
-        self.generate_positioned_text_internal(true)
+        view_tree_text::generate_positioned_text(self, true)
     }
 
     /// Generates positioned text ignoring any render transform.
@@ -1024,209 +805,7 @@ impl ViewTree {
     /// Used for render-to-texture where text is rendered at 100% scale
     /// to an offscreen texture, then the transform is applied during compositing.
     pub fn generate_positioned_text_untransformed(&self) -> Vec<PositionedText> {
-        self.generate_positioned_text_internal(false)
-    }
-
-    /// Internal text generation with optional transform application.
-    fn generate_positioned_text_internal(&self, apply_transform: bool) -> Vec<PositionedText> {
-        let mut text_items = Vec::new();
-        if self.root_node.is_some() {
-            self.generate_text_recursive(
-                &self.root,
-                0.0,
-                0.0,
-                0.0,
-                &mut text_items,
-                apply_transform,
-            );
-        }
-        text_items
-    }
-
-    /// Recursively generates positioned text for views with text content.
-    ///
-    /// The `parent_z` parameter accumulates z-indices from ancestor views,
-    /// ensuring text from high-z containers renders above lower layers.
-    ///
-    /// When `apply_transform` is false, the render transform is ignored,
-    /// generating text at 100% scale for render-to-texture.
-    fn generate_text_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        parent_z: f32,
-        text_items: &mut Vec<PositionedText>,
-        apply_transform: bool,
-    ) {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            return;
-        };
-
-        let Ok(layout) = self.layout.get_layout(node) else {
-            return;
-        };
-
-        // Base coordinates in layout space
-        let base_x = parent_x + layout.location.x;
-        let base_y = parent_y + layout.location.y;
-        let view_width = layout.size.width;
-        let view_height = layout.size.height;
-
-        // Effective z is this view's z_index plus all ancestors' z_indices
-        let effective_z = parent_z + view.style.z_index;
-
-        // Get padding for content area
-        let padding = [
-            layout.padding.top,
-            layout.padding.right,
-            layout.padding.bottom,
-            layout.padding.left,
-        ];
-
-        // Content area after padding (in layout space)
-        let content_x = base_x + padding[3];
-        let content_y = base_y + padding[0];
-        let content_width = view_width - padding[1] - padding[3];
-        let content_height = view_height - padding[0] - padding[2];
-
-        if let Some(tc) = &view.text_content
-            && !tc.text.is_empty()
-        {
-            let (text_width, text_height) = self
-                .text_measurements
-                .get(&view.id())
-                .copied()
-                .unwrap_or((0.0, tc.line_height));
-
-            // Compute text position in layout space
-            let layout_text_x = match tc.align {
-                TextAlign::Start => content_x,
-                TextAlign::Center => content_x + (content_width - text_width) / 2.0,
-                TextAlign::End => content_x + content_width - text_width,
-            };
-
-            let layout_text_y = match tc.valign {
-                TextValign::Top => content_y,
-                TextValign::Center => content_y + (content_height - text_height) / 2.0,
-                TextValign::Bottom => content_y + content_height - text_height,
-            };
-
-            // Apply render transform if present AND requested
-            let (final_text_x, final_text_y, scale, opacity_mult) = if apply_transform {
-                if let Some(transform) = &self.render_transform {
-                    let bounds = self.cached_root_bounds.unwrap_or(Rect::new(
-                        0.0,
-                        0.0,
-                        view_width,
-                        view_height,
-                    ));
-                    let (tx, ty) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
-                    (tx, ty, transform.scale, transform.opacity)
-                } else {
-                    (layout_text_x, layout_text_y, 1.0, 1.0)
-                }
-            } else {
-                (layout_text_x, layout_text_y, 1.0, 1.0)
-            };
-
-            // For Clip/Ellipsis/MiddleEllipsis modes, use measured text_width to prevent unwanted wrapping.
-            // Text will be clipped at view bounds via clip_bounds.
-            // For Wrap mode, clamp to content_width so text wraps at the content boundary.
-            let effective_width = match tc.overflow {
-                TextOverflow::Wrap { .. } => text_width.min(content_width),
-                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-                    text_width
-                }
-            };
-
-            // Only set clip_bounds for text that actually needs clipping
-            // (Clip/Ellipsis modes where text may exceed container bounds)
-            // For Wrap mode, text wraps within bounds so no scissor needed
-            let needs_clipping = matches!(
-                tc.overflow,
-                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-            );
-
-            // Transform clip bounds if requested
-            let clip_bounds = if needs_clipping {
-                if apply_transform {
-                    if let Some(transform) = &self.render_transform {
-                        let bounds = self.cached_root_bounds.unwrap_or(Rect::new(
-                            0.0,
-                            0.0,
-                            view_width,
-                            view_height,
-                        ));
-                        let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                        Some([
-                            clip_x,
-                            clip_y,
-                            content_width * scale,
-                            content_height * scale,
-                        ])
-                    } else {
-                        Some([content_x, content_y, content_width, content_height])
-                    }
-                } else {
-                    Some([content_x, content_y, content_width, content_height])
-                }
-            } else {
-                None
-            };
-
-            // Apply opacity to color
-            let color = [
-                tc.color.r,
-                tc.color.g,
-                tc.color.b,
-                tc.color.a * opacity_mult,
-            ];
-
-            // When apply_transform is false (RTT mode), scale = 1.0 and all values
-            // stay at their original sizes. The transform is applied later during
-            // compositing via the blit pipeline, avoiding font atlas exhaustion.
-            text_items.push(PositionedText {
-                view_id: view.id(),
-                text: tc.text.clone(),
-                x: final_text_x,
-                y: final_text_y,
-                z_index: effective_z,
-                width: effective_width * scale,
-                height: text_height.min(content_height) * scale,
-                font_size: tc.font_size * scale,
-                line_height: tc.line_height * scale,
-                color,
-                overflow: tc.overflow,
-                clip_bounds,
-                shadow: tc.shadow,
-                outline: tc.outline,
-                // Vibrant text is configured through compositor.text() API
-                vibrant: None,
-            });
-        }
-
-        // Apply scroll offset to children's coordinates (if this view is a scroll container)
-        // Non-animated: use current offset directly
-        let (child_x, child_y) = if let Some((scroll_x, scroll_y)) =
-            self.scroll_offsets.get(&view.id()).map(|o| o.current)
-        {
-            (base_x + scroll_x, base_y + scroll_y)
-        } else {
-            (base_x, base_y)
-        };
-
-        // Recurse with base coordinates for layout traversal
-        for child in &view.children {
-            self.generate_text_recursive(
-                child,
-                child_x,
-                child_y,
-                effective_z,
-                text_items,
-                apply_transform,
-            );
-        }
+        view_tree_text::generate_positioned_text(self, false)
     }
 
     /// Convenience method to generate both quads and positioned text.
@@ -1420,17 +999,7 @@ impl ViewTree {
     /// If a render transform is set, the input coordinates are inverse-transformed
     /// before hit testing, so clicks on a scaled/offset tree work correctly.
     pub fn node_at(&self, x: f32, y: f32) -> Option<ViewId> {
-        // Inverse-transform the test point if we have a render transform
-        let (test_x, test_y) = if let Some(transform) = &self.render_transform {
-            let bounds = self
-                .cached_root_bounds
-                .unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0));
-            transform.inverse_transform(x, y, &bounds)?
-        } else {
-            (x, y)
-        };
-
-        self.node_at_recursive(&self.root, 0.0, 0.0, test_x, test_y)
+        view_tree_hit_test::node_at(self, x, y)
     }
 
     /// Finds the deepest view at the given point (Vec2 variant).
@@ -1494,21 +1063,11 @@ impl ViewTree {
     ///     }
     /// });
     /// ```
-    pub fn for_each_view<F>(&self, mut f: F)
+    pub fn for_each_view<F>(&self, f: F)
     where
         F: FnMut(&View),
     {
-        Self::for_each_view_recursive(&self.root, &mut f);
-    }
-
-    fn for_each_view_recursive<F>(view: &View, f: &mut F)
-    where
-        F: FnMut(&View),
-    {
-        f(view);
-        for child in &view.children {
-            Self::for_each_view_recursive(child, f);
-        }
+        view_tree_hit_test::for_each_view(&self.root, f);
     }
 
     /// Iterates over views with user data of type T.
@@ -1552,46 +1111,7 @@ impl ViewTree {
     /// A view is interactive if it has interactive styles OR user_data
     /// (e.g., tooltip/dropdown registrations).
     pub fn find_interactive_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
-        Self::find_interactive_ancestor_recursive(&self.root, view_id)
-    }
-
-    fn find_interactive_ancestor_recursive(view: &View, target: ViewId) -> Option<ViewId> {
-        // Check if this view is the target or contains it
-        if view.id() == target {
-            // Found the target - return it if interactive, otherwise None
-            return if view.is_interactive() {
-                Some(target)
-            } else {
-                None
-            };
-        }
-
-        // Check children
-        for child in &view.children {
-            if let Some(found) = Self::find_interactive_ancestor_recursive(child, target) {
-                return Some(found);
-            }
-            // If target was found in this subtree but wasn't interactive,
-            // check if current view is interactive
-            if Self::view_contains_recursive(child, target) {
-                return if view.is_interactive() {
-                    Some(view.id())
-                } else {
-                    None
-                };
-            }
-        }
-
-        None
-    }
-
-    fn view_contains_recursive(view: &View, target: ViewId) -> bool {
-        if view.id() == target {
-            return true;
-        }
-        view.children
-            .iter()
-            .any(|c| Self::view_contains_recursive(c, target))
+        view_tree_hit_test::find_interactive_ancestor(&self.root, view_id)
     }
 
     /// Finds the nearest scrollable ancestor of a view (including itself).
@@ -1603,37 +1123,7 @@ impl ViewTree {
     /// Returns the view itself if it has a scroll handler, otherwise walks up
     /// the tree to find the nearest scrollable ancestor.
     pub fn find_scrollable_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
-        Self::find_scrollable_ancestor_recursive(&self.root, view_id)
-    }
-
-    fn find_scrollable_ancestor_recursive(view: &View, target: ViewId) -> Option<ViewId> {
-        // Check if this view is the target
-        if view.id() == target {
-            // Found the target - return it if scrollable, otherwise None
-            return if view.has_scroll_handler() {
-                Some(target)
-            } else {
-                None
-            };
-        }
-
-        // Check children
-        for child in &view.children {
-            if let Some(found) = Self::find_scrollable_ancestor_recursive(child, target) {
-                return Some(found);
-            }
-            // If target was found in this subtree but wasn't scrollable,
-            // check if current view is scrollable
-            if Self::view_contains_recursive(child, target) {
-                return if view.has_scroll_handler() {
-                    Some(view.id())
-                } else {
-                    None
-                };
-            }
-        }
-
-        None
+        view_tree_hit_test::find_scrollable_ancestor(&self.root, view_id)
     }
 
     /// Hit tests and returns the nearest scrollable view at the given position.
@@ -1642,8 +1132,7 @@ impl ViewTree {
     /// this returns the nearest scrollable ancestor, making it suitable for
     /// scroll event dispatch when scrolling over child elements.
     pub fn scrollable_view_at(&self, x: f32, y: f32) -> Option<ViewId> {
-        let hit = self.node_at(x, y)?;
-        self.find_scrollable_ancestor(hit)
+        view_tree_hit_test::scrollable_view_at(self, x, y)
     }
 
     /// Hit tests and returns the nearest interactive view at the given position.
@@ -1653,8 +1142,7 @@ impl ViewTree {
     /// determining which button/control was clicked even when clicking on
     /// child elements like text labels.
     pub fn interactive_view_at(&self, x: f32, y: f32) -> Option<ViewId> {
-        let hit = self.node_at(x, y)?;
-        self.find_interactive_ancestor(hit)
+        view_tree_hit_test::interactive_view_at(self, x, y)
     }
 
     /// Hit tests and returns the stable key of the nearest interactive view.
@@ -1671,92 +1159,12 @@ impl ViewTree {
     /// state.set_hovered(key);
     /// ```
     pub fn interactive_key_at(&self, x: f32, y: f32) -> Option<&str> {
-        let view_id = self.interactive_view_at(x, y)?;
-        let view = self.find_view_recursive(&self.root, view_id)?;
-        view.get_key()
-    }
-
-    fn node_at_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        target_x: f32,
-        target_y: f32,
-    ) -> Option<ViewId> {
-        let &node = self.view_to_node.get(&view.id())?;
-        let layout = self.layout.get_layout(node).ok()?;
-
-        let x = parent_x + layout.location.x;
-        let y = parent_y + layout.location.y;
-        let bounds = Rect::new(x, y, layout.size.width, layout.size.height);
-
-        if !bounds.contains(target_x, target_y) {
-            return None;
-        }
-
-        // Apply scroll offset to children's coordinate space (matches rendering)
-        let (child_x, child_y) = if let Some(offset) = self.scroll_offsets.get(&view.id()) {
-            (x + offset.current.0, y + offset.current.1)
-        } else {
-            (x, y)
-        };
-
-        // Check children first (depth-first, deepest match wins)
-        for child in &view.children {
-            if let Some(child_id) =
-                self.node_at_recursive(child, child_x, child_y, target_x, target_y)
-            {
-                return Some(child_id);
-            }
-        }
-
-        // Check if this view participates in hit testing
-        // If pointer_events is false, this view doesn't count as a hit
-        // (but children were already checked above)
-        if !view.style.pointer_events {
-            return None;
-        }
-
-        Some(view.id())
+        view_tree_hit_test::interactive_key_at(self, x, y)
     }
 
     /// Gets the bounds of a view by its ID.
     pub fn get_bounds(&self, view_id: ViewId) -> Option<Rect> {
-        self.get_bounds_recursive(&self.root, 0.0, 0.0, view_id)
-    }
-
-    fn get_bounds_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        target_id: ViewId,
-    ) -> Option<Rect> {
-        let &node = self.view_to_node.get(&view.id())?;
-        let layout = self.layout.get_layout(node).ok()?;
-
-        let x = parent_x + layout.location.x;
-        let y = parent_y + layout.location.y;
-
-        if view.id() == target_id {
-            return Some(Rect::new(x, y, layout.size.width, layout.size.height));
-        }
-
-        // Apply scroll offset to children's coordinate space (matches rendering)
-        let (child_x, child_y) = if let Some(offset) = self.scroll_offsets.get(&view.id()) {
-            (x + offset.current.0, y + offset.current.1)
-        } else {
-            (x, y)
-        };
-
-        for child in &view.children {
-            if let Some(rect) = self.get_bounds_recursive(child, child_x, child_y, target_id) {
-                return Some(rect);
-            }
-        }
-
-        None
+        view_tree_hit_test::get_bounds(self, view_id)
     }
 
     /// Gets the padding values for a view by its ID.
@@ -1799,7 +1207,7 @@ impl ViewTree {
     }
 
     #[allow(clippy::only_used_in_recursion)]
-    fn find_view_recursive<'a>(&'a self, view: &'a View, target_id: ViewId) -> Option<&'a View> {
+    pub(super) fn find_view_recursive<'a>(&'a self, view: &'a View, target_id: ViewId) -> Option<&'a View> {
         if view.id() == target_id {
             return Some(view);
         }
@@ -2014,1102 +1422,6 @@ impl ViewTree {
     pub fn get_a11y(&self, view_id: ViewId) -> Option<&crate::a11y::AccessibilityAttrs> {
         self.find_view_recursive(&self.root, view_id)
             .map(|v| &v.a11y)
-    }
-
-    // ==========================================================================
-    // Event Dispatch (Public API)
-    // ==========================================================================
-
-    /// Dispatch a click event directly to a specific view.
-    ///
-    /// This is useful for keyboard activation (Enter/Space on focused buttons).
-    /// Returns true if the click handler consumed the event.
-    pub fn dispatch_click(&mut self, view_id: ViewId) -> bool {
-        // Get view position for the event coordinates
-        let (x, y) = self
-            .get_bounds(view_id)
-            .map(|r| (r.x, r.y))
-            .unwrap_or((0.0, 0.0));
-
-        let event = PointerEvent {
-            x,
-            y,
-            local_x: 0.0, // Keyboard activation, no specific local position
-            local_y: 0.0,
-            button: 0,
-            click_count: 1,
-            pointer_type: PointerType::Keyboard,
-            modifiers: self.modifiers,
-        };
-
-        if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event) {
-            return matches!(
-                result,
-                EventResult::Consume | EventResult::ConsumeAndCapture
-            );
-        }
-        false
-    }
-
-    fn compute_click_count(&mut self, x: f32, y: f32) -> u8 {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last_click_time);
-        let distance =
-            ((x - self.last_click_pos.0).powi(2) + (y - self.last_click_pos.1).powi(2)).sqrt();
-
-        if elapsed < self.double_click_interval && distance < self.double_click_distance {
-            self.click_count = (self.click_count + 1).min(3);
-        } else {
-            self.click_count = 1;
-        }
-
-        self.last_click_time = now;
-        self.last_click_pos = (x, y);
-        self.click_count
-    }
-
-    /// Internal scroll event handling for the main tree.
-    ///
-    /// Uses `scrollable_view_at` to bubble scroll events up to the nearest
-    /// ancestor with a scroll handler. This allows scrolling over child
-    /// elements (like list items) to scroll the parent container.
-    fn handle_scroll_event_internal(&mut self, event: ScrollEvent) -> bool {
-        let Some(view_id) = self.scrollable_view_at(event.x, event.y) else {
-            return false;
-        };
-
-        if let Some(result) = self.call_scroll_handler(view_id, &event) {
-            return matches!(
-                result,
-                EventResult::Consume | EventResult::ConsumeAndCapture
-            );
-        }
-        false
-    }
-
-    fn handle_result(&mut self, result: EventResult, view_id: ViewId) -> bool {
-        match result {
-            EventResult::Propagate => false,
-            EventResult::Consume => true,
-            EventResult::ConsumeAndCapture => {
-                self.captured_view = Some(view_id);
-                true
-            }
-            EventResult::Release => {
-                self.captured_view = None;
-                true
-            }
-        }
-    }
-
-    fn call_handler<'a, F>(
-        &'a self,
-        view_id: ViewId,
-        get_handler: F,
-        event: &PointerEvent,
-    ) -> Option<EventResult>
-    where
-        F: Fn(
-            &'a crate::api::EventHandlers,
-        ) -> Option<&'a Box<dyn Fn(&PointerEvent) -> EventResult>>,
-    {
-        let view = self.find_view_recursive(&self.root, view_id)?;
-        let handlers = view.handlers.as_ref()?;
-        let handler = get_handler(handlers)?;
-
-        // Compute local coordinates relative to the view's bounds
-        let mut local_event = *event;
-        if let Some(bounds) = self.get_bounds(view_id) {
-            local_event.local_x = event.x - bounds.x;
-            local_event.local_y = event.y - bounds.y;
-        }
-
-        Some(handler(&local_event))
-    }
-
-    fn call_scroll_handler(&self, view_id: ViewId, event: &ScrollEvent) -> Option<EventResult> {
-        let view = self.find_view_recursive(&self.root, view_id)?;
-        let handlers = view.handlers.as_ref()?;
-        let handler = handlers.on_scroll.as_ref()?;
-        Some(handler(event))
-    }
-
-    fn call_key_handler<'a, F>(
-        &'a self,
-        view_id: ViewId,
-        get_handler: F,
-        event: &KeyEvent,
-    ) -> Option<EventResult>
-    where
-        F: Fn(&'a crate::api::EventHandlers) -> Option<&'a Box<dyn Fn(&KeyEvent) -> EventResult>>,
-    {
-        let view = self.find_view_recursive(&self.root, view_id)?;
-        let handlers = view.handlers.as_ref()?;
-        let handler = get_handler(handlers)?;
-        Some(handler(event))
-    }
-
-    // ==========================================================================
-    // Event Handling
-    // ==========================================================================
-    //
-    // All event handlers take an external `InteractionContext` for interaction
-    // state (hover, focus, pressed). This enables state to persist across
-    // ViewTree rebuilds when using a declarative/reactive UI pattern.
-    //
-    // See `docs/INTERACTION_STATE_SEPARATION.md` for design details.
-
-    /// Handle a pointer event.
-    ///
-    /// Updates the provided [`InteractionContext`](super::InteractionContext)
-    /// with hover, focus, and pressed state changes.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// use lumina::layout::{InteractionContext, ViewTree};
-    ///
-    /// let mut tree = ViewTree::new(build_ui()).unwrap();
-    /// let mut state = InteractionContext::new();
-    ///
-    /// // On pointer move, update external state
-    /// tree.handle_pointer_event(&mut state, event, PointerEventKind::Move);
-    /// ```
-    pub fn handle_pointer_event(
-        &mut self,
-        state: &mut super::InteractionContext,
-        event: PointerEvent,
-        kind: PointerEventKind,
-    ) -> bool {
-        // Route to overlays first (front to back = reverse order)
-        for i in (0..self.overlays.len()).rev() {
-            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
-            let blocks_pointer = self.overlays[i].blocks_pointer;
-
-            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
-                let (screen_x, screen_y) =
-                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
-                let screen_bounds = Rect::new(
-                    screen_x,
-                    screen_y,
-                    local_bounds.width * transform.scale,
-                    local_bounds.height * transform.scale,
-                );
-                screen_bounds.contains(event.x, event.y)
-            } else {
-                local_bounds.contains(event.x, event.y)
-            };
-
-            if hit {
-                // Overlays share the external InteractionContext
-                self.overlays[i]
-                    .tree
-                    .handle_pointer_event(state, event, kind);
-                return true;
-            }
-
-            if blocks_pointer {
-                // Clear hover in external state
-                state.set_hovered(None::<&str>);
-
-                if kind == PointerEventKind::Up {
-                    let key = self.overlays[i].key.clone();
-                    if let Some(resolver) = self.overlay_resolver.take() {
-                        let should_dismiss = resolver.handle_backdrop_click(self, &key);
-                        self.overlay_resolver = Some(resolver);
-                        if should_dismiss {
-                            self.remove_overlay(&key);
-                        }
-                    }
-                }
-                return true;
-            }
-        }
-
-        // Route to main tree
-        self.handle_pointer_event_internal(state, event, kind)
-    }
-
-    fn handle_pointer_event_internal(
-        &mut self,
-        state: &mut super::InteractionContext,
-        event: PointerEvent,
-        kind: PointerEventKind,
-    ) -> bool {
-        let view_id = if let Some(captured) = self.captured_view {
-            captured
-        } else {
-            match self.interactive_view_at(event.x, event.y) {
-                Some(id) => id,
-                None => match self.node_at(event.x, event.y) {
-                    Some(id) => id,
-                    None => return false,
-                },
-            }
-        };
-
-        match kind {
-            PointerEventKind::Down => {
-                self.handle_pointer_down(state, view_id, event)
-            }
-            PointerEventKind::Up => self.handle_pointer_up(state, view_id, event),
-            PointerEventKind::Move => self.handle_pointer_move(state, view_id, event),
-        }
-    }
-
-    fn handle_pointer_down(
-        &mut self,
-        state: &mut super::InteractionContext,
-        view_id: ViewId,
-        event: PointerEvent,
-    ) -> bool {
-        self.pointer_down_view = Some(view_id);
-        self.pointer_down_time = Instant::now();
-
-        // Set pressed state by key in external state
-        if let Some(view) = self.find_view_recursive(&self.root, view_id)
-            && let Some(key) = view.get_key()
-        {
-            state.set_pressed(key.to_owned(), true);
-        }
-
-        // Set focus by key
-        if let Some(view) = self.find_view_recursive(&self.root, view_id)
-            && let Some(key) = view.get_key()
-        {
-            state.set_focused(Some(key.to_owned()));
-        }
-        state.set_focus_visible(false);
-
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event) {
-            return self.handle_result(result, view_id);
-        }
-        false
-    }
-
-    fn handle_pointer_up(
-        &mut self,
-        state: &mut super::InteractionContext,
-        view_id: ViewId,
-        mut event: PointerEvent,
-    ) -> bool {
-        let was_captured = self.captured_view.is_some();
-
-        // Clear pressed state for the view that was pressed
-        if let Some(down_view) = self.pointer_down_view
-            && let Some(view) = self.find_view_recursive(&self.root, down_view)
-            && let Some(key) = view.get_key()
-        {
-            state.set_pressed(key.to_owned(), false);
-        }
-
-        if self.pointer_down_view == Some(view_id) {
-            event.click_count = self.compute_click_count(event.x, event.y);
-
-            let is_context_menu = event.button == 1
-                || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
-
-            if is_context_menu
-                && let Some(result) =
-                    self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
-            {
-                self.pointer_down_view = None;
-                return true;
-            }
-
-            if event.click_count >= 2
-                && let Some(result) =
-                    self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
-            {
-                self.pointer_down_view = None;
-                return true;
-            }
-
-            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
-            {
-                self.pointer_down_view = None;
-                return true;
-            }
-        }
-
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_up.as_ref(), &event) {
-            if matches!(result, EventResult::Release) || was_captured {
-                self.captured_view = None;
-            }
-            self.pointer_down_view = None;
-            return self.handle_result(result, view_id);
-        }
-
-        self.pointer_down_view = None;
-        false
-    }
-
-    fn handle_pointer_move(
-        &mut self,
-        state: &mut super::InteractionContext,
-        view_id: ViewId,
-        event: PointerEvent,
-    ) -> bool {
-        self.update_hover(state, event.x, event.y, &event);
-
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event) {
-            return self.handle_result(result, view_id);
-        }
-        false
-    }
-
-    fn update_hover(
-        &mut self,
-        state: &mut super::InteractionContext,
-        x: f32,
-        y: f32,
-        event: &PointerEvent,
-    ) {
-        let new_key = self.interactive_key_at(x, y);
-
-        // Check if hover changed by comparing keys
-        let old_key = state.hovered();
-        if new_key != old_key {
-            // Call on_mouse_leave for old view
-            if let Some(old_key_str) = old_key
-                && let Some(old_id) = self.find_view_by_key(old_key_str)
-            {
-                let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event);
-            }
-
-            // Call on_mouse_enter for new view
-            if let Some(new_key_str) = new_key {
-                if let Some(new_id) = self.find_view_by_key(new_key_str) {
-                    let _ = self.call_handler(new_id, |h| h.on_mouse_enter.as_ref(), event);
-                }
-                state.set_hovered(Some(new_key_str.to_owned()));
-            } else {
-                state.set_hovered(None::<&str>);
-            }
-        }
-    }
-
-    /// Handle a scroll event using external interaction state.
-    ///
-    /// This is the external-state variant of [`handle_scroll_event`](Self::handle_scroll_event).
-    /// Scroll events update scroll offsets (structural) rather than interaction state,
-    /// so the state parameter is unused but kept for API consistency.
-    #[allow(clippy::only_used_in_recursion)]
-    pub fn handle_scroll_event(
-        &mut self,
-        state: &mut super::InteractionContext,
-        event: ScrollEvent,
-    ) -> bool {
-        // Route to overlays first (front to back = reverse order)
-        for i in (0..self.overlays.len()).rev() {
-            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
-            let blocks_pointer = self.overlays[i].blocks_pointer;
-
-            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
-                let (screen_x, screen_y) =
-                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
-                let screen_bounds = Rect::new(
-                    screen_x,
-                    screen_y,
-                    local_bounds.width * transform.scale,
-                    local_bounds.height * transform.scale,
-                );
-                screen_bounds.contains(event.x, event.y)
-            } else {
-                local_bounds.contains(event.x, event.y)
-            };
-
-            if hit {
-                // Overlays share the external InteractionContext
-                self.overlays[i]
-                    .tree
-                    .handle_scroll_event(state, event);
-                return true;
-            }
-
-            if blocks_pointer {
-                return true;
-            }
-        }
-
-        // Route to main tree
-        self.handle_scroll_event_internal(event)
-    }
-
-    /// Handle a keyboard event using external interaction state.
-    ///
-    /// This is the external-state variant of [`handle_key_event`](Self::handle_key_event).
-    /// Tab/Shift+Tab navigation and Space/Enter activation update the provided
-    /// [`InteractionContext`](super::InteractionContext).
-    pub fn handle_key_event(
-        &mut self,
-        state: &mut super::InteractionContext,
-        event: KeyEvent,
-    ) -> bool {
-        // Route to overlay with focus trap (front to back)
-        for i in (0..self.overlays.len()).rev() {
-            if self.overlays[i].traps_focus {
-                // Overlays share the external InteractionContext
-                return self.overlays[i]
-                    .tree
-                    .handle_key_event(state, event);
-            }
-        }
-
-        self.handle_key_event_internal(state, event)
-    }
-
-    fn handle_key_event_internal(
-        &mut self,
-        state: &mut super::InteractionContext,
-        event: KeyEvent,
-    ) -> bool {
-        // Tab navigation
-        if let KeyEvent::Down {
-            key: Key::Tab,
-            modifiers,
-            ..
-        } = &event
-        {
-            state.set_focus_visible(true);
-            if let Some(next_id) = self.focus_next(state, modifiers.shift) {
-                // Update external state with new focus
-                if let Some(view) = self.find_view_recursive(&self.root, next_id)
-                    && let Some(key) = view.get_key()
-                {
-                    state.set_focused(Some(key.to_owned()));
-                }
-                return true;
-            }
-        }
-
-        // Get focused view from external state
-        let Some(focused_key) = state.focused() else {
-            return false;
-        };
-        let Some(focused_id) = self.find_view_by_key(focused_key) else {
-            return false;
-        };
-
-        // Arrow key navigation within focus groups
-        if let KeyEvent::Down { key, .. } = &event {
-            let direction = match key {
-                Key::Left => Some(FocusDirection::Left),
-                Key::Right => Some(FocusDirection::Right),
-                Key::Up => Some(FocusDirection::Up),
-                Key::Down => Some(FocusDirection::Down),
-                _ => None,
-            };
-
-            if let Some(dir) = direction
-                && let Some(next_id) = self.navigate_in_group_from(focused_id, dir)
-            {
-                state.set_focus_visible(true);
-                if let Some(view) = self.find_view_recursive(&self.root, next_id)
-                    && let Some(key) = view.get_key()
-                {
-                    state.set_focused(Some(key.to_owned()));
-                }
-                return true;
-            }
-        }
-
-        // Space/Enter on focused element triggers click
-        if let KeyEvent::Down {
-            key: Key::Space | Key::Enter,
-            modifiers,
-        } = &event
-            && let Some(bounds) = self.get_bounds(focused_id)
-        {
-            let pointer_event = PointerEvent {
-                x: bounds.x + bounds.width / 2.0,
-                y: bounds.y + bounds.height / 2.0,
-                local_x: bounds.width / 2.0,
-                local_y: bounds.height / 2.0,
-                button: 0,
-                click_count: 1,
-                pointer_type: PointerType::Mouse,
-                modifiers: *modifiers,
-            };
-            if let Some(result) =
-                self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
-            {
-                return true;
-            }
-        }
-
-        match &event {
-            KeyEvent::Down { .. } => {
-                if let Some(result) =
-                    self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
-                {
-                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
-                }
-            }
-            KeyEvent::Up { .. } => {
-                if let Some(result) =
-                    self.call_key_handler(focused_id, |h| h.on_key_up.as_ref(), &event)
-                {
-                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
-                }
-            }
-            KeyEvent::Char { .. } => {}
-        }
-        false
-    }
-
-    /// Tab navigation using external focus state.
-    ///
-    /// Returns the ViewId of the next/previous focusable view based on
-    /// the currently focused view in `state`. Does not modify `state` -
-    /// caller should use the returned ViewId to update focus if desired.
-    ///
-    /// Views are ordered by (tab_index, tree_order). Views with
-    /// `tab_index(-1)` are skipped.
-    pub fn focus_next(
-        &self,
-        state: &super::InteractionContext,
-        reverse: bool,
-    ) -> Option<ViewId> {
-        let mut focusable = self.collect_focusable_views();
-        focusable.retain(|(_, tab_index, _, _, _)| *tab_index != Some(-1));
-
-        if focusable.is_empty() {
-            return None;
-        }
-
-        focusable.sort_by(|a, b| {
-            let a_idx = a.1.unwrap_or(i32::MAX);
-            let b_idx = b.1.unwrap_or(i32::MAX);
-            a_idx.cmp(&b_idx).then(a.2.cmp(&b.2))
-        });
-
-        // Find current position using external state
-        let current_pos = state.focused().and_then(|key| {
-            let view_id = self.find_view_by_key(key)?;
-            focusable.iter().position(|(vid, _, _, _, _)| *vid == view_id)
-        });
-
-        let next_pos = match (current_pos, reverse) {
-            (None, false) => 0,
-            (None, true) => focusable.len() - 1,
-            (Some(pos), false) => (pos + 1) % focusable.len(),
-            (Some(pos), true) => (pos + focusable.len() - 1) % focusable.len(),
-        };
-
-        Some(focusable[next_pos].0)
-    }
-
-    /// Spatial navigation that doesn't mutate internal focus state.
-    ///
-    /// Returns the ViewId of the nearest focusable view in the given direction.
-    fn navigate_in_group_from(
-        &self,
-        from_id: ViewId,
-        direction: FocusDirection,
-    ) -> Option<ViewId> {
-        let group = self
-            .find_view_recursive(&self.root, from_id)
-            .and_then(|v| v.focus_group.clone())?;
-
-        let focusable = self.collect_focusable_views();
-        let group_members: Vec<_> = focusable
-            .iter()
-            .filter(|(_, _, _, fg, _)| {
-                fg.as_ref()
-                    .is_some_and(|g| g == &group || g.starts_with(&format!("{}/", group)))
-            })
-            .collect();
-
-        if group_members.len() <= 1 {
-            return None;
-        }
-
-        let current = group_members
-            .iter()
-            .find(|(vid, _, _, _, _)| *vid == from_id)?;
-        let current_bounds = current.4;
-
-        self.find_nearest_in_direction(current_bounds, &group_members, from_id, direction)
-    }
-
-    // ==========================================================================
-    // Tab Navigation (internal helpers)
-    // ==========================================================================
-
-    /// Collects all focusable views with their metadata for tab ordering.
-    ///
-    /// Returns: Vec<(ViewId, tab_index, tree_order, focus_group, bounds)>
-    fn collect_focusable_views(&self) -> Vec<FocusableViewInfo> {
-        let mut result = Vec::new();
-        let mut tree_order = 0;
-        self.collect_focusable_recursive(&self.root, 0.0, 0.0, &mut tree_order, &mut result);
-        result
-    }
-
-    fn collect_focusable_recursive(
-        &self,
-        view: &View,
-        parent_x: f32,
-        parent_y: f32,
-        tree_order: &mut usize,
-        result: &mut Vec<FocusableViewInfo>,
-    ) {
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            *tree_order += 1;
-            for child in &view.children {
-                self.collect_focusable_recursive(child, parent_x, parent_y, tree_order, result);
-            }
-            return;
-        };
-        let Ok(layout) = self.layout.get_layout(node) else {
-            *tree_order += 1;
-            for child in &view.children {
-                self.collect_focusable_recursive(child, parent_x, parent_y, tree_order, result);
-            }
-            return;
-        };
-
-        let x = parent_x + layout.location.x;
-        let y = parent_y + layout.location.y;
-        let bounds = Rect::new(x, y, layout.size.width, layout.size.height);
-
-        if self.is_view_focusable(view) {
-            result.push((
-                view.id(),
-                view.tab_index,
-                *tree_order,
-                view.focus_group.clone(),
-                bounds,
-            ));
-        }
-
-        *tree_order += 1;
-
-        for child in &view.children {
-            self.collect_focusable_recursive(child, x, y, tree_order, result);
-        }
-    }
-
-    /// Checks if a view is focusable.
-    ///
-    /// A view is focusable if:
-    /// 1. `focusable` is not explicitly `Some(false)`, AND
-    /// 2. Has `on_click`, `on_focus`, `on_key_down`, or an interactive Role
-    fn is_view_focusable(&self, view: &View) -> bool {
-        // Explicit override takes precedence
-        if let Some(focusable) = view.focusable {
-            return focusable;
-        }
-
-        // Check for interactive handlers
-        if let Some(handlers) = &view.handlers
-            && (handlers.on_click.is_some()
-                || handlers.on_focus.is_some()
-                || handlers.on_key_down.is_some())
-        {
-            return true;
-        }
-
-        // Check for interactive role (requires a11y feature)
-        #[cfg(feature = "a11y")]
-        {
-            use crate::a11y::Role;
-            if matches!(
-                view.a11y.role,
-                Role::Button
-                    | Role::Checkbox
-                    | Role::RadioButton
-                    | Role::TextField
-                    | Role::Link
-                    | Role::Slider
-                    | Role::Tab
-                    | Role::MenuItem
-            ) {
-                return true;
-            }
-        }
-
-        false
-    }
-
-    // ==========================================================================
-    // Spatial Navigation (Focus Groups)
-    // ==========================================================================
-
-    /// Navigates focus within the current focus group using arrow keys.
-    ///
-    /// Arrow keys move focus based on visual position within the group.
-    /// Returns true if focus moved, false if at boundary or not in a group.
-    ///
-    fn find_nearest_in_direction(
-        &self,
-        from: Rect,
-        candidates: &[&FocusableViewInfo],
-        exclude: ViewId,
-        direction: FocusDirection,
-    ) -> Option<ViewId> {
-        let from_center_x = from.x + from.width / 2.0;
-        let from_center_y = from.y + from.height / 2.0;
-
-        candidates
-            .iter()
-            .filter(|(vid, _, _, _, _)| *vid != exclude)
-            .filter(|(_, _, _, _, bounds)| {
-                let c_center_x = bounds.x + bounds.width / 2.0;
-                let c_center_y = bounds.y + bounds.height / 2.0;
-
-                match direction {
-                    FocusDirection::Right => c_center_x > from_center_x,
-                    FocusDirection::Left => c_center_x < from_center_x,
-                    FocusDirection::Down => c_center_y > from_center_y,
-                    FocusDirection::Up => c_center_y < from_center_y,
-                }
-            })
-            .min_by(|a, b| {
-                let dist_a = self.directional_distance(from, a.4, direction);
-                let dist_b = self.directional_distance(from, b.4, direction);
-                dist_a
-                    .partial_cmp(&dist_b)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(vid, _, _, _, _)| *vid)
-    }
-
-    fn directional_distance(&self, from: Rect, to: Rect, direction: FocusDirection) -> f32 {
-        let from_cx = from.x + from.width / 2.0;
-        let from_cy = from.y + from.height / 2.0;
-        let to_cx = to.x + to.width / 2.0;
-        let to_cy = to.y + to.height / 2.0;
-
-        let dx = to_cx - from_cx;
-        let dy = to_cy - from_cy;
-
-        // Weight perpendicular distance more heavily to prefer aligned elements
-        match direction {
-            FocusDirection::Left | FocusDirection::Right => dx.abs() + dy.abs() * 2.0,
-            FocusDirection::Up | FocusDirection::Down => dy.abs() + dx.abs() * 2.0,
-        }
-    }
-
-    /// Returns the cursor style for the specified view.
-    ///
-    /// Returns the default cursor style if the view doesn't exist.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Get cursor for hovered view
-    /// if let Some(hovered_key) = state.hovered() {
-    ///     if let Some(view_id) = tree.find_view_by_key(hovered_key) {
-    ///         let cursor = tree.cursor_for_view(view_id);
-    ///         window.set_cursor(cursor.to_winit());
-    ///     }
-    /// }
-    /// ```
-    pub fn cursor_for_view(&self, view_id: ViewId) -> crate::api::CursorStyle {
-        self.find_view_recursive(&self.root, view_id)
-            .map(|view| view.style.cursor)
-            .unwrap_or_default()
-    }
-
-    /// Captures pointer events to a specific view (for drag operations).
-    pub fn capture_pointer(&mut self, view_id: ViewId) {
-        self.captured_view = Some(view_id);
-    }
-
-    /// Releases pointer capture.
-    pub fn release_pointer(&mut self) {
-        self.captured_view = None;
-    }
-
-    /// Returns the view that has captured pointer events, if any.
-    pub fn captured(&self) -> Option<ViewId> {
-        self.captured_view
-    }
-
-    /// Sets the double-click interval.
-    pub fn set_double_click_interval(&mut self, interval: Duration) {
-        self.double_click_interval = interval;
-    }
-
-    /// Sets the maximum distance for multi-click detection.
-    pub fn set_double_click_distance(&mut self, distance: f32) {
-        self.double_click_distance = distance;
-    }
-
-    // ==========================================================================
-    // Winit Integration
-    // ==========================================================================
-
-    /// Sets the scale factor for physical-to-logical coordinate conversion.
-    ///
-    /// This is automatically called by [`handle_window_event`](Self::handle_window_event)
-    /// when receiving `ScaleFactorChanged` events, but can be set manually if needed.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Set scale factor manually (e.g., from window creation)
-    /// view_tree.set_scale_factor(2.0);
-    /// ```
-    #[inline]
-    pub fn set_scale_factor(&mut self, scale: f32) {
-        self.scale_factor = scale;
-    }
-
-    /// Returns the current scale factor.
-    #[inline]
-    pub fn scale_factor(&self) -> f32 {
-        self.scale_factor
-    }
-
-    /// Returns `PlatformOutput` with the cursor style based on hover state.
-    ///
-    /// This is used internally by [`handle_window_event`](Self::handle_window_event)
-    /// to provide cursor feedback after pointer events.
-    #[inline]
-    pub fn platform_output(&self, state: &super::InteractionContext) -> PlatformOutput {
-        let cursor = state
-            .hovered()
-            .and_then(|key| self.find_view_by_key(key))
-            .map(|id| self.cursor_for_view(id))
-            .unwrap_or_default();
-        PlatformOutput::with_cursor(Some(cursor))
-    }
-
-    /// Handles winit window events, converting and dispatching to the appropriate handlers.
-    ///
-    /// This method eliminates the boilerplate of manually converting winit events to
-    /// lumina events. It handles:
-    ///
-    /// - `ScaleFactorChanged` - updates internal scale factor
-    /// - `ModifiersChanged` - tracks modifier key state
-    /// - `CursorMoved` - dispatches pointer move events
-    /// - `MouseInput` - dispatches pointer down/up events with click counting
-    /// - `MouseWheel` - dispatches scroll events
-    /// - `KeyboardInput` - dispatches key events
-    /// - `Ime` - dispatches IME composition events
-    ///
-    /// Returns `Some(PlatformOutput)` if the event was handled, `None` otherwise.
-    /// The `PlatformOutput` contains cursor changes and other platform feedback.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// fn window_event(&mut self, event: WindowEvent) {
-    ///     // Renderer handles its concerns (resize, scale factor, cursor for late-latching)
-    ///     if let Some(renderer) = &mut self.renderer {
-    ///         renderer.handle_window_event(&event);
-    ///     }
-    ///
-    ///     // ViewTree handles its concerns (input dispatch, interaction state)
-    ///     if let Some(tree) = &mut self.view_tree {
-    ///         if let Some(output) = tree.handle_window_event(&mut self.interaction_state, &event) {
-    ///             if let Some(cursor) = output.cursor {
-    ///                 window.set_cursor(cursor.to_winit());
-    ///             }
-    ///         }
-    ///     }
-    /// }
-    /// ```
-    pub fn handle_window_event(
-        &mut self,
-        state: &mut super::InteractionContext,
-        event: &winit::event::WindowEvent,
-    ) -> Option<PlatformOutput> {
-        use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-        use winit::keyboard::PhysicalKey;
-
-        match event {
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.set_scale_factor(*scale_factor as f32);
-                Some(PlatformOutput::default())
-            }
-
-            WindowEvent::ModifiersChanged(modifiers) => {
-                let state = modifiers.state();
-                self.modifiers = Modifiers {
-                    shift: state.shift_key(),
-                    ctrl: state.control_key(),
-                    alt: state.alt_key(),
-                    meta: state.super_key(),
-                };
-                Some(PlatformOutput::default())
-            }
-
-            WindowEvent::CursorMoved { position, .. } => {
-                // Convert physical to logical coordinates
-                let x = position.x as f32 / self.scale_factor;
-                let y = position.y as f32 / self.scale_factor;
-                self.cursor_position = (x, y);
-
-                let event = PointerEvent {
-                    x,
-                    y,
-                    local_x: 0.0, // Computed by call_handler when dispatched
-                    local_y: 0.0,
-                    button: 0,
-                    click_count: 0,
-                    pointer_type: PointerType::Mouse,
-                    modifiers: self.modifiers,
-                };
-                self.handle_pointer_event(state, event, PointerEventKind::Move);
-                Some(self.platform_output(state))
-            }
-
-            WindowEvent::MouseInput {
-                state: element_state,
-                button,
-                ..
-            } => {
-                let button_num = match button {
-                    MouseButton::Left => 0,
-                    MouseButton::Right => 1,
-                    MouseButton::Middle => 2,
-                    MouseButton::Back => 3,
-                    MouseButton::Forward => 4,
-                    MouseButton::Other(n) => *n as u8,
-                };
-
-                let kind = match element_state {
-                    ElementState::Pressed => PointerEventKind::Down,
-                    ElementState::Released => PointerEventKind::Up,
-                };
-
-                // Calculate click count for multi-click detection
-                let click_count = if *element_state == ElementState::Pressed {
-                    self.update_click_count(button_num)
-                } else {
-                    self.click_count
-                };
-
-                let event = PointerEvent {
-                    x: self.cursor_position.0,
-                    y: self.cursor_position.1,
-                    local_x: 0.0, // Computed by call_handler when dispatched
-                    local_y: 0.0,
-                    button: button_num,
-                    click_count,
-                    pointer_type: PointerType::Mouse,
-                    modifiers: self.modifiers,
-                };
-                self.handle_pointer_event(state, event, kind);
-                Some(self.platform_output(state))
-            }
-
-            WindowEvent::MouseWheel { delta, .. } => {
-                let (delta_x, delta_y, precise) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (*x * 40.0, *y * 40.0, false),
-                    MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32, true),
-                };
-
-                let scroll_event = ScrollEvent {
-                    x: self.cursor_position.0,
-                    y: self.cursor_position.1,
-                    delta_x,
-                    delta_y,
-                    precise,
-                    modifiers: self.modifiers,
-                };
-                self.handle_scroll_event(state, scroll_event);
-                Some(PlatformOutput::default())
-            }
-
-            WindowEvent::KeyboardInput {
-                event: key_input, ..
-            } => {
-                let PhysicalKey::Code(code) = key_input.physical_key else {
-                    return None;
-                };
-
-                let key = Key::from_winit(code)?;
-
-                let key_event = match key_input.state {
-                    ElementState::Pressed => KeyEvent::down(key, self.modifiers),
-                    ElementState::Released => KeyEvent::up(key, self.modifiers),
-                };
-                self.handle_key_event(state, key_event);
-                Some(PlatformOutput::default())
-            }
-
-            // IME is handled differently on WASM (via WebIme bridge)
-            #[cfg(not(target_arch = "wasm32"))]
-            WindowEvent::Ime(ime) => {
-                use crate::api::ime::ImeEvent;
-                let ime_event = ImeEvent::from_winit(ime);
-                self.handle_ime_event(state, ime_event);
-                Some(PlatformOutput::default())
-            }
-
-            _ => None,
-        }
-    }
-
-    /// Updates click count based on timing, position, and button.
-    ///
-    /// Returns the new click count (1 for single click, 2 for double, 3 for triple).
-    fn update_click_count(&mut self, button: u8) -> u8 {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last_click_time);
-
-        let dx = self.cursor_position.0 - self.last_click_pos.0;
-        let dy = self.cursor_position.1 - self.last_click_pos.1;
-        let distance = (dx * dx + dy * dy).sqrt();
-
-        // Check if this is a continuation of a click sequence
-        let is_continuation = button == self.last_click_button
-            && elapsed < self.double_click_interval
-            && distance < self.double_click_distance;
-
-        self.last_click_time = now;
-        self.last_click_pos = self.cursor_position;
-        self.last_click_button = button;
-
-        if is_continuation {
-            // Cycle through 1, 2, 3, then back to 1
-            self.click_count = if self.click_count >= 3 {
-                1
-            } else {
-                self.click_count + 1
-            };
-        } else {
-            self.click_count = 1;
-        }
-
-        self.click_count
-    }
-
-    /// Handles IME (Input Method Editor) events for the focused view.
-    ///
-    /// Dispatches IME events to the focused view's `on_ime` handler if present.
-    /// This is called internally by [`handle_window_event`](Self::handle_window_event).
-    pub fn handle_ime_event(
-        &mut self,
-        state: &super::InteractionContext,
-        event: crate::api::ime::ImeEvent,
-    ) {
-        let Some(focused_key) = state.focused() else {
-            return;
-        };
-
-        let Some(focused_id) = self.find_view_by_key(focused_key) else {
-            return;
-        };
-
-        let Some(view) = self.find_view_recursive(&self.root, focused_id) else {
-            return;
-        };
-
-        if let Some(ref handlers) = view.handlers
-            && let Some(ref on_ime) = handlers.on_ime
-        {
-            let _ = on_ime(&event);
-        }
     }
 
     // ==========================================================================
