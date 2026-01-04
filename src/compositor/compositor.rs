@@ -1579,14 +1579,15 @@ impl Compositor {
             self.state.current_max_z = Some(render_data.max_z);
 
             // Upload ALL sorted quads to GPU buffer ONCE
-            // Use global max_z for consistent normalization between quads and text
+            // Use global z range for consistent normalization between quads and text
             if !render_data.sorted_quads.is_empty() {
                 let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_max_z(
+                self.state.scale_and_upload_to_buffer_with_z_range(
                     &queue,
                     &mut resources.background_buffer,
                     &render_data.sorted_quads,
+                    Some(render_data.min_z),
                     Some(render_data.max_z),
                 );
             }

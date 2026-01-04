@@ -459,16 +459,18 @@ impl Compositor {
                 );
             }
 
-            // Store global max_z for text rendering functions to use
+            // Store global z range for text rendering functions to use
+            self.state.current_min_z = Some(render_data.min_z);
             self.state.current_max_z = Some(render_data.max_z);
 
             // Upload ALL sorted quads to GPU buffer ONCE
             if !render_data.sorted_quads.is_empty() {
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_max_z(
+                self.state.scale_and_upload_to_buffer_with_z_range(
                     queue,
                     &mut resources.background_buffer,
                     &render_data.sorted_quads,
+                    Some(render_data.min_z),
                     Some(render_data.max_z),
                 );
             }
@@ -619,12 +621,13 @@ impl Compositor {
             }
 
             // Normalize z_index values and upload ALL text instances ONCE
+            // Use full z range to support negative z-indices
+            let min_z = render_data.min_z;
             let max_z = render_data.max_z;
-            let z_scale = if max_z > 0.0 { 0.999 / max_z } else { 1.0 };
 
             if !self.state.scaled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -641,7 +644,7 @@ impl Compositor {
 
             if !self.state.scaled_styled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -659,7 +662,7 @@ impl Compositor {
             // Upload vibrant text instances
             if !self.state.scaled_vibrant_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -942,16 +945,18 @@ impl Compositor {
                 );
             }
 
-            // Store global max_z for text rendering functions to use
+            // Store global z range for text rendering functions to use
+            self.state.current_min_z = Some(render_data.min_z);
             self.state.current_max_z = Some(render_data.max_z);
 
             // Upload ALL sorted quads to GPU buffer ONCE
             if !render_data.sorted_quads.is_empty() {
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_max_z(
+                self.state.scale_and_upload_to_buffer_with_z_range(
                     queue,
                     &mut resources.background_buffer,
                     &render_data.sorted_quads,
+                    Some(render_data.min_z),
                     Some(render_data.max_z),
                 );
             }
@@ -1059,12 +1064,12 @@ impl Compositor {
             }
 
             // Normalize z_index values and upload ALL text instances ONCE
+            let min_z = render_data.min_z;
             let max_z = render_data.max_z;
-            let z_scale = if max_z > 0.0 { 0.999 / max_z } else { 1.0 };
 
             if !self.state.scaled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
@@ -1074,7 +1079,7 @@ impl Compositor {
 
             if !self.state.scaled_styled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let styled_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
@@ -1084,7 +1089,7 @@ impl Compositor {
 
             if !self.state.scaled_vibrant_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
@@ -1561,14 +1566,14 @@ impl Compositor {
             }
 
             // Normalize z_index values for both background and foreground
-            // Use combined max_z for consistent normalization across all text
+            // Use combined z range for consistent normalization across all text
+            let min_z = bg_render_data.min_z.min(fg_render_data.min_z);
             let max_z = bg_render_data.max_z.max(fg_render_data.max_z);
-            let z_scale = if max_z > 0.0 { 0.999 / max_z } else { 1.0 };
 
             // Normalize and upload plain text instances
             if !self.state.scaled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -1586,7 +1591,7 @@ impl Compositor {
             // Normalize and upload styled text instances
             if !self.state.scaled_styled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -1604,7 +1609,7 @@ impl Compositor {
             // Normalize and upload vibrant text instances
             if !self.state.scaled_vibrant_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -1635,16 +1640,16 @@ impl Compositor {
             )
         };
 
-        // Upload background quads to dedicated buffer
+        // Upload background quads to dedicated buffer (must use sorted data to match batch indices)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, &bg_render_data.sorted_quads);
         }
 
-        // Upload foreground quads to dedicated buffer
+        // Upload foreground quads to dedicated buffer (must use sorted data to match batch indices)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, foreground_instances);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, &fg_render_data.sorted_quads);
         }
 
         // =========================================================================
@@ -2322,25 +2327,26 @@ impl Compositor {
 
             // Sort background quads + text together
             let bg_render_data = SortedRenderData::from_items(instances, background_text);
-            self.state.current_max_z = Some(bg_render_data.max_z.max(
-                foreground_instances.iter().map(|q| q.position[2]).fold(0.0f32, f32::max)
-            ).max(
-                foreground_text.iter().map(|t| t.z_index).fold(0.0f32, f32::max)
-            ));
-
-            // Upload background quads
-            if !bg_render_data.sorted_quads.is_empty() {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, &bg_render_data.sorted_quads);
-            }
 
             // Sort foreground quads + text together
             let fg_render_data = SortedRenderData::from_items(foreground_instances, foreground_text);
 
-            // Upload foreground quads
+            // Compute combined z range for consistent normalization
+            self.state.current_min_z = Some(bg_render_data.min_z.min(fg_render_data.min_z));
+            self.state.current_max_z = Some(bg_render_data.max_z.max(fg_render_data.max_z));
+            let min_z = self.state.current_min_z.unwrap();
+            let max_z = self.state.current_max_z.unwrap();
+
+            // Upload background quads with consistent z normalization
+            if !bg_render_data.sorted_quads.is_empty() {
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                self.state.scale_and_upload_to_buffer_with_z_range(queue, &mut resources.background_buffer, &bg_render_data.sorted_quads, Some(min_z), Some(max_z));
+            }
+
+            // Upload foreground quads with consistent z normalization
             if !fg_render_data.sorted_quads.is_empty() {
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, &fg_render_data.sorted_quads);
+                self.state.scale_and_upload_to_buffer_with_z_range(queue, &mut resources.foreground_buffer, &fg_render_data.sorted_quads, Some(min_z), Some(max_z));
             }
 
             // Upload solid regions
@@ -2428,12 +2434,12 @@ impl Compositor {
             }
 
             // Normalize and upload all text instances ONCE
+            let min_z = self.state.current_min_z.unwrap_or(0.0);
             let max_z = self.state.current_max_z.unwrap_or(1.0);
-            let z_scale = if max_z > 0.0 { 0.999 / max_z } else { 1.0 };
 
             if !self.state.scaled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
@@ -2443,7 +2449,7 @@ impl Compositor {
 
             if !self.state.scaled_styled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
@@ -2453,7 +2459,7 @@ impl Compositor {
 
             if !self.state.scaled_vibrant_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] *= z_scale;
+                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;

@@ -35,6 +35,28 @@ impl RenderItem {
     }
 }
 
+/// Normalizes a z-index value to the [0.0005, 0.9995] range for GPU depth buffer.
+///
+/// This function maps any z-index range (including negative values) to the valid
+/// WebGPU depth range, ensuring correct rendering regardless of the absolute z values.
+///
+/// # Arguments
+/// * `z` - The z-index value to normalize
+/// * `min_z` - Minimum z-index in the scene
+/// * `max_z` - Maximum z-index in the scene
+///
+/// # Returns
+/// Normalized z value in [0.0005, 0.9995], or 0.5 if all z values are equal.
+#[inline]
+pub fn normalize_z(z: f32, min_z: f32, max_z: f32) -> f32 {
+    let z_range = max_z - min_z;
+    if z_range > 0.0 {
+        ((z - min_z) / z_range) * 0.999 + 0.0005
+    } else {
+        0.5 // All same z, use constant
+    }
+}
+
 /// A batch of consecutive render items of the same type.
 ///
 /// Items are grouped into batches to minimize pipeline switches during rendering.
@@ -111,6 +133,8 @@ pub struct SortedRenderData {
     pub sorted_quads: Vec<QuadInstance>,
     /// Batches in z-sorted order. Quad batches reference ranges in `sorted_quads`.
     pub batches: Vec<RenderBatch>,
+    /// Minimum z-index across ALL items (quads and text) for consistent normalization.
+    pub min_z: f32,
     /// Maximum z-index across ALL items (quads and text) for consistent normalization.
     pub max_z: f32,
 }
@@ -134,11 +158,18 @@ impl SortedRenderData {
     /// # Returns
     /// Sorted render data with quads buffer and batch list.
     pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>) -> Self {
-        // Compute global max z-index across ALL items for consistent normalization
-        let max_z = {
-            let quad_max = quads.iter().map(|q| q.position[2]).fold(1.0_f32, |a, b| a.max(b));
-            let text_max = text.iter().map(|t| t.z_index).fold(1.0_f32, |a, b| a.max(b));
-            quad_max.max(text_max)
+        // Compute global min/max z-index across ALL items for consistent normalization
+        let (min_z, max_z) = {
+            let quad_min = quads.iter().map(|q| q.position[2]).fold(f32::INFINITY, |a, b| a.min(b));
+            let quad_max = quads.iter().map(|q| q.position[2]).fold(f32::NEG_INFINITY, |a, b| a.max(b));
+            let text_min = text.iter().map(|t| t.z_index).fold(f32::INFINITY, |a, b| a.min(b));
+            let text_max = text.iter().map(|t| t.z_index).fold(f32::NEG_INFINITY, |a, b| a.max(b));
+            let min = quad_min.min(text_min);
+            let max = quad_max.max(text_max);
+            // Handle empty case: default to 0.0 for both
+            let min = if min.is_infinite() { 0.0 } else { min };
+            let max = if max.is_infinite() { 0.0 } else { max };
+            (min, max)
         };
 
         // Collect all items with their z-indices
@@ -201,6 +232,7 @@ impl SortedRenderData {
         Self {
             sorted_quads,
             batches,
+            min_z,
             max_z,
         }
     }
@@ -463,6 +495,10 @@ pub struct CompositorState {
     /// This stores the configured value so lazy init uses the right capacity.
     pub max_backdrop_regions: usize,
 
+    /// Global min z-index for consistent normalization between quads and text.
+    /// Set before rendering interleaved quads/text, used by text rendering functions.
+    pub current_min_z: Option<f32>,
+
     /// Global max z-index for consistent normalization between quads and text.
     /// Set before rendering interleaved quads/text, used by text rendering functions.
     pub current_max_z: Option<f32>,
@@ -512,6 +548,7 @@ impl CompositorState {
             #[cfg(feature = "text")]
             queued_text: Vec::new(),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,
+            current_min_z: None,
             current_max_z: None,
             feedback_config: None,
             feedback_buffer_index: 0,
@@ -537,18 +574,19 @@ impl CompositorState {
         buffer: &mut InstanceBuffer,
         quads: &[QuadInstance],
     ) -> usize {
-        self.scale_and_upload_to_buffer_with_max_z(queue, buffer, quads, None)
+        self.scale_and_upload_to_buffer_with_z_range(queue, buffer, quads, None, None)
     }
 
-    /// Same as `scale_and_upload_to_buffer` but with explicit max_z for consistent normalization.
+    /// Same as `scale_and_upload_to_buffer` but with explicit z range for consistent normalization.
     ///
-    /// When quads and text are interleaved, pass the global max_z from `SortedRenderData`
+    /// When quads and text are interleaved, pass the global min_z and max_z from `SortedRenderData`
     /// to ensure both use the same z-normalization scale.
-    pub fn scale_and_upload_to_buffer_with_max_z(
+    pub fn scale_and_upload_to_buffer_with_z_range(
         &mut self,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
         quads: &[QuadInstance],
+        global_min_z: Option<f32>,
         global_max_z: Option<f32>,
     ) -> usize {
         if quads.is_empty() {
@@ -556,10 +594,15 @@ impl CompositorState {
             return 0;
         }
 
-        // Use provided max_z or compute from quads alone
-        let max_z = global_max_z.unwrap_or_else(|| {
-            quads.iter().map(|q| q.position[2]).fold(1.0_f32, |acc, z| acc.max(z))
+        // Use provided z range or compute from quads alone
+        let min_z = global_min_z.unwrap_or_else(|| {
+            quads.iter().map(|q| q.position[2]).fold(f32::INFINITY, |acc, z| acc.min(z))
         });
+        let max_z = global_max_z.unwrap_or_else(|| {
+            quads.iter().map(|q| q.position[2]).fold(f32::NEG_INFINITY, |acc, z| acc.max(z))
+        });
+        let min_z = if min_z.is_infinite() { 0.0 } else { min_z };
+        let max_z = if max_z.is_infinite() { 0.0 } else { max_z };
 
         // Cache values before closure
         let needs_scaling = self.needs_scaling();
@@ -573,13 +616,9 @@ impl CompositorState {
             } else {
                 *q
             };
-            // Normalize z to [0, 1] range to avoid GPU clipping
-            // Add small offset to ensure z > 0 for proper ordering
-            scaled.position[2] = if max_z > 0.0 {
-                (q.position[2] / max_z) * 0.999 + 0.0005
-            } else {
-                0.5
-            };
+            // Normalize z to [0.0005, 0.9995] range to avoid GPU clipping
+            // Supports negative z-indices by shifting the entire range
+            scaled.position[2] = normalize_z(q.position[2], min_z, max_z);
             scaled
         }));
         buffer.upload(queue, &self.scaled_quad_buffer)
