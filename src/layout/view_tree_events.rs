@@ -209,10 +209,27 @@ impl ViewTree {
             };
 
             if hit {
+                // Transform screen coordinates to overlay-local coordinates
+                let local_event = if let Some(transform) = self.overlays[i].tree.transform() {
+                    if let Some((local_x, local_y)) =
+                        transform.inverse_transform(event.x, event.y, &local_bounds)
+                    {
+                        PointerEvent {
+                            x: local_x,
+                            y: local_y,
+                            ..event
+                        }
+                    } else {
+                        event // Zero scale - shouldn't happen if hit was true
+                    }
+                } else {
+                    event // No transform = identity
+                };
+
                 // Overlays share the external InteractionContext
                 self.overlays[i]
                     .tree
-                    .handle_pointer_event(state, event, kind);
+                    .handle_pointer_event(state, local_event, kind);
                 return true;
             }
 
@@ -431,10 +448,27 @@ impl ViewTree {
             };
 
             if hit {
+                // Transform screen coordinates to overlay-local coordinates
+                let local_event = if let Some(transform) = self.overlays[i].tree.transform() {
+                    if let Some((local_x, local_y)) =
+                        transform.inverse_transform(event.x, event.y, &local_bounds)
+                    {
+                        ScrollEvent {
+                            x: local_x,
+                            y: local_y,
+                            ..event
+                        }
+                    } else {
+                        event // Zero scale - shouldn't happen if hit was true
+                    }
+                } else {
+                    event // No transform = identity
+                };
+
                 // Overlays share the external InteractionContext
                 self.overlays[i]
                     .tree
-                    .handle_scroll_event(state, event);
+                    .handle_scroll_event(state, local_event);
                 return true;
             }
 

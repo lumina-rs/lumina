@@ -12,15 +12,6 @@ use lumina::backend::buffers::QuadInstance;
 use lumina::compositor::{FeedbackConfig, WarpMode};
 use lumina::testing::CompositorTestHarness;
 
-/// Create a bright colored quad that will show feedback effects clearly.
-fn create_center_square(color: Color) -> Vec<QuadInstance> {
-    vec![QuadInstance::new()
-        .at(150.0, 100.0)
-        .size(100.0, 100.0)
-        .color(color)
-        .corner_radii([8.0, 8.0, 8.0, 8.0])]
-}
-
 /// Create a set of colorful shapes to show feedback effects.
 fn create_colorful_scene() -> Vec<QuadInstance> {
     vec![
