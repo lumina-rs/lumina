@@ -298,6 +298,13 @@ impl App {
             backdrop_config.displacement_shape = config.shape as u32;
             backdrop_config.displacement_strength = config.strength;
             backdrop_config.displacement_ior = config.ior;
+            // Use iOS-style squircle corners (0.6) for lens effects
+            // This provides G2+ continuous curvature, eliminating diagonal artifacts
+            if config.shape == DisplacementShape::ConvexLens
+                || config.shape == DisplacementShape::ConcaveLens
+            {
+                backdrop_config.corner_smoothing = 0.6;
+            }
 
             // Panel with backdrop blur and displacement
             let material = Material::new()

@@ -710,6 +710,21 @@ impl Material {
         self.inner.displacement_shape = config.displacement_shape;
         self.inner.displacement_strength = config.displacement_strength;
         self.inner.displacement_ior = config.displacement_ior;
+        // Copy corner smoothing from config, but only if explicitly set (non-zero)
+        // This allows .corner_smoothing(0.6).backdrop_blur(config) to work
+        if config.corner_smoothing > 0.0 {
+            self.inner.corner_smoothing = config.corner_smoothing;
+        }
+
+        // Warn if lens effects used without squircle corners (causes diagonal artifacts)
+        let is_lens = config.displacement_shape == 1 || config.displacement_shape == 2;
+        if is_lens && self.inner.corner_smoothing < 0.5 {
+            log::warn!(
+                "Lens displacement (ConvexLens/ConcaveLens) without corner_smoothing >= 0.5 \
+                 will show diagonal artifacts. Use .corner_smoothing(0.6) or set \
+                 BackdropConfig.corner_smoothing = 0.6 for G2+ continuous corners."
+            );
+        }
         self
     }
 
@@ -958,22 +973,41 @@ impl Material {
     /// * `strength` - Magnification amount (0.0-0.5, typical: 0.1-0.2)
     /// * `ior` - Index of refraction (1.0-2.0, glass ≈ 1.5)
     ///
+    /// # Corner Smoothing for Lens Effects
+    ///
+    /// **Important:** `ConvexLens` and `ConcaveLens` require `corner_smoothing >= 0.5`
+    /// to avoid diagonal artifacts. Standard rounded rectangles have curvature
+    /// discontinuities that cause visible "pinch" patterns in the refraction.
+    ///
+    /// Use `.corner_smoothing(0.6)` for iOS-style squircle corners, or use the
+    /// [`Material::liquid_glass()`] preset which includes this automatically.
+    ///
     /// # Example
     /// ```ignore
-    /// // Liquid Glass with convex lens distortion
+    /// // Liquid Glass with convex lens (includes corner smoothing)
     /// Material::liquid_glass()
-    ///     .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
-    ///     .corner_smoothing(0.6)
     ///
-    /// // Subtle magnification
+    /// // Manual setup with proper corner smoothing
     /// Material::new()
+    ///     .corner_smoothing(0.6)  // Required for lens effects!
     ///     .backdrop_blur_simple(1.0, Color::WHITE.with_alpha(0.1))
-    ///     .displacement(DisplacementShape::ConvexLens, 0.08, 1.3)
+    ///     .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
     /// ```
     pub fn displacement(mut self, shape: DisplacementShape, strength: f32, ior: f32) -> Self {
         self.inner.displacement_shape = shape as u32;
         self.inner.displacement_strength = strength.clamp(0.0, 1.0);
         self.inner.displacement_ior = ior.clamp(1.0, 3.0);
+
+        // Warn if lens effects used without squircle corners (causes diagonal artifacts)
+        let is_lens = shape == DisplacementShape::ConvexLens || shape == DisplacementShape::ConcaveLens;
+        if is_lens && self.inner.corner_smoothing < 0.5 {
+            log::warn!(
+                "Lens displacement ({:?}) without corner_smoothing >= 0.5 will show diagonal \
+                 artifacts. Call .corner_smoothing(0.6) before .displacement() for G2+ \
+                 continuous corners.",
+                shape
+            );
+        }
         self
     }
 

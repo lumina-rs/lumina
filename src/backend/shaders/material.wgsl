@@ -171,13 +171,21 @@ fn triangular_noise(p: vec2<f32>) -> f32 {
     return (r1 + r2) - 1.0;  // Range: -1 to 1, triangular distribution
 }
 
-// Sample blue noise from texture
+// Sample blue noise from texture (screen-space coordinates)
 // Blue noise has energy concentrated at high frequencies, producing
 // perceptually smoother dithering than white noise.
 fn sample_blue_noise(screen_pos: vec2<f32>) -> f32 {
     // Use repeat sampler for seamless tiling
     // Divide by 64 to convert pixel coords to 0-1 UV range for the 64x64 texture
     let uv = screen_pos / 64.0;
+    let value = textureSample(blue_noise_texture, blue_noise_sampler, uv).r;
+    // Convert from 0-1 to -1 to 1 range, centered at 0
+    return value * 2.0 - 1.0;
+}
+
+// Sample blue noise at arbitrary UV coordinates (for displacement effects)
+// The 64x64 texture tiles seamlessly, so we can use any UV scale.
+fn sample_blue_noise_uv(uv: vec2<f32>) -> f32 {
     let value = textureSample(blue_noise_texture, blue_noise_sampler, uv).r;
     // Convert from 0-1 to -1 to 1 range, centered at 0
     return value * 2.0 - 1.0;
@@ -206,37 +214,212 @@ fn apply_noise(color: vec3<f32>, screen_pos: vec2<f32>, intensity: f32, stable: 
 // ============================================================================
 // UV Displacement Functions (Liquid Glass)
 // ============================================================================
-
-// Convex lens displacement - center magnifies, edges compress
-// This simulates looking through a thick convex glass lens.
 //
-// Parameters:
-// - uv: UV coordinate relative to element (0-1 range, where 0.5,0.5 is center)
-// - strength: Magnification amount (0.0-0.5 typical)
-// - ior: Index of refraction (1.0=air, 1.5=glass, 2.0=crystal)
+// Apple's Liquid Glass uses SDF-based refraction:
+// 1. Compute SDF gradient to get surface normal direction (X, Y)
+// 2. Z component of normal based on distance-to-edge (curvature)
+// 3. Apply Snell's law refraction using the computed 3D normal
 //
-// Returns: Displaced UV coordinate for sampling the backdrop
-fn displacement_convex_lens(uv: vec2<f32>, strength: f32, ior: f32) -> vec2<f32> {
-    // Calculate position relative to center (range -0.5 to 0.5)
-    let center = vec2<f32>(0.5);
-    let to_center = center - uv;
-    let dist = length(to_center);
+// This approach works for ANY shape because it's based on the SDF, not geometry.
+// References:
+// - https://imadr.me/liquid-glass/
+// - https://iquilezles.org/articles/normalsSDF/
 
-    // Convex lens formula: magnification decreases from center to edge
-    // At center (dist=0): magnification = 1 + strength * (ior - 1)
-    // At edge (dist=0.5): magnification approaches 1.0
-    // This creates the "looking through glass" effect
-    let magnification = 1.0 + strength * (ior - 1.0) * (1.0 - dist * 2.0);
+// Compute 2D SDF gradient via central differences
+// This gives the direction perpendicular to the shape's edge at any point.
+// Works for ANY shape - rounded rects, circles, polygons, etc.
+fn sdf_gradient(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, smoothing: f32) -> vec2<f32> {
+    let eps = 1.0; // 1 pixel for screen-space gradient
+    let h = vec2<f32>(eps, 0.0);
 
-    // Apply magnification by scaling the offset from center
-    // Divide (not multiply) to achieve magnification (content appears larger)
-    let displaced = center + (uv - center) / max(magnification, 0.1);
+    // Central differences: gradient = (f(p+h) - f(p-h)) / 2h
+    // Division by 2h omitted since we normalize anyway
+    let gx = sd_rounded_box_smooth(p + h.xy, half_size, radii, smoothing)
+           - sd_rounded_box_smooth(p - h.xy, half_size, radii, smoothing);
+    let gy = sd_rounded_box_smooth(p + h.yx, half_size, radii, smoothing)
+           - sd_rounded_box_smooth(p - h.yx, half_size, radii, smoothing);
 
-    return displaced;
+    return vec2<f32>(gx, gy);
 }
 
-// Concave lens displacement - center shrinks, edges expand (fisheye)
-// Opposite of convex lens - creates a peephole/security camera effect.
+// Build a 3D normal from SDF for glass refraction
+// - XY: SDF gradient (direction away from edge)
+// - Z: Based on distance to edge (creates the "dome" shape)
+fn sdf_to_normal(sdf_dist: f32, gradient: vec2<f32>, thickness: f32) -> vec3<f32> {
+    // Normalize the 2D gradient
+    let grad_len = length(gradient);
+    let grad_normalized = select(vec2<f32>(0.0), gradient / grad_len, grad_len > 0.001);
+
+    // Z component: Creates the lens curvature profile
+    // At center (large negative SDF): Z ≈ 1 (flat, looking straight through)
+    // At edge (SDF ≈ 0): Z ≈ 0 (steep angle, strong refraction)
+    // The thickness parameter controls how "domed" the glass appears
+    let edge_proximity = 1.0 - smoothstep(-thickness, 0.0, sdf_dist);
+    let z = edge_proximity;
+
+    // Combine into 3D normal (pointing "outward" from the glass surface)
+    // XY components are stronger near edges, Z is stronger at center
+    let xy_strength = 1.0 - edge_proximity;
+    return normalize(vec3<f32>(grad_normalized * xy_strength, z));
+}
+
+// Compute UV displacement using Snell's law refraction
+// Constructs proper 3D refraction from view direction through tilted surface.
+//
+// normal: 3D surface normal from SDF (XY = gradient direction, Z = flatness)
+// ior: index of refraction (1.5 = glass)
+// strength: overall effect strength (scales the UV offset)
+fn compute_refraction_offset(normal: vec3<f32>, ior: f32, strength: f32) -> vec2<f32> {
+    // View direction: from camera toward surface (looking into the screen)
+    // This is the incident ray for refraction
+    let incident = vec3<f32>(0.0, 0.0, -1.0);
+
+    // Snell's law: eta = n1/n2 (air to glass)
+    let eta = 1.0 / ior;
+
+    // Cosine of incident angle: cos_i = dot(-I, N)
+    // With I = (0,0,-1) and N pointing toward viewer, this gives positive values
+    let cos_i = dot(-incident, normal);
+
+    // Check for valid refraction (cos_i should be positive)
+    if cos_i <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+
+    // Snell's law: sin²(θt) = η² * sin²(θi) = η² * (1 - cos²(θi))
+    let sin_t2 = eta * eta * (1.0 - cos_i * cos_i);
+
+    // Check for total internal reflection
+    if sin_t2 > 1.0 {
+        return vec2<f32>(0.0);
+    }
+
+    let cos_t = sqrt(1.0 - sin_t2);
+
+    // Refracted direction: R = η*I + (η*cos_i - cos_t)*N
+    let refracted = eta * incident + (eta * cos_i - cos_t) * normal;
+
+    // The XY components of the refracted vector give the UV offset direction
+    // Scale by strength for artistic control
+    return refracted.xy * strength;
+}
+
+// Convex lens displacement - SDF-based refraction (Apple Liquid Glass style)
+// Uses SDF gradient for surface normal, Snell's law for refraction.
+// Reference: https://imadr.me/liquid-glass/
+//
+// Parameters:
+// - uv: UV coordinate relative to element (0-1 range)
+// - strength: Refraction strength (0.0-1.0)
+// - ior: Index of refraction (1.5 = glass)
+// - frag_pos: Fragment position in pixels
+// - clip_pos: Element position in pixels
+// - clip_size: Element size in pixels
+// - radii: Corner radii in pixels
+// - smoothing: Corner smoothing (0 = rounded rect, 0.6 = squircle)
+fn displacement_convex_lens_sdf(
+    uv: vec2<f32>,
+    strength: f32,
+    ior: f32,
+    frag_pos: vec2<f32>,
+    clip_pos: vec2<f32>,
+    clip_size: vec2<f32>,
+    radii: vec4<f32>,
+    smoothing: f32
+) -> vec2<f32> {
+    // Position relative to element center (in pixels)
+    let center = clip_pos + clip_size * 0.5;
+    let p = frag_pos - center;
+    let half_size = clip_size * 0.5;
+
+    // Compute SDF at this pixel
+    let sdf_dist = sd_rounded_box_smooth(p, half_size, radii, smoothing);
+
+    // Only apply displacement inside the shape (sdf_dist < 0)
+    if sdf_dist >= 0.0 {
+        return uv;
+    }
+
+    // Compute SDF gradient (surface normal direction in XY)
+    let gradient = sdf_gradient(p, half_size, radii, smoothing);
+
+    // "Thickness" of the glass - controls how much of the interior is "domed"
+    let thickness = min(half_size.x, half_size.y) * 0.5;
+
+    // Build 3D normal from SDF
+    let normal = sdf_to_normal(sdf_dist, gradient, thickness);
+
+    // Compute refraction offset using Snell's law
+    let offset = compute_refraction_offset(normal, ior, strength);
+
+    return uv + offset;
+}
+
+// Concave lens displacement - SDF-based refraction (inverted)
+// Same as convex but with inverted normal for fisheye/minification effect.
+fn displacement_concave_lens_sdf(
+    uv: vec2<f32>,
+    strength: f32,
+    ior: f32,
+    frag_pos: vec2<f32>,
+    clip_pos: vec2<f32>,
+    clip_size: vec2<f32>,
+    radii: vec4<f32>,
+    smoothing: f32
+) -> vec2<f32> {
+    // Position relative to element center (in pixels)
+    let center = clip_pos + clip_size * 0.5;
+    let p = frag_pos - center;
+    let half_size = clip_size * 0.5;
+
+    // Compute SDF at this pixel
+    let sdf_dist = sd_rounded_box_smooth(p, half_size, radii, smoothing);
+
+    // Only apply displacement inside the shape
+    if sdf_dist >= 0.0 {
+        return uv;
+    }
+
+    // Compute SDF gradient
+    let gradient = sdf_gradient(p, half_size, radii, smoothing);
+
+    let thickness = min(half_size.x, half_size.y) * 0.5;
+
+    // Build 3D normal from SDF, but INVERT XY for concave effect
+    // This makes the surface curve inward instead of outward
+    let convex_normal = sdf_to_normal(sdf_dist, gradient, thickness);
+    let normal = vec3<f32>(-convex_normal.xy, convex_normal.z);
+
+    // Compute refraction offset using Snell's law
+    let offset = compute_refraction_offset(normal, ior, strength);
+
+    return uv + offset;
+}
+
+// Legacy convex lens (simple version for backwards compatibility)
+// Uses distance-from-center approximation, not SDF-based
+fn displacement_convex_lens(uv: vec2<f32>, strength: f32, ior: f32) -> vec2<f32> {
+    let center = vec2<f32>(0.5);
+    let offset = uv - center;
+    let dist = length(offset);
+
+    // Simple spherical profile
+    let normalized_dist = dist * 2.0;
+    let sphere_h = sqrt(max(1.0 - normalized_dist * normalized_dist, 0.001));
+    let fresnel = smoothstep(0.0, 1.0, normalized_dist);
+
+    let refraction = (ior - 1.0) * strength;
+    let rim_kick = pow(fresnel, 4.0) * strength * 2.0;
+    let mag_factor = 1.0 + refraction * sphere_h - rim_kick;
+
+    return center + offset / max(mag_factor, 0.1);
+}
+
+// Concave lens displacement - physically-based spherical depression
+// Simulates a "divot" or "fisheye" depression with proper optical behavior:
+// - Inverse spherical profile (thinnest at center, thickest at edges)
+// - Edge hardening for the steep "wall" of the depression
+// - Uses Chebyshev distance for rectangular UI elements (corners distort properly)
 //
 // Parameters:
 // - uv: UV coordinate relative to element (0-1 range)
@@ -244,22 +427,36 @@ fn displacement_convex_lens(uv: vec2<f32>, strength: f32, ior: f32) -> vec2<f32>
 // - ior: Index of refraction (affects edge distortion)
 fn displacement_concave_lens(uv: vec2<f32>, strength: f32, ior: f32) -> vec2<f32> {
     let center = vec2<f32>(0.5);
-    let to_center = uv - center;
-    let dist = length(to_center);
+    let offset = uv - center;
 
-    // Concave lens: minification at center, expansion at edges
-    // Opposite of convex lens: shrink content to fit more in (zoom out)
-    // Formula decays from max minification at center to 1.0 at edge
-    let minification = 1.0 + strength * (ior - 1.0) * (1.0 - dist * 2.0);
+    // Use Chebyshev distance for rectangular elements (same as convex lens)
+    let abs_offset = abs(offset);
+    let dist = max(abs_offset.x, abs_offset.y);
 
-    // Multiply (not divide) to achieve minification
-    let displaced = center + to_center * minification;
+    // 1. Inverse Spherical Profile
+    // A concave lens is thinnest at center, thickest at edges.
+    // The curve 1 - sqrt(1 - r²) gets steeper away from the center.
+    let normalized_dist = dist * 2.0; // 0 at center, 1 at edge
+    let curve = 1.0 - sqrt(max(1.0 - normalized_dist * normalized_dist, 0.001));
 
-    return displaced;
+    // 2. Minification
+    // Multiply the offset to shrink the content (zoom out).
+    // The amount depends on depth of curve and IOR.
+    // Stronger minification at center, expanding toward edges.
+    let minification = 1.0 + strength * (ior - 1.0) * (1.0 + curve * 2.0);
+
+    // 3. Edge Hardening
+    // At the very edge, the "wall" of the divot creates a sharp discontinuity.
+    // We fade slightly at the extreme boundary to avoid texture tearing.
+    let edge_fade = smoothstep(1.0, 0.9, normalized_dist);
+
+    // Blend between minified center and raw edge
+    return center + offset * minification * edge_fade + offset * (1.0 - edge_fade);
 }
 
-// Ripple displacement - concentric waves from center (animated)
-// Creates expanding circular ripples like water after a droplet impact.
+// Ripple displacement - physically-based capillary waves with decay
+// Creates expanding circular ripples with realistic amplitude falloff.
+// Real ripples (capillary waves) lose energy as they expand, with amplitude ~1/r.
 //
 // Parameters:
 // - uv: UV coordinate relative to element (0-1 range)
@@ -280,22 +477,29 @@ fn displacement_ripple(uv: vec2<f32>, strength: f32, frequency: f32, time: f32) 
     let wave_count = frequency * 10.0; // More waves with higher frequency
     let speed = 2.0;
 
-    // Animated concentric waves - sin creates the oscillation
-    // Waves expand outward over time
-    let wave = sin(dist * wave_count - time * speed) * strength;
+    // 1. Geometric Decay
+    // Real capillary waves lose amplitude as they expand.
+    // Amplitude decreases roughly as 1/r for circular wavefronts.
+    // The 0.5 offset prevents infinite height at center.
+    let decay = 1.0 / (dist * 5.0 + 0.5);
 
-    // Attenuate effect toward edges (less distortion at boundaries)
-    let edge_falloff = 1.0 - smoothstep(0.3, 0.5, dist);
+    // 2. Wave Function with decay
+    // Animated concentric waves - sin creates the oscillation
+    // Waves expand outward over time, naturally decaying
+    let wave = sin(dist * wave_count - time * speed) * strength * decay;
+
+    // 3. Edge Softening (prevent hard clipping at boundary)
+    let edge_falloff = 1.0 - smoothstep(0.4, 0.5, dist);
 
     // Displace along the radial direction
     let direction = normalize(to_center);
-    let offset = direction * wave * edge_falloff;
 
-    return uv + offset;
+    return uv + direction * wave * edge_falloff;
 }
 
-// Heat haze displacement - animated noise (heat shimmer)
-// Creates wavy distortion like heat rising from hot surfaces.
+// Heat haze displacement - blue noise turbulence
+// Creates chaotic, non-repeating distortion like real heat shimmer.
+// Uses blue noise texture instead of trigonometric waves for natural turbulence.
 //
 // Parameters:
 // - uv: UV coordinate relative to element (0-1 range)
@@ -303,31 +507,31 @@ fn displacement_ripple(uv: vec2<f32>, strength: f32, frequency: f32, time: f32) 
 // - scale: Noise scale (passed via ior parameter, higher = finer detail)
 // - time: Animation time (from screen_offset)
 fn displacement_heat_haze(uv: vec2<f32>, strength: f32, scale: f32, time: f32) -> vec2<f32> {
-    // Generate two different noise values for x and y displacement
-    // Using simple sine-based noise for GPU efficiency
+    // 1. Scrolling Noise Coordinates
+    // Sample the 64x64 blue noise texture at two different scrolling positions.
+    // Two samples moving in different directions create chaotic interference.
+    let noise_uv_1 = uv * scale + vec2<f32>(0.0, time * 0.1); // Rising
+    let noise_uv_2 = uv * scale * 1.5 + vec2<f32>(time * 0.05, time * 0.15); // Rising & drifting
 
-    // Create undulating wave pattern
-    let noise_scale = scale * 5.0;
-    let speed = 1.5;
+    // 2. Sample Blue Noise
+    // Blue noise produces perceptually smooth, non-repeating patterns.
+    // Much more natural than sine-wave banding.
+    let n1 = sample_blue_noise_uv(noise_uv_1);
+    let n2 = sample_blue_noise_uv(noise_uv_2);
 
-    // Multiple overlapping waves for organic look
-    let wave1_x = sin(uv.y * noise_scale + time * speed) * 0.5;
-    let wave2_x = sin(uv.y * noise_scale * 1.7 + time * speed * 0.8 + 1.3) * 0.3;
-    let wave3_x = sin(uv.y * noise_scale * 2.3 - time * speed * 1.2) * 0.2;
+    // 3. Turbulent Displacement
+    // Heat haze mostly distorts vertically (rising hot air) with some X jitter.
+    let jitter = vec2<f32>(
+        (n1 + n2) * 0.5,        // X: subtle horizontal wobble
+        (n1 * 1.2 + n2) * 0.8   // Y: stronger vertical rising distortion
+    );
 
-    let wave1_y = cos(uv.x * noise_scale * 0.8 + time * speed * 0.7) * 0.3;
-    let wave2_y = cos(uv.x * noise_scale * 1.5 + time * speed * 1.1 + 2.1) * 0.2;
-
-    // Combine waves
-    let noise_x = (wave1_x + wave2_x + wave3_x) * strength;
-    let noise_y = (wave1_y + wave2_y) * strength * 0.5; // Less vertical distortion
-
-    // Attenuate toward edges for clean boundaries
+    // 4. Edge Attenuation
+    // Fade toward edges for clean boundaries
     let edge_x = smoothstep(0.0, 0.1, uv.x) * smoothstep(1.0, 0.9, uv.x);
     let edge_y = smoothstep(0.0, 0.1, uv.y) * smoothstep(1.0, 0.9, uv.y);
-    let edge_mask = edge_x * edge_y;
 
-    return uv + vec2<f32>(noise_x, noise_y) * edge_mask;
+    return uv + jitter * strength * 0.1 * edge_x * edge_y;
 }
 
 // Swirl displacement - rotational vortex effect
@@ -367,30 +571,41 @@ fn displacement_swirl(uv: vec2<f32>, strength: f32, falloff: f32, time: f32) -> 
     return center + rotated;
 }
 
-// Apply displacement based on shape type
-// Returns the displaced UV coordinate for sampling
+// Apply displacement based on shape type (SDF-aware version)
+// Uses SDF-based refraction for lens effects (works for ANY shape)
 //
 // Shape values:
 // 0 = None (no displacement)
-// 1 = ConvexLens (center magnifies)
-// 2 = ConcaveLens (center shrinks/fisheye)
+// 1 = ConvexLens (SDF-based refraction)
+// 2 = ConcaveLens (SDF-based refraction, inverted)
 // 3 = Ripple (animated water waves)
 // 4 = HeatHaze (animated heat shimmer)
 // 5 = Swirl (rotational vortex)
-fn apply_displacement(uv: vec2<f32>, shape: u32, strength: f32, ior: f32, time: f32) -> vec2<f32> {
+fn apply_displacement_sdf(
+    uv: vec2<f32>,
+    shape: u32,
+    strength: f32,
+    ior: f32,
+    time: f32,
+    frag_pos: vec2<f32>,
+    clip_pos: vec2<f32>,
+    clip_size: vec2<f32>,
+    radii: vec4<f32>,
+    smoothing: f32
+) -> vec2<f32> {
     // Shape 0 = None (no displacement)
     if shape == 0u || strength < 0.001 {
         return uv;
     }
 
-    // Shape 1 = Convex Lens
+    // Shape 1 = Convex Lens (SDF-based)
     if shape == 1u {
-        return displacement_convex_lens(uv, strength, ior);
+        return displacement_convex_lens_sdf(uv, strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing);
     }
 
-    // Shape 2 = Concave Lens
+    // Shape 2 = Concave Lens (SDF-based, inverted)
     if shape == 2u {
-        return displacement_concave_lens(uv, strength, ior);
+        return displacement_concave_lens_sdf(uv, strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing);
     }
 
     // Shape 3 = Ripple (animated)
@@ -409,6 +624,17 @@ fn apply_displacement(uv: vec2<f32>, shape: u32, strength: f32, ior: f32, time: 
     }
 
     // Unknown shape, return unchanged
+    return uv;
+}
+
+// Legacy apply_displacement (without SDF access, for backwards compatibility)
+fn apply_displacement(uv: vec2<f32>, shape: u32, strength: f32, ior: f32, time: f32) -> vec2<f32> {
+    if shape == 0u || strength < 0.001 { return uv; }
+    if shape == 1u { return displacement_convex_lens(uv, strength, ior); }
+    if shape == 2u { return displacement_concave_lens(uv, strength, ior); }
+    if shape == 3u { return displacement_ripple(uv, strength, ior, time); }
+    if shape == 4u { return displacement_heat_haze(uv, strength, ior, time); }
+    if shape == 5u { return displacement_swirl(uv, strength, ior, time); }
     return uv;
 }
 
@@ -435,20 +661,21 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
 // p: point relative to rectangle center
 // b: half-size of rectangle (width/2, height/2)
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
-// smoothing: 0.0 = standard rounded rect, 0.6 = squircle, 1.0 = superellipse
+// smoothing: 0.0 = standard rounded rect, 0.6 = squircle (iOS), 1.0 = superellipse
+//
+// G2/G3 Continuity: Standard rounded rects have curvature discontinuities where
+// straight edges meet circular arcs. This causes diagonal artifacts in lens effects.
+// For smoothing >= 0.5, we use PURE superellipse (no blending) for true G2+ continuity.
 fn sd_rounded_box_smooth(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, smoothing: f32) -> f32 {
     // If no smoothing, use standard rounded box
     if smoothing <= 0.0 {
         return sd_rounded_box(p, b, r);
     }
 
-    // Get standard rounded box distance
-    let standard = sd_rounded_box(p, b, r);
-
-    // Calculate superellipse-based distance for smoothing
-    // The exponent n controls the curve: n=2 is circle, higher n approaches rectangle
-    // We interpolate between rounded rect (n≈2) and more rectangular (n≈6)
-    let n = 2.0 + (1.0 - smoothing) * 4.0;
+    // Calculate superellipse exponent
+    // Formula: n = 2 + 8*s² matches Apple/Figma squircle at s=0.6 (gives n≈5)
+    // Reference: https://grida.co/docs/math/superellipse
+    let n = 2.0 + 8.0 * smoothing * smoothing;
 
     // Normalize position relative to box size
     let np = abs(p) / max(b, vec2<f32>(0.001));
@@ -458,8 +685,17 @@ fn sd_rounded_box_smooth(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, smoothing: f3
     let se = pow(pow(np.x, n) + pow(np.y, n), 1.0 / n) - 1.0;
     let se_dist = se * min(b.x, b.y);
 
-    // Blend between standard rounded rect and superellipse based on smoothing
-    return mix(standard, se_dist, smoothing);
+    // For smoothing >= 0.5, use PURE superellipse for true G2+ continuity
+    // This eliminates diagonal artifacts in lens effects
+    if smoothing >= 0.5 {
+        return se_dist;
+    }
+
+    // For low smoothing (0 < s < 0.5), blend for gradual transition
+    // Remap 0..0.5 to 0..1 for smooth blend
+    let blend = smoothing * 2.0;
+    let standard = sd_rounded_box(p, b, r);
+    return mix(standard, se_dist, blend);
 }
 
 // Calculate alpha for SDF-based masking with anti-aliasing
@@ -734,7 +970,20 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // Apply displacement in local space
     // Use displacement.w as raw animation time for animated effects (Ripple, HeatHaze, Swirl)
     let time = uniforms.displacement.w;
-    let displaced_local = apply_displacement(local_uv, displacement_shape, displacement_strength, displacement_ior, time);
+
+    // Use SDF-aware displacement for lens effects (works for any shape)
+    let displaced_local = apply_displacement_sdf(
+        local_uv,
+        displacement_shape,
+        displacement_strength,
+        displacement_ior,
+        time,
+        in.position.xy,
+        clip_pos,
+        clip_size,
+        uniforms.corner_radii,
+        uniforms.corner_smoothing.x
+    );
 
     // Compute displaced UV directly from displaced local coordinates
     // composite_uv_rect: xy = offset (where original region starts in blur texture)

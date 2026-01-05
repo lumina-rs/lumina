@@ -349,11 +349,14 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
 }
 
 // Signed distance function for a smoothed rounded rectangle (squircle)
-// Blends between standard rounded box and superellipse for G3 continuity
 // p: point relative to rectangle center
 // b: half-size of rectangle
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
-// smoothing: 0.0 = standard corners, 1.0 = full superellipse
+// smoothing: 0.0 = standard rounded rect, 0.6 = squircle (iOS), 1.0 = superellipse
+//
+// G2/G3 Continuity: Standard rounded rects have curvature discontinuities where
+// straight edges meet circular arcs. This causes diagonal artifacts in lens effects.
+// For smoothing >= 0.5, we use PURE superellipse (no blending) for true G2+ continuity.
 fn sd_rounded_box_smooth(
     p: vec2<f32>,
     b: vec2<f32>,
@@ -364,12 +367,10 @@ fn sd_rounded_box_smooth(
         return sd_rounded_box(p, b, r);
     }
 
-    // Standard rounded box distance
-    let standard = sd_rounded_box(p, b, r);
-
-    // Superellipse exponent: higher = more rectangular
-    // smoothing 0->1 maps to n 6->2 (more squircle-like at higher smoothing)
-    let n = 2.0 + (1.0 - smoothing) * 4.0;
+    // Superellipse exponent: n=2 is ellipse, higher n is more rectangular
+    // Formula: n = 2 + 8*s² matches Apple/Figma squircle at s=0.6 (gives n≈5)
+    // Reference: https://grida.co/docs/math/superellipse
+    let n = 2.0 + 8.0 * smoothing * smoothing;
 
     // Normalized coordinates for superellipse
     let np = abs(p) / max(b, vec2<f32>(0.001));
@@ -379,8 +380,17 @@ fn sd_rounded_box_smooth(
     let se = pow(pow(np.x, n) + pow(np.y, n), 1.0 / n) - 1.0;
     let se_dist = se * min(b.x, b.y);
 
-    // Blend between standard rounded box and superellipse
-    return mix(standard, se_dist, smoothing);
+    // For smoothing >= 0.5, use PURE superellipse for true G2+ continuity
+    // This eliminates diagonal artifacts in lens effects
+    if smoothing >= 0.5 {
+        return se_dist;
+    }
+
+    // For low smoothing (0 < s < 0.5), blend for gradual transition
+    // Remap 0..0.5 to 0..1 for smooth blend
+    let blend = smoothing * 2.0;
+    let standard = sd_rounded_box(p, b, r);
+    return mix(standard, se_dist, blend);
 }
 
 // Signed distance function for an ellipse
