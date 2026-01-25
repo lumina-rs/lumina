@@ -970,8 +970,43 @@ impl Compositor {
             request.cursor,
         );
 
-        // Calculate z_threshold: minimum z of foreground (backdrop) quads
-        let z_threshold = foreground_instances
+        // Calculate z_threshold for separating background from foreground.
+        // When foreground z-indices overlap with background (e.g., both at default 0.0),
+        // we need to auto-offset foreground quads to ensure proper separation.
+        let background_max_z = instances
+            .iter()
+            .map(|q| q.position[2])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let foreground_min_z = foreground_instances
+            .iter()
+            .map(|q| q.position[2])
+            .fold(f32::INFINITY, f32::min);
+
+        // If foreground z-indices overlap with or are below background, offset them
+        let z_offset = if foreground_min_z <= background_max_z {
+            background_max_z - foreground_min_z + 1.0
+        } else {
+            0.0
+        };
+
+        // Create adjusted foreground with offset z-indices (only if needed)
+        let adjusted_foreground: Vec<QuadInstance>;
+        let foreground_to_use: &[QuadInstance] = if z_offset > 0.0 {
+            adjusted_foreground = foreground_instances
+                .iter()
+                .map(|q| {
+                    let mut adjusted = *q;
+                    adjusted.position[2] += z_offset;
+                    adjusted
+                })
+                .collect();
+            &adjusted_foreground
+        } else {
+            foreground_instances
+        };
+
+        // z_threshold is now the (adjusted) minimum z of foreground quads
+        let z_threshold = foreground_to_use
             .iter()
             .map(|q| q.position[2])
             .fold(f32::INFINITY, f32::min);
@@ -983,9 +1018,9 @@ impl Compositor {
         let (render_data, text_ranges) = {
             use crate::compositor::state::{RenderBatch, SortedRenderData};
 
-            // Combine all quads (background + foreground)
+            // Combine all quads (background + foreground with adjusted z)
             let mut all_quads = instances.to_vec();
-            all_quads.extend_from_slice(foreground_instances);
+            all_quads.extend_from_slice(foreground_to_use);
 
             // Get all text
             let all_text = std::mem::take(&mut self.state.queued_text);
@@ -1227,8 +1262,39 @@ impl Compositor {
             request.cursor,
         );
 
-        // Calculate z_threshold: minimum z of foreground (backdrop) quads
-        let z_threshold = foreground_instances
+        // Calculate z_threshold for separating background from foreground.
+        // When foreground z-indices overlap with background, auto-offset foreground.
+        let background_max_z = instances
+            .iter()
+            .map(|q| q.position[2])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let foreground_min_z = foreground_instances
+            .iter()
+            .map(|q| q.position[2])
+            .fold(f32::INFINITY, f32::min);
+
+        let z_offset = if foreground_min_z <= background_max_z {
+            background_max_z - foreground_min_z + 1.0
+        } else {
+            0.0
+        };
+
+        let adjusted_foreground: Vec<QuadInstance>;
+        let foreground_to_use: &[QuadInstance] = if z_offset > 0.0 {
+            adjusted_foreground = foreground_instances
+                .iter()
+                .map(|q| {
+                    let mut adjusted = *q;
+                    adjusted.position[2] += z_offset;
+                    adjusted
+                })
+                .collect();
+            &adjusted_foreground
+        } else {
+            foreground_instances
+        };
+
+        let z_threshold = foreground_to_use
             .iter()
             .map(|q| q.position[2])
             .fold(f32::INFINITY, f32::min);
@@ -1240,9 +1306,9 @@ impl Compositor {
         let (render_data, text_ranges) = {
             use crate::compositor::state::{RenderBatch, SortedRenderData};
 
-            // Combine all quads (background + foreground) into unified SortedRenderData
+            // Combine all quads (background + foreground with adjusted z)
             let mut all_quads = instances.to_vec();
-            all_quads.extend_from_slice(foreground_instances);
+            all_quads.extend_from_slice(foreground_to_use);
 
             // Get all text
             let all_text = std::mem::take(&mut self.state.queued_text);
