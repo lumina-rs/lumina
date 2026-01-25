@@ -1625,7 +1625,7 @@ impl Compositor {
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
-                );
+                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // =========================================================================

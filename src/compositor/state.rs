@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::compositor::render::RenderPlan;
+use crate::compositor::resources::BufferCapacityError;
 #[cfg(feature = "text")]
 use crate::compositor::render::{BatchRef, ContentSelector, TextBatchRange};
 
@@ -874,13 +875,19 @@ impl CompositorState {
     /// This is the preferred method for uploading quads - each render stage
     /// should use its own InstanceBuffer to prevent buffer overwrites.
     ///
-    /// Returns the number of instances uploaded.
+    /// # Returns
+    ///
+    /// The number of instances uploaded on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns `BufferCapacityError` if the number of quads exceeds buffer capacity.
     pub fn scale_and_upload_to_buffer(
         &mut self,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
         quads: &[QuadInstance],
-    ) -> usize {
+    ) -> Result<usize, BufferCapacityError> {
         self.scale_and_upload_to_buffer_with_z_range(queue, buffer, quads, None, None)
     }
 
@@ -888,6 +895,10 @@ impl CompositorState {
     ///
     /// When quads and text are interleaved, pass the global min_z and max_z from `SortedRenderData`
     /// to ensure both use the same z-normalization scale.
+    ///
+    /// # Errors
+    ///
+    /// Returns `BufferCapacityError` if the number of quads exceeds buffer capacity.
     pub fn scale_and_upload_to_buffer_with_z_range(
         &mut self,
         queue: &wgpu::Queue,
@@ -895,10 +906,10 @@ impl CompositorState {
         quads: &[QuadInstance],
         global_min_z: Option<f32>,
         global_max_z: Option<f32>,
-    ) -> usize {
+    ) -> Result<usize, BufferCapacityError> {
         if quads.is_empty() {
             buffer.clear();
-            return 0;
+            return Ok(0);
         }
 
         // Use provided z range or compute from quads alone

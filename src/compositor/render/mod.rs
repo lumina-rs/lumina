@@ -488,7 +488,7 @@ impl Compositor {
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
-                );
+                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // =========================================================================
@@ -621,7 +621,8 @@ impl Compositor {
         #[cfg(not(feature = "text"))]
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let count = resources.background_buffer.len();
@@ -745,7 +746,7 @@ impl Compositor {
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
-                );
+                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // PRE-PASS: Accumulate ALL text glyph instances using shared helpers
@@ -839,7 +840,7 @@ impl Compositor {
                 &render_data.sorted_quads,
                 Some(render_data.min_z),
                 Some(render_data.max_z),
-            );
+            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             let text_ranges: HashMap<usize, TextBatchRange> = HashMap::new();
             (render_data, text_ranges)
         };
@@ -1104,7 +1105,7 @@ impl Compositor {
                 &render_data.sorted_quads,
                 Some(render_data.min_z),
                 Some(render_data.max_z),
-            );
+            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
         }
 
         // =========================================================================
@@ -1279,7 +1280,7 @@ impl Compositor {
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
-                );
+                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // Generate and upload solid region quads
@@ -1299,7 +1300,8 @@ impl Compositor {
 
             {
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads);
+                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // Accumulate text using shared helpers
@@ -1397,7 +1399,7 @@ impl Compositor {
                 &render_data.sorted_quads,
                 Some(render_data.min_z),
                 Some(render_data.max_z),
-            );
+            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Generate and upload solid region quads
             let solid_quads: Vec<QuadInstance> = backdrop.regions.iter()
@@ -1406,7 +1408,8 @@ impl Compositor {
                     let (x, y, w, h) = region.bounds();
                     QuadInstance::new().at(x, y).size(w, h).color(region.config.solid_fallback_color).corner_radii(region.corner_radii)
                 }).collect();
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             let text_ranges: HashMap<usize, TextBatchRange> = HashMap::new();
             (render_data, text_ranges)
