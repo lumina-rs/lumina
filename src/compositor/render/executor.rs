@@ -391,7 +391,8 @@ impl Compositor {
 
         // Select batches based on selector
         #[cfg(feature = "text")]
-        let batches = ctx.sorted_data.select_batches(selector, &ctx.text_ranges);
+        let batches = ctx.sorted_data.select_batches(selector, &ctx.text_ranges)
+            .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
         #[cfg(not(feature = "text"))]
         let _ = selector; // Suppress unused warning

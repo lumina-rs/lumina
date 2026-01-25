@@ -12,6 +12,34 @@ use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::compositor::render::RenderPlan;
 use crate::compositor::resources::BufferCapacityError;
+
+/// Error when a text batch has no computed text ranges.
+///
+/// This indicates that text accumulation was incomplete - a Text or VibrantText
+/// batch exists in `SortedRenderData` but no corresponding entry was added to
+/// the `text_ranges` HashMap during the text preparation pass.
+#[cfg(feature = "text")]
+#[derive(Debug, Clone)]
+pub struct TextRangeError {
+    /// The batch index that was missing text ranges.
+    pub batch_index: usize,
+    /// The type of batch (for debugging).
+    pub batch_type: &'static str,
+}
+
+#[cfg(feature = "text")]
+impl std::fmt::Display for TextRangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} batch {} has no computed text ranges (text accumulation incomplete)",
+            self.batch_type, self.batch_index
+        )
+    }
+}
+
+#[cfg(feature = "text")]
+impl std::error::Error for TextRangeError {}
 #[cfg(feature = "text")]
 use crate::compositor::render::{BatchRef, ContentSelector, TextBatchRange};
 
@@ -442,22 +470,27 @@ impl SortedRenderData {
     ///
     /// ```ignore
     /// // Select all batches
-    /// let all = sorted_data.select_batches(&ContentSelector::All, &text_ranges);
+    /// let all = sorted_data.select_batches(&ContentSelector::All, &text_ranges)?;
     ///
     /// // Select background (below z=50)
-    /// let bg = sorted_data.select_batches(&ContentSelector::ZBelow(50.0), &text_ranges);
+    /// let bg = sorted_data.select_batches(&ContentSelector::ZBelow(50.0), &text_ranges)?;
     ///
     /// // Select foreground (at or above z=50)
-    /// let fg = sorted_data.select_batches(&ContentSelector::ZAboveOrEqual(50.0), &text_ranges);
+    /// let fg = sorted_data.select_batches(&ContentSelector::ZAboveOrEqual(50.0), &text_ranges)?;
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns `TextRangeError` if a Text or VibrantText batch has no corresponding
+    /// entry in `text_ranges`. This indicates incomplete text accumulation.
     pub fn select_batches<'a>(
         &'a self,
         selector: &ContentSelector,
         text_ranges: &HashMap<usize, TextBatchRange>,
-    ) -> Vec<BatchRef<'a>> {
+    ) -> Result<Vec<BatchRef<'a>>, TextRangeError> {
         // SolidRegions is handled separately by the executor - not from SortedRenderData
         if matches!(selector, ContentSelector::SolidRegions { .. }) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let mut result = Vec::with_capacity(self.batches.len());
@@ -474,7 +507,27 @@ impl SortedRenderData {
             };
 
             if include {
-                let ranges = text_ranges.get(&idx).cloned().unwrap_or_default();
+                // For text batches, require an entry in text_ranges
+                // For quad batches, use default (empty) ranges
+                let ranges = match batch {
+                    RenderBatch::Text(_) => {
+                        text_ranges.get(&idx).cloned().ok_or_else(|| TextRangeError {
+                            batch_index: idx,
+                            batch_type: "Text",
+                        })?
+                    }
+                    RenderBatch::VibrantText(_) => {
+                        text_ranges.get(&idx).cloned().ok_or_else(|| TextRangeError {
+                            batch_index: idx,
+                            batch_type: "VibrantText",
+                        })?
+                    }
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {
+                        // Quad batches don't need text ranges - use default
+                        text_ranges.get(&idx).cloned().unwrap_or_default()
+                    }
+                };
+
                 result.push(BatchRef {
                     batch,
                     text_range: ranges.plain,
@@ -484,7 +537,7 @@ impl SortedRenderData {
             }
         }
 
-        result
+        Ok(result)
     }
 
     /// Returns the minimum z-index for batches in a given range.
@@ -1167,7 +1220,7 @@ mod tests {
         let sorted = SortedRenderData::from_items(&quads, vec![]);
         let text_ranges = HashMap::new();
 
-        let selected = sorted.select_batches(&ContentSelector::All, &text_ranges);
+        let selected = sorted.select_batches(&ContentSelector::All, &text_ranges).unwrap();
         assert_eq!(selected.len(), 1); // One quad batch
         assert!(matches!(selected[0].batch, RenderBatch::Quads { count: 2, .. }));
     }
@@ -1205,8 +1258,8 @@ mod tests {
         let sorted = SortedRenderData::from_items(&quads, text);
         let text_ranges = HashMap::new();
 
-        // z < 25 should include first quad batch only
-        let selected = sorted.select_batches(&ContentSelector::ZBelow(25.0), &text_ranges);
+        // z < 25 should include first quad batch only (no text batch, so no ranges needed)
+        let selected = sorted.select_batches(&ContentSelector::ZBelow(25.0), &text_ranges).unwrap();
         assert_eq!(selected.len(), 1);
         assert!(matches!(selected[0].batch, RenderBatch::Quads { start: 0, count: 1 }));
     }
@@ -1215,6 +1268,7 @@ mod tests {
     #[test]
     fn sorted_render_data_select_batches_z_above_or_equal() {
         use crate::backend::buffers::QuadInstance;
+        use crate::compositor::render::TextBatchRange;
 
         let quads = vec![
             QuadInstance {
@@ -1242,11 +1296,55 @@ mod tests {
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
-        let text_ranges = HashMap::new();
+
+        // Provide text_ranges for the text batch (index 1: z=10 quad, z=30 text, z=50 quad)
+        let mut text_ranges = HashMap::new();
+        text_ranges.insert(1, TextBatchRange {
+            plain: Some((0, 5)),  // 5 glyphs for "hello"
+            styled: None,
+            vibrant: None,
+        });
 
         // z >= 25 should include text batch and second quad
-        let selected = sorted.select_batches(&ContentSelector::ZAboveOrEqual(25.0), &text_ranges);
+        let selected = sorted.select_batches(&ContentSelector::ZAboveOrEqual(25.0), &text_ranges).unwrap();
         assert_eq!(selected.len(), 2); // Text batch (z=30) and second quad batch (z=50)
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_select_batches_missing_text_ranges_error() {
+        use crate::backend::buffers::QuadInstance;
+
+        let quads = vec![
+            QuadInstance {
+                position: [0.0, 0.0, 10.0],
+                ..Default::default()
+            },
+        ];
+        let text = vec![
+            QueuedText {
+                content: "hello".to_string(),
+                position: [0.0, 0.0],
+                z_index: 30.0,
+                font_size: 16.0,
+                line_height: 20.0,
+                color: Color::WHITE,
+                max_width: None,
+                scalable: false,
+                style: None,
+                clip_bounds: None,
+                vibrant: None,
+            },
+        ];
+        let sorted = SortedRenderData::from_items(&quads, text);
+        let text_ranges = HashMap::new(); // No ranges provided
+
+        // Should error because text batch has no ranges
+        let result = sorted.select_batches(&ContentSelector::All, &text_ranges);
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert_eq!(err.batch_type, "Text");
+        assert!(err.to_string().contains("text accumulation incomplete"));
     }
 
     #[cfg(feature = "text")]
