@@ -672,8 +672,8 @@ impl TextRenderer {
                     };
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
-                        Some(uv) => uv,
-                        None => continue, // Atlas full
+                        Ok(uv) => uv,
+                        Err(_) => continue, // Atlas full, skip glyph
                     }
                 };
 
@@ -779,8 +779,8 @@ impl TextRenderer {
                     };
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
-                        Some(uv) => uv,
-                        None => continue,
+                        Ok(uv) => uv,
+                        Err(_) => continue, // Atlas full, skip glyph
                     }
                 };
 
@@ -930,8 +930,8 @@ impl TextRenderer {
                     };
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
-                        Some(uv) => uv,
-                        None => continue,
+                        Ok(uv) => uv,
+                        Err(_) => continue, // Atlas full, skip glyph
                     }
                 };
 
@@ -1943,8 +1943,8 @@ impl TextRenderer {
                             &generated.data,
                             metrics,
                         ) {
-                            Some(result) => result,
-                            None => continue, // Atlas full
+                            Ok(result) => result,
+                            Err(_) => continue, // Atlas full, skip glyph
                         }
                     }
                 };
@@ -2058,8 +2058,8 @@ impl TextRenderer {
                             &generated.data,
                             metrics,
                         ) {
-                            Some(result) => result,
-                            None => continue,
+                            Ok(result) => result,
+                            Err(_) => continue, // Atlas full, skip glyph
                         }
                     }
                 };

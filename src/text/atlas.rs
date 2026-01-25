@@ -77,6 +77,38 @@ impl GlyphLocation {
     }
 }
 
+/// Error when glyph atlas operations fail.
+#[derive(Debug, Clone)]
+pub enum AtlasError {
+    /// Atlas is full and cannot accept more glyphs.
+    ///
+    /// This typically happens when too many unique font sizes or glyphs are used.
+    /// Consider using a larger atlas size or calling `atlas.clear()` between screens.
+    Full {
+        /// Current number of glyphs cached
+        cached_glyphs: usize,
+        /// Atlas size in pixels (width = height)
+        atlas_size: u32,
+    },
+}
+
+impl std::fmt::Display for AtlasError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full { cached_glyphs, atlas_size } => {
+                write!(
+                    f,
+                    "glyph atlas full: {} glyphs cached in {}x{} atlas. \
+                     Consider using fewer font sizes or a larger atlas.",
+                    cached_glyphs, atlas_size, atlas_size
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for AtlasError {}
+
 /// A shelf in the bin packing algorithm.
 #[derive(Debug)]
 struct Shelf {
@@ -273,12 +305,11 @@ impl GlyphAtlas {
     /// Inserts a glyph into the atlas.
     ///
     /// The glyph data should be grayscale (one byte per pixel).
-    /// Returns the UV coordinates if successful, or `None` if the atlas is full.
+    /// Returns the UV coordinates if successful.
     ///
-    /// # Atlas Full Behavior
+    /// # Errors
     ///
-    /// When the atlas is full, this method returns `None` and the glyph will not
-    /// be rendered. A warning is logged to stderr the first time this happens.
+    /// Returns [`AtlasError::Full`] if the atlas cannot accommodate the glyph.
     /// Monitor atlas usage with [`fill_percentage()`](Self::fill_percentage) to
     /// detect this condition before it causes visible issues.
     pub fn insert(
@@ -288,27 +319,32 @@ impl GlyphAtlas {
         width: u32,
         height: u32,
         data: &[u8],
-    ) -> Option<GlyphUv> {
+    ) -> Result<GlyphUv, AtlasError> {
         // Check if already cached
         if let Some(location) = self.cache.get(&key) {
-            return Some(location.to_uv(self.size));
+            return Ok(location.to_uv(self.size));
         }
 
         // Allocate space
         let location = match self.allocate(width, height) {
             Some(loc) => loc,
             None => {
-                // Warn once when atlas becomes full
+                // Log warning once when atlas becomes full
                 if !self.warned_80_percent {
                     self.warned_80_percent = true;
-                    eprintln!(
-                        "[lumina::text] WARNING: Glyph atlas is FULL ({} glyphs cached). \
+                    log::warn!(
+                        "Glyph atlas is FULL ({} glyphs cached in {}x{} atlas). \
                         New glyphs will not be rendered. Consider using fewer unique font sizes, \
                         calling atlas.clear(), or using a larger atlas size via GlyphAtlas::new().",
-                        self.cache.len()
+                        self.cache.len(),
+                        self.size,
+                        self.size
                     );
                 }
-                return None;
+                return Err(AtlasError::Full {
+                    cached_glyphs: self.cache.len(),
+                    atlas_size: self.size,
+                });
             }
         };
 
@@ -341,7 +377,7 @@ impl GlyphAtlas {
 
         let uv = location.to_uv(self.size);
         self.cache.insert(key, location);
-        Some(uv)
+        Ok(uv)
     }
 
     /// Clears the atlas cache (does not clear GPU texture).
