@@ -1,0 +1,608 @@
+//! Plan executor for the unified render pipeline.
+//!
+//! This module executes [`RenderPlan`]s by iterating through steps and
+//! dispatching to the appropriate rendering functions.
+//!
+//! # Execution Model
+//!
+//! The executor operates in two phases:
+//!
+//! 1. **Pre-execution** (handled by caller): Text accumulation and buffer uploads
+//! 2. **Execution** (this module): Iterate steps, render content, apply effects
+//!
+//! This separation preserves the wgpu execution model where buffer writes must
+//! complete before render passes begin.
+
+use std::collections::HashMap;
+
+use crate::backend::pipelines::{BlitCopyParams, FeedbackPassParams, SdfPushConstants};
+use crate::compositor::error::CompositorError;
+use crate::compositor::state::SortedRenderData;
+use crate::compositor::Compositor;
+
+#[cfg(feature = "text")]
+use crate::compositor::render::TextBatchRange;
+#[cfg(feature = "text")]
+use crate::compositor::state::RenderBatch;
+
+use super::{simple, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
+
+#[cfg(feature = "text")]
+use super::feedback;
+
+/// Context for plan execution.
+///
+/// Contains all the data needed to execute a render plan, including
+/// pre-computed text batch ranges.
+pub(crate) struct ExecutionContext<'a> {
+    /// Pre-sorted render data (quads + batches).
+    pub sorted_data: &'a SortedRenderData,
+    /// Pre-computed text buffer ranges for each batch.
+    #[cfg(feature = "text")]
+    pub text_ranges: HashMap<usize, TextBatchRange>,
+    /// Push constants for SDF pipeline.
+    pub push_constants: SdfPushConstants,
+    /// Clear color for the frame.
+    pub clear_color: wgpu::Color,
+    /// Optional texture bind group for textured quads.
+    pub texture: Option<&'a wgpu::BindGroup>,
+}
+
+impl Compositor {
+    /// Executes a render plan.
+    ///
+    /// This method iterates through the plan's steps and dispatches each to
+    /// the appropriate rendering function. The caller must have already:
+    ///
+    /// 1. Created `SortedRenderData` from quads and text
+    /// 2. Accumulated text glyph instances to buffers
+    /// 3. Uploaded all instance data to GPU
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - WGPU device for resource creation
+    /// * `queue` - WGPU queue for buffer operations
+    /// * `encoder` - Command encoder to record render passes
+    /// * `output` - Final output texture view (swapchain surface)
+    /// * `plan` - The render plan to execute
+    /// * `ctx` - Execution context with pre-computed data
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError`] if resources are missing or rendering fails.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn execute_plan(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        plan: &RenderPlan,
+        ctx: &ExecutionContext,
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+
+        // Track batch rendering state across steps
+        #[cfg(feature = "text")]
+        let mut text_range_idx = 0;
+        #[cfg(feature = "text")]
+        let mut vibrant_range_idx = 0;
+
+        // Note: text_ranges are accessed directly in render_content via ctx.text_ranges
+
+        for step in &plan.steps {
+            self.execute_step(
+                device,
+                queue,
+                encoder,
+                output,
+                step,
+                ctx,
+                width,
+                height,
+                scale,
+                #[cfg(feature = "text")]
+                &mut text_range_idx,
+                #[cfg(feature = "text")]
+                &mut vibrant_range_idx,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    /// Executes a single render step.
+    #[allow(clippy::too_many_arguments)]
+    fn execute_step(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        step: &RenderStep,
+        ctx: &ExecutionContext,
+        width: u32,
+        height: u32,
+        scale: f32,
+        #[cfg(feature = "text")] text_range_idx: &mut usize,
+        #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
+    ) -> Result<(), CompositorError> {
+        // Resolve target texture view
+        let target_view = self.resolve_target(&step.target, output)?;
+
+        // Render content if specified
+        if let Some(ref selector) = step.content {
+            self.render_content(
+                device,
+                queue,
+                encoder,
+                &target_view,
+                &step.target,
+                ctx,
+                selector,
+                step.load_op,
+                width,
+                height,
+                scale,
+                #[cfg(feature = "text")]
+                text_range_idx,
+                #[cfg(feature = "text")]
+                vibrant_range_idx,
+            )?;
+        }
+
+        // Apply effect if specified
+        if let Some(ref effect) = step.effect {
+            self.apply_effect(
+                device,
+                queue,
+                encoder,
+                output,
+                &target_view,
+                effect,
+                step.load_op,
+                width,
+                height,
+            )?;
+        }
+
+        // Handle case where step has neither content nor effect (just clear)
+        if step.content.is_none() && step.effect.is_none() {
+            if let LoadOp::Clear(color) = step.load_op {
+                self.clear_target(encoder, &target_view, color)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Resolves a render target to an actual texture view.
+    fn resolve_target(
+        &self,
+        target: &RenderTarget,
+        output: &wgpu::TextureView,
+    ) -> Result<wgpu::TextureView, CompositorError> {
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+        match target {
+            RenderTarget::Output => Ok(output.clone()),
+            RenderTarget::Scene => Ok(resources.render_targets.scene.view.clone()),
+            RenderTarget::Feedback(buffer) => {
+                if *buffer == 0 {
+                    resources
+                        .feedback_view_a
+                        .as_ref()
+                        .cloned()
+                        .ok_or_else(|| CompositorError::RenderFailed("Feedback A not initialized".to_string()))
+                } else {
+                    resources
+                        .feedback_view_b
+                        .as_ref()
+                        .cloned()
+                        .ok_or_else(|| CompositorError::RenderFailed("Feedback B not initialized".to_string()))
+                }
+            }
+            RenderTarget::RegionBlur { region, buffer } => {
+                let pool = resources
+                    .region_blur_pool
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                // Region blur uses ping-pong buffers
+                if *buffer == 0 {
+                    Ok(pool.blur_a_view(*region).clone())
+                } else {
+                    Ok(pool.blur_b_view(*region).clone())
+                }
+            }
+        }
+    }
+
+    /// Renders content (batches) to a target.
+    #[allow(clippy::too_many_arguments)]
+    fn render_content(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        target_type: &RenderTarget,
+        ctx: &ExecutionContext,
+        selector: &super::ContentSelector,
+        load_op: LoadOp,
+        width: u32,
+        height: u32,
+        scale: f32,
+        #[cfg(feature = "text")] text_range_idx: &mut usize,
+        #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
+    ) -> Result<(), CompositorError> {
+        // Select batches based on selector
+        #[cfg(feature = "text")]
+        let batches = ctx.sorted_data.select_batches(selector, &ctx.text_ranges);
+
+        #[cfg(not(feature = "text"))]
+        let _ = selector; // Suppress unused warning
+
+        let mut is_first = true;
+        let is_feedback_target = matches!(target_type, RenderTarget::Feedback(_));
+
+        #[cfg(feature = "text")]
+        for batch_ref in &batches {
+            match batch_ref.batch {
+                RenderBatch::Quads { start, count } => {
+                    if is_feedback_target {
+                        // Render to feedback target
+                        let current_buffer = self.state.feedback_buffer_index;
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        feedback::render_quad_batch_to_feedback_target(
+                            resources,
+                            encoder,
+                            current_buffer,
+                            *start,
+                            *count,
+                            &ctx.push_constants,
+                            ctx.texture,
+                        )?;
+                    } else {
+                        // Render to output/scene
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        simple::render_quad_batch(
+                            resources,
+                            encoder,
+                            target,
+                            *start,
+                            *count,
+                            ctx.clear_color,
+                            &ctx.push_constants,
+                            is_first,
+                            ctx.texture,
+                            None, // TODO: damage
+                            scale,
+                            width,
+                            height,
+                        )?;
+                    }
+                    is_first = false;
+                }
+                RenderBatch::Text(_) => {
+                    if let Some(range) = &batch_ref.text_range {
+                        let (start, count) = *range;
+                        if count > 0 {
+                            if is_feedback_target {
+                                let current_buffer = self.state.feedback_buffer_index;
+                                let stored_queue = self.state.stored_queue.clone()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                feedback::render_text_instance_range_to_feedback_target(
+                                    resources,
+                                    &stored_queue,
+                                    device,
+                                    encoder,
+                                    current_buffer,
+                                    start,
+                                    count,
+                                    width,
+                                    height,
+                                )?;
+                            } else {
+                                self.render_text_instance_range(
+                                    device,
+                                    encoder,
+                                    target,
+                                    start,
+                                    count,
+                                    ctx.clear_color,
+                                    is_first,
+                                    width,
+                                    height,
+                                )?;
+                            }
+                            is_first = false;
+                        }
+                    }
+                    if let Some(range) = &batch_ref.styled_text_range {
+                        let (start, count) = *range;
+                        if count > 0 {
+                            if is_feedback_target {
+                                let current_buffer = self.state.feedback_buffer_index;
+                                let stored_queue = self.state.stored_queue.clone()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                feedback::render_styled_text_instance_range_to_feedback_target(
+                                    resources,
+                                    &stored_queue,
+                                    device,
+                                    encoder,
+                                    current_buffer,
+                                    start,
+                                    count,
+                                    width,
+                                    height,
+                                )?;
+                            } else {
+                                self.render_styled_text_instance_range(
+                                    device,
+                                    encoder,
+                                    target,
+                                    start,
+                                    count,
+                                    ctx.clear_color,
+                                    is_first,
+                                    width,
+                                    height,
+                                )?;
+                            }
+                            is_first = false;
+                        }
+                    }
+                    *text_range_idx += 1;
+                }
+                RenderBatch::VibrantText(texts) => {
+                    if let Some(range) = &batch_ref.vibrant_range {
+                        let (start, count) = *range;
+                        if count > 0 {
+                            // Get config from first text item
+                            let config = texts.first()
+                                .and_then(|t| t.vibrant)
+                                .unwrap_or_default();
+
+                            if is_feedback_target {
+                                // Blit current target to scene for backdrop sampling
+                                let current_buffer = self.state.feedback_buffer_index;
+                                let target_view = self.get_feedback_target_view()?;
+                                self.blit_output_to_scene(device, queue, encoder, &target_view, width, height)?;
+
+                                let stored_queue = self.state.stored_queue.clone()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                feedback::render_vibrant_text_instance_range_to_feedback_target(
+                                    resources,
+                                    &stored_queue,
+                                    device,
+                                    encoder,
+                                    current_buffer,
+                                    start,
+                                    count,
+                                    &config,
+                                    width,
+                                    height,
+                                )?;
+                            } else {
+                                // Blit output to scene for backdrop sampling
+                                self.blit_output_to_scene(device, queue, encoder, target, width, height)?;
+
+                                self.render_vibrant_text_instance_range(
+                                    device,
+                                    encoder,
+                                    target,
+                                    start,
+                                    count,
+                                    &config,
+                                    is_first,
+                                    width,
+                                    height,
+                                )?;
+                            }
+                            is_first = false;
+                        }
+                    }
+                    *vibrant_range_idx += 1;
+                }
+                RenderBatch::TextureQuad { target_index, dest_rect, opacity, corner_radii, content_size, .. } => {
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let rtt_target = resources.view_tree_targets.get(*target_index);
+                    let source_rect = [
+                        0.0,
+                        0.0,
+                        content_size[0] / rtt_target.width as f32,
+                        content_size[1] / rtt_target.height as f32,
+                    ];
+                    resources.blit_pipeline.encode_positioned(
+                        encoder,
+                        device,
+                        &crate::backend::pipelines::BlitPositionedParams {
+                            source: &rtt_target.view,
+                            target,
+                            source_rect,
+                            dest_rect: [
+                                dest_rect[0] * scale,
+                                dest_rect[1] * scale,
+                                dest_rect[2] * scale,
+                                dest_rect[3] * scale,
+                            ],
+                            viewport_size: [width as f32, height as f32],
+                            opacity: *opacity,
+                            corner_radii: [
+                                corner_radii[0] * scale,
+                                corner_radii[1] * scale,
+                                corner_radii[2] * scale,
+                                corner_radii[3] * scale,
+                            ],
+                            clear: is_first,
+                        },
+                    );
+                    is_first = false;
+                }
+            }
+        }
+
+        // Non-text path: just render quads
+        #[cfg(not(feature = "text"))]
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let count = resources.background_buffer.len();
+            if count > 0 {
+                simple::render_quad_batch(
+                    resources,
+                    encoder,
+                    target,
+                    0,
+                    count as u32,
+                    ctx.clear_color,
+                    &ctx.push_constants,
+                    true,
+                    ctx.texture,
+                    None,
+                    scale,
+                    width,
+                    height,
+                )?;
+            }
+        }
+
+        // Clear if nothing was rendered
+        if is_first {
+            if let LoadOp::Clear(color) = load_op {
+                self.clear_target(encoder, target, color)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Applies an effect to a target.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_effect(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        effect: &Effect,
+        load_op: LoadOp,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        match effect {
+            Effect::FeedbackTransform { source, config } => {
+                let source_view = self.resolve_target(source, output)?;
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let feedback_pipeline = resources
+                    .feedback_pipeline
+                    .as_ref()
+                    .ok_or_else(|| CompositorError::RenderFailed("Feedback pipeline not initialized".to_string()))?;
+
+                // Clear target first if needed
+                if let LoadOp::Clear(color) = load_op {
+                    self.clear_target(encoder, target, color)?;
+                }
+
+                // Apply feedback transform
+                feedback_pipeline.encode_feedback(
+                    encoder,
+                    queue,
+                    device,
+                    &FeedbackPassParams {
+                        source: &source_view,
+                        target,
+                        config,
+                    },
+                );
+            }
+            Effect::Blit { source } => {
+                let source_view = self.resolve_target(source, output)?;
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+                let clear = matches!(load_op, LoadOp::Clear(_));
+                resources.blit_pipeline.encode_copy(
+                    encoder,
+                    queue,
+                    device,
+                    &BlitCopyParams {
+                        source: &source_view,
+                        target,
+                        viewport_width: width,
+                        viewport_height: height,
+                        tint: [1.0, 1.0, 1.0, 1.0],
+                        clear,
+                        scissor_rect: None,
+                        source_rect: None,
+                        corner_radii: [0.0; 4],
+                    },
+                );
+            }
+            Effect::Blur { source, algorithm, radius } => {
+                // Blur will be implemented in Phase 3
+                log::debug!(
+                    "Effect::Blur not yet implemented in executor: source={:?}, algorithm={:?}, radius={}",
+                    source, algorithm, radius
+                );
+            }
+            Effect::MaterialComposite { source, region_index, config: _, physical_rect, corner_radii: _ } => {
+                // MaterialComposite will be implemented in Phase 3
+                log::debug!(
+                    "Effect::MaterialComposite not yet implemented in executor: source={:?}, region={}, rect={:?}",
+                    source, region_index, physical_rect
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Clears a render target with the specified color.
+    fn clear_target(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        color: wgpu::Color,
+    ) -> Result<(), CompositorError> {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Executor Clear Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(color),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        Ok(())
+    }
+
+    /// Gets the current feedback target view (opposite of current buffer).
+    #[cfg(feature = "text")]
+    fn get_feedback_target_view(&self) -> Result<wgpu::TextureView, CompositorError> {
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let current_buffer = self.state.feedback_buffer_index;
+        if current_buffer == 0 {
+            resources
+                .feedback_view_b
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| CompositorError::RenderFailed("Feedback B not initialized".to_string()))
+        } else {
+            resources
+                .feedback_view_a
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| CompositorError::RenderFailed("Feedback A not initialized".to_string()))
+        }
+    }
+}

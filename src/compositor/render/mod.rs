@@ -15,6 +15,10 @@ mod text;
 
 mod simple;
 mod feedback;
+mod plans;
+mod executor;
+
+pub(crate) use executor::ExecutionContext;
 
 pub(crate) use plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
 #[cfg(feature = "text")]
@@ -683,152 +687,24 @@ impl Compositor {
             }
 
             // =========================================================================
-            // RENDER PASS: Interleave quad and text batches in z-order
+            // EXECUTE PLAN: Use unified executor for rendering
             // =========================================================================
-            let mut first_batch = true;
-            let mut text_range_idx = 0;
-            let mut vibrant_range_idx = 0;
 
-            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                        simple::render_quad_batch(
-                            resources,
-                            request.encoder,
-                            request.output,
-                            *start,
-                            *count,
-                            request.clear_color,
-                            &push_constants,
-                            first_batch,
-                            request.texture,
-                            request.damage.copied(),
-                            scale,
-                            width,
-                            height,
-                        )?;
-                        first_batch = false;
-                    }
-                    RenderBatch::Text(_) => {
-                        if text_range_idx < text_batch_ranges.len() {
-                            let (range_batch_idx, plain_start, plain_count, styled_start, styled_count) = text_batch_ranges[text_range_idx];
-                            if range_batch_idx == batch_idx {
-                                if plain_count > 0 {
-                                    self.render_text_instance_range(
-                                        device,
-                                        request.encoder,
-                                        request.output,
-                                        plain_start,
-                                        plain_count,
-                                        request.clear_color,
-                                        first_batch,
-                                        width,
-                                        height,
-                                    )?;
-                                    first_batch = false;
-                                }
-                                if styled_count > 0 {
-                                    self.render_styled_text_instance_range(
-                                        device,
-                                        request.encoder,
-                                        request.output,
-                                        styled_start,
-                                        styled_count,
-                                        request.clear_color,
-                                        first_batch,
-                                        width,
-                                        height,
-                                    )?;
-                                    first_batch = false;
-                                }
-                            }
-                            text_range_idx += 1;
-                        }
-                    }
-                    RenderBatch::VibrantText(_) => {
-                        // Find the pre-computed ranges for this vibrant text batch
-                        if vibrant_range_idx < vibrant_batch_ranges.len() {
-                            let (range_batch_idx, start, count, ref config) = vibrant_batch_ranges[vibrant_range_idx];
-                            if range_batch_idx == batch_idx && count > 0 {
-                                // Blit current output to scene texture for backdrop sampling
-                                self.blit_output_to_scene(device, queue, request.encoder, request.output, width, height)?;
+            // Convert batch ranges to executor format
+            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
-                                // Render vibrant text instances from pre-accumulated buffer
-                                self.render_vibrant_text_instance_range(
-                                    device,
-                                    request.encoder,
-                                    request.output,
-                                    start,
-                                    count,
-                                    config,
-                                    first_batch,
-                                    width,
-                                    height,
-                                )?;
-                                first_batch = false;
-                            }
-                            vibrant_range_idx += 1;
-                        }
-                    }
-                    RenderBatch::TextureQuad { target_index, dest_rect, opacity, corner_radii, content_size, .. } => {
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                        let target = resources.view_tree_targets.get(*target_index);
-                        // Compute source UV rect based on content size vs actual texture size
-                        // Both are in logical pixels (RTT textures are rendered at 1x)
-                        let source_rect = [
-                            0.0,
-                            0.0,
-                            content_size[0] / target.width as f32,
-                            content_size[1] / target.height as f32,
-                        ];
-                        resources.blit_pipeline.encode_positioned(
-                            request.encoder,
-                            device,
-                            &BlitPositionedParams {
-                                source: &target.view,
-                                target: request.output,
-                                source_rect,
-                                dest_rect: [
-                                    dest_rect[0] * scale,
-                                    dest_rect[1] * scale,
-                                    dest_rect[2] * scale,
-                                    dest_rect[3] * scale,
-                                ],
-                                viewport_size: [width as f32, height as f32],
-                                opacity: *opacity,
-                                corner_radii: [
-                                    corner_radii[0] * scale,
-                                    corner_radii[1] * scale,
-                                    corner_radii[2] * scale,
-                                    corner_radii[3] * scale,
-                                ],
-                                clear: first_batch,
-                            },
-                        );
-                        first_batch = false;
-                    }
-                }
-            }
+            // Build execution context
+            let ctx = ExecutionContext {
+                sorted_data: &render_data,
+                text_ranges,
+                push_constants,
+                clear_color: request.clear_color,
+                texture: request.texture,
+            };
 
-            // If no batches were rendered, clear the screen
-            if first_batch {
-                let _render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Clear Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: request.output,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(request.clear_color),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-            }
+            // Build and execute the render plan
+            let plan = self.plan_simple(request.clear_color, &render_data);
+            self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
         }
 
         // Non-text feature: just render quads
