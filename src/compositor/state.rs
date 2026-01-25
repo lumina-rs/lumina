@@ -741,9 +741,13 @@ pub struct CompositorState {
     pub pending_rtt_composites: Vec<crate::compositor::request::RttComposite>,
 
     /// Tracks which ping-pong buffer contains the blur result for each region.
-    /// true = result in buffer A, false = result in buffer B.
+    /// Key: pool region index, Value: true = result in buffer A, false = buffer B.
     /// Cleared at the start of each render frame.
-    pub blur_results_in_a: Vec<bool>,
+    ///
+    /// Uses HashMap instead of Vec to ensure explicit tracking - if a composite
+    /// step references a region that was never blurred, we return an error
+    /// instead of silently defaulting to buffer A.
+    pub blur_results_in_a: HashMap<usize, bool>,
 
     /// Validated region indices from `prepare_region_uniforms()`.
     /// These are used by the executor to call `encode_composite_with_region_index()`.
@@ -808,7 +812,7 @@ impl CompositorState {
             feedback_buffer_index: 0,
             feedback_needs_clear: true,
             pending_rtt_composites: Vec::new(),
-            blur_results_in_a: Vec::new(),
+            blur_results_in_a: HashMap::new(),
             region_indices: Vec::new(),
             cached_plan: None,
             cached_plan_type: None,

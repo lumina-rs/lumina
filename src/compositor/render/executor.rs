@@ -790,11 +790,7 @@ impl Compositor {
                 };
 
                 // Track which buffer has the result for this region
-                // Ensure we have enough slots
-                while self.state.blur_results_in_a.len() <= region_index {
-                    self.state.blur_results_in_a.push(true);
-                }
-                self.state.blur_results_in_a[region_index] = result_in_a;
+                self.state.blur_results_in_a.insert(region_index, result_in_a);
             }
             Effect::MaterialComposite {
                 source: _,
@@ -807,12 +803,19 @@ impl Compositor {
                 adaptive,
             } => {
                 // Get which blur buffer has the result for this region
+                // Explicit error if no blur was executed for this region
                 let blur_result_in_a = self
                     .state
                     .blur_results_in_a
-                    .get(*region_index)
+                    .get(region_index)
                     .copied()
-                    .unwrap_or(true);
+                    .ok_or_else(|| {
+                        CompositorError::RenderFailed(format!(
+                            "MaterialComposite references region {} but no blur was executed for it. \
+                             Ensure blur step runs before composite step in the render plan.",
+                            region_index
+                        ))
+                    })?;
 
                 // Get the validated RegionIndex for this region
                 let validated_index = self
