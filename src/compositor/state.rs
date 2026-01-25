@@ -326,6 +326,11 @@ impl SortedRenderData {
         selector: &ContentSelector,
         text_ranges: &HashMap<usize, TextBatchRange>,
     ) -> Vec<BatchRef<'a>> {
+        // SolidRegions is handled separately by the executor - not from SortedRenderData
+        if matches!(selector, ContentSelector::SolidRegions { .. }) {
+            return Vec::new();
+        }
+
         let mut result = Vec::with_capacity(self.batches.len());
 
         for (idx, batch) in self.batches.iter().enumerate() {
@@ -336,6 +341,7 @@ impl SortedRenderData {
                 ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
                 ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
                 ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,
+                ContentSelector::SolidRegions { .. } => false, // Handled above, never reached
             };
 
             if include {

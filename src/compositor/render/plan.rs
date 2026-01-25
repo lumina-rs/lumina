@@ -83,6 +83,15 @@ pub enum ContentSelector {
         /// Last batch index (exclusive).
         end: usize,
     },
+    /// Solid backdrop regions (accessibility path).
+    ///
+    /// Renders solid-colored quads from the pre-uploaded solid region buffer.
+    /// Used when reduced_transparency is enabled on backdrop regions.
+    /// The number of quads to render is specified.
+    SolidRegions {
+        /// Number of solid region quads to render.
+        count: u32,
+    },
 }
 
 /// Effects that transform render targets.

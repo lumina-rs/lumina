@@ -241,6 +241,56 @@ impl Compositor {
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
+        // Handle SolidRegions special case - renders from solid_region_buffer
+        if let super::ContentSelector::SolidRegions { count } = selector {
+            if *count > 0 {
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let clear = matches!(load_op, LoadOp::Clear(_));
+                let clear_color = if let LoadOp::Clear(color) = load_op {
+                    color
+                } else {
+                    wgpu::Color::TRANSPARENT
+                };
+
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Solid Backdrop Regions"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: if clear {
+                                wgpu::LoadOp::Clear(clear_color)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_push_constants(
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    0,
+                    ctx.push_constants.as_bytes(),
+                );
+                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
+                render_pass.draw(0..6, 0..*count);
+            } else if matches!(load_op, LoadOp::Clear(_)) {
+                // Clear even if no solid regions
+                if let LoadOp::Clear(color) = load_op {
+                    self.clear_target(encoder, target, color)?;
+                }
+            }
+            return Ok(());
+        }
+
         // Select batches based on selector
         #[cfg(feature = "text")]
         let batches = ctx.sorted_data.select_batches(selector, &ctx.text_ranges);
