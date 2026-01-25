@@ -345,28 +345,41 @@ impl PolygonBuffer {
     /// * `device` - The wgpu device (needed if buffer needs to grow)
     /// * `queue` - The wgpu queue for buffer writes
     ///
+    /// # Returns
+    /// - `SyncResult::NoChanges` if buffer was already up-to-date
+    /// - `SyncResult::Updated` if data was uploaded in place
+    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
+    ///
     /// # Errors
     /// Returns `PolygonError::SyncFailed` if buffer operations fail.
     pub fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(), PolygonError> {
+    ) -> Result<super::SyncResult, PolygonError> {
         if !self.dirty {
-            return Ok(());
+            return Ok(super::SyncResult::NoChanges);
         }
 
         // Check if we need to grow the buffer
-        if self.polygons.len() > self.capacity {
+        let reallocated = if self.polygons.len() > self.capacity {
             self.grow_buffer(device)?;
-        }
+            true
+        } else {
+            false
+        };
 
         // Upload data
         let data = bytemuck::cast_slice(&self.polygons);
         queue.write_buffer(&self.gpu_buffer, 0, data);
 
         self.dirty = false;
-        Ok(())
+
+        Ok(if reallocated {
+            super::SyncResult::Reallocated
+        } else {
+            super::SyncResult::Updated
+        })
     }
 
     /// Grows the GPU buffer to accommodate more polygons.

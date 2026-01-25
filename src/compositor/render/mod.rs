@@ -66,19 +66,25 @@ impl Compositor {
 
         // Sync materials and gradients to GPU
         if let Some(resources) = self.resources.as_mut() {
-            resources.materials.sync(device, queue)
+            let mat_sync = resources.materials.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            resources.gradients.sync(device, queue)
+            let grad_sync = resources.gradients.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            resources.polygons.sync(device, queue)
+            let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-            resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                device,
-                resources.materials.gpu_buffer(),
-                resources.gradients.gpu_buffer(),
-                resources.polygons.gpu_buffer(),
-            );
+            // Only rebuild bind group if any buffer was reallocated
+            if mat_sync.needs_bind_group_rebuild()
+                || grad_sync.needs_bind_group_rebuild()
+                || poly_sync.needs_bind_group_rebuild()
+            {
+                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                    device,
+                    resources.materials.gpu_buffer(),
+                    resources.gradients.gpu_buffer(),
+                    resources.polygons.gpu_buffer(),
+                );
+            }
         }
 
         // Create a dummy slice for the request (we'll use the pre-converted instances)
@@ -175,22 +181,26 @@ impl Compositor {
             .unwrap_or_default();
 
         // Sync materials and gradients to GPU if any were added/modified
-        // Then rebuild the combined bind group in case buffers were reallocated
         if let Some(resources) = self.resources.as_mut() {
-            resources.materials.sync(device, queue)
+            let mat_sync = resources.materials.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            resources.gradients.sync(device, queue)
+            let grad_sync = resources.gradients.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            resources.polygons.sync(device, queue)
+            let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-            // Rebuild combined bind group (cheap operation, ensures we use current buffers)
-            resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                device,
-                resources.materials.gpu_buffer(),
-                resources.gradients.gpu_buffer(),
-                resources.polygons.gpu_buffer(),
-            );
+            // Only rebuild bind group if any buffer was reallocated
+            if mat_sync.needs_bind_group_rebuild()
+                || grad_sync.needs_bind_group_rebuild()
+                || poly_sync.needs_bind_group_rebuild()
+            {
+                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                    device,
+                    resources.materials.gpu_buffer(),
+                    resources.gradients.gpu_buffer(),
+                    resources.polygons.gpu_buffer(),
+                );
+            }
         }
 
         // Fast path: no backdrop effects

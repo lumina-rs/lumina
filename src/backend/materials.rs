@@ -1355,28 +1355,41 @@ impl MaterialBuffer {
     /// * `device` - The wgpu device (needed if buffer needs to grow)
     /// * `queue` - The wgpu queue for buffer writes
     ///
+    /// # Returns
+    /// - `SyncResult::NoChanges` if buffer was already up-to-date
+    /// - `SyncResult::Updated` if data was uploaded in place
+    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
+    ///
     /// # Errors
     /// Returns `MaterialError::SyncFailed` if buffer write fails.
     pub fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(), MaterialError> {
+    ) -> Result<super::SyncResult, MaterialError> {
         if !self.dirty {
-            return Ok(());
+            return Ok(super::SyncResult::NoChanges);
         }
 
         // Check if we need to grow the buffer
-        if self.materials.len() > self.capacity {
+        let reallocated = if self.materials.len() > self.capacity {
             self.grow_buffer(device)?;
-        }
+            true
+        } else {
+            false
+        };
 
         // Upload data
         let data = bytemuck::cast_slice(&self.materials);
         queue.write_buffer(&self.gpu_buffer, 0, data);
 
         self.dirty = false;
-        Ok(())
+
+        Ok(if reallocated {
+            super::SyncResult::Reallocated
+        } else {
+            super::SyncResult::Updated
+        })
     }
 
     /// Grows the GPU buffer to accommodate more materials.
@@ -1508,13 +1521,18 @@ impl MaterialCache {
 
     /// Syncs underlying buffer to GPU.
     ///
+    /// # Returns
+    /// - `SyncResult::NoChanges` if buffer was already up-to-date
+    /// - `SyncResult::Updated` if data was uploaded in place
+    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
+    ///
     /// # Errors
     /// Returns `MaterialError::SyncFailed` if buffer write fails.
     pub fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(), MaterialError> {
+    ) -> Result<super::SyncResult, MaterialError> {
         self.buffer.sync(device, queue)
     }
 

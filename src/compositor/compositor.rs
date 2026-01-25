@@ -1557,20 +1557,25 @@ impl Compositor {
             let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
             let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
             if let Some(resources) = self.resources.as_mut() {
-                resources.materials.sync(&device, &queue)
+                let mat_sync = resources.materials.sync(&device, &queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                resources.gradients.sync(&device, &queue)
+                let grad_sync = resources.gradients.sync(&device, &queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                resources.polygons.sync(&device, &queue)
+                let poly_sync = resources.polygons.sync(&device, &queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-                // Recreate bind group in case buffers were reallocated
-                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                    &device,
-                    resources.materials.gpu_buffer(),
-                    resources.gradients.gpu_buffer(),
-                    resources.polygons.gpu_buffer(),
-                );
+                // Only rebuild bind group if any buffer was reallocated
+                if mat_sync.needs_bind_group_rebuild()
+                    || grad_sync.needs_bind_group_rebuild()
+                    || poly_sync.needs_bind_group_rebuild()
+                {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        &device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                    );
+                }
             }
         }
 
