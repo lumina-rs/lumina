@@ -37,3 +37,4 @@ callgrind.out.*
 
 # Documentation drafts and plans
 docs/
+.tmp/

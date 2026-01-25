@@ -1551,6 +1551,29 @@ impl Compositor {
             a: c.a as f64,
         }).unwrap_or(wgpu::Color::TRANSPARENT);
 
+        // Sync materials, gradients, and polygons to GPU
+        // This is critical - without this, gradient/material data isn't uploaded
+        {
+            let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+            let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+            if let Some(resources) = self.resources.as_mut() {
+                resources.materials.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                resources.gradients.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                resources.polygons.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+
+                // Recreate bind group in case buffers were reallocated
+                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                    &device,
+                    resources.materials.gpu_buffer(),
+                    resources.gradients.gpu_buffer(),
+                    resources.polygons.gpu_buffer(),
+                );
+            }
+        }
+
         // Prepare push constants
         let push_constants = SdfPushConstants::without_cursor(
             [width as f32, height as f32],
