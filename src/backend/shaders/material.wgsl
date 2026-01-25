@@ -304,13 +304,20 @@ fn compute_refraction_offset(normal: vec3<f32>, ior: f32, strength: f32) -> vec2
     return refracted.xy * strength;
 }
 
-// Convex lens displacement - SDF-based refraction (Apple Liquid Glass style)
-// Uses SDF gradient for surface normal, Snell's law for refraction.
-// Reference: https://imadr.me/liquid-glass/
+// Convex lens displacement - HYBRID: center magnification + edge refraction
+// Combines two effects for Apple Liquid Glass style:
+//
+// 1. CENTER MAGNIFICATION: Parabolic profile pulls UVs inward at center
+//    (like a magnifying glass - rays converge)
+//
+// 2. EDGE REFRACTION: Snell's law at steep edges creates the glass "kick"
+//    (the characteristic edge distortion of thick glass)
+//
+// Uses SDF for shape-aware masking (respects squircle corners for G2+ continuity)
 //
 // Parameters:
 // - uv: UV coordinate relative to element (0-1 range)
-// - strength: Refraction strength (0.0-1.0)
+// - strength: Overall effect strength (0.0-1.0)
 // - ior: Index of refraction (1.5 = glass)
 // - frag_pos: Fragment position in pixels
 // - clip_pos: Element position in pixels
@@ -332,31 +339,66 @@ fn displacement_convex_lens_sdf(
     let p = frag_pos - center;
     let half_size = clip_size * 0.5;
 
-    // Compute SDF at this pixel
+    // Use SDF for shape masking (respects squircle corners)
     let sdf_dist = sd_rounded_box_smooth(p, half_size, radii, smoothing);
-
-    // Only apply displacement inside the shape (sdf_dist < 0)
     if sdf_dist >= 0.0 {
         return uv;
     }
 
-    // Compute SDF gradient (surface normal direction in XY)
+    // Normalized position within the shape (-1 to 1)
+    let normalized_pos = p / half_size;
+    let dist_from_center = length(normalized_pos);
+
+    // === EFFECT 1: CENTER MAGNIFICATION ===
+    // Parabolic lens profile: strongest at center, zero at edge
+    let lens_height = max(1.0 - dist_from_center * dist_from_center, 0.0);
+    let mag_factor = 1.0 + (ior - 1.0) * strength * lens_height * 0.5;
+
+    // Apply magnification (pull UVs toward center)
+    let local_center = vec2<f32>(0.5, 0.5);
+    let offset = uv - local_center;
+    var result_uv = local_center + offset / mag_factor;
+
+    // === EFFECT 2: EDGE REFRACTION (Snell's law) ===
+    // Compute SDF gradient for surface normal direction
     let gradient = sdf_gradient(p, half_size, radii, smoothing);
 
-    // "Thickness" of the glass - controls how much of the interior is "domed"
+    // Lens thickness controls the "dome" profile for edge refraction
     let thickness = min(half_size.x, half_size.y) * 0.5;
 
-    // Build 3D normal from SDF
+    // Build 3D normal: steep at edges (strong refraction), flat at center
     let normal = sdf_to_normal(sdf_dist, gradient, thickness);
 
-    // Compute refraction offset using Snell's law
-    let offset = compute_refraction_offset(normal, ior, strength);
+    // Compute Snell's law refraction offset
+    let refraction_offset = compute_refraction_offset(normal, ior, strength);
 
-    return uv + offset;
+    // Edge refraction is strongest near edges (where normal tilts)
+    // The sdf_to_normal already handles this via xy_strength
+    result_uv = result_uv + refraction_offset;
+
+    return result_uv;
 }
 
-// Concave lens displacement - SDF-based refraction (inverted)
-// Same as convex but with inverted normal for fisheye/minification effect.
+// Concave lens displacement - HYBRID: center minification + edge refraction
+// Combines two effects for fisheye/wide-angle style:
+//
+// 1. CENTER MINIFICATION: Parabolic profile pushes UVs outward at center
+//    (like a fisheye lens - rays diverge)
+//
+// 2. EDGE REFRACTION: Inverted Snell's law at steep edges
+//    (the characteristic edge distortion, inverted from convex)
+//
+// Uses SDF for shape-aware masking (respects squircle corners for G2+ continuity)
+//
+// Parameters:
+// - uv: UV coordinate relative to element (0-1 range)
+// - strength: Overall effect strength (0.0-1.0)
+// - ior: Index of refraction (1.5 = glass)
+// - frag_pos: Fragment position in pixels
+// - clip_pos: Element position in pixels
+// - clip_size: Element size in pixels
+// - radii: Corner radii in pixels
+// - smoothing: Corner smoothing (0 = rounded rect, 0.6 = squircle)
 fn displacement_concave_lens_sdf(
     uv: vec2<f32>,
     strength: f32,
@@ -372,28 +414,44 @@ fn displacement_concave_lens_sdf(
     let p = frag_pos - center;
     let half_size = clip_size * 0.5;
 
-    // Compute SDF at this pixel
+    // Use SDF for shape masking (respects squircle corners)
     let sdf_dist = sd_rounded_box_smooth(p, half_size, radii, smoothing);
-
-    // Only apply displacement inside the shape
     if sdf_dist >= 0.0 {
         return uv;
     }
 
-    // Compute SDF gradient
+    // Normalized position within the shape (-1 to 1)
+    let normalized_pos = p / half_size;
+    let dist_from_center = length(normalized_pos);
+
+    // === EFFECT 1: CENTER MINIFICATION ===
+    // Inverse parabolic profile: strongest at center, zero at edge
+    let lens_depth = max(1.0 - dist_from_center * dist_from_center, 0.0);
+    let min_factor = 1.0 + (ior - 1.0) * strength * lens_depth * 0.3;
+
+    // Apply minification (push UVs away from center)
+    let local_center = vec2<f32>(0.5, 0.5);
+    let offset = uv - local_center;
+    var result_uv = local_center + offset * min_factor;
+
+    // === EFFECT 2: EDGE REFRACTION (inverted Snell's law) ===
+    // Compute SDF gradient for surface normal direction
     let gradient = sdf_gradient(p, half_size, radii, smoothing);
 
+    // Lens thickness controls the "dome" profile for edge refraction
     let thickness = min(half_size.x, half_size.y) * 0.5;
 
-    // Build 3D normal from SDF, but INVERT XY for concave effect
-    // This makes the surface curve inward instead of outward
+    // Build 3D normal, but INVERT XY for concave effect
     let convex_normal = sdf_to_normal(sdf_dist, gradient, thickness);
     let normal = vec3<f32>(-convex_normal.xy, convex_normal.z);
 
-    // Compute refraction offset using Snell's law
-    let offset = compute_refraction_offset(normal, ior, strength);
+    // Compute Snell's law refraction offset (with inverted normal)
+    let refraction_offset = compute_refraction_offset(normal, ior, strength);
 
-    return uv + offset;
+    // Add edge refraction
+    result_uv = result_uv + refraction_offset;
+
+    return result_uv;
 }
 
 // Legacy convex lens (simple version for backwards compatibility)

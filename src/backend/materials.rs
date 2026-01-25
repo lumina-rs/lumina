@@ -1017,11 +1017,12 @@ impl Material {
 
     /// Apple-style liquid glass (macOS Sequoia / iOS 18).
     ///
-    /// Full optical effect with:
-    /// - G3-continuous squircle geometry (corner smoothing)
-    /// - Convex lens refraction (center magnification)
+    /// Elegant frosted glass with subtle lens refraction:
+    /// - G2-continuous squircle corners
+    /// - Soft backdrop blur with subtle vibrancy
+    /// - Very subtle convex lens distortion (like Apple's Dock)
     /// - Cursor-reactive specular highlights
-    /// - Subtle backdrop blur with vibrancy
+    /// - Thin bright edge highlight
     ///
     /// Best for: Floating panels, sidebars, modal overlays, volume controls
     ///
@@ -1030,27 +1031,60 @@ impl Material {
     pub fn liquid_glass() -> Self {
         use crate::compositor::BackdropConfig;
 
-        // Configure backdrop with convex lens displacement
+        // Apple's Liquid Glass has subtle lens distortion - visible but not heavy.
+        // The glass also significantly darkens/dims the backdrop.
+        // Note: blur_radius=40 gives 8 Kawase iterations at 0.5x resolution,
+        // which creates a strong frosted glass effect similar to Apple's.
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(20.0) // Less blur to show displacement
-            .vibrancy(1.05)
-            .brightness(-0.05);
+            .blur_radius(40.0) // Strong blur for true frosted glass effect
+            .vibrancy(1.0) // No saturation boost - Apple's is fairly neutral
+            .brightness(-0.25); // Significant darkening like Apple's Dock
+        // Subtle convex lens - matches Apple's actual implementation
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.15; // Visible but not extreme
-        backdrop.displacement_ior = 1.45;
+        backdrop.displacement_strength = 0.08;
+        backdrop.displacement_ior = 1.35;
+        backdrop.corner_smoothing = 0.6;
 
         Self::new()
-            // Geometry: G3-continuous squircle
+            // Geometry: G2-continuous squircle corners
             .corner_smoothing(0.6)
-            // Refraction: Convex lens with subtle magnification
+            // Backdrop: Frosted glass with subtle refraction
             .backdrop_blur(backdrop)
-            // Surface: Sharp wet highlights with cursor tracking
-            .specular(0.6, 12.0)
+            // Surface: Subtle specular for depth, cursor-reactive
+            .specular(0.25, 20.0)
+            .light_position(0.5, -0.3) // Light from above
+            .dynamic_lighting(LightingMode::Cursor, 0.2)
+            // Depth: Very subtle inset
+            .inset(0.08, 20.0)
+            // Thin bright top edge - the signature Apple look
+            .border(1.0, Color::WHITE.with_alpha(0.15))
+    }
+
+    /// Liquid Glass with stronger lens refraction effect.
+    ///
+    /// More visible magnification/distortion than the default.
+    /// Use for special effects, hero elements, or playful UI.
+    ///
+    /// Best for: Featured cards, interactive elements, game UI
+    pub fn liquid_glass_lens() -> Self {
+        use crate::compositor::BackdropConfig;
+
+        let mut backdrop = BackdropConfig::default()
+            .blur_radius(16.0) // Less blur to show displacement
+            .vibrancy(1.05)
+            .brightness(-0.02);
+        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
+        backdrop.displacement_strength = 0.15; // More visible magnification
+        backdrop.displacement_ior = 1.45;
+        backdrop.corner_smoothing = 0.6; // G2 corners for smooth normals
+
+        Self::new()
+            .corner_smoothing(0.6)
+            .backdrop_blur(backdrop)
+            .specular(0.4, 16.0)
             .light_position(0.5, 0.0)
-            .dynamic_lighting(LightingMode::Cursor, 0.4)
-            // Depth: Subtle inset
-            .inset(0.12, 16.0)
-            // Thin light border - the signature Apple look
+            .dynamic_lighting(LightingMode::Cursor, 0.3)
+            .inset(0.1, 16.0)
             .border(1.0, Color::WHITE.with_alpha(0.12))
     }
 

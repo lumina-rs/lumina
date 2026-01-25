@@ -412,6 +412,10 @@ name = "displacement_demo"
 path = "examples/effects/displacement_demo.rs"
 
 [[example]]
+name = "liquid_glass_demo"
+path = "examples/effects/liquid_glass_demo.rs"
+
+[[example]]
 name = "squircle_button_demo"
 path = "examples/effects/squircle_button_demo.rs"
 

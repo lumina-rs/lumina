@@ -787,9 +787,28 @@ impl ExpandedRect {
     /// * `blur_radius` - Blur radius in logical pixels
     /// * `viewport_size` - Full viewport size for clamping: (width, height)
     pub fn new(rect: [f32; 4], blur_radius: f32, viewport_size: (f32, f32)) -> Self {
-        // Padding needs to be at least 3*sigma for Gaussian (99.7% of kernel)
-        // Add a small margin for safety
-        let padding = (blur_radius * 3.0).ceil() + 2.0;
+        Self::new_with_extra_padding(rect, blur_radius, 0.0, viewport_size)
+    }
+
+    /// Creates an expanded rect with blur padding plus additional extra padding.
+    ///
+    /// This is used for displacement effects where the lens may pull in pixels
+    /// from beyond the standard blur padding region.
+    ///
+    /// # Arguments
+    /// * `rect` - Original region rect in logical pixels: (x, y, width, height)
+    /// * `blur_radius` - Blur radius in logical pixels
+    /// * `extra_padding` - Additional padding in logical pixels (not tripled)
+    /// * `viewport_size` - Full viewport size for clamping: (width, height)
+    pub fn new_with_extra_padding(
+        rect: [f32; 4],
+        blur_radius: f32,
+        extra_padding: f32,
+        viewport_size: (f32, f32),
+    ) -> Self {
+        // Blur padding needs to be at least 3*sigma for Gaussian (99.7% of kernel)
+        let blur_padding = (blur_radius * 3.0).ceil() + 2.0;
+        let padding = blur_padding + extra_padding;
 
         let (vw, vh) = viewport_size;
 
