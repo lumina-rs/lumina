@@ -31,7 +31,7 @@
 //! ```
 
 use crate::api::{Key, ViewId};
-use crate::backend::buffers::QuadInstance;
+use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::layout::{Rect, ViewTree};
 use log::info;
 
@@ -529,7 +529,8 @@ impl Inspector {
         Some(
             QuadInstance::at_size(x, y, width, height)
                 .color(self.config.help_panel_color.into())
-                .corner_radii([8.0, 8.0, 8.0, 8.0]),
+                .corner_radii([8.0, 8.0, 8.0, 8.0])
+                .layer(RenderLayer::Overlay),
         )
     }
 
@@ -552,7 +553,8 @@ impl Inspector {
         Some(
             QuadInstance::at_size(x, y, width, height)
                 .color(self.config.badge_color.into())
-                .corner_radii([4.0, 4.0, 4.0, 4.0]),
+                .corner_radii([4.0, 4.0, 4.0, 4.0])
+                .layer(RenderLayer::Overlay),
         )
     }
 
@@ -580,7 +582,9 @@ impl Inspector {
     }
 
     fn fill_quad(&self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> QuadInstance {
-        QuadInstance::at_size(x, y, w, h).color(color.into())
+        QuadInstance::at_size(x, y, w, h)
+            .color(color.into())
+            .layer(RenderLayer::Overlay)
     }
 
     fn outline_quad(
@@ -594,7 +598,9 @@ impl Inspector {
     ) -> QuadInstance {
         // Note: Border rendering now requires materials. For the debug inspector,
         // we just use a filled quad. The fill color's alpha provides visibility.
-        QuadInstance::at_size(x, y, w, h).color(fill.into())
+        QuadInstance::at_size(x, y, w, h)
+            .color(fill.into())
+            .layer(RenderLayer::Overlay)
     }
 }
 

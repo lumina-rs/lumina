@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "text")]
 use crate::api::Color;
-use crate::backend::buffers::QuadInstance;
+use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::compositor::render::RenderPlan;
 #[cfg(feature = "text")]
 use crate::compositor::render::{BatchRef, ContentSelector, TextBatchRange};
@@ -53,6 +53,17 @@ impl RenderItem {
         match self {
             RenderItem::Quad(q) => q.position[2],
             RenderItem::Text(t) => t.z_index,
+        }
+    }
+
+    /// Returns the render layer for sorting.
+    ///
+    /// Quads return their explicit layer. Text defaults to Background
+    /// (text rendering doesn't participate in backdrop blur directly).
+    pub fn render_layer(&self) -> RenderLayer {
+        match self {
+            RenderItem::Quad(q) => q.render_layer(),
+            RenderItem::Text(_) => RenderLayer::Background,
         }
     }
 }
@@ -165,9 +176,13 @@ pub struct SortedRenderData {
 impl SortedRenderData {
     /// Creates sorted render data from quads and text items using painter's algorithm.
     ///
-    /// Items are sorted by z-index (back-to-front) and grouped into consecutive batches
-    /// of the same type. All quads are collected into a single sorted buffer for
-    /// efficient GPU upload, with batches referencing ranges into that buffer.
+    /// Items are sorted by (layer, z-index) for correct layer separation. Quads in
+    /// higher layers (Foreground, Overlay) have their z-indices automatically adjusted
+    /// to ensure clean separation from lower layers. This enables z-based content
+    /// selection (ContentSelector::ZBelow/ZAboveOrEqual) to work correctly.
+    ///
+    /// All quads are collected into a single sorted buffer for efficient GPU upload,
+    /// with batches referencing ranges into that buffer.
     ///
     /// Text items are sorted into `Text` (plain/styled) or `VibrantText` batches
     /// based on whether they have vibrant configuration. Vibrant text requires
@@ -180,38 +195,132 @@ impl SortedRenderData {
     /// # Returns
     /// Sorted render data with quads buffer and batch list.
     pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>) -> Self {
-        // Compute global min/max z-index across ALL items for consistent normalization
-        let (min_z, max_z) = {
-            let quad_min = quads.iter().map(|q| q.position[2]).fold(f32::INFINITY, |a, b| a.min(b));
-            let quad_max = quads.iter().map(|q| q.position[2]).fold(f32::NEG_INFINITY, |a, b| a.max(b));
-            let text_min = text.iter().map(|t| t.z_index).fold(f32::INFINITY, |a, b| a.min(b));
-            let text_max = text.iter().map(|t| t.z_index).fold(f32::NEG_INFINITY, |a, b| a.max(b));
-            let min = quad_min.min(text_min);
-            let max = quad_max.max(text_max);
-            // Handle empty case: default to 0.0 for both
-            let min = if min.is_infinite() { 0.0 } else { min };
-            let max = if max.is_infinite() { 0.0 } else { max };
-            (min, max)
+        // =========================================================================
+        // Debug validation: Check for layer/backdrop consistency
+        // =========================================================================
+        #[cfg(debug_assertions)]
+        for quad in quads {
+            // Warn if a quad needs backdrop but is in Background layer
+            // (This shouldn't happen if using .needs_backdrop() which auto-sets Foreground)
+            if quad.has_backdrop() && quad.render_layer() == RenderLayer::Background {
+                debug_assert!(
+                    false,
+                    "Quad has needs_backdrop but RenderLayer::Background. \
+                     Use .needs_backdrop() which automatically sets Foreground layer, \
+                     or explicitly set .layer(RenderLayer::Foreground)."
+                );
+            }
+        }
+
+        // =========================================================================
+        // Step 1: Calculate per-layer z-offsets to ensure clean layer separation
+        // =========================================================================
+        // This eliminates the duplicated z-offset logic that was in render_with_backdrop
+        // and render_with_solid_backdrop. The RenderLayer on each quad determines
+        // which layer it belongs to, and we offset to ensure:
+        // - All Background quads have z < threshold
+        // - All Foreground quads have z >= threshold
+        // - All Overlay quads have z >= overlay_threshold
+
+        // Find z-range per layer
+        let bg_max = quads.iter()
+            .filter(|q| q.render_layer() == RenderLayer::Background)
+            .map(|q| q.position[2])
+            .fold(f32::NEG_INFINITY, f32::max);
+
+        let fg_min = quads.iter()
+            .filter(|q| q.render_layer() == RenderLayer::Foreground)
+            .map(|q| q.position[2])
+            .fold(f32::INFINITY, f32::min);
+
+        let fg_max = quads.iter()
+            .filter(|q| q.render_layer() == RenderLayer::Foreground)
+            .map(|q| q.position[2])
+            .fold(f32::NEG_INFINITY, f32::max);
+
+        let overlay_min = quads.iter()
+            .filter(|q| q.render_layer() == RenderLayer::Overlay)
+            .map(|q| q.position[2])
+            .fold(f32::INFINITY, f32::min);
+
+        // Calculate offsets needed for clean layer separation
+        let fg_offset = if !fg_min.is_infinite() && !bg_max.is_infinite() && fg_min <= bg_max {
+            bg_max - fg_min + 1.0
+        } else {
+            0.0
         };
 
-        // Collect all items with their z-indices
+        // Foreground max after offset
+        let adjusted_fg_max = if fg_offset > 0.0 && !fg_max.is_infinite() {
+            fg_max + fg_offset
+        } else if !fg_max.is_infinite() {
+            fg_max
+        } else if !bg_max.is_infinite() {
+            bg_max // Use bg_max as base for overlay offset if no foreground
+        } else {
+            0.0
+        };
+
+        let overlay_offset = if !overlay_min.is_infinite() && overlay_min <= adjusted_fg_max {
+            adjusted_fg_max - overlay_min + 1.0
+        } else {
+            0.0
+        };
+
+        // =========================================================================
+        // Step 2: Collect items with adjusted z-indices
+        // =========================================================================
         let mut items: Vec<RenderItem> = Vec::with_capacity(quads.len() + text.len());
 
         for quad in quads {
-            items.push(RenderItem::Quad(*quad));
+            let mut adjusted = *quad;
+            match quad.render_layer() {
+                RenderLayer::Background => {} // No adjustment
+                RenderLayer::Foreground => {
+                    adjusted.position[2] += fg_offset;
+                }
+                RenderLayer::Overlay => {
+                    adjusted.position[2] += fg_offset + overlay_offset;
+                }
+            }
+            items.push(RenderItem::Quad(adjusted));
         }
         for t in text {
             items.push(RenderItem::Text(t));
         }
 
-        // Sort by z-index (back-to-front for painter's algorithm)
+        // =========================================================================
+        // Step 3: Sort by (layer, z-index)
+        // =========================================================================
         items.sort_by(|a, b| {
+            let layer_cmp = (a.render_layer() as u8).cmp(&(b.render_layer() as u8));
+            if layer_cmp != std::cmp::Ordering::Equal {
+                return layer_cmp;
+            }
             a.z_index()
                 .partial_cmp(&b.z_index())
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        // Build sorted_quads buffer and batches with ranges
+        // =========================================================================
+        // Step 4: Compute global min/max z (after adjustments)
+        // =========================================================================
+        let (min_z, max_z) = {
+            let mut min = f32::INFINITY;
+            let mut max = f32::NEG_INFINITY;
+            for item in &items {
+                let z = item.z_index();
+                min = min.min(z);
+                max = max.max(z);
+            }
+            let min = if min.is_infinite() { 0.0 } else { min };
+            let max = if max.is_infinite() { 0.0 } else { max };
+            (min, max)
+        };
+
+        // =========================================================================
+        // Step 5: Build sorted_quads buffer and batches
+        // =========================================================================
         let mut sorted_quads: Vec<QuadInstance> = Vec::with_capacity(quads.len());
         let mut batches: Vec<RenderBatch> = Vec::new();
 
@@ -384,6 +493,29 @@ impl SortedRenderData {
         (start..end.min(self.batches.len()))
             .map(|i| self.batch_min_z(i))
             .fold(f32::INFINITY, |a, b| a.min(b))
+    }
+
+    /// Returns the z-threshold separating Background from Foreground layers.
+    ///
+    /// All Background quads have z < threshold, all Foreground quads have z >= threshold.
+    /// This is used by the backdrop blur system to partition content.
+    ///
+    /// The threshold is computed as the maximum z-index of Background layer quads + 0.001,
+    /// ensuring a clean separation between layers.
+    pub fn layer_z_threshold(&self) -> f32 {
+        // Find max z in Background layer
+        let bg_max = self.sorted_quads.iter()
+            .filter(|q| q.render_layer() == RenderLayer::Background)
+            .map(|q| q.position[2])
+            .fold(f32::NEG_INFINITY, f32::max);
+
+        // Threshold is just above background max
+        // If no background quads, use 0.0 as default threshold
+        if bg_max.is_infinite() {
+            0.0
+        } else {
+            bg_max + 0.001
+        }
     }
 }
 
@@ -1205,5 +1337,118 @@ mod tests {
         assert_ne!(CachedPlanType::Simple, CachedPlanType::Feedback);
         assert_ne!(CachedPlanType::Backdrop, CachedPlanType::BackdropWithFeedback);
         assert_ne!(CachedPlanType::SolidBackdrop, CachedPlanType::Backdrop);
+    }
+
+    // =========================================================================
+    // RenderLayer sorting tests
+    // =========================================================================
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_layer_based_sorting() {
+        use crate::backend::buffers::QuadInstance;
+
+        // Create quads with different layers and z-indices
+        // Foreground quad at z=10 should come after Background quad at z=100
+        let quads = vec![
+            QuadInstance::new().z(100.0).layer(RenderLayer::Background),
+            QuadInstance::new().z(10.0).layer(RenderLayer::Foreground),
+            QuadInstance::new().z(50.0).layer(RenderLayer::Background),
+            QuadInstance::new().z(5.0).layer(RenderLayer::Overlay),
+        ];
+        let sorted = SortedRenderData::from_items(&quads, vec![]);
+
+        // Should have one batch with 4 quads
+        assert_eq!(sorted.sorted_quads.len(), 4);
+
+        // Order should be: Background(z=50), Background(z=100), Foreground, Overlay
+        // Note: z-indices are adjusted for layer separation:
+        // - Background: z unchanged (50, 100)
+        // - Foreground: z = original + offset (10 + 91 = 101, because bg_max=100, fg_min=10)
+        // - Overlay: z = original + fg_offset + overlay_offset
+        assert_eq!(sorted.sorted_quads[0].render_layer(), RenderLayer::Background);
+        assert_eq!(sorted.sorted_quads[0].position[2], 50.0);
+
+        assert_eq!(sorted.sorted_quads[1].render_layer(), RenderLayer::Background);
+        assert_eq!(sorted.sorted_quads[1].position[2], 100.0);
+
+        assert_eq!(sorted.sorted_quads[2].render_layer(), RenderLayer::Foreground);
+        // Foreground offset: bg_max(100) - fg_min(10) + 1 = 91
+        // Adjusted z: 10 + 91 = 101
+        assert_eq!(sorted.sorted_quads[2].position[2], 101.0);
+
+        assert_eq!(sorted.sorted_quads[3].render_layer(), RenderLayer::Overlay);
+        // Overlay offset: adjusted_fg_max(101) - overlay_min(5) + 1 = 97
+        // Total offset for overlay: 91 + 97 = 188
+        // Adjusted z: 5 + 188 = 193
+        assert_eq!(sorted.sorted_quads[3].position[2], 193.0);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_layer_z_threshold() {
+        use crate::backend::buffers::QuadInstance;
+
+        let quads = vec![
+            QuadInstance::new().z(50.0).layer(RenderLayer::Background),
+            QuadInstance::new().z(100.0).layer(RenderLayer::Background),
+            QuadInstance::new().z(10.0).layer(RenderLayer::Foreground),
+        ];
+        let sorted = SortedRenderData::from_items(&quads, vec![]);
+
+        // Threshold should be just above max Background z (100.0)
+        let threshold = sorted.layer_z_threshold();
+        assert!(threshold > 100.0);
+        assert!(threshold < 100.1); // Should be 100.001
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_layer_z_threshold_no_background() {
+        use crate::backend::buffers::QuadInstance;
+
+        // All quads are Foreground
+        let quads = vec![
+            QuadInstance::new().z(10.0).layer(RenderLayer::Foreground),
+            QuadInstance::new().z(50.0).layer(RenderLayer::Foreground),
+        ];
+        let sorted = SortedRenderData::from_items(&quads, vec![]);
+
+        // No background quads, threshold should be 0.0
+        let threshold = sorted.layer_z_threshold();
+        assert_eq!(threshold, 0.0);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn render_item_render_layer_quad() {
+        use crate::backend::buffers::QuadInstance;
+
+        let quad = QuadInstance::new().layer(RenderLayer::Overlay);
+        let item = RenderItem::Quad(quad);
+
+        assert_eq!(item.render_layer(), RenderLayer::Overlay);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn render_item_render_layer_text() {
+        let text = QueuedText {
+            content: "test".to_string(),
+            position: [0.0, 0.0],
+            z_index: 100.0,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+            scalable: false,
+            style: None,
+            clip_bounds: None,
+            vibrant: None,
+        };
+        let item = RenderItem::Text(text);
+
+        // Text always returns Background layer
+        assert_eq!(item.render_layer(), RenderLayer::Background);
     }
 }

@@ -1,6 +1,6 @@
 //! Backdrop region types for per-element blur effects.
 
-use crate::backend::buffers::QuadInstance;
+use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::compositor::config::BackdropConfig;
 
 /// A region with backdrop blur effect applied.
@@ -161,48 +161,58 @@ impl BackdropRegion {
     }
 }
 
-/// Result of partitioning quads by backdrop flag.
+/// Result of partitioning quads by render layer.
 ///
-/// Use this with [`partition_quads`] to split a quad list into background
-/// (no backdrop) and foreground (needs backdrop) groups.
+/// Use this with [`partition_quads`] to split a quad list into background,
+/// foreground, and overlay groups based on their [`RenderLayer`].
 #[derive(Debug, Clone)]
 pub struct PartitionedQuads<'a> {
-    /// Quads without the backdrop flag (render first, will be blurred).
+    /// Background layer quads (render first, will be blurred).
     pub background: Vec<&'a QuadInstance>,
-    /// Quads with the backdrop flag (render after blur).
+    /// Foreground layer quads (render after blur).
     pub foreground: Vec<&'a QuadInstance>,
+    /// Overlay layer quads (always render last, on top of everything).
+    pub overlay: Vec<&'a QuadInstance>,
 }
 
-/// Partitions quads based on the `needs_backdrop` flag.
+/// Partitions quads based on their [`RenderLayer`].
 ///
-/// Returns separate lists for background (no backdrop blur) and foreground
-/// (needs backdrop blur) quads. Use this to prepare quads for
-/// [`RenderRequest`](super::RenderRequest) with backdrop effects.
+/// Returns separate lists for background, foreground, and overlay quads.
+/// Use this to prepare quads for [`RenderRequest`](super::RenderRequest)
+/// with backdrop effects.
+///
+/// Layer assignment is explicit via `.layer()` or implicit via `.needs_backdrop()`:
+/// - `RenderLayer::Background` (default): Rendered first, becomes part of blurred backdrop
+/// - `RenderLayer::Foreground`: Rendered after backdrop blur is applied
+/// - `RenderLayer::Overlay`: Rendered last, always on top (debug tools, tooltips)
 ///
 /// # Example
 /// ```ignore
 /// let all_quads = vec![
-///     QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0),  // background
-///     QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // foreground
+///     QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0),  // Background (default)
+///     QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // Foreground
+///     QuadInstance::new().at(10.0, 10.0).size(50.0, 20.0).layer(RenderLayer::Overlay),  // Overlay
 /// ];
 ///
 /// let partitioned = partition_quads(&all_quads);
 /// assert_eq!(partitioned.background.len(), 1);
 /// assert_eq!(partitioned.foreground.len(), 1);
+/// assert_eq!(partitioned.overlay.len(), 1);
 /// ```
 pub fn partition_quads(quads: &[QuadInstance]) -> PartitionedQuads<'_> {
     let mut background = Vec::new();
     let mut foreground = Vec::new();
+    let mut overlay = Vec::new();
 
     for quad in quads {
-        if quad.has_backdrop() {
-            foreground.push(quad);
-        } else {
-            background.push(quad);
+        match quad.render_layer() {
+            RenderLayer::Background => background.push(quad),
+            RenderLayer::Foreground => foreground.push(quad),
+            RenderLayer::Overlay => overlay.push(quad),
         }
     }
 
-    PartitionedQuads { background, foreground }
+    PartitionedQuads { background, foreground, overlay }
 }
 
 /// Creates BackdropRegions from quads that have the backdrop flag set.
@@ -366,6 +376,7 @@ mod tests {
         let partitioned = partition_quads(&quads);
         assert!(partitioned.background.is_empty());
         assert!(partitioned.foreground.is_empty());
+        assert!(partitioned.overlay.is_empty());
     }
 
     #[test]
@@ -377,6 +388,7 @@ mod tests {
         let partitioned = partition_quads(&quads);
         assert_eq!(partitioned.background.len(), 2);
         assert!(partitioned.foreground.is_empty());
+        assert!(partitioned.overlay.is_empty());
     }
 
     #[test]
@@ -388,6 +400,7 @@ mod tests {
         let partitioned = partition_quads(&quads);
         assert!(partitioned.background.is_empty());
         assert_eq!(partitioned.foreground.len(), 2);
+        assert!(partitioned.overlay.is_empty());
     }
 
     #[test]
@@ -401,6 +414,33 @@ mod tests {
         let partitioned = partition_quads(&quads);
         assert_eq!(partitioned.background.len(), 2);
         assert_eq!(partitioned.foreground.len(), 2);
+        assert!(partitioned.overlay.is_empty());
+    }
+
+    #[test]
+    fn partition_quads_with_overlay() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0),  // background
+            QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // foreground
+            QuadInstance::new().at(10.0, 10.0).size(50.0, 20.0).layer(RenderLayer::Overlay),  // overlay
+        ];
+        let partitioned = partition_quads(&quads);
+        assert_eq!(partitioned.background.len(), 1);
+        assert_eq!(partitioned.foreground.len(), 1);
+        assert_eq!(partitioned.overlay.len(), 1);
+    }
+
+    #[test]
+    fn partition_quads_explicit_layers() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).layer(RenderLayer::Background),
+            QuadInstance::new().at(100.0, 100.0).layer(RenderLayer::Foreground),
+            QuadInstance::new().at(200.0, 200.0).layer(RenderLayer::Overlay),
+        ];
+        let partitioned = partition_quads(&quads);
+        assert_eq!(partitioned.background.len(), 1);
+        assert_eq!(partitioned.foreground.len(), 1);
+        assert_eq!(partitioned.overlay.len(), 1);
     }
 
     #[test]
