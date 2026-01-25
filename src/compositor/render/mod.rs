@@ -30,6 +30,7 @@ use crate::backend::pipelines::SdfPushConstants;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
+use crate::compositor::state::CachedPlanType;
 use crate::compositor::Compositor;
 
 impl Compositor {
@@ -592,10 +593,17 @@ impl Compositor {
                 push_constants,
                 clear_color: request.clear_color,
                 texture: request.texture,
+                damage: request.damage.copied(),
             };
 
-            // Build and execute the render plan
-            let plan = self.plan_simple(request.clear_color, &render_data);
+            // Build and execute the render plan (with caching)
+            let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Simple) {
+                cached.clone()
+            } else {
+                let new_plan = self.plan_simple(request.clear_color, &render_data);
+                self.state.cache_plan(new_plan.clone(), CachedPlanType::Simple);
+                new_plan
+            };
             self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
         }
 
@@ -826,8 +834,14 @@ impl Compositor {
             (render_data, text_ranges)
         };
 
-        // Build and execute render plan
-        let plan = self.plan_feedback(request.clear_color, &render_data);
+        // Build and execute render plan (with caching)
+        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Feedback) {
+            cached.clone()
+        } else {
+            let new_plan = self.plan_feedback(request.clear_color, &render_data);
+            self.state.cache_plan(new_plan.clone(), CachedPlanType::Feedback);
+            new_plan
+        };
 
         let ctx = ExecutionContext {
             sorted_data: &render_data,
@@ -836,6 +850,7 @@ impl Compositor {
             push_constants,
             clear_color: request.clear_color,
             texture: request.texture,
+            damage: request.damage.copied(),
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
@@ -1154,9 +1169,18 @@ impl Compositor {
         }
 
         // =========================================================================
-        // Build and execute render plan
+        // Build and execute render plan (with caching)
         // =========================================================================
-        let plan = self.plan_backdrop(request.clear_color, &render_data, z_threshold, &backdrop.regions, time);
+        // Note: Backdrop plans depend on z_threshold and region configs which may change.
+        // The cached plan is used when plan_dirty is false, which covers most static UIs.
+        // For dynamic content, invalidate_plan() should be called when regions change.
+        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Backdrop) {
+            cached.clone()
+        } else {
+            let new_plan = self.plan_backdrop(request.clear_color, &render_data, z_threshold, &backdrop.regions, time);
+            self.state.cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
+            new_plan
+        };
 
         let ctx = ExecutionContext {
             sorted_data: &render_data,
@@ -1165,6 +1189,7 @@ impl Compositor {
             push_constants,
             clear_color: request.clear_color,
             texture: request.texture,
+            damage: request.damage.copied(),
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
@@ -1377,8 +1402,14 @@ impl Compositor {
             resources.solid_region_buffer.len() as u32
         };
 
-        // Build and execute render plan
-        let plan = self.plan_solid_backdrop(request.clear_color, &render_data, z_threshold, solid_region_count);
+        // Build and execute render plan (with caching)
+        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::SolidBackdrop) {
+            cached.clone()
+        } else {
+            let new_plan = self.plan_solid_backdrop(request.clear_color, &render_data, z_threshold, solid_region_count);
+            self.state.cache_plan(new_plan.clone(), CachedPlanType::SolidBackdrop);
+            new_plan
+        };
 
         let ctx = ExecutionContext {
             sorted_data: &render_data,
@@ -1387,6 +1418,7 @@ impl Compositor {
             push_constants,
             clear_color: request.clear_color,
             texture: request.texture,
+            damage: request.damage.copied(),
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;

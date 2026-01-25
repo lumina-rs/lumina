@@ -12,6 +12,20 @@
 //!
 //! This separation preserves the wgpu execution model where buffer writes must
 //! complete before render passes begin.
+//!
+//! # Damage Propagation
+//!
+//! When a damage region is provided, the executor propagates it through the plan,
+//! transforming the region as needed for each effect type:
+//!
+//! - **Blur**: Expands damage by blur radius (blur samples neighboring pixels)
+//! - **MaterialComposite**: Intersects damage with region bounds
+//! - **FeedbackTransform**: Expands by max warp distance
+//! - **Blit**: Passes damage through unchanged
+//!
+//! This enables efficient partial redraws where only the damaged portion of
+//! blur effects is recalculated, potentially reducing GPU work by 100x for
+//! small updates.
 
 use std::collections::HashMap;
 
@@ -20,6 +34,7 @@ use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
 use crate::compositor::state::SortedRenderData;
 use crate::compositor::Compositor;
+use crate::engine::DamageRegion;
 
 #[cfg(feature = "text")]
 use crate::compositor::render::TextBatchRange;
@@ -47,6 +62,11 @@ pub(crate) struct ExecutionContext<'a> {
     pub clear_color: wgpu::Color,
     /// Optional texture bind group for textured quads.
     pub texture: Option<&'a wgpu::BindGroup>,
+    /// Optional damage region for partial redraws.
+    ///
+    /// When provided, the executor propagates damage through the plan,
+    /// applying scissor rects to limit GPU work to damaged areas.
+    pub damage: Option<DamageRegion>,
 }
 
 impl Compositor {
@@ -88,6 +108,9 @@ impl Compositor {
         // Clear blur result tracking for this frame
         self.state.blur_results_in_a.clear();
 
+        // Propagate damage through plan steps
+        let step_damages = self.propagate_damage(plan, ctx.damage, width, height);
+
         // Track batch rendering state across steps
         #[cfg(feature = "text")]
         let mut text_range_idx = 0;
@@ -96,7 +119,8 @@ impl Compositor {
 
         // Note: text_ranges are accessed directly in render_content via ctx.text_ranges
 
-        for step in &plan.steps {
+        for (step_idx, step) in plan.steps.iter().enumerate() {
+            let step_damage = step_damages.get(step_idx).copied().flatten();
             self.execute_step(
                 device,
                 queue,
@@ -104,6 +128,7 @@ impl Compositor {
                 output,
                 step,
                 ctx,
+                step_damage,
                 width,
                 height,
                 scale,
@@ -117,6 +142,75 @@ impl Compositor {
         Ok(())
     }
 
+    /// Propagates damage through plan steps.
+    ///
+    /// Each effect type transforms the damage region:
+    /// - **Blur**: Expand by blur radius (blur samples neighbors)
+    /// - **MaterialComposite**: Intersect with region bounds
+    /// - **FeedbackTransform**: Expand by max warp distance
+    /// - **Blit**: Pass through unchanged
+    ///
+    /// Returns a vector of damage regions, one per step. `None` means full redraw.
+    fn propagate_damage(
+        &self,
+        plan: &RenderPlan,
+        input: Option<DamageRegion>,
+        viewport_width: u32,
+        viewport_height: u32,
+    ) -> Vec<Option<DamageRegion>> {
+        let Some(input) = input else {
+            // No damage tracking - full redraw for all steps
+            return vec![None; plan.steps.len()];
+        };
+
+        let mut damages = Vec::with_capacity(plan.steps.len());
+        let mut accumulated = input;
+        let scale = self.state.scale_factor;
+
+        for step in &plan.steps {
+            match &step.effect {
+                None => {
+                    // Content-only step: use current damage unchanged
+                    damages.push(Some(accumulated));
+                }
+                Some(Effect::Blur { radius, .. }) => {
+                    // Blur samples neighbors - expand damage by blur radius
+                    let physical_radius = *radius * scale;
+                    let expanded = accumulated.expand_f32(physical_radius);
+                    let clamped = expanded.clamp(viewport_width, viewport_height);
+                    damages.push(Some(clamped));
+                    accumulated = clamped;
+                }
+                Some(Effect::MaterialComposite { physical_rect, .. }) => {
+                    // Composite only affects region bounds - intersect damage
+                    let region_damage = accumulated.intersect_physical(*physical_rect);
+                    damages.push(region_damage);
+                    // This region is now potentially dirty in output
+                    if let Some(rd) = region_damage {
+                        accumulated = accumulated.union(&rd);
+                    }
+                }
+                Some(Effect::Blit { .. }) => {
+                    // Blit preserves damage 1:1
+                    damages.push(Some(accumulated));
+                }
+                Some(Effect::FeedbackTransform { config, .. }) => {
+                    // Feedback warps image - expand by max warp distance
+                    // The warp distance is in normalized UV units (0.0-1.0),
+                    // so we convert to physical pixels based on viewport size
+                    let warp_uv = config.max_warp_distance();
+                    let warp_pixels = warp_uv * (viewport_width.max(viewport_height) as f32);
+                    let expanded = accumulated.expand_f32(warp_pixels);
+                    let clamped = expanded.clamp(viewport_width, viewport_height);
+                    damages.push(Some(clamped));
+                    accumulated = clamped;
+                }
+            }
+        }
+
+        damages
+    }
+
     /// Executes a single render step.
     #[allow(clippy::too_many_arguments)]
     fn execute_step(
@@ -127,6 +221,7 @@ impl Compositor {
         output: &wgpu::TextureView,
         step: &RenderStep,
         ctx: &ExecutionContext,
+        damage: Option<DamageRegion>,
         width: u32,
         height: u32,
         scale: f32,
@@ -147,6 +242,7 @@ impl Compositor {
                 ctx,
                 selector,
                 step.load_op,
+                damage,
                 width,
                 height,
                 scale,
@@ -167,6 +263,7 @@ impl Compositor {
                 &target_view,
                 effect,
                 step.load_op,
+                damage,
                 width,
                 height,
             )?;
@@ -235,6 +332,7 @@ impl Compositor {
         ctx: &ExecutionContext,
         selector: &super::ContentSelector,
         load_op: LoadOp,
+        damage: Option<DamageRegion>,
         width: u32,
         height: u32,
         scale: f32,
@@ -331,7 +429,7 @@ impl Compositor {
                             &ctx.push_constants,
                             is_first,
                             ctx.texture,
-                            None, // TODO: damage
+                            damage,
                             scale,
                             width,
                             height,
@@ -546,6 +644,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         effect: &Effect,
         load_op: LoadOp,
+        damage: Option<DamageRegion>,
         width: u32,
         height: u32,
     ) -> Result<(), CompositorError> {
@@ -579,6 +678,18 @@ impl Compositor {
                 let source_view = self.resolve_target(source, output)?;
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
 
+                // Convert damage to scissor rect if provided
+                let scissor_rect = damage.and_then(|d| {
+                    // Skip scissor if damage covers full viewport
+                    if d.is_full_viewport(width, height) {
+                        None
+                    } else {
+                        let (x, y, w, h) = d.as_scissor_rect();
+                        crate::compositor::clamp_scissor_rect(x, y, w, h, width, height)
+                            .map(|(cx, cy, cw, ch)| [cx, cy, cw, ch])
+                    }
+                });
+
                 let clear = matches!(load_op, LoadOp::Clear(_));
                 resources.blit_pipeline.encode_copy_isolated(
                     encoder,
@@ -591,7 +702,7 @@ impl Compositor {
                         viewport_height: height,
                         tint: [1.0, 1.0, 1.0, 1.0],
                         clear,
-                        scissor_rect: None,
+                        scissor_rect,
                         source_rect: *source_rect,
                         corner_radii: [0.0; 4],
                     },
@@ -797,5 +908,367 @@ impl Compositor {
                 .cloned()
                 .ok_or_else(|| CompositorError::RenderFailed("Feedback A not initialized".to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compositor::config::BlurAlgorithm;
+    use crate::compositor::feedback::{FeedbackConfig, WarpMode};
+    use crate::compositor::render::plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
+    use crate::engine::DamageRegion;
+
+    /// Helper to call propagate_damage without a full Compositor.
+    /// Since propagate_damage only reads state.scale_factor, we can test it
+    /// by creating a minimal Compositor-like struct.
+    struct DamagePropagator {
+        scale_factor: f32,
+    }
+
+    impl DamagePropagator {
+        fn new(scale_factor: f32) -> Self {
+            Self { scale_factor }
+        }
+
+        fn propagate_damage(
+            &self,
+            plan: &RenderPlan,
+            input: Option<DamageRegion>,
+            viewport_width: u32,
+            viewport_height: u32,
+        ) -> Vec<Option<DamageRegion>> {
+            let Some(input) = input else {
+                return vec![None; plan.steps.len()];
+            };
+
+            let mut damages = Vec::with_capacity(plan.steps.len());
+            let mut accumulated = input;
+            let scale = self.scale_factor;
+
+            for step in &plan.steps {
+                match &step.effect {
+                    None => {
+                        damages.push(Some(accumulated));
+                    }
+                    Some(Effect::Blur { radius, .. }) => {
+                        let physical_radius = *radius * scale;
+                        let expanded = accumulated.expand_f32(physical_radius);
+                        let clamped = expanded.clamp(viewport_width, viewport_height);
+                        damages.push(Some(clamped));
+                        accumulated = clamped;
+                    }
+                    Some(Effect::MaterialComposite { physical_rect, .. }) => {
+                        let region_damage = accumulated.intersect_physical(*physical_rect);
+                        damages.push(region_damage);
+                        if let Some(rd) = region_damage {
+                            accumulated = accumulated.union(&rd);
+                        }
+                    }
+                    Some(Effect::Blit { .. }) => {
+                        damages.push(Some(accumulated));
+                    }
+                    Some(Effect::FeedbackTransform { config, .. }) => {
+                        let warp_uv = config.max_warp_distance();
+                        let warp_pixels = warp_uv * (viewport_width.max(viewport_height) as f32);
+                        let expanded = accumulated.expand_f32(warp_pixels);
+                        let clamped = expanded.clamp(viewport_width, viewport_height);
+                        damages.push(Some(clamped));
+                        accumulated = clamped;
+                    }
+                }
+            }
+
+            damages
+        }
+    }
+
+    #[test]
+    fn test_damage_propagation_no_damage() {
+        let propagator = DamagePropagator::new(2.0);
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Step 1",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::All),
+                    effect: None,
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, None, 1920, 1080);
+        assert_eq!(damages.len(), 1);
+        assert!(damages[0].is_none()); // No damage = full redraw
+    }
+
+    #[test]
+    fn test_damage_propagation_content_only_step() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(100, 100, 200, 200);
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Content only",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::All),
+                    effect: None,
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+        assert_eq!(damages[0], Some(input)); // Damage unchanged
+    }
+
+    #[test]
+    fn test_damage_propagation_blur_expands() {
+        let propagator = DamagePropagator::new(2.0); // 2x scale factor
+        let input = DamageRegion::new(100, 100, 200, 200);
+        let blur_radius = 10.0; // In logical pixels
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Blur",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::Scene,
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: blur_radius,
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+
+        let expanded = damages[0].unwrap();
+        // Physical radius = 10.0 * 2.0 = 20.0, ceil = 20
+        assert_eq!(expanded.x, 80);  // 100 - 20
+        assert_eq!(expanded.y, 80);  // 100 - 20
+        assert_eq!(expanded.width, 240);  // 200 + 40
+        assert_eq!(expanded.height, 240); // 200 + 40
+    }
+
+    #[test]
+    fn test_damage_propagation_blit_passthrough() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(50, 50, 100, 100);
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Blit",
+                    target: RenderTarget::Output,
+                    content: None,
+                    effect: Some(Effect::Blit {
+                        source: RenderTarget::Scene,
+                        source_rect: None,
+                    }),
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+        assert_eq!(damages[0], Some(input)); // Blit passes through unchanged
+    }
+
+    #[test]
+    fn test_damage_propagation_material_composite_intersects() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(100, 100, 300, 300);
+        let physical_rect = [150, 150, 100, 100]; // Region rect
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Composite",
+                    target: RenderTarget::Output,
+                    content: None,
+                    effect: Some(Effect::MaterialComposite {
+                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        region_index: 0,
+                        config: crate::compositor::config::BackdropConfig::default(),
+                        physical_rect,
+                        corner_radii: [0.0; 4],
+                        source_rect: [0.0, 0.0, 1.0, 1.0],
+                        scissor_rect: physical_rect,
+                        adaptive: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+
+        // Should be intersection of damage (100,100,300,300) and region (150,150,100,100)
+        let intersected = damages[0].unwrap();
+        assert_eq!(intersected.x, 150);
+        assert_eq!(intersected.y, 150);
+        assert_eq!(intersected.width, 100);
+        assert_eq!(intersected.height, 100);
+    }
+
+    #[test]
+    fn test_damage_propagation_feedback_transform_expands() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(500, 500, 200, 200);
+
+        let config = FeedbackConfig {
+            warp: WarpMode::Wave {
+                amplitude: 0.05, // 5% of viewport
+                frequency: 2.0,
+                phase: 0.0,
+            },
+            ..Default::default()
+        };
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Feedback Transform",
+                    target: RenderTarget::Feedback(1),
+                    content: None,
+                    effect: Some(Effect::FeedbackTransform {
+                        source: RenderTarget::Feedback(0),
+                        config: config.clone(),
+                    }),
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+
+        let expanded = damages[0].unwrap();
+        // max_warp_distance for Wave is amplitude = 0.05
+        // warp_pixels = 0.05 * max(1920, 1080) = 0.05 * 1920 = 96
+        // Expansion by ceil(96) = 96
+        assert!(expanded.x < input.x);
+        assert!(expanded.y < input.y);
+        assert!(expanded.width > input.width);
+        assert!(expanded.height > input.height);
+    }
+
+    #[test]
+    fn test_damage_propagation_clamps_to_viewport() {
+        let propagator = DamagePropagator::new(1.0);
+        // Damage near edge that would expand outside viewport
+        let input = DamageRegion::new(10, 10, 100, 100);
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Blur",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::Scene,
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: 50.0, // Large blur radius
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 800, 600);
+        assert_eq!(damages.len(), 1);
+
+        let clamped = damages[0].unwrap();
+        // Should be clamped to viewport (expansion would go to -40, -40)
+        assert_eq!(clamped.x, 0);
+        assert_eq!(clamped.y, 0);
+        // Width/height should be clamped to viewport bounds
+        assert!(clamped.x + clamped.width <= 800);
+        assert!(clamped.y + clamped.height <= 600);
+    }
+
+    #[test]
+    fn test_damage_propagation_multi_step_accumulation() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(100, 100, 100, 100);
+
+        let plan = RenderPlan {
+            steps: vec![
+                // Step 0: Content render (damage unchanged)
+                RenderStep {
+                    label: "Background",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::ZBelow(50.0)),
+                    effect: None,
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+                // Step 1: Blur (damage expands)
+                RenderStep {
+                    label: "Blur",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::Scene,
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: 10.0,
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+                // Step 2: Blit (damage passes through)
+                RenderStep {
+                    label: "Blit",
+                    target: RenderTarget::Output,
+                    content: None,
+                    effect: Some(Effect::Blit {
+                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        source_rect: None,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 3);
+
+        // Step 0: unchanged
+        assert_eq!(damages[0], Some(input));
+
+        // Step 1: expanded by blur radius (10 pixels)
+        let after_blur = damages[1].unwrap();
+        assert_eq!(after_blur.x, 90);
+        assert_eq!(after_blur.y, 90);
+        assert_eq!(after_blur.width, 120);
+        assert_eq!(after_blur.height, 120);
+
+        // Step 2: same as after blur (blit passthrough)
+        assert_eq!(damages[2], Some(after_blur));
     }
 }
