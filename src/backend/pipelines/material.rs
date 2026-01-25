@@ -29,33 +29,14 @@ use bytemuck::{Pod, Zeroable};
 use crate::backend::blue_noise;
 use crate::compositor::{clamp_scissor_rect, AdaptiveVibrancyConfig, VibrancyBlendMode};
 
+use super::region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator};
+
 /// Uniform buffer offset alignment (256 bytes is the common minimum).
 /// wgpu requires dynamic offsets to be aligned to `min_uniform_buffer_offset_alignment`.
 const UNIFORM_ALIGNMENT: u64 = 256;
 
 /// Size of MaterialUniforms padded to alignment boundary.
 const ALIGNED_UNIFORM_SIZE: u64 = UNIFORM_ALIGNMENT; // 96 bytes padded to 256
-
-/// Error returned when too many regions are requested.
-#[derive(Debug, Clone)]
-pub struct RegionCapacityError {
-    /// Number of regions requested.
-    pub requested: usize,
-    /// Maximum capacity configured for this pipeline.
-    pub capacity: usize,
-}
-
-impl std::fmt::Display for RegionCapacityError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "too many regions: requested {}, capacity {}",
-            self.requested, self.capacity
-        )
-    }
-}
-
-impl std::error::Error for RegionCapacityError {}
 
 /// Uniform data for material composite operations.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -334,6 +315,8 @@ pub struct MaterialPipeline {
     dynamic_material_pipeline: wgpu::RenderPipeline,
     dynamic_copy_pipeline: wgpu::RenderPipeline,
     dynamic_temporal_pipeline: wgpu::RenderPipeline,
+    /// Allocator for validated region indices.
+    region_allocator: RefCell<RegionIndexAllocator>,
 }
 
 impl MaterialPipeline {
@@ -839,6 +822,7 @@ impl MaterialPipeline {
             dynamic_material_pipeline,
             dynamic_copy_pipeline,
             dynamic_temporal_pipeline,
+            region_allocator: RefCell::new(RegionIndexAllocator::new(max_regions)),
         }
     }
 
@@ -1314,45 +1298,71 @@ impl MaterialPipeline {
     /// Call this once before encoding multiple region composites. Each uniform
     /// is written at an aligned offset in the dynamic uniform buffer.
     ///
-    /// Returns `Err` if `uniforms.len() > max_regions()`.
+    /// Returns validated [`RegionIndex`] values that must be passed to
+    /// [`encode_composite_with_region_index`](Self::encode_composite_with_region_index).
+    /// These indices are only valid until the next call to this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegionCapacityError`] if `uniforms.len() > max_regions()`.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let indices = pipeline.prepare_region_uniforms(queue, &uniforms)?;
+    /// for idx in &indices {
+    ///     pipeline.encode_composite_with_region_index(encoder, device, *idx, &params, rect);
+    /// }
+    /// ```
     pub fn prepare_region_uniforms(
         &self,
         queue: &wgpu::Queue,
         uniforms: &[MaterialUniforms],
-    ) -> Result<(), RegionCapacityError> {
-        if uniforms.len() > self.max_regions {
-            return Err(RegionCapacityError {
-                requested: uniforms.len(),
-                capacity: self.max_regions,
-            });
-        }
+    ) -> Result<Vec<RegionIndex>, RegionCapacityError> {
+        // Reset allocator for new batch (invalidates previous indices)
+        let mut allocator = self.region_allocator.borrow_mut();
+        allocator.begin_frame();
+
+        // Allocate indices for all uniforms
+        let indices = allocator.allocate_batch(uniforms.len())?;
+
+        // Write uniforms to GPU buffer
         for (i, uniform) in uniforms.iter().enumerate() {
             let offset = (i as u64) * ALIGNED_UNIFORM_SIZE;
             queue.write_buffer(&self.dynamic_uniform_buffer, offset, bytemuck::bytes_of(uniform));
         }
-        Ok(())
+
+        Ok(indices)
     }
 
     /// Encodes a composite pass for a specific region using dynamic uniform offsets.
     ///
-    /// Must call `prepare_region_uniforms()` first to populate the uniform buffer.
+    /// Must call [`prepare_region_uniforms`](Self::prepare_region_uniforms) first
+    /// to populate the uniform buffer and obtain validated region indices.
     ///
     /// # Arguments
     ///
     /// * `encoder` - Command encoder for recording GPU commands
     /// * `device` - Device for creating bind groups
-    /// * `region_index` - Index of this region (0-based, must match index in `prepare_region_uniforms`)
+    /// * `region_index` - Validated region index from `prepare_region_uniforms()`
     /// * `params` - Composite parameters (source, target, material settings)
     /// * `source_rect` - UV rect to sample from the source texture
+    ///
+    /// # Panics
+    ///
+    /// Debug builds will panic if `region_index` is stale (from a previous
+    /// `prepare_region_uniforms` call).
     #[allow(clippy::too_many_arguments)]
     pub fn encode_composite_with_region_index(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
-        region_index: usize,
+        region_index: RegionIndex,
         params: &MaterialCompositeParams<'_>,
         source_rect: [f32; 4],
     ) {
+        // Validate region index (debug-only check for performance)
+        let index = self.region_allocator.borrow().validate_unchecked(region_index);
         let bind_group = self.get_or_create_bind_group(device, params.source);
 
         let load_op = if params.clear {
@@ -1393,8 +1403,8 @@ impl MaterialPipeline {
             &self.dynamic_copy_pipeline
         };
 
-        // Calculate dynamic offset for this region
-        let dynamic_offset = (region_index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
+        // Calculate dynamic offset for this region (using validated index)
+        let dynamic_offset = (index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
@@ -1408,18 +1418,26 @@ impl MaterialPipeline {
 
     /// Encodes a temporal composite pass for a specific region using dynamic uniform offsets.
     ///
-    /// Must call `prepare_region_uniforms()` first to populate the uniform buffer.
+    /// Must call [`prepare_region_uniforms`](Self::prepare_region_uniforms) first
+    /// to populate the uniform buffer and obtain validated region indices.
     /// Also requires `update_adaptive_uniforms()` to be called for temporal settings.
+    ///
+    /// # Panics
+    ///
+    /// Debug builds will panic if `region_index` is stale (from a previous
+    /// `prepare_region_uniforms` call).
     #[allow(clippy::too_many_arguments)]
     pub fn encode_composite_temporal_with_region_index(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         device: &wgpu::Device,
-        region_index: usize,
+        region_index: RegionIndex,
         params: &TemporalCompositeParams<'_>,
         source_rect: [f32; 4],
     ) {
+        // Validate region index (debug-only check for performance)
+        let index = self.region_allocator.borrow().validate_unchecked(region_index);
         let base = &params.base;
 
         // Update adaptive uniforms (these are shared, not per-region)
@@ -1462,8 +1480,8 @@ impl MaterialPipeline {
             }
         }
 
-        // Calculate dynamic offset for this region
-        let dynamic_offset = (region_index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
+        // Calculate dynamic offset for this region (using validated index)
+        let dynamic_offset = (index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
 
         render_pass.set_pipeline(&self.dynamic_temporal_pipeline);
         render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);

@@ -814,6 +814,20 @@ impl Compositor {
                     .copied()
                     .unwrap_or(true);
 
+                // Get the validated RegionIndex for this region
+                let validated_index = self
+                    .state
+                    .region_indices
+                    .get(*region_index)
+                    .copied()
+                    .ok_or_else(|| {
+                        CompositorError::RenderFailed(format!(
+                            "MaterialComposite references region {} but only {} region indices were prepared",
+                            region_index,
+                            self.state.region_indices.len()
+                        ))
+                    })?;
+
                 if *adaptive {
                     // Adaptive path: use temporal composite with history blending
                     let resources = self
@@ -833,7 +847,7 @@ impl Compositor {
                         queue,
                         encoder,
                         target,
-                        *region_index,
+                        validated_index,
                         blur_result_in_a,
                         config,
                         adaptive_config,
@@ -851,7 +865,7 @@ impl Compositor {
                         queue,
                         encoder,
                         target,
-                        *region_index,
+                        validated_index,
                         blur_result_in_a,
                         config,
                         *source_rect,

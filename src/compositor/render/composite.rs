@@ -4,7 +4,9 @@
 //! applying material effects (vibrancy, noise, displacement) and optional
 //! temporal blending for flicker-free results.
 
-use crate::backend::pipelines::{BlitCopyParams, MaterialCompositeParams, TemporalCompositeParams};
+use crate::backend::pipelines::{
+    BlitCopyParams, MaterialCompositeParams, RegionIndex, TemporalCompositeParams,
+};
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 use crate::compositor::{AdaptiveVibrancyConfig, BackdropConfig};
@@ -12,6 +14,7 @@ use crate::compositor::{AdaptiveVibrancyConfig, BackdropConfig};
 /// Composites a region using the standard (non-adaptive) path.
 ///
 /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
+/// The `region_index` must be from the same `prepare_region_uniforms()` call.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn composite_region_standard(
     resources: &CompositorResources,
@@ -20,7 +23,7 @@ pub(super) fn composite_region_standard(
     queue: &wgpu::Queue,
     encoder: &mut wgpu::CommandEncoder,
     output: &wgpu::TextureView,
-    region_index: usize,
+    region_index: RegionIndex,
     blur_result_in_a: bool,
     config: &BackdropConfig,
     source_rect: [f32; 4],
@@ -32,10 +35,12 @@ pub(super) fn composite_region_standard(
         .as_ref()
         .ok_or(CompositorError::NotInitialized)?;
 
+    // Use .index() to get the raw usize for pool access
+    let pool_index = region_index.index();
     let blur_result_view = if blur_result_in_a {
-        pool.blur_a_view(region_index)
+        pool.blur_a_view(pool_index)
     } else {
-        pool.blur_b_view(region_index)
+        pool.blur_b_view(pool_index)
     };
 
     // Check if material effects are needed
@@ -104,6 +109,7 @@ pub(super) fn composite_region_standard(
 /// flicker-free vibrancy over dynamic backdrops.
 ///
 /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
+/// The `region_index` must be from the same `prepare_region_uniforms()` call.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn composite_region_adaptive(
     resources: &mut CompositorResources,
@@ -112,7 +118,7 @@ pub(super) fn composite_region_adaptive(
     queue: &wgpu::Queue,
     encoder: &mut wgpu::CommandEncoder,
     output: &wgpu::TextureView,
-    region_index: usize,
+    region_index: RegionIndex,
     blur_result_in_a: bool,
     config: &BackdropConfig,
     adaptive_config: &AdaptiveVibrancyConfig,
@@ -120,13 +126,16 @@ pub(super) fn composite_region_adaptive(
     physical_rect: [u32; 4],
     physical_corner_radii: [f32; 4],
 ) -> Result<(), CompositorError> {
+    // Use .index() to get the raw usize for pool access
+    let pool_index = region_index.index();
+
     // Ensure history texture exists for this region
     {
         let pool = resources
             .region_blur_pool
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        pool.ensure_history_texture(device, region_index);
+        pool.ensure_history_texture(device, pool_index);
     }
 
     let pool = resources
@@ -135,21 +144,21 @@ pub(super) fn composite_region_adaptive(
         .ok_or(CompositorError::NotInitialized)?;
 
     let blur_result_view = if blur_result_in_a {
-        pool.blur_a_view(region_index)
+        pool.blur_a_view(pool_index)
     } else {
-        pool.blur_b_view(region_index)
+        pool.blur_b_view(pool_index)
     };
 
     // Get history view (may be invalid on first frame, that's ok)
     // Use history_view_unchecked so we always have a texture to bind,
     // even if the history isn't valid yet (temporal_blend will be 0 effect)
     let history_view = pool
-        .history_view_unchecked(region_index)
+        .history_view_unchecked(pool_index)
         .ok_or(CompositorError::NotInitialized)?;
 
     // Determine effective temporal blend - use 0 if history not valid yet
     // (User provides AdaptiveVibrancyConfig pre-scaled via scaled_for_quality() if needed)
-    let effective_temporal = if pool.is_history_valid(region_index) {
+    let effective_temporal = if pool.is_history_valid(pool_index) {
         adaptive_config.temporal_blend
     } else {
         0.0 // First frame, no history to blend with
@@ -205,12 +214,12 @@ pub(super) fn composite_region_adaptive(
 
         // Re-acquire blur_result_view in this scope
         let blur_result_view = if blur_result_in_a {
-            pool.blur_a_view(region_index)
+            pool.blur_a_view(pool_index)
         } else {
-            pool.blur_b_view(region_index)
+            pool.blur_b_view(pool_index)
         };
 
-        if let Some(history_view) = pool.history_view_unchecked(region_index) {
+        if let Some(history_view) = pool.history_view_unchecked(pool_index) {
             resources.blit_pipeline.encode_copy_isolated(
                 encoder,
                 queue,
@@ -236,7 +245,7 @@ pub(super) fn composite_region_adaptive(
             .region_blur_pool
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        pool.mark_history_valid(region_index);
+        pool.mark_history_valid(pool_index);
     }
 
     Ok(())

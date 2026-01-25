@@ -745,6 +745,11 @@ pub struct CompositorState {
     /// Cleared at the start of each render frame.
     pub blur_results_in_a: Vec<bool>,
 
+    /// Validated region indices from `prepare_region_uniforms()`.
+    /// These are used by the executor to call `encode_composite_with_region_index()`.
+    /// Cleared and repopulated at the start of each backdrop render.
+    pub region_indices: Vec<crate::backend::pipelines::RegionIndex>,
+
     /// Cached render plan for reuse across frames.
     ///
     /// Plans are cached when the render configuration (backdrop regions, feedback,
@@ -804,6 +809,7 @@ impl CompositorState {
             feedback_needs_clear: true,
             pending_rtt_composites: Vec::new(),
             blur_results_in_a: Vec::new(),
+            region_indices: Vec::new(),
             cached_plan: None,
             cached_plan_type: None,
             plan_dirty: true, // Start dirty to force initial plan build

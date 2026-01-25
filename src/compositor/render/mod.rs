@@ -1160,8 +1160,14 @@ impl Compositor {
                     uniform
                 }).collect();
 
-                if let Err(e) = material_pipeline.prepare_region_uniforms(queue, &uniforms) {
-                    return Err(CompositorError::TooManyBackdropRegions { requested: e.requested, capacity: e.capacity });
+                // Store the validated region indices for use by the executor
+                match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
+                    Ok(indices) => {
+                        self.state.region_indices = indices;
+                    }
+                    Err(e) => {
+                        return Err(CompositorError::TooManyBackdropRegions { requested: e.requested, capacity: e.capacity });
+                    }
                 }
             }
         }
