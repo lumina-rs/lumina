@@ -105,6 +105,8 @@ pub enum Effect {
         algorithm: BlurAlgorithm,
         /// Blur radius in logical pixels.
         radius: f32,
+        /// Whether to use linear color space for blur calculations.
+        linear_space: bool,
     },
     /// Apply feedback transform (zoom, rotation, warp, fade).
     ///
@@ -120,17 +122,26 @@ pub enum Effect {
     ///
     /// Applies vibrancy, displacement, and noise to the blurred backdrop region
     /// and composites it onto the target with proper corner radius masking.
+    ///
+    /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before
+    /// the plan is executed. This effect uses the pre-prepared uniforms by region_index.
     MaterialComposite {
-        /// Source blurred texture.
+        /// Source blurred texture (not used directly - blur_results_in_a determines actual source).
         source: RenderTarget,
         /// Index into backdrop regions array.
         region_index: usize,
         /// Backdrop material configuration.
         config: crate::compositor::config::BackdropConfig,
-        /// Physical pixel rect [x, y, width, height].
+        /// Physical pixel rect for SDF clipping [x, y, width, height].
         physical_rect: [u32; 4],
-        /// Corner radii in logical pixels [tl, tr, br, bl].
+        /// Corner radii in physical pixels [tl, tr, br, bl].
         corner_radii: [f32; 4],
+        /// Adjusted source rect for UV mapping.
+        source_rect: [f32; 4],
+        /// Scissor rect (may be expanded for displacement) [x, y, width, height].
+        scissor_rect: [u32; 4],
+        /// Whether this region uses adaptive vibrancy (temporal blending).
+        adaptive: bool,
     },
     /// Copy from source to target.
     ///
@@ -139,6 +150,9 @@ pub enum Effect {
     Blit {
         /// Source texture to copy from.
         source: RenderTarget,
+        /// Optional source UV rect [u, v, width, height] to copy a subregion.
+        /// None means copy the entire source.
+        source_rect: Option<[f32; 4]>,
     },
 }
 
@@ -352,6 +366,7 @@ mod tests {
                         source: RenderTarget::Scene,
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
+                        linear_space: false,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -390,14 +405,16 @@ mod tests {
             Effect::Blur {
                 source: RenderTarget::Scene,
                 algorithm: BlurAlgorithm::Kawase,
-                radius: 10.0
+                radius: 10.0,
+                linear_space: false,
             }
             .name(),
             "Blur"
         );
         assert_eq!(
             Effect::Blit {
-                source: RenderTarget::Output
+                source: RenderTarget::Output,
+                source_rect: None,
             }
             .name(),
             "Blit"

@@ -582,6 +582,11 @@ pub struct CompositorState {
     /// Pending RTT composites to inject into SortedRenderData.
     /// Set by render_with_auto_backdrop, consumed by render_simple.
     pub pending_rtt_composites: Vec<crate::compositor::request::RttComposite>,
+
+    /// Tracks which ping-pong buffer contains the blur result for each region.
+    /// true = result in buffer A, false = result in buffer B.
+    /// Cleared at the start of each render frame.
+    pub blur_results_in_a: Vec<bool>,
 }
 
 impl CompositorState {
@@ -619,6 +624,7 @@ impl CompositorState {
             feedback_buffer_index: 0,
             feedback_needs_clear: true,
             pending_rtt_composites: Vec::new(),
+            blur_results_in_a: Vec::new(),
         }
     }
 

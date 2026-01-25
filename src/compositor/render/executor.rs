@@ -15,7 +15,8 @@
 
 use std::collections::HashMap;
 
-use crate::backend::pipelines::{BlitCopyParams, FeedbackPassParams, SdfPushConstants};
+use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline, SdfPushConstants};
+use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
 use crate::compositor::state::SortedRenderData;
 use crate::compositor::Compositor;
@@ -57,6 +58,7 @@ impl Compositor {
     /// 1. Created `SortedRenderData` from quads and text
     /// 2. Accumulated text glyph instances to buffers
     /// 3. Uploaded all instance data to GPU
+    /// 4. For backdrop plans: called `prepare_region_uniforms()` on the material pipeline
     ///
     /// # Arguments
     ///
@@ -82,6 +84,9 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
+
+        // Clear blur result tracking for this frame
+        self.state.blur_results_in_a.clear();
 
         // Track batch rendering state across steps
         #[cfg(feature = "text")]
@@ -520,12 +525,12 @@ impl Compositor {
                     },
                 );
             }
-            Effect::Blit { source } => {
+            Effect::Blit { source, source_rect } => {
                 let source_view = self.resolve_target(source, output)?;
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
 
                 let clear = matches!(load_op, LoadOp::Clear(_));
-                resources.blit_pipeline.encode_copy(
+                resources.blit_pipeline.encode_copy_isolated(
                     encoder,
                     queue,
                     device,
@@ -537,24 +542,162 @@ impl Compositor {
                         tint: [1.0, 1.0, 1.0, 1.0],
                         clear,
                         scissor_rect: None,
-                        source_rect: None,
+                        source_rect: *source_rect,
                         corner_radii: [0.0; 4],
                     },
                 );
             }
-            Effect::Blur { source, algorithm, radius } => {
-                // Blur will be implemented in Phase 3
-                log::debug!(
-                    "Effect::Blur not yet implemented in executor: source={:?}, algorithm={:?}, radius={}",
-                    source, algorithm, radius
-                );
+            Effect::Blur { source, algorithm, radius, linear_space } => {
+                // Extract region index from source (must be a RegionBlur target)
+                let region_index = match source {
+                    RenderTarget::RegionBlur { region, .. } => *region,
+                    _ => {
+                        return Err(CompositorError::RenderFailed(
+                            "Effect::Blur source must be a RegionBlur target".to_string(),
+                        ));
+                    }
+                };
+
+                // Get blur pool and dimensions
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let pool = resources
+                    .region_blur_pool
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let (blur_width, blur_height) = pool.size();
+                let blur_a = pool.blur_a_view(region_index);
+                let blur_b = pool.blur_b_view(region_index);
+
+                // Helper closure to apply Kawase blur
+                let apply_kawase = |encoder: &mut wgpu::CommandEncoder, resources: &crate::compositor::resources::CompositorResources| -> bool {
+                    if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
+                        let iterations = KawasePipeline::radius_to_iterations(*radius);
+                        kawase_pipeline.encode_blur_isolated(
+                            encoder,
+                            device,
+                            blur_a,
+                            blur_b,
+                            blur_width,
+                            blur_height,
+                            iterations,
+                            *linear_space,
+                        )
+                    } else {
+                        log::warn!("No Kawase pipeline available - backdrop blur disabled");
+                        true // No blur applied, result stays in A
+                    }
+                };
+
+                let result_in_a = match algorithm {
+                    BlurAlgorithm::Gaussian => {
+                        if let Some(ref blur_pipeline) = resources.blur_pipeline {
+                            blur_pipeline.encode_horizontal_pass(
+                                encoder,
+                                queue,
+                                device,
+                                &BlurPassParams {
+                                    source: blur_a,
+                                    target: blur_b,
+                                    width: blur_width,
+                                    height: blur_height,
+                                    sigma: *radius,
+                                },
+                            );
+                            blur_pipeline.encode_vertical_pass(
+                                encoder,
+                                queue,
+                                device,
+                                &BlurPassParams {
+                                    source: blur_b,
+                                    target: blur_a,
+                                    width: blur_width,
+                                    height: blur_height,
+                                    sigma: *radius,
+                                },
+                            );
+                            true // Gaussian result ends in A (H: A→B, V: B→A)
+                        } else {
+                            // Fall back to Kawase
+                            log::debug!("Gaussian blur pipeline not available, falling back to Kawase");
+                            apply_kawase(encoder, resources)
+                        }
+                    }
+                    BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => {
+                        // Use Kawase for both (DualFilter falls back to Kawase in per-region mode)
+                        apply_kawase(encoder, resources)
+                    }
+                };
+
+                // Track which buffer has the result for this region
+                // Ensure we have enough slots
+                while self.state.blur_results_in_a.len() <= region_index {
+                    self.state.blur_results_in_a.push(true);
+                }
+                self.state.blur_results_in_a[region_index] = result_in_a;
             }
-            Effect::MaterialComposite { source, region_index, config: _, physical_rect, corner_radii: _ } => {
-                // MaterialComposite will be implemented in Phase 3
-                log::debug!(
-                    "Effect::MaterialComposite not yet implemented in executor: source={:?}, region={}, rect={:?}",
-                    source, region_index, physical_rect
-                );
+            Effect::MaterialComposite {
+                source: _,
+                region_index,
+                config,
+                physical_rect,
+                corner_radii,
+                source_rect,
+                scissor_rect,
+                adaptive,
+            } => {
+                // Get which blur buffer has the result for this region
+                let blur_result_in_a = self
+                    .state
+                    .blur_results_in_a
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(true);
+
+                if *adaptive {
+                    // Adaptive path: use temporal composite with history blending
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let adaptive_config = config
+                        .adaptive
+                        .as_ref()
+                        .ok_or(CompositorError::RenderFailed(
+                            "MaterialComposite marked adaptive but config.adaptive is None".to_string(),
+                        ))?;
+                    super::composite::composite_region_adaptive(
+                        resources,
+                        (width, height),
+                        device,
+                        queue,
+                        encoder,
+                        target,
+                        *region_index,
+                        blur_result_in_a,
+                        config,
+                        adaptive_config,
+                        *source_rect,
+                        *scissor_rect,
+                        *corner_radii,
+                    )?;
+                } else {
+                    // Standard path: single-sample vibrancy
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    super::composite::composite_region_standard(
+                        resources,
+                        (width, height),
+                        device,
+                        queue,
+                        encoder,
+                        target,
+                        *region_index,
+                        blur_result_in_a,
+                        config,
+                        *source_rect,
+                        *physical_rect,
+                        *corner_radii,
+                    )?;
+                }
             }
         }
 
