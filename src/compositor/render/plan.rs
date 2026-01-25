@@ -1,0 +1,449 @@
+//! Render plan types for the unified render pipeline.
+//!
+//! This module defines the core types that describe *what* to render and *where*,
+//! replacing hard-coded render pathways with data-driven render plans.
+//!
+//! # Architecture
+//!
+//! A [`RenderPlan`] is a sequence of [`RenderStep`]s. Each step either renders
+//! content, applies an effect, or both. The compositor's plan executor iterates
+//! through steps in order, resolving targets and applying damage-aware scissoring.
+//!
+//! # Example Plan (Backdrop)
+//!
+//! ```text
+//! RenderPlan (6 steps, z: 0.0..100.0):
+//!   0. Background to output → Output [content: ZBelow(50.0)]
+//!   1. Background to scene → Scene [content: ZBelow(50.0)]
+//!   2. Blit region to blur → RegionBlur(0, A) [effect: Blit]
+//!   3. Blur region → RegionBlur(0, A) [effect: Blur]
+//!   4. Composite region → Output [effect: MaterialComposite]
+//!   5. Foreground to output → Output [content: ZAboveOrEqual(50.0)]
+//! ```
+
+use crate::compositor::config::BlurAlgorithm;
+use crate::compositor::feedback::FeedbackConfig;
+
+#[cfg(feature = "text")]
+use crate::compositor::state::RenderBatch;
+
+/// Identifies where rendering output goes.
+///
+/// Each target maps to a specific GPU texture view that the compositor manages.
+/// The executor resolves these to actual `wgpu::TextureView` references at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RenderTarget {
+    /// Final output texture (swapchain surface).
+    Output,
+    /// Scene texture for blur sampling.
+    ///
+    /// Used by backdrop blur to capture the background before applying effects,
+    /// and by vibrant text to sample backdrop luminance.
+    Scene,
+    /// Feedback ping-pong buffer.
+    ///
+    /// The feedback system alternates between two buffers each frame:
+    /// - Buffer 0 (A) and Buffer 1 (B)
+    /// - Current frame reads from one, writes to the other
+    /// - After render, the indices swap
+    Feedback(u8),
+    /// Per-region blur target.
+    ///
+    /// Each backdrop region has its own pair of blur buffers for ping-pong
+    /// blur algorithms (Kawase, DualFilter). The `buffer` field selects which
+    /// of the pair (0 = A, 1 = B).
+    RegionBlur {
+        /// Index into the backdrop regions array.
+        region: usize,
+        /// Which ping-pong buffer (0 = A, 1 = B).
+        buffer: u8,
+    },
+}
+
+/// Selects which batches from SortedRenderData to render.
+///
+/// Used to split content into background (below backdrop) and foreground (above backdrop),
+/// or to render all content in the simple path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContentSelector {
+    /// All batches.
+    All,
+    /// Batches with min z-index below threshold (background content).
+    ///
+    /// A batch is included if its minimum z-index is strictly less than the threshold.
+    ZBelow(f32),
+    /// Batches with min z-index at or above threshold (foreground content).
+    ///
+    /// A batch is included if its minimum z-index is >= the threshold.
+    ZAboveOrEqual(f32),
+    /// Specific batch index range [start, end).
+    BatchRange {
+        /// First batch index (inclusive).
+        start: usize,
+        /// Last batch index (exclusive).
+        end: usize,
+    },
+}
+
+/// Effects that transform render targets.
+///
+/// Each effect is a separate GPU pass with explicit source/target. This matches
+/// the GPU execution model where effects are always separate render passes.
+///
+/// Effects are applied AFTER content rendering for a step. If a step has both
+/// content and an effect, the content is rendered first, then the effect is applied.
+#[derive(Debug, Clone)]
+pub enum Effect {
+    /// Apply blur algorithm to a source texture.
+    ///
+    /// The blur may internally use ping-pong buffers for multi-pass algorithms.
+    /// The executor tracks which buffer contains the final result.
+    Blur {
+        /// Source texture to blur.
+        source: RenderTarget,
+        /// Blur algorithm to use.
+        algorithm: BlurAlgorithm,
+        /// Blur radius in logical pixels.
+        radius: f32,
+    },
+    /// Apply feedback transform (zoom, rotation, warp, fade).
+    ///
+    /// Transforms the previous frame's feedback buffer to create motion trails,
+    /// tunnel effects, and other temporal effects.
+    FeedbackTransform {
+        /// Source feedback buffer.
+        source: RenderTarget,
+        /// Feedback configuration (decay, zoom, rotation, warp).
+        config: FeedbackConfig,
+    },
+    /// Composite blurred region with material effects.
+    ///
+    /// Applies vibrancy, displacement, and noise to the blurred backdrop region
+    /// and composites it onto the target with proper corner radius masking.
+    MaterialComposite {
+        /// Source blurred texture.
+        source: RenderTarget,
+        /// Index into backdrop regions array.
+        region_index: usize,
+        /// Backdrop material configuration.
+        config: crate::compositor::config::BackdropConfig,
+        /// Physical pixel rect [x, y, width, height].
+        physical_rect: [u32; 4],
+        /// Corner radii in logical pixels [tl, tr, br, bl].
+        corner_radii: [f32; 4],
+    },
+    /// Copy from source to target.
+    ///
+    /// Simple blit operation, typically used to copy feedback buffer to output
+    /// or scene texture to blur input.
+    Blit {
+        /// Source texture to copy from.
+        source: RenderTarget,
+    },
+}
+
+impl Effect {
+    /// Returns a short name for logging and debugging.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Effect::Blur { .. } => "Blur",
+            Effect::FeedbackTransform { .. } => "FeedbackTransform",
+            Effect::MaterialComposite { .. } => "MaterialComposite",
+            Effect::Blit { .. } => "Blit",
+        }
+    }
+}
+
+/// Load operation for a render target.
+///
+/// Wraps `wgpu::LoadOp` to provide `Copy` semantics for use in render plans.
+#[derive(Debug, Clone, Copy)]
+pub enum LoadOp {
+    /// Clear the target with the specified color.
+    Clear(wgpu::Color),
+    /// Preserve existing target contents.
+    Load,
+}
+
+impl LoadOp {
+    /// Converts to the corresponding wgpu load operation.
+    #[inline]
+    pub fn to_wgpu(self) -> wgpu::LoadOp<wgpu::Color> {
+        match self {
+            LoadOp::Clear(color) => wgpu::LoadOp::Clear(color),
+            LoadOp::Load => wgpu::LoadOp::Load,
+        }
+    }
+}
+
+/// A single render step in the plan.
+///
+/// A step renders content, applies an effect, or both. Each step is one logical
+/// operation for clarity and debuggability.
+///
+/// # Execution Order
+///
+/// 1. If `content` is `Some`, render the selected batches to `target`
+/// 2. If `effect` is `Some`, apply the effect to `target`
+///
+/// The `load_op` determines whether the target is cleared or preserved before
+/// the step begins.
+#[derive(Debug, Clone)]
+pub struct RenderStep {
+    /// Human-readable label for debugging.
+    pub label: &'static str,
+    /// Where to render.
+    pub target: RenderTarget,
+    /// What content to render (None = effect-only step).
+    pub content: Option<ContentSelector>,
+    /// Effect to apply (None = content-only step).
+    pub effect: Option<Effect>,
+    /// Clear or preserve existing content.
+    pub load_op: LoadOp,
+}
+
+/// Complete render plan for a frame.
+///
+/// Contains an ordered list of render steps plus z-index bounds for normalization.
+/// The compositor caches plans and reuses them when the render configuration
+/// (backdrop regions, feedback config) hasn't changed.
+#[derive(Debug, Clone)]
+pub struct RenderPlan {
+    /// Ordered list of render steps.
+    pub steps: Vec<RenderStep>,
+    /// Minimum z-index for normalization.
+    pub min_z: f32,
+    /// Maximum z-index for normalization.
+    pub max_z: f32,
+}
+
+impl RenderPlan {
+    /// Creates an empty render plan.
+    pub fn new() -> Self {
+        Self {
+            steps: Vec::new(),
+            min_z: 0.0,
+            max_z: 0.0,
+        }
+    }
+
+    /// Returns a human-readable summary for debugging.
+    ///
+    /// # Example Output
+    ///
+    /// ```text
+    /// RenderPlan (6 steps, z: 0.0..100.0):
+    ///   0. Background to output → Output [content: ZBelow(50.0)]
+    ///   1. Background to scene → Scene [content: ZBelow(50.0)]
+    ///   ...
+    /// ```
+    pub fn summary(&self) -> String {
+        use std::fmt::Write;
+
+        let mut s = format!(
+            "RenderPlan ({} steps, z: {:.1}..{:.1}):\n",
+            self.steps.len(),
+            self.min_z,
+            self.max_z
+        );
+
+        for (i, step) in self.steps.iter().enumerate() {
+            write!(s, "  {}. {} → {:?}", i, step.label, step.target).unwrap();
+            if let Some(ref sel) = step.content {
+                write!(s, " [content: {:?}]", sel).unwrap();
+            }
+            if let Some(ref eff) = step.effect {
+                write!(s, " [effect: {}]", eff.name()).unwrap();
+            }
+            s.push('\n');
+        }
+
+        s
+    }
+
+    /// Returns the number of steps in this plan.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Returns true if this plan has no steps.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+}
+
+impl Default for RenderPlan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Reference to a batch with pre-computed buffer ranges.
+///
+/// When selecting batches, text batches need their buffer ranges (start, count)
+/// into the pre-accumulated text instance buffers. This struct carries both
+/// the batch reference and those ranges.
+#[cfg(feature = "text")]
+#[derive(Clone)]
+pub struct BatchRef<'a> {
+    /// Reference to the render batch.
+    pub batch: &'a RenderBatch,
+    /// Range into scaled_text_buffer for plain Text batches: (start, count).
+    pub text_range: Option<(u32, u32)>,
+    /// Range into scaled_styled_text_buffer for styled Text batches: (start, count).
+    pub styled_text_range: Option<(u32, u32)>,
+    /// Range into scaled_vibrant_text_buffer for VibrantText batches: (start, count).
+    pub vibrant_range: Option<(u32, u32)>,
+}
+
+#[cfg(feature = "text")]
+impl std::fmt::Debug for BatchRef<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchRef")
+            .field("batch", &"<RenderBatch>")
+            .field("text_range", &self.text_range)
+            .field("styled_text_range", &self.styled_text_range)
+            .field("vibrant_range", &self.vibrant_range)
+            .finish()
+    }
+}
+
+/// Pre-computed text buffer ranges for a batch.
+///
+/// Used during batch selection to attach the correct buffer ranges to each
+/// text batch. Ranges are computed during the text accumulation phase before
+/// any render passes begin.
+#[cfg(feature = "text")]
+#[derive(Debug, Clone, Default)]
+pub struct TextBatchRange {
+    /// Range into scaled_text_buffer: (start, count).
+    pub plain: Option<(u32, u32)>,
+    /// Range into scaled_styled_text_buffer: (start, count).
+    pub styled: Option<(u32, u32)>,
+    /// Range into scaled_vibrant_text_buffer: (start, count).
+    pub vibrant: Option<(u32, u32)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_render_plan_summary() {
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Background to output",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::ZBelow(50.0)),
+                    effect: None,
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+                RenderStep {
+                    label: "Blur region",
+                    target: RenderTarget::RegionBlur {
+                        region: 0,
+                        buffer: 0,
+                    },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::Scene,
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: 20.0,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let summary = plan.summary();
+        assert!(summary.contains("2 steps"));
+        assert!(summary.contains("z: 0.0..100.0"));
+        assert!(summary.contains("Background to output"));
+        assert!(summary.contains("ZBelow(50.0)"));
+        assert!(summary.contains("Blur region"));
+        assert!(summary.contains("[effect: Blur]"));
+    }
+
+    #[test]
+    fn test_load_op_to_wgpu() {
+        let clear = LoadOp::Clear(wgpu::Color::RED);
+        match clear.to_wgpu() {
+            wgpu::LoadOp::Clear(c) => {
+                assert_eq!(c.r, 1.0);
+                assert_eq!(c.g, 0.0);
+            }
+            _ => panic!("Expected Clear"),
+        }
+
+        let load = LoadOp::Load;
+        assert!(matches!(load.to_wgpu(), wgpu::LoadOp::Load));
+    }
+
+    #[test]
+    fn test_effect_name() {
+        assert_eq!(
+            Effect::Blur {
+                source: RenderTarget::Scene,
+                algorithm: BlurAlgorithm::Kawase,
+                radius: 10.0
+            }
+            .name(),
+            "Blur"
+        );
+        assert_eq!(
+            Effect::Blit {
+                source: RenderTarget::Output
+            }
+            .name(),
+            "Blit"
+        );
+    }
+
+    #[test]
+    fn test_render_target_equality() {
+        assert_eq!(RenderTarget::Output, RenderTarget::Output);
+        assert_eq!(RenderTarget::Feedback(0), RenderTarget::Feedback(0));
+        assert_ne!(RenderTarget::Feedback(0), RenderTarget::Feedback(1));
+        assert_eq!(
+            RenderTarget::RegionBlur {
+                region: 0,
+                buffer: 0
+            },
+            RenderTarget::RegionBlur {
+                region: 0,
+                buffer: 0
+            }
+        );
+        assert_ne!(
+            RenderTarget::RegionBlur {
+                region: 0,
+                buffer: 0
+            },
+            RenderTarget::RegionBlur {
+                region: 1,
+                buffer: 0
+            }
+        );
+    }
+
+    #[test]
+    fn test_content_selector_variants() {
+        // Just ensure all variants can be constructed
+        let _ = ContentSelector::All;
+        let _ = ContentSelector::ZBelow(50.0);
+        let _ = ContentSelector::ZAboveOrEqual(50.0);
+        let _ = ContentSelector::BatchRange { start: 0, end: 5 };
+    }
+
+    #[test]
+    fn test_render_plan_empty() {
+        let plan = RenderPlan::new();
+        assert!(plan.is_empty());
+        assert_eq!(plan.len(), 0);
+    }
+}

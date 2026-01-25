@@ -112,6 +112,35 @@ impl DamageRegion {
         }
     }
 
+    /// Expands the region by a floating-point amount, rounding up.
+    ///
+    /// Used for blur damage propagation where radius is in logical pixels
+    /// but damage is tracked in physical pixels.
+    #[inline]
+    pub fn expand_f32(&self, amount: f32) -> Self {
+        self.expand(amount.ceil() as u32)
+    }
+
+    /// Intersects with a physical rect [x, y, width, height].
+    ///
+    /// Returns None if there's no overlap. This is a convenience method
+    /// for intersecting with rect arrays used in render plans.
+    #[inline]
+    pub fn intersect_physical(&self, rect: [u32; 4]) -> Option<Self> {
+        let other = DamageRegion::new(rect[0], rect[1], rect[2], rect[3]);
+        self.intersection(&other)
+    }
+
+    /// Union with a physical rect [x, y, width, height].
+    ///
+    /// Returns the smallest region containing both. This is a convenience
+    /// method for unioning with rect arrays used in render plans.
+    #[inline]
+    pub fn union_physical(&self, rect: [u32; 4]) -> Self {
+        let other = DamageRegion::new(rect[0], rect[1], rect[2], rect[3]);
+        self.union(&other)
+    }
+
     /// Clamps this region to fit within the given viewport.
     pub fn clamp(&self, viewport_width: u32, viewport_height: u32) -> Self {
         let x = self.x.min(viewport_width);
@@ -446,5 +475,53 @@ mod tests {
         // Smaller than viewport
         let smaller = DamageRegion::new(0, 0, 400, 300);
         assert!(!smaller.is_full_viewport(800, 600));
+    }
+
+    #[test]
+    fn test_damage_region_expand_f32() {
+        let region = DamageRegion::new(20, 20, 100, 100);
+
+        // Should round up 5.1 to 6
+        let expanded = region.expand_f32(5.1);
+        assert_eq!(expanded.x, 14);
+        assert_eq!(expanded.y, 14);
+        assert_eq!(expanded.width, 112);
+        assert_eq!(expanded.height, 112);
+
+        // Exact value should not add extra
+        let expanded_exact = region.expand_f32(5.0);
+        assert_eq!(expanded_exact.x, 15);
+        assert_eq!(expanded_exact.y, 15);
+        assert_eq!(expanded_exact.width, 110);
+        assert_eq!(expanded_exact.height, 110);
+    }
+
+    #[test]
+    fn test_damage_region_intersect_physical() {
+        let region = DamageRegion::new(10, 10, 50, 50);
+
+        // Overlapping rect
+        let intersection = region.intersect_physical([30, 30, 50, 50]);
+        assert!(intersection.is_some());
+        let i = intersection.unwrap();
+        assert_eq!(i.x, 30);
+        assert_eq!(i.y, 30);
+        assert_eq!(i.width, 30);
+        assert_eq!(i.height, 30);
+
+        // Non-overlapping rect
+        let no_overlap = region.intersect_physical([100, 100, 50, 50]);
+        assert!(no_overlap.is_none());
+    }
+
+    #[test]
+    fn test_damage_region_union_physical() {
+        let region = DamageRegion::new(10, 10, 50, 50);
+
+        let union = region.union_physical([40, 40, 50, 50]);
+        assert_eq!(union.x, 10);
+        assert_eq!(union.y, 10);
+        assert_eq!(union.width, 80);
+        assert_eq!(union.height, 80);
     }
 }

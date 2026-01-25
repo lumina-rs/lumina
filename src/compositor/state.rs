@@ -4,11 +4,14 @@
 //! instance buffers and configuration. By separating it from immutable
 //! GPU resources, we enable clean borrowing patterns.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg(feature = "text")]
 use crate::api::Color;
 use crate::backend::buffers::QuadInstance;
+#[cfg(feature = "text")]
+use crate::compositor::render::{BatchRef, ContentSelector, TextBatchRange};
 
 /// A render item for the unified render queue.
 ///
@@ -294,6 +297,68 @@ impl SortedRenderData {
         if z_index > self.max_z {
             self.max_z = z_index;
         }
+    }
+
+    /// Selects batches matching a content selector.
+    ///
+    /// Returns `BatchRef`s with pre-computed buffer ranges for text batches.
+    /// The `text_ranges` map should be populated during the text accumulation
+    /// phase before any render passes begin.
+    ///
+    /// # Arguments
+    /// * `selector` - Which batches to select (all, below z, above z, or range)
+    /// * `text_ranges` - Pre-computed buffer ranges for text batches (batch index → ranges)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Select all batches
+    /// let all = sorted_data.select_batches(&ContentSelector::All, &text_ranges);
+    ///
+    /// // Select background (below z=50)
+    /// let bg = sorted_data.select_batches(&ContentSelector::ZBelow(50.0), &text_ranges);
+    ///
+    /// // Select foreground (at or above z=50)
+    /// let fg = sorted_data.select_batches(&ContentSelector::ZAboveOrEqual(50.0), &text_ranges);
+    /// ```
+    pub fn select_batches<'a>(
+        &'a self,
+        selector: &ContentSelector,
+        text_ranges: &HashMap<usize, TextBatchRange>,
+    ) -> Vec<BatchRef<'a>> {
+        let mut result = Vec::with_capacity(self.batches.len());
+
+        for (idx, batch) in self.batches.iter().enumerate() {
+            let batch_min_z = self.batch_min_z(idx);
+
+            let include = match selector {
+                ContentSelector::All => true,
+                ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
+                ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
+                ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,
+            };
+
+            if include {
+                let ranges = text_ranges.get(&idx).cloned().unwrap_or_default();
+                result.push(BatchRef {
+                    batch,
+                    text_range: ranges.plain,
+                    styled_text_range: ranges.styled,
+                    vibrant_range: ranges.vibrant,
+                });
+            }
+        }
+
+        result
+    }
+
+    /// Returns the minimum z-index for batches in a given range.
+    ///
+    /// Useful for computing the z-threshold when splitting into background/foreground.
+    pub fn min_z_in_range(&self, start: usize, end: usize) -> f32 {
+        (start..end.min(self.batches.len()))
+            .map(|i| self.batch_min_z(i))
+            .fold(f32::INFINITY, |a, b| a.min(b))
     }
 }
 
@@ -829,5 +894,130 @@ mod tests {
         let state = CompositorState::new(800, 600, 1.0);
         assert!(state.scaled_text_buffer.is_empty());
         assert!(state.scaled_text_buffer.capacity() > 0);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_select_batches_all() {
+        use crate::backend::buffers::QuadInstance;
+
+        let quads = vec![
+            QuadInstance {
+                position: [0.0, 0.0, 10.0],
+                ..Default::default()
+            },
+            QuadInstance {
+                position: [0.0, 0.0, 50.0],
+                ..Default::default()
+            },
+        ];
+        let sorted = SortedRenderData::from_items(&quads, vec![]);
+        let text_ranges = HashMap::new();
+
+        let selected = sorted.select_batches(&ContentSelector::All, &text_ranges);
+        assert_eq!(selected.len(), 1); // One quad batch
+        assert!(matches!(selected[0].batch, RenderBatch::Quads { count: 2, .. }));
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_select_batches_z_below() {
+        use crate::backend::buffers::QuadInstance;
+
+        let quads = vec![
+            QuadInstance {
+                position: [0.0, 0.0, 10.0],
+                ..Default::default()
+            },
+            QuadInstance {
+                position: [0.0, 0.0, 50.0],
+                ..Default::default()
+            },
+        ];
+        let text = vec![
+            QueuedText {
+                content: "hello".to_string(),
+                position: [0.0, 0.0],
+                z_index: 30.0,
+                font_size: 16.0,
+                line_height: 20.0,
+                color: Color::WHITE,
+                max_width: None,
+                scalable: false,
+                style: None,
+                clip_bounds: None,
+                vibrant: None,
+            },
+        ];
+        let sorted = SortedRenderData::from_items(&quads, text);
+        let text_ranges = HashMap::new();
+
+        // z < 25 should include first quad batch only
+        let selected = sorted.select_batches(&ContentSelector::ZBelow(25.0), &text_ranges);
+        assert_eq!(selected.len(), 1);
+        assert!(matches!(selected[0].batch, RenderBatch::Quads { start: 0, count: 1 }));
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_select_batches_z_above_or_equal() {
+        use crate::backend::buffers::QuadInstance;
+
+        let quads = vec![
+            QuadInstance {
+                position: [0.0, 0.0, 10.0],
+                ..Default::default()
+            },
+            QuadInstance {
+                position: [0.0, 0.0, 50.0],
+                ..Default::default()
+            },
+        ];
+        let text = vec![
+            QueuedText {
+                content: "hello".to_string(),
+                position: [0.0, 0.0],
+                z_index: 30.0,
+                font_size: 16.0,
+                line_height: 20.0,
+                color: Color::WHITE,
+                max_width: None,
+                scalable: false,
+                style: None,
+                clip_bounds: None,
+                vibrant: None,
+            },
+        ];
+        let sorted = SortedRenderData::from_items(&quads, text);
+        let text_ranges = HashMap::new();
+
+        // z >= 25 should include text batch and second quad
+        let selected = sorted.select_batches(&ContentSelector::ZAboveOrEqual(25.0), &text_ranges);
+        assert_eq!(selected.len(), 2); // Text batch (z=30) and second quad batch (z=50)
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_min_z_in_range() {
+        use crate::backend::buffers::QuadInstance;
+
+        let quads = vec![
+            QuadInstance {
+                position: [0.0, 0.0, 10.0],
+                ..Default::default()
+            },
+            QuadInstance {
+                position: [0.0, 0.0, 50.0],
+                ..Default::default()
+            },
+            QuadInstance {
+                position: [0.0, 0.0, 100.0],
+                ..Default::default()
+            },
+        ];
+        let sorted = SortedRenderData::from_items(&quads, vec![]);
+
+        // All quads in one batch, min_z should be 10
+        assert!((sorted.min_z_in_range(0, 1) - 10.0).abs() < 0.001);
     }
 }

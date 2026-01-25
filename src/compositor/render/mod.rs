@@ -8,12 +8,17 @@
 mod text_helpers;
 
 mod composite;
+mod plan;
 
 #[cfg(feature = "text")]
 mod text;
 
 mod simple;
 mod feedback;
+
+pub(crate) use plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
+#[cfg(feature = "text")]
+pub(crate) use plan::{BatchRef, TextBatchRange};
 
 use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;

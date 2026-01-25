@@ -235,6 +235,50 @@ impl FeedbackConfig {
     pub fn has_warp(&self) -> bool {
         !matches!(self.warp, WarpMode::None)
     }
+
+    /// Maximum distance in normalized UV units that pixels can move due to warp.
+    ///
+    /// Used for damage region expansion in partial redraws. When a feedback
+    /// transform is applied, pixels can move by this distance, so the damage
+    /// region must be expanded accordingly.
+    ///
+    /// This includes both warp distortion and linear transforms (zoom, translation).
+    /// Rotation doesn't expand the damage region since it's a rotation around center.
+    pub fn max_warp_distance(&self) -> f32 {
+        // Start with translation distance
+        let translation_dist =
+            (self.translation[0] * self.translation[0] + self.translation[1] * self.translation[1])
+                .sqrt();
+
+        // Zoom expands from center - at edges, distance is (zoom - 1) * 0.5
+        let zoom_dist = if self.zoom > 1.0 {
+            (self.zoom - 1.0) * 0.5
+        } else if self.zoom < 1.0 {
+            (1.0 - self.zoom) * 0.5
+        } else {
+            0.0
+        };
+
+        // Warp mode contribution
+        let warp_dist = match &self.warp {
+            WarpMode::None => 0.0,
+            WarpMode::Radial { strength } => {
+                // Radial distortion - approximate max displacement
+                strength.abs() * 0.5
+            }
+            WarpMode::Swirl { strength, .. } => {
+                // Swirl rotates pixels - approximate max displacement
+                strength.abs() * 0.25
+            }
+            WarpMode::Wave { amplitude, .. } => {
+                // Wave directly displaces by amplitude
+                *amplitude
+            }
+        };
+
+        // Return maximum of all contributors
+        translation_dist.max(zoom_dist).max(warp_dist)
+    }
 }
 
 #[cfg(test)]
@@ -486,5 +530,81 @@ mod tests {
             WarpMode::Radial { strength: 0.2 }
         );
         assert_ne!(WarpMode::None, WarpMode::Radial { strength: 0.1 });
+    }
+
+    #[test]
+    fn max_warp_distance_default_is_zero() {
+        let config = FeedbackConfig::default();
+        assert!(config.max_warp_distance().abs() < 0.001);
+    }
+
+    #[test]
+    fn max_warp_distance_with_translation() {
+        let config = FeedbackConfig {
+            translation: [0.03, 0.04], // Pythagorean triple: distance = 0.05
+            ..Default::default()
+        };
+        let dist = config.max_warp_distance();
+        assert!((dist - 0.05).abs() < 0.001);
+    }
+
+    #[test]
+    fn max_warp_distance_with_zoom_in() {
+        let config = FeedbackConfig {
+            zoom: 1.1, // 10% zoom in -> max edge distance = 0.05
+            ..Default::default()
+        };
+        let dist = config.max_warp_distance();
+        assert!((dist - 0.05).abs() < 0.001);
+    }
+
+    #[test]
+    fn max_warp_distance_with_zoom_out() {
+        let config = FeedbackConfig {
+            zoom: 0.9, // 10% zoom out -> max edge distance = 0.05
+            ..Default::default()
+        };
+        let dist = config.max_warp_distance();
+        assert!((dist - 0.05).abs() < 0.001);
+    }
+
+    #[test]
+    fn max_warp_distance_with_radial_warp() {
+        let config = FeedbackConfig {
+            warp: WarpMode::Radial { strength: 0.2 },
+            ..Default::default()
+        };
+        let dist = config.max_warp_distance();
+        // Radial: strength * 0.5 = 0.1
+        assert!((dist - 0.1).abs() < 0.001);
+    }
+
+    #[test]
+    fn max_warp_distance_with_wave() {
+        let config = FeedbackConfig {
+            warp: WarpMode::Wave {
+                amplitude: 0.08,
+                frequency: 4.0,
+                phase: 0.0,
+            },
+            ..Default::default()
+        };
+        let dist = config.max_warp_distance();
+        // Wave: amplitude directly
+        assert!((dist - 0.08).abs() < 0.001);
+    }
+
+    #[test]
+    fn max_warp_distance_returns_maximum() {
+        // Multiple contributors - should return the largest
+        let config = FeedbackConfig {
+            zoom: 1.02,               // 0.01
+            translation: [0.02, 0.0], // 0.02
+            warp: WarpMode::Radial { strength: 0.1 }, // 0.05
+            ..Default::default()
+        };
+        let dist = config.max_warp_distance();
+        // Should be radial warp distance = 0.05
+        assert!((dist - 0.05).abs() < 0.001);
     }
 }
