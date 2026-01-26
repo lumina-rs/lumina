@@ -129,6 +129,20 @@ When choosing between implementation approaches:
 4. **Standard patterns are not over-engineering.** GPU: single upload + instance ranges. Data structures: appropriate for access patterns. These are correct, not complex.
 5. **Follow the money (data).** Trace where data flows. If approach A writes to GPU 5 times and approach B writes once, B is probably better regardless of "bookkeeping."
 
+### Debugging Visual Issues
+
+When something isn't rendering correctly:
+
+1. **Experiment before analyzing.** Change one variable (z-index, color, size, position) and observe. A 30-second experiment often beats 30 minutes of code analysis.
+
+2. **Trace the complete data transformation chain.** Data flows through multiple representations (e.g., `Style` → `QuadInstance` → `RenderItem` → `RenderBatch`). Don't assume intermediate representations preserve all input information.
+
+3. **Look for hardcoded values that ignore dynamic state.** Example bug: `RenderItem::Text(_) => RenderLayer::Background` ignores the text's z-index entirely. The symptom (wrong z-threshold) was far from the cause (hardcoded layer assignment).
+
+4. **Ask the user what to try.** They can see the screen. "What's the simplest change that would tell us if X is the problem?" is a good question.
+
+5. **Capture before/after baselines.** If you're adding debug logging, capture output from the broken state BEFORE making changes. Otherwise you can't compare.
+
 ### Completion Criteria
 
 A task is **not complete** until:
