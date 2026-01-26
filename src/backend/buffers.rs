@@ -41,6 +41,45 @@ pub enum RenderLayer {
     Overlay = 2,
 }
 
+impl RenderLayer {
+    /// Base z-offset for this layer.
+    ///
+    /// Used to separate layers when z-indices overlap. Each layer has a base
+    /// offset that ensures content in higher layers renders above lower layers
+    /// even if they share the same logical z-index.
+    ///
+    /// - Background: 0.0
+    /// - Foreground: 50.0
+    /// - Overlay: 100.0
+    #[inline]
+    pub const fn base_offset(self) -> f32 {
+        match self {
+            Self::Background => 0.0,
+            Self::Foreground => 50.0,
+            Self::Overlay => 100.0,
+        }
+    }
+
+    /// Z-threshold that separates this layer from the layer below.
+    ///
+    /// Used by [`ContentSelector`] to filter batches by layer. Content with
+    /// z-index below this threshold belongs to the previous layer.
+    ///
+    /// - Background: 0.0 (nothing is below background)
+    /// - Foreground: 25.0 (between background and foreground)
+    /// - Overlay: 75.0 (between foreground and overlay)
+    ///
+    /// [`ContentSelector`]: crate::compositor::render::plan::ContentSelector
+    #[inline]
+    pub const fn z_threshold(self) -> f32 {
+        match self {
+            Self::Background => 0.0,
+            Self::Foreground => 25.0,
+            Self::Overlay => 75.0,
+        }
+    }
+}
+
 /// Instance data for a single text glyph quad.
 ///
 /// Used for rendering glyphs from the texture atlas with optional affine
@@ -1780,5 +1819,49 @@ mod tests {
         let scaled = instance.scaled(2.0);
 
         assert_eq!(scaled.render_layer(), RenderLayer::Overlay);
+    }
+
+    // ==========================================================================
+    // RenderLayer Z-Offset Tests
+    // ==========================================================================
+
+    #[test]
+    fn render_layer_base_offsets() {
+        assert_eq!(RenderLayer::Background.base_offset(), 0.0);
+        assert_eq!(RenderLayer::Foreground.base_offset(), 50.0);
+        assert_eq!(RenderLayer::Overlay.base_offset(), 100.0);
+    }
+
+    #[test]
+    fn render_layer_z_thresholds() {
+        assert_eq!(RenderLayer::Background.z_threshold(), 0.0);
+        assert_eq!(RenderLayer::Foreground.z_threshold(), 25.0);
+        assert_eq!(RenderLayer::Overlay.z_threshold(), 75.0);
+    }
+
+    #[test]
+    fn render_layer_thresholds_between_offsets() {
+        // Thresholds should be between adjacent layer offsets
+        let bg_offset = RenderLayer::Background.base_offset();
+        let fg_offset = RenderLayer::Foreground.base_offset();
+        let overlay_offset = RenderLayer::Overlay.base_offset();
+
+        let fg_threshold = RenderLayer::Foreground.z_threshold();
+        let overlay_threshold = RenderLayer::Overlay.z_threshold();
+
+        // Foreground threshold between background and foreground offsets
+        assert!(fg_threshold > bg_offset);
+        assert!(fg_threshold < fg_offset);
+
+        // Overlay threshold between foreground and overlay offsets
+        assert!(overlay_threshold > fg_offset);
+        assert!(overlay_threshold < overlay_offset);
+    }
+
+    #[test]
+    fn render_layer_offsets_ascending() {
+        // Ensure layers have ascending offsets
+        assert!(RenderLayer::Background.base_offset() < RenderLayer::Foreground.base_offset());
+        assert!(RenderLayer::Foreground.base_offset() < RenderLayer::Overlay.base_offset());
     }
 }

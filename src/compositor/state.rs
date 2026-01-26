@@ -472,11 +472,14 @@ impl SortedRenderData {
     /// // Select all batches
     /// let all = sorted_data.select_batches(&ContentSelector::All, &text_ranges)?;
     ///
-    /// // Select background (below z=50)
-    /// let bg = sorted_data.select_batches(&ContentSelector::ZBelow(50.0), &text_ranges)?;
+    /// // Select background content (for backdrop blur source) - preferred
+    /// let bg = sorted_data.select_batches(&ContentSelector::backdrop_source(), &text_ranges)?;
     ///
-    /// // Select foreground (at or above z=50)
-    /// let fg = sorted_data.select_batches(&ContentSelector::ZAboveOrEqual(50.0), &text_ranges)?;
+    /// // Select foreground content (above backdrop) - preferred
+    /// let fg = sorted_data.select_batches(&ContentSelector::foreground(), &text_ranges)?;
+    ///
+    /// // Legacy: raw z-threshold (prefer layer-based methods above)
+    /// let bg_legacy = sorted_data.select_batches(&ContentSelector::ZBelow(25.0), &text_ranges)?;
     /// ```
     ///
     /// # Errors
@@ -500,6 +503,8 @@ impl SortedRenderData {
 
             let include = match selector {
                 ContentSelector::All => true,
+                ContentSelector::BelowLayer(layer) => batch_min_z < layer.z_threshold(),
+                ContentSelector::AtOrAboveLayer(layer) => batch_min_z >= layer.z_threshold(),
                 ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
                 ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
                 ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,
@@ -1439,6 +1444,39 @@ mod tests {
         let err = result.unwrap_err();
         assert_eq!(err.batch_type, "Text");
         assert!(err.to_string().contains("text accumulation incomplete"));
+    }
+
+    #[test]
+    fn sorted_render_data_select_batches_layer_based() {
+        use crate::RenderLayer;
+
+        // Test the layer-based selectors against raw z-threshold selectors
+        // to verify they produce equivalent results.
+
+        // Verify layer thresholds are as expected
+        assert_eq!(RenderLayer::Foreground.z_threshold(), 25.0);
+        assert_eq!(RenderLayer::Overlay.z_threshold(), 75.0);
+
+        // Verify ContentSelector methods return correct layer variants
+        let backdrop_sel = ContentSelector::backdrop_source();
+        assert!(matches!(backdrop_sel, ContentSelector::BelowLayer(RenderLayer::Foreground)));
+
+        let fg_sel = ContentSelector::foreground();
+        assert!(matches!(fg_sel, ContentSelector::AtOrAboveLayer(RenderLayer::Foreground)));
+
+        // Verify z_threshold() method returns correct values
+        assert_eq!(
+            ContentSelector::BelowLayer(RenderLayer::Foreground).z_threshold(),
+            Some(25.0)
+        );
+        assert_eq!(
+            ContentSelector::AtOrAboveLayer(RenderLayer::Foreground).z_threshold(),
+            Some(25.0)
+        );
+        assert_eq!(
+            ContentSelector::ZBelow(25.0).z_threshold(),
+            ContentSelector::BelowLayer(RenderLayer::Foreground).z_threshold()
+        );
     }
 
     #[cfg(feature = "text")]

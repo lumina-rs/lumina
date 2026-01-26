@@ -64,17 +64,57 @@ pub enum RenderTarget {
 ///
 /// Used to split content into background (below backdrop) and foreground (above backdrop),
 /// or to render all content in the simple path.
+///
+/// # Layer-Based Selection
+///
+/// Prefer using [`BelowLayer`] and [`AtOrAboveLayer`] variants over raw z-thresholds.
+/// These derive their thresholds from [`RenderLayer::z_threshold()`], ensuring
+/// consistency across the codebase.
+///
+/// ```ignore
+/// // Preferred: uses RenderLayer constants
+/// let bg_content = ContentSelector::backdrop_source();
+///
+/// // Legacy: hardcoded threshold (avoid in new code)
+/// let bg_content = ContentSelector::ZBelow(25.0);
+/// ```
+///
+/// [`BelowLayer`]: ContentSelector::BelowLayer
+/// [`AtOrAboveLayer`]: ContentSelector::AtOrAboveLayer
+/// [`RenderLayer::z_threshold()`]: crate::backend::RenderLayer::z_threshold
 #[derive(Debug, Clone, PartialEq)]
 pub enum ContentSelector {
     /// All batches.
     All,
+    /// Batches below a layer's z-threshold (content in previous layers).
+    ///
+    /// Uses [`RenderLayer::z_threshold()`] to determine the cutoff.
+    /// Equivalent to `ZBelow(layer.z_threshold())`.
+    ///
+    /// [`RenderLayer::z_threshold()`]: crate::RenderLayer::z_threshold
+    BelowLayer(crate::RenderLayer),
+    /// Batches at or above a layer's z-threshold (content in this layer and above).
+    ///
+    /// Uses [`RenderLayer::z_threshold()`] to determine the cutoff.
+    /// Equivalent to `ZAboveOrEqual(layer.z_threshold())`.
+    ///
+    /// [`RenderLayer::z_threshold()`]: crate::RenderLayer::z_threshold
+    AtOrAboveLayer(crate::RenderLayer),
     /// Batches with min z-index below threshold (background content).
     ///
     /// A batch is included if its minimum z-index is strictly less than the threshold.
+    ///
+    /// **Note:** Prefer [`BelowLayer`] for standard layer-based selection.
+    ///
+    /// [`BelowLayer`]: ContentSelector::BelowLayer
     ZBelow(f32),
     /// Batches with min z-index at or above threshold (foreground content).
     ///
     /// A batch is included if its minimum z-index is >= the threshold.
+    ///
+    /// **Note:** Prefer [`AtOrAboveLayer`] for standard layer-based selection.
+    ///
+    /// [`AtOrAboveLayer`]: ContentSelector::AtOrAboveLayer
     ZAboveOrEqual(f32),
     /// Specific batch index range [start, end).
     BatchRange {
@@ -92,6 +132,40 @@ pub enum ContentSelector {
         /// Number of solid region quads to render.
         count: u32,
     },
+}
+
+impl ContentSelector {
+    /// Creates a selector for backdrop blur source content.
+    ///
+    /// Selects content below the foreground layer, which is what gets
+    /// blurred for backdrop effects.
+    #[inline]
+    pub fn backdrop_source() -> Self {
+        Self::BelowLayer(crate::RenderLayer::Foreground)
+    }
+
+    /// Creates a selector for foreground content (above backdrop blur).
+    ///
+    /// Selects content at or above the foreground layer threshold.
+    #[inline]
+    pub fn foreground() -> Self {
+        Self::AtOrAboveLayer(crate::RenderLayer::Foreground)
+    }
+
+    /// Returns the z-threshold for this selector, if applicable.
+    ///
+    /// Returns `Some(threshold)` for z-based selectors, `None` for
+    /// batch range or solid region selectors.
+    #[inline]
+    pub fn z_threshold(&self) -> Option<f32> {
+        match self {
+            Self::All => None,
+            Self::BelowLayer(layer) => Some(layer.z_threshold()),
+            Self::AtOrAboveLayer(layer) => Some(layer.z_threshold()),
+            Self::ZBelow(z) | Self::ZAboveOrEqual(z) => Some(*z),
+            Self::BatchRange { .. } | Self::SolidRegions { .. } => None,
+        }
+    }
 }
 
 /// Effects that transform render targets.
@@ -464,6 +538,64 @@ mod tests {
         let _ = ContentSelector::ZBelow(50.0);
         let _ = ContentSelector::ZAboveOrEqual(50.0);
         let _ = ContentSelector::BatchRange { start: 0, end: 5 };
+        let _ = ContentSelector::BelowLayer(crate::RenderLayer::Foreground);
+        let _ = ContentSelector::AtOrAboveLayer(crate::RenderLayer::Foreground);
+    }
+
+    #[test]
+    fn test_content_selector_backdrop_source() {
+        let selector = ContentSelector::backdrop_source();
+        assert!(matches!(
+            selector,
+            ContentSelector::BelowLayer(crate::RenderLayer::Foreground)
+        ));
+    }
+
+    #[test]
+    fn test_content_selector_foreground() {
+        let selector = ContentSelector::foreground();
+        assert!(matches!(
+            selector,
+            ContentSelector::AtOrAboveLayer(crate::RenderLayer::Foreground)
+        ));
+    }
+
+    #[test]
+    fn test_content_selector_z_threshold() {
+        use crate::RenderLayer;
+
+        // Layer-based selectors return layer thresholds
+        assert_eq!(
+            ContentSelector::BelowLayer(RenderLayer::Foreground).z_threshold(),
+            Some(25.0)
+        );
+        assert_eq!(
+            ContentSelector::AtOrAboveLayer(RenderLayer::Overlay).z_threshold(),
+            Some(75.0)
+        );
+
+        // Raw z-based selectors return their value
+        assert_eq!(ContentSelector::ZBelow(42.0).z_threshold(), Some(42.0));
+        assert_eq!(ContentSelector::ZAboveOrEqual(99.0).z_threshold(), Some(99.0));
+
+        // Non-z-based selectors return None
+        assert_eq!(ContentSelector::All.z_threshold(), None);
+        assert_eq!(
+            ContentSelector::BatchRange { start: 0, end: 5 }.z_threshold(),
+            None
+        );
+        assert_eq!(ContentSelector::SolidRegions { count: 3 }.z_threshold(), None);
+    }
+
+    #[test]
+    fn test_content_selector_layer_equivalence() {
+        use crate::RenderLayer;
+
+        // BelowLayer should be equivalent to ZBelow with the layer's threshold
+        let layer_selector = ContentSelector::BelowLayer(RenderLayer::Foreground);
+        let z_selector = ContentSelector::ZBelow(RenderLayer::Foreground.z_threshold());
+
+        assert_eq!(layer_selector.z_threshold(), z_selector.z_threshold());
     }
 
     #[test]
