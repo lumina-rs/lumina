@@ -1186,17 +1186,13 @@ impl Compositor {
         // =========================================================================
         // Build and execute render plan (with caching)
         // =========================================================================
-        // z_threshold is computed from layer boundaries in SortedRenderData
-        // (layer-based z-adjustment happens automatically in from_items())
-        let z_threshold = render_data.layer_z_threshold();
-
-        // Note: Backdrop plans depend on z_threshold and region configs which may change.
-        // The cached plan is used when plan_dirty is false, which covers most static UIs.
-        // For dynamic content, invalidate_plan() should be called when regions change.
+        // Note: The plan uses BelowContentBoundary/AtOrAboveContentBoundary selectors
+        // which compute the z-threshold dynamically from sorted_data at selection time.
+        // This means the cached plan works correctly even if content z-indices change.
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Backdrop) {
             cached.clone()
         } else {
-            let new_plan = self.plan_backdrop(request.clear_color, &render_data, z_threshold, &backdrop.regions, time);
+            let new_plan = self.plan_backdrop(request.clear_color, &render_data, &backdrop.regions, time);
             self.state.cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
             new_plan
         };
@@ -1421,14 +1417,13 @@ impl Compositor {
             resources.solid_region_buffer.len() as u32
         };
 
-        // z_threshold is computed from layer boundaries in SortedRenderData
-        let z_threshold = render_data.layer_z_threshold();
-
         // Build and execute render plan (with caching)
+        // Note: The plan uses dynamic content boundary selectors, so the cached plan
+        // works correctly even if content z-indices change.
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::SolidBackdrop) {
             cached.clone()
         } else {
-            let new_plan = self.plan_solid_backdrop(request.clear_color, &render_data, z_threshold, solid_region_count);
+            let new_plan = self.plan_solid_backdrop(request.clear_color, &render_data, solid_region_count);
             self.state.cache_plan(new_plan.clone(), CachedPlanType::SolidBackdrop);
             new_plan
         };

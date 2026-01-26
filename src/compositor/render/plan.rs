@@ -13,12 +13,12 @@
 //!
 //! ```text
 //! RenderPlan (6 steps, z: 0.0..100.0):
-//!   0. Background to output → Output [content: ZBelow(50.0)]
-//!   1. Background to scene → Scene [content: ZBelow(50.0)]
+//!   0. Background to output → Output [content: BelowContentBoundary]
+//!   1. Background to scene → Scene [content: BelowContentBoundary]
 //!   2. Blit region to blur → RegionBlur(0, A) [effect: Blit]
 //!   3. Blur region → RegionBlur(0, A) [effect: Blur]
 //!   4. Composite region → Output [effect: MaterialComposite]
-//!   5. Foreground to output → Output [content: ZAboveOrEqual(50.0)]
+//!   5. Foreground to output → Output [content: AtOrAboveContentBoundary]
 //! ```
 
 use crate::compositor::config::BlurAlgorithm;
@@ -100,21 +100,43 @@ pub enum ContentSelector {
     ///
     /// [`RenderLayer::z_threshold()`]: crate::RenderLayer::z_threshold
     AtOrAboveLayer(crate::RenderLayer),
-    /// Batches with min z-index below threshold (background content).
+    /// Batches below the dynamic content boundary (background content for backdrop blur).
+    ///
+    /// The threshold is computed from actual quad data via [`SortedRenderData::layer_z_threshold()`],
+    /// which finds the maximum z-index of Background layer quads and adds a small epsilon.
+    ///
+    /// Use this for backdrop blur source content where you need the exact boundary
+    /// between Background and Foreground layers based on actual content.
+    ///
+    /// [`SortedRenderData::layer_z_threshold()`]: crate::compositor::state::SortedRenderData::layer_z_threshold
+    BelowContentBoundary,
+    /// Batches at or above the dynamic content boundary (foreground content for backdrop blur).
+    ///
+    /// The threshold is computed from actual quad data via [`SortedRenderData::layer_z_threshold()`].
+    ///
+    /// Use this for content rendered on top of backdrop blur effects.
+    ///
+    /// [`SortedRenderData::layer_z_threshold()`]: crate::compositor::state::SortedRenderData::layer_z_threshold
+    AtOrAboveContentBoundary,
+    /// Batches with min z-index below threshold (custom threshold).
     ///
     /// A batch is included if its minimum z-index is strictly less than the threshold.
     ///
-    /// **Note:** Prefer [`BelowLayer`] for standard layer-based selection.
+    /// For standard layer-based selection, prefer [`BelowLayer`].
+    /// For backdrop blur content boundaries, prefer [`BelowContentBoundary`].
     ///
     /// [`BelowLayer`]: ContentSelector::BelowLayer
+    /// [`BelowContentBoundary`]: ContentSelector::BelowContentBoundary
     ZBelow(f32),
-    /// Batches with min z-index at or above threshold (foreground content).
+    /// Batches with min z-index at or above threshold (custom threshold).
     ///
     /// A batch is included if its minimum z-index is >= the threshold.
     ///
-    /// **Note:** Prefer [`AtOrAboveLayer`] for standard layer-based selection.
+    /// For standard layer-based selection, prefer [`AtOrAboveLayer`].
+    /// For backdrop blur content boundaries, prefer [`AtOrAboveContentBoundary`].
     ///
     /// [`AtOrAboveLayer`]: ContentSelector::AtOrAboveLayer
+    /// [`AtOrAboveContentBoundary`]: ContentSelector::AtOrAboveContentBoundary
     ZAboveOrEqual(f32),
     /// Specific batch index range [start, end).
     BatchRange {
@@ -152,19 +174,32 @@ impl ContentSelector {
         Self::AtOrAboveLayer(crate::RenderLayer::Foreground)
     }
 
-    /// Returns the z-threshold for this selector, if applicable.
+    /// Returns the static z-threshold for this selector, if applicable.
     ///
-    /// Returns `Some(threshold)` for z-based selectors, `None` for
-    /// batch range or solid region selectors.
+    /// Returns `Some(threshold)` for selectors with static thresholds.
+    /// Returns `None` for:
+    /// - `BelowContentBoundary` / `AtOrAboveContentBoundary` (dynamic, computed from data)
+    /// - `BatchRange` / `SolidRegions` (not z-based)
+    /// - `All` (no threshold)
     #[inline]
     pub fn z_threshold(&self) -> Option<f32> {
         match self {
             Self::All => None,
             Self::BelowLayer(layer) => Some(layer.z_threshold()),
             Self::AtOrAboveLayer(layer) => Some(layer.z_threshold()),
+            Self::BelowContentBoundary | Self::AtOrAboveContentBoundary => None,
             Self::ZBelow(z) | Self::ZAboveOrEqual(z) => Some(*z),
             Self::BatchRange { .. } | Self::SolidRegions { .. } => None,
         }
+    }
+
+    /// Returns true if this selector uses a dynamic content boundary.
+    ///
+    /// Dynamic selectors compute their threshold from [`SortedRenderData::layer_z_threshold()`]
+    /// at selection time.
+    #[inline]
+    pub fn is_dynamic(&self) -> bool {
+        matches!(self, Self::BelowContentBoundary | Self::AtOrAboveContentBoundary)
     }
 }
 
@@ -330,8 +365,8 @@ impl RenderPlan {
     ///
     /// ```text
     /// RenderPlan (6 steps, z: 0.0..100.0):
-    ///   0. Background to output → Output [content: ZBelow(50.0)]
-    ///   1. Background to scene → Scene [content: ZBelow(50.0)]
+    ///   0. Background to output → Output [content: BelowContentBoundary]
+    ///   1. Background to scene → Scene [content: BelowContentBoundary]
     ///   ...
     /// ```
     pub fn summary(&self) -> String {
@@ -540,6 +575,8 @@ mod tests {
         let _ = ContentSelector::BatchRange { start: 0, end: 5 };
         let _ = ContentSelector::BelowLayer(crate::RenderLayer::Foreground);
         let _ = ContentSelector::AtOrAboveLayer(crate::RenderLayer::Foreground);
+        let _ = ContentSelector::BelowContentBoundary;
+        let _ = ContentSelector::AtOrAboveContentBoundary;
     }
 
     #[test]
@@ -578,6 +615,10 @@ mod tests {
         assert_eq!(ContentSelector::ZBelow(42.0).z_threshold(), Some(42.0));
         assert_eq!(ContentSelector::ZAboveOrEqual(99.0).z_threshold(), Some(99.0));
 
+        // Dynamic selectors return None (threshold computed at selection time)
+        assert_eq!(ContentSelector::BelowContentBoundary.z_threshold(), None);
+        assert_eq!(ContentSelector::AtOrAboveContentBoundary.z_threshold(), None);
+
         // Non-z-based selectors return None
         assert_eq!(ContentSelector::All.z_threshold(), None);
         assert_eq!(
@@ -585,6 +626,22 @@ mod tests {
             None
         );
         assert_eq!(ContentSelector::SolidRegions { count: 3 }.z_threshold(), None);
+    }
+
+    #[test]
+    fn test_content_selector_is_dynamic() {
+        // Only content boundary selectors are dynamic
+        assert!(ContentSelector::BelowContentBoundary.is_dynamic());
+        assert!(ContentSelector::AtOrAboveContentBoundary.is_dynamic());
+
+        // All other selectors are not dynamic
+        assert!(!ContentSelector::All.is_dynamic());
+        assert!(!ContentSelector::BelowLayer(crate::RenderLayer::Foreground).is_dynamic());
+        assert!(!ContentSelector::AtOrAboveLayer(crate::RenderLayer::Foreground).is_dynamic());
+        assert!(!ContentSelector::ZBelow(50.0).is_dynamic());
+        assert!(!ContentSelector::ZAboveOrEqual(50.0).is_dynamic());
+        assert!(!ContentSelector::BatchRange { start: 0, end: 5 }.is_dynamic());
+        assert!(!ContentSelector::SolidRegions { count: 3 }.is_dynamic());
     }
 
     #[test]

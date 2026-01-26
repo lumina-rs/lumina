@@ -498,6 +498,13 @@ impl SortedRenderData {
 
         let mut result = Vec::with_capacity(self.batches.len());
 
+        // Compute dynamic threshold once if needed
+        let dynamic_threshold = if selector.is_dynamic() {
+            Some(self.layer_z_threshold())
+        } else {
+            None
+        };
+
         for (idx, batch) in self.batches.iter().enumerate() {
             let batch_min_z = self.batch_min_z(idx);
 
@@ -505,6 +512,12 @@ impl SortedRenderData {
                 ContentSelector::All => true,
                 ContentSelector::BelowLayer(layer) => batch_min_z < layer.z_threshold(),
                 ContentSelector::AtOrAboveLayer(layer) => batch_min_z >= layer.z_threshold(),
+                ContentSelector::BelowContentBoundary => {
+                    batch_min_z < dynamic_threshold.unwrap()
+                }
+                ContentSelector::AtOrAboveContentBoundary => {
+                    batch_min_z >= dynamic_threshold.unwrap()
+                }
                 ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
                 ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
                 ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,
@@ -1477,6 +1490,95 @@ mod tests {
             ContentSelector::ZBelow(25.0).z_threshold(),
             ContentSelector::BelowLayer(RenderLayer::Foreground).z_threshold()
         );
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_select_batches_content_boundary() {
+        use crate::backend::buffers::QuadInstance;
+        use crate::RenderLayer;
+
+        // Create quads with explicit RenderLayer assignments using .layer() builder
+        // Background layer: z = 0..49 (base_offset = 0)
+        // Foreground layer: z = 50..99 (base_offset = 50)
+        let quads = vec![
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .z(10.0)
+                .layer(RenderLayer::Background),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .z(20.0)
+                .layer(RenderLayer::Background),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .z(60.0)
+                .layer(RenderLayer::Foreground),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .z(70.0)
+                .layer(RenderLayer::Foreground),
+        ];
+
+        let sorted = SortedRenderData::from_items(&quads, vec![]);
+        let text_ranges = std::collections::HashMap::new();
+
+        // The layer_z_threshold should be max_bg_z + 0.001 = 20.001
+        let threshold = sorted.layer_z_threshold();
+        assert!(threshold > 20.0 && threshold < 21.0);
+
+        // BelowContentBoundary should select quads with z < threshold (the bg quads)
+        let below = sorted
+            .select_batches(&ContentSelector::BelowContentBoundary, &text_ranges)
+            .unwrap();
+        // All quads are in one batch, but we're filtering by z
+        // The batch min_z is 10.0 which is < threshold, so the batch is included
+        assert_eq!(below.len(), 1);
+
+        // AtOrAboveContentBoundary should select quads with z >= threshold
+        let above = sorted
+            .select_batches(&ContentSelector::AtOrAboveContentBoundary, &text_ranges)
+            .unwrap();
+        // The batch min_z is 10.0 which is < threshold, so batch NOT included
+        // (batching groups all quads together, selection is by batch min_z)
+        assert_eq!(above.len(), 0);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn sorted_render_data_content_boundary_computes_correctly() {
+        use crate::backend::buffers::QuadInstance;
+        use crate::RenderLayer;
+
+        // Create quads with different layers
+        // Note: All quads end up in a single batch (quads don't split on material_id)
+        // but we can still verify the threshold is computed correctly
+        let quads = vec![
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .z(10.0)
+                .layer(RenderLayer::Background),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .z(60.0)
+                .layer(RenderLayer::Foreground),
+        ];
+
+        let sorted = SortedRenderData::from_items(&quads, vec![]);
+
+        // Threshold should be 10.001 (max Background z + epsilon)
+        // The z-offset adjustment adds RenderLayer::Foreground.base_offset() (50.0) to fg quads
+        // So actual z values are: bg=10.0, fg=60.0+some_offset
+        // But layer_z_threshold finds max_bg_z based on render_layer, not adjusted z
+        let threshold = sorted.layer_z_threshold();
+
+        // With the z-offset adjustment:
+        // - Background quad at z=10 stays at z=10
+        // - Foreground quad gets offset to ensure it's above background
+        // The threshold is computed from the sorted_quads, which have adjusted z values
+        // For background quads with layer=Background, max z is 10.0
+        assert!(threshold > 10.0, "Threshold should be above background max z");
+        assert!(threshold < 50.0, "Threshold should be below foreground layer offset");
     }
 
     #[cfg(feature = "text")]

@@ -31,8 +31,6 @@ pub struct PlanConfig<'a> {
 /// Backdrop-specific plan configuration.
 #[derive(Debug, Clone)]
 pub struct BackdropPlanConfig<'a> {
-    /// Z-index threshold separating background from foreground.
-    pub z_threshold: f32,
     /// Backdrop regions to render.
     pub regions: &'a [BackdropRegion],
     /// Current frame time for animated effects.
@@ -108,7 +106,6 @@ impl Compositor {
                     self.plan_solid_backdrop(
                         config.clear_color,
                         sorted_data,
-                        backdrop.z_threshold,
                         backdrop.solid_region_count,
                     )
                 } else if has_feedback {
@@ -116,7 +113,6 @@ impl Compositor {
                     self.plan_backdrop_with_feedback(
                         config.clear_color,
                         sorted_data,
-                        backdrop.z_threshold,
                         backdrop.regions,
                         backdrop.time,
                     )
@@ -125,7 +121,6 @@ impl Compositor {
                     self.plan_backdrop(
                         config.clear_color,
                         sorted_data,
-                        backdrop.z_threshold,
                         backdrop.regions,
                         backdrop.time,
                     )
@@ -268,26 +263,24 @@ impl Compositor {
     ///
     /// ```text
     /// RenderPlan (6 steps):
-    ///   0. Backdrop: Background to output → Output [content: ZBelow(z)]
-    ///   1. Backdrop: Background to scene → Scene [content: ZBelow(z)]
+    ///   0. Backdrop: Background to output → Output [content: BelowContentBoundary]
+    ///   1. Backdrop: Background to scene → Scene [content: BelowContentBoundary]
     ///   2. Backdrop: Blit region 0 → RegionBlur(0, A) [effect: Blit]
     ///   3. Backdrop: Blur region 0 → RegionBlur(0, A) [effect: Blur]
     ///   4. Backdrop: Composite region 0 → Output [effect: MaterialComposite]
-    ///   5. Backdrop: Foreground to output → Output [content: ZAboveOrEqual(z)]
+    ///   5. Backdrop: Foreground to output → Output [content: AtOrAboveContentBoundary]
     /// ```
     ///
     /// # Arguments
     ///
     /// * `clear_color` - Background clear color
     /// * `sorted_data` - Pre-sorted render data for z-range bounds
-    /// * `z_threshold` - Z-index separating background from foreground
     /// * `regions` - Backdrop regions with blur configuration
     /// * `time` - Current frame time for animated effects
     pub(crate) fn plan_backdrop(
         &self,
         clear_color: wgpu::Color,
         sorted_data: &SortedRenderData,
-        z_threshold: f32,
         regions: &[BackdropRegion],
         time: f32,
     ) -> RenderPlan {
@@ -302,7 +295,7 @@ impl Compositor {
         steps.push(RenderStep {
             label: "Backdrop: Background to output",
             target: RenderTarget::Output,
-            content: Some(ContentSelector::ZBelow(z_threshold)),
+            content: Some(ContentSelector::BelowContentBoundary),
             effect: None,
             load_op: LoadOp::Clear(clear_color),
         });
@@ -311,7 +304,7 @@ impl Compositor {
         steps.push(RenderStep {
             label: "Backdrop: Background to scene",
             target: RenderTarget::Scene,
-            content: Some(ContentSelector::ZBelow(z_threshold)),
+            content: Some(ContentSelector::BelowContentBoundary),
             effect: None,
             load_op: LoadOp::Clear(clear_color),
         });
@@ -424,13 +417,14 @@ impl Compositor {
         steps.push(RenderStep {
             label: "Backdrop: Foreground to output",
             target: RenderTarget::Output,
-            content: Some(ContentSelector::ZAboveOrEqual(z_threshold)),
+            content: Some(ContentSelector::AtOrAboveContentBoundary),
             effect: None,
             load_op: LoadOp::Load,
         });
 
-        // Suppress unused warning for time (used for animated effects in uniforms)
+        // Suppress unused warnings (used for animated effects in uniforms)
         let _ = time;
+        let _ = sorted_data;
 
         RenderPlan {
             steps,
@@ -449,31 +443,32 @@ impl Compositor {
     ///
     /// ```text
     /// RenderPlan (3 steps):
-    ///   0. SolidBackdrop: Background to output → Output [content: ZBelow(z)]
+    ///   0. SolidBackdrop: Background to output → Output [content: BelowContentBoundary]
     ///   1. SolidBackdrop: Solid regions → Output [content: SolidRegions(count)]
-    ///   2. SolidBackdrop: Foreground to output → Output [content: ZAboveOrEqual(z)]
+    ///   2. SolidBackdrop: Foreground to output → Output [content: AtOrAboveContentBoundary]
     /// ```
     ///
     /// # Arguments
     ///
     /// * `clear_color` - Background clear color
     /// * `sorted_data` - Pre-sorted render data for z-range bounds
-    /// * `z_threshold` - Z-index separating background from foreground
     /// * `solid_region_count` - Number of solid region quads (pre-uploaded to solid_region_buffer)
     pub(crate) fn plan_solid_backdrop(
         &self,
         clear_color: wgpu::Color,
         sorted_data: &SortedRenderData,
-        z_threshold: f32,
         solid_region_count: u32,
     ) -> RenderPlan {
+        // Suppress unused warning (min_z/max_z used for plan metadata)
+        let _ = sorted_data;
+
         RenderPlan {
             steps: vec![
                 // Step 1: Background content
                 RenderStep {
                     label: "SolidBackdrop: Background to output",
                     target: RenderTarget::Output,
-                    content: Some(ContentSelector::ZBelow(z_threshold)),
+                    content: Some(ContentSelector::BelowContentBoundary),
                     effect: None,
                     load_op: LoadOp::Clear(clear_color),
                 },
@@ -491,7 +486,7 @@ impl Compositor {
                 RenderStep {
                     label: "SolidBackdrop: Foreground to output",
                     target: RenderTarget::Output,
-                    content: Some(ContentSelector::ZAboveOrEqual(z_threshold)),
+                    content: Some(ContentSelector::AtOrAboveContentBoundary),
                     effect: None,
                     load_op: LoadOp::Load,
                 },
@@ -512,12 +507,12 @@ impl Compositor {
     /// ```text
     /// RenderPlan (9 steps):
     ///   0. Transform previous → Feedback(target) [effect: FeedbackTransform]
-    ///   1. Background to feedback → Feedback(target) [content: ZBelow(z)]
-    ///   2. Background to scene → Scene [content: ZBelow(z)]
+    ///   1. Background to feedback → Feedback(target) [content: BelowContentBoundary]
+    ///   2. Background to scene → Scene [content: BelowContentBoundary]
     ///   3. Blit region to blur → RegionBlur(0, A) [effect: Blit]
     ///   4. Blur region → RegionBlur(0, A) [effect: Blur]
     ///   5. Composite region → Feedback(target) [effect: MaterialComposite]
-    ///   6. Foreground to feedback → Feedback(target) [content: ZAboveOrEqual(z)]
+    ///   6. Foreground to feedback → Feedback(target) [content: AtOrAboveContentBoundary]
     ///   7. Blit to output → Output [effect: Blit]
     /// ```
     ///
@@ -525,14 +520,12 @@ impl Compositor {
     ///
     /// * `clear_color` - Background clear color
     /// * `sorted_data` - Pre-sorted render data for z-range bounds
-    /// * `z_threshold` - Z-index separating background from foreground
     /// * `regions` - Backdrop regions with blur configuration
     /// * `time` - Current frame time for animated effects
     pub(crate) fn plan_backdrop_with_feedback(
         &self,
         clear_color: wgpu::Color,
         sorted_data: &SortedRenderData,
-        z_threshold: f32,
         regions: &[BackdropRegion],
         time: f32,
     ) -> RenderPlan {
@@ -570,7 +563,7 @@ impl Compositor {
         steps.push(RenderStep {
             label: "FeedbackBackdrop: Background to feedback",
             target: RenderTarget::Feedback(target_buffer),
-            content: Some(ContentSelector::ZBelow(z_threshold)),
+            content: Some(ContentSelector::BelowContentBoundary),
             effect: None,
             load_op: LoadOp::Load,
         });
@@ -579,7 +572,7 @@ impl Compositor {
         steps.push(RenderStep {
             label: "FeedbackBackdrop: Background to scene",
             target: RenderTarget::Scene,
-            content: Some(ContentSelector::ZBelow(z_threshold)),
+            content: Some(ContentSelector::BelowContentBoundary),
             effect: None,
             load_op: LoadOp::Clear(clear_color),
         });
@@ -689,7 +682,7 @@ impl Compositor {
         steps.push(RenderStep {
             label: "FeedbackBackdrop: Foreground to feedback",
             target: RenderTarget::Feedback(target_buffer),
-            content: Some(ContentSelector::ZAboveOrEqual(z_threshold)),
+            content: Some(ContentSelector::AtOrAboveContentBoundary),
             effect: None,
             load_op: LoadOp::Load,
         });
@@ -706,7 +699,9 @@ impl Compositor {
             load_op: LoadOp::Load,
         });
 
+        // Suppress unused warnings
         let _ = time;
+        let _ = sorted_data;
 
         RenderPlan {
             steps,
@@ -880,7 +875,7 @@ mod tests {
             config: BackdropConfig::default(),
         }];
 
-        let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, 50.0, &regions, 0.0);
+        let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, 0.0);
 
         // Should have 6 steps:
         // 1. Background to output
@@ -894,7 +889,7 @@ mod tests {
         // Step 0: Background to output
         assert_eq!(plan.steps[0].label, "Backdrop: Background to output");
         assert_eq!(plan.steps[0].target, RenderTarget::Output);
-        assert_eq!(plan.steps[0].content, Some(ContentSelector::ZBelow(50.0)));
+        assert_eq!(plan.steps[0].content, Some(ContentSelector::BelowContentBoundary));
 
         // Step 1: Background to scene
         assert_eq!(plan.steps[1].label, "Backdrop: Background to scene");
@@ -921,7 +916,7 @@ mod tests {
 
         // Step 5: Foreground to output
         assert_eq!(plan.steps[5].label, "Backdrop: Foreground to output");
-        assert_eq!(plan.steps[5].content, Some(ContentSelector::ZAboveOrEqual(50.0)));
+        assert_eq!(plan.steps[5].content, Some(ContentSelector::AtOrAboveContentBoundary));
     }
 
     #[test]
@@ -946,7 +941,7 @@ mod tests {
             },
         ];
 
-        let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, 50.0, &regions, 0.0);
+        let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, 0.0);
 
         // Should have 9 steps:
         // 2 (bg to output + scene) + 3 per region * 2 + 1 (fg to output) = 9
@@ -968,7 +963,7 @@ mod tests {
         let compositor = Compositor::create_empty(800, 600, 1.0);
         let data = mock_sorted_data();
 
-        let plan = compositor.plan_solid_backdrop(wgpu::Color::BLACK, &data, 50.0, 2);
+        let plan = compositor.plan_solid_backdrop(wgpu::Color::BLACK, &data, 2);
 
         // Should have 3 steps: background, solid regions, foreground
         assert_eq!(plan.steps.len(), 3);
@@ -976,7 +971,7 @@ mod tests {
         // Step 0: Background to output
         assert_eq!(plan.steps[0].label, "SolidBackdrop: Background to output");
         assert_eq!(plan.steps[0].target, RenderTarget::Output);
-        assert_eq!(plan.steps[0].content, Some(ContentSelector::ZBelow(50.0)));
+        assert_eq!(plan.steps[0].content, Some(ContentSelector::BelowContentBoundary));
         assert!(matches!(plan.steps[0].load_op, LoadOp::Clear(_)));
 
         // Step 1: Solid regions
@@ -988,7 +983,7 @@ mod tests {
         // Step 2: Foreground to output
         assert_eq!(plan.steps[2].label, "SolidBackdrop: Foreground to output");
         assert_eq!(plan.steps[2].target, RenderTarget::Output);
-        assert_eq!(plan.steps[2].content, Some(ContentSelector::ZAboveOrEqual(50.0)));
+        assert_eq!(plan.steps[2].content, Some(ContentSelector::AtOrAboveContentBoundary));
         assert!(matches!(plan.steps[2].load_op, LoadOp::Load));
     }
 
@@ -997,7 +992,7 @@ mod tests {
         let compositor = Compositor::create_empty(800, 600, 1.0);
         let data = mock_sorted_data();
 
-        let plan = compositor.plan_solid_backdrop(wgpu::Color::BLACK, &data, 50.0, 3);
+        let plan = compositor.plan_solid_backdrop(wgpu::Color::BLACK, &data, 3);
         let summary = plan.summary();
 
         assert!(summary.contains("3 steps"));
@@ -1024,7 +1019,7 @@ mod tests {
             config: BackdropConfig::default(),
         }];
 
-        let plan = compositor.plan_backdrop_with_feedback(wgpu::Color::BLACK, &data, 50.0, &regions, 0.0);
+        let plan = compositor.plan_backdrop_with_feedback(wgpu::Color::BLACK, &data, &regions, 0.0);
 
         // Should have 8 steps:
         // 1. FeedbackTransform
@@ -1045,7 +1040,7 @@ mod tests {
         // Step 1: Background to feedback
         assert_eq!(plan.steps[1].label, "FeedbackBackdrop: Background to feedback");
         assert_eq!(plan.steps[1].target, RenderTarget::Feedback(1));
-        assert_eq!(plan.steps[1].content, Some(ContentSelector::ZBelow(50.0)));
+        assert_eq!(plan.steps[1].content, Some(ContentSelector::BelowContentBoundary));
 
         // Step 2: Background to scene
         assert_eq!(plan.steps[2].label, "FeedbackBackdrop: Background to scene");
@@ -1067,7 +1062,7 @@ mod tests {
         // Step 6: Foreground to feedback
         assert_eq!(plan.steps[6].label, "FeedbackBackdrop: Foreground to feedback");
         assert_eq!(plan.steps[6].target, RenderTarget::Feedback(1));
-        assert_eq!(plan.steps[6].content, Some(ContentSelector::ZAboveOrEqual(50.0)));
+        assert_eq!(plan.steps[6].content, Some(ContentSelector::AtOrAboveContentBoundary));
 
         // Step 7: Blit to output
         assert_eq!(plan.steps[7].label, "FeedbackBackdrop: Blit to output");
@@ -1099,7 +1094,7 @@ mod tests {
             },
         ];
 
-        let plan = compositor.plan_backdrop_with_feedback(wgpu::Color::BLACK, &data, 50.0, &regions, 0.0);
+        let plan = compositor.plan_backdrop_with_feedback(wgpu::Color::BLACK, &data, &regions, 0.0);
 
         // Should have 11 steps:
         // 1. FeedbackTransform
@@ -1174,7 +1169,6 @@ mod tests {
         let config = PlanConfig {
             clear_color: wgpu::Color::BLACK,
             backdrop: Some(BackdropPlanConfig {
-                z_threshold: 50.0,
                 regions: &regions,
                 time: 0.0,
                 solid_region_count: 0,
@@ -1205,7 +1199,6 @@ mod tests {
         let config = PlanConfig {
             clear_color: wgpu::Color::BLACK,
             backdrop: Some(BackdropPlanConfig {
-                z_threshold: 50.0,
                 regions: &regions,
                 time: 0.0,
                 solid_region_count: 1, // Has solid regions
@@ -1239,7 +1232,6 @@ mod tests {
         let config = PlanConfig {
             clear_color: wgpu::Color::BLACK,
             backdrop: Some(BackdropPlanConfig {
-                z_threshold: 50.0,
                 regions: &regions,
                 time: 0.0,
                 solid_region_count: 0,
