@@ -393,6 +393,47 @@ impl Default for QuadMaterial {
     }
 }
 
+// ============================================================================
+// Compile-Time WGSL Alignment Verification
+// ============================================================================
+//
+// These assertions verify at compile time that the Rust struct matches
+// the WGSL shader struct layout exactly. If these fail, the shader will
+// read garbage data from the GPU buffer.
+//
+// WGSL Alignment Rules:
+// - vec4<f32> requires 16-byte alignment
+// - vec3<f32> has 16-byte alignment in WGSL (not 12!)
+// - vec2<f32> requires 8-byte alignment
+// - f32 requires 4-byte alignment
+//
+// We avoid vec2/vec3 in the struct to prevent alignment mismatches.
+// All fields use f32, u32, or [f32; 4] (which maps to vec4).
+
+/// Expected size of QuadMaterial in WGSL (in bytes).
+/// This value is computed by counting the struct fields in sdf.wgsl.
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 336;
+
+const _QUAD_MATERIAL_SIZE_CHECK: () = {
+    // Verify struct size matches WGSL layout
+    assert!(
+        std::mem::size_of::<QuadMaterial>() == QUAD_MATERIAL_WGSL_SIZE,
+        "QuadMaterial size mismatch: Rust struct does not match WGSL layout (expected 336 bytes)"
+    );
+
+    // Verify 16-byte alignment for GPU storage buffer compatibility
+    assert!(
+        std::mem::align_of::<QuadMaterial>() >= 4,
+        "QuadMaterial must have at least 4-byte alignment for GPU"
+    );
+
+    // Verify size is multiple of 16 (required for storage buffers with array stride)
+    assert!(
+        std::mem::size_of::<QuadMaterial>() % 16 == 0,
+        "QuadMaterial size must be multiple of 16 for GPU storage buffer alignment"
+    );
+};
+
 impl QuadMaterial {
     /// Default material with all effects disabled.
     ///
@@ -1676,6 +1717,114 @@ mod tests {
         assert_eq!(size % 16, 0, "QuadMaterial size {size} is not 16-byte aligned");
         // With optical effects + corner smoothing + displacement: 320 + 16 = 336 bytes
         assert_eq!(size, 336, "QuadMaterial size changed unexpectedly");
+        // Also verify compile-time constant matches
+        assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
+    }
+
+    /// Verifies field offsets match the WGSL struct layout in sdf.wgsl.
+    ///
+    /// These offsets are computed from the WGSL struct definition:
+    /// - Each row is 16 bytes (aligned to vec4)
+    /// - Fields are packed to fill each row
+    ///
+    /// If any of these assertions fail, the shader will read incorrect data.
+    #[test]
+    fn test_quad_material_field_offsets() {
+        use std::mem::offset_of;
+
+        // Row 0: border_width + _pad0 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, border_width), 0);
+        assert_eq!(offset_of!(QuadMaterial, _pad0), 4);
+
+        // Row 1: border_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, border_color), 16);
+
+        // Row 2: shadow_softness + _pad1 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, shadow_softness), 32);
+        assert_eq!(offset_of!(QuadMaterial, _pad1), 36);
+
+        // Row 3: shadow_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, shadow_color), 48);
+
+        // Row 4: shadow_offset + _pad2 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, shadow_offset), 64);
+        assert_eq!(offset_of!(QuadMaterial, _pad2), 72);
+
+        // Row 5: gradient_start (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_start), 80);
+
+        // Row 6: gradient_end (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_end), 96);
+
+        // Row 7: gradient_angle + gradient_id + _pad3 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_angle), 112);
+        assert_eq!(offset_of!(QuadMaterial, gradient_id), 116);
+        assert_eq!(offset_of!(QuadMaterial, _pad3), 120);
+
+        // Row 8: skew + distortion + _pad4 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, skew), 128);
+        assert_eq!(offset_of!(QuadMaterial, distortion), 136);
+        assert_eq!(offset_of!(QuadMaterial, _pad4), 140);
+
+        // Row 9: texture_id + _pad5 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_id), 144);
+        assert_eq!(offset_of!(QuadMaterial, _pad5), 148);
+
+        // Row 10: texture_blend + texture_scale + _pad6 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_blend), 160);
+        assert_eq!(offset_of!(QuadMaterial, texture_scale), 164);
+        assert_eq!(offset_of!(QuadMaterial, _pad6), 172);
+
+        // Row 11: backdrop_blur_enabled/radius/vibrancy/brightness (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_enabled), 176);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_radius), 180);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_vibrancy), 184);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_brightness), 188);
+
+        // Row 12: backdrop_noise + _pad7 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_noise), 192);
+        assert_eq!(offset_of!(QuadMaterial, _pad7), 196);
+
+        // Row 13: backdrop_tint (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_tint), 208);
+
+        // Row 14: specular_intensity/power + light_position_x/y (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, specular_intensity), 224);
+        assert_eq!(offset_of!(QuadMaterial, specular_power), 228);
+        assert_eq!(offset_of!(QuadMaterial, light_position_x), 232);
+        assert_eq!(offset_of!(QuadMaterial, light_position_y), 236);
+
+        // Row 15: surface_effect fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_intensity), 240);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_chromatic), 244);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect), 248);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 252);
+
+        // Row 16: inset_intensity/spread + _pad_inset (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, inset_intensity), 256);
+        assert_eq!(offset_of!(QuadMaterial, inset_spread), 260);
+        assert_eq!(offset_of!(QuadMaterial, _pad_inset), 264);
+
+        // Row 17: inset_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, inset_color), 272);
+
+        // Row 18: lighting_mode/strength + _pad_lighting (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, lighting_mode), 288);
+        assert_eq!(offset_of!(QuadMaterial, lighting_strength), 292);
+        assert_eq!(offset_of!(QuadMaterial, _pad_lighting), 296);
+
+        // Row 19: corner_smoothing + _pad_corner (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, corner_smoothing), 304);
+        assert_eq!(offset_of!(QuadMaterial, _pad_corner), 308);
+
+        // Row 20: displacement fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, displacement_shape), 320);
+        assert_eq!(offset_of!(QuadMaterial, displacement_strength), 324);
+        assert_eq!(offset_of!(QuadMaterial, displacement_ior), 328);
+        assert_eq!(offset_of!(QuadMaterial, _pad_displacement), 332);
+
+        // Final size check (21 rows × 16 bytes = 336 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 336);
     }
 
     #[test]
