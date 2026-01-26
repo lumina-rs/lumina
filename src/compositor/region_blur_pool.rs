@@ -35,7 +35,103 @@ pub const DEFAULT_MAX_REGIONS: usize = 8;
 pub const MAX_REGIONS_LIMIT: usize = 16;
 
 /// Bucket size for texture dimension rounding (64 pixels).
-const BUCKET_SIZE: u32 = 64;
+pub const BUCKET_SIZE: u32 = 64;
+
+// ============================================================================
+// Pooled Dimension Info
+// ============================================================================
+
+/// Information about pooled texture dimensions after bucketing.
+///
+/// When textures are acquired from the pool, dimensions may be rounded up
+/// to bucket boundaries (64 pixels) for reuse efficiency. This struct
+/// exposes both the requested and actual dimensions so callers can
+/// adjust UV coordinates if needed.
+///
+/// # Example
+///
+/// ```ignore
+/// let pool = RegionBlurPool::new(device, 8, 100, 75, format);
+/// let dims = pool.dimensions();
+///
+/// // Requested: 100x75, Actual: 128x128 (rounded to 64-pixel boundaries)
+/// assert_eq!(dims.requested_width, 100);
+/// assert_eq!(dims.actual_width, 128);
+///
+/// // Use UV scale to map from requested to actual dimensions
+/// let (scale_x, scale_y) = dims.uv_scale();
+/// // scale_x = 100/128 = 0.78125, scale_y = 75/128 = 0.5859375
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PooledDimensions {
+    /// Requested width (what the caller asked for).
+    pub requested_width: u32,
+    /// Actual width after bucketing (what was allocated).
+    pub actual_width: u32,
+    /// Requested height (what the caller asked for).
+    pub requested_height: u32,
+    /// Actual height after bucketing (what was allocated).
+    pub actual_height: u32,
+    /// Requested layer capacity (what the caller asked for).
+    pub requested_capacity: usize,
+    /// Actual layer capacity after bucketing (what was allocated).
+    pub actual_capacity: usize,
+}
+
+impl PooledDimensions {
+    /// Returns UV scale factors for coordinate adjustment.
+    ///
+    /// When sampling textures, multiply UV coordinates by these factors
+    /// to map from requested dimensions to actual texture dimensions.
+    ///
+    /// # Returns
+    ///
+    /// A tuple `(scale_x, scale_y)` where:
+    /// - `scale_x = requested_width / actual_width`
+    /// - `scale_y = requested_height / actual_height`
+    ///
+    /// If you have UVs in the range [0, 1] that expect the requested dimensions,
+    /// multiply them by these scale factors to get correct sampling.
+    #[inline]
+    pub fn uv_scale(&self) -> (f32, f32) {
+        (
+            self.requested_width as f32 / self.actual_width.max(1) as f32,
+            self.requested_height as f32 / self.actual_height.max(1) as f32,
+        )
+    }
+
+    /// Returns true if dimensions were rounded up from the request.
+    ///
+    /// Use this to check if UV coordinate adjustment is needed.
+    #[inline]
+    pub fn was_bucketed(&self) -> bool {
+        self.requested_width != self.actual_width
+            || self.requested_height != self.actual_height
+            || self.requested_capacity != self.actual_capacity
+    }
+
+    /// Returns true if only the dimensions (not capacity) were bucketed.
+    #[inline]
+    pub fn dimensions_bucketed(&self) -> bool {
+        self.requested_width != self.actual_width || self.requested_height != self.actual_height
+    }
+
+    /// Returns the wasted pixels due to bucketing.
+    ///
+    /// This is useful for monitoring memory efficiency.
+    #[inline]
+    pub fn wasted_pixels(&self) -> u64 {
+        let actual_total = self.actual_width as u64 * self.actual_height as u64;
+        let requested_total = self.requested_width as u64 * self.requested_height as u64;
+        actual_total.saturating_sub(requested_total)
+    }
+
+    /// Returns the bucket size used for dimension rounding.
+    #[inline]
+    pub const fn bucket_size() -> u32 {
+        BUCKET_SIZE
+    }
+}
 
 /// Default number of size buckets to keep in the pool.
 const DEFAULT_MAX_BUCKETS: usize = 4;
@@ -572,6 +668,47 @@ impl RegionBlurPool {
     #[inline]
     pub fn requested_size(&self) -> (u32, u32) {
         (self.requested_width, self.requested_height)
+    }
+
+    /// Returns complete dimension information including bucketing details.
+    ///
+    /// Use this to understand the relationship between requested and actual
+    /// dimensions, and to calculate UV scale factors if needed.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let dims = pool.dimensions();
+    /// if dims.was_bucketed() {
+    ///     let (scale_x, scale_y) = dims.uv_scale();
+    ///     // Adjust UV coordinates by scale factors
+    /// }
+    /// ```
+    #[inline]
+    pub fn dimensions(&self) -> PooledDimensions {
+        PooledDimensions {
+            requested_width: self.requested_width,
+            actual_width: self.width,
+            requested_height: self.requested_height,
+            actual_height: self.height,
+            requested_capacity: self.requested_capacity,
+            actual_capacity: self.capacity,
+        }
+    }
+
+    /// Returns UV scale factors for coordinate adjustment.
+    ///
+    /// Convenience method equivalent to `self.dimensions().uv_scale()`.
+    ///
+    /// # Returns
+    ///
+    /// A tuple `(scale_x, scale_y)` to multiply UV coordinates by.
+    #[inline]
+    pub fn uv_scale(&self) -> (f32, f32) {
+        (
+            self.requested_width as f32 / self.width.max(1) as f32,
+            self.requested_height as f32 / self.height.max(1) as f32,
+        )
     }
 
     // ========================================================================
@@ -1252,5 +1389,113 @@ mod tests {
         assert_eq!(DEFAULT_MAX_BUCKETS, 4);
         assert_eq!(DEFAULT_MAX_REGIONS, 8);
         assert_eq!(MAX_REGIONS_LIMIT, 16);
+    }
+
+    // ========================================================================
+    // PooledDimensions Tests
+    // ========================================================================
+
+    #[test]
+    fn pooled_dimensions_uv_scale_no_bucketing() {
+        let dims = PooledDimensions {
+            requested_width: 64,
+            actual_width: 64,
+            requested_height: 128,
+            actual_height: 128,
+            requested_capacity: 4,
+            actual_capacity: 4,
+        };
+
+        let (scale_x, scale_y) = dims.uv_scale();
+        assert!((scale_x - 1.0).abs() < 0.001);
+        assert!((scale_y - 1.0).abs() < 0.001);
+        assert!(!dims.was_bucketed());
+        assert!(!dims.dimensions_bucketed());
+    }
+
+    #[test]
+    fn pooled_dimensions_uv_scale_with_bucketing() {
+        let dims = PooledDimensions {
+            requested_width: 100,
+            actual_width: 128,
+            requested_height: 75,
+            actual_height: 128,
+            requested_capacity: 6,
+            actual_capacity: 8,
+        };
+
+        let (scale_x, scale_y) = dims.uv_scale();
+        assert!((scale_x - (100.0 / 128.0)).abs() < 0.001);
+        assert!((scale_y - (75.0 / 128.0)).abs() < 0.001);
+        assert!(dims.was_bucketed());
+        assert!(dims.dimensions_bucketed());
+    }
+
+    #[test]
+    fn pooled_dimensions_capacity_only_bucketed() {
+        let dims = PooledDimensions {
+            requested_width: 128,
+            actual_width: 128,
+            requested_height: 256,
+            actual_height: 256,
+            requested_capacity: 5,
+            actual_capacity: 8,
+        };
+
+        assert!(dims.was_bucketed());
+        assert!(!dims.dimensions_bucketed());
+    }
+
+    #[test]
+    fn pooled_dimensions_wasted_pixels() {
+        let dims = PooledDimensions {
+            requested_width: 100,
+            actual_width: 128,
+            requested_height: 100,
+            actual_height: 128,
+            requested_capacity: 4,
+            actual_capacity: 4,
+        };
+
+        // Actual: 128*128 = 16384, Requested: 100*100 = 10000
+        // Wasted: 16384 - 10000 = 6384
+        assert_eq!(dims.wasted_pixels(), 6384);
+    }
+
+    #[test]
+    fn pooled_dimensions_wasted_pixels_no_waste() {
+        let dims = PooledDimensions {
+            requested_width: 128,
+            actual_width: 128,
+            requested_height: 128,
+            actual_height: 128,
+            requested_capacity: 4,
+            actual_capacity: 4,
+        };
+
+        assert_eq!(dims.wasted_pixels(), 0);
+    }
+
+    #[test]
+    fn pooled_dimensions_bucket_size() {
+        assert_eq!(PooledDimensions::bucket_size(), 64);
+    }
+
+    #[test]
+    fn pooled_dimensions_zero_actual_handled() {
+        // Edge case: zero actual dimensions should not panic
+        let dims = PooledDimensions {
+            requested_width: 100,
+            actual_width: 0,
+            requested_height: 100,
+            actual_height: 0,
+            requested_capacity: 4,
+            actual_capacity: 4,
+        };
+
+        // Should use max(1) to avoid division by zero
+        let (scale_x, scale_y) = dims.uv_scale();
+        assert_eq!(scale_x, 100.0);
+        assert_eq!(scale_y, 100.0);
     }
 }
