@@ -397,7 +397,9 @@ impl Compositor {
         #[cfg(not(feature = "text"))]
         let _ = selector; // Suppress unused warning
 
-        let mut is_first = true;
+        // Only clear on the first batch if the step's load_op is Clear.
+        // If the step wants LoadOp::Load, we should preserve existing content.
+        let mut is_first = matches!(load_op, LoadOp::Clear(_));
         let is_feedback_target = matches!(target_type, RenderTarget::Feedback(_));
 
         #[cfg(feature = "text")]
