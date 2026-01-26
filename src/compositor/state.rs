@@ -704,6 +704,19 @@ pub struct QueuedText {
 /// Default buffer capacity for quad instances
 pub const DEFAULT_BUFFER_CAPACITY: usize = 1024;
 
+/// Minimum scale factor to prevent division by zero in coordinate transforms.
+///
+/// This value is chosen to be small enough to never affect normal rendering
+/// (no display has 1000:1 logical-to-physical ratio) while preventing
+/// floating-point edge cases. Scale factors below this are clamped.
+pub const MIN_SCALE_FACTOR: f32 = 0.001;
+
+/// Epsilon for scale factor comparisons.
+///
+/// Used when checking if scaling is needed (i.e., scale factor differs from 1.0).
+/// This matches `MIN_SCALE_FACTOR` to ensure consistent behavior.
+pub const SCALE_FACTOR_EPSILON: f32 = 0.001;
+
 /// Mutable per-frame state owned by the compositor.
 ///
 /// This state can be mutated independently from GPU resources, enabling
@@ -841,7 +854,7 @@ impl CompositorState {
     pub fn with_capacity(width: u32, height: u32, scale: f32, buffer_capacity: usize) -> Self {
         Self {
             physical_size: (width, height),
-            scale_factor: scale.max(0.001), // Clamp to prevent division by zero
+            scale_factor: scale.max(MIN_SCALE_FACTOR),
             surface_format: None,
             backdrop_config: BackdropConfig::default(),
             backdrop_enabled: true,
@@ -877,6 +890,34 @@ impl CompositorState {
     /// Sets the maximum number of backdrop regions for lazy pool initialization.
     pub fn set_max_backdrop_regions(&mut self, max_regions: usize) {
         self.max_backdrop_regions = max_regions;
+    }
+
+    /// Sets the display scale factor.
+    ///
+    /// # Arguments
+    ///
+    /// * `scale` - The scale factor (1.0 = standard, 2.0 = Retina/HiDPI)
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds if `scale <= 0.0`. In release builds,
+    /// values below [`MIN_SCALE_FACTOR`] are clamped.
+    ///
+    /// # Note
+    ///
+    /// This invalidates the render plan cache. Call `invalidate_plan()` is
+    /// not needed after this method.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        debug_assert!(
+            scale > 0.0,
+            "Scale factor must be positive, got {}",
+            scale
+        );
+        let new_scale = scale.max(MIN_SCALE_FACTOR);
+        if (self.scale_factor - new_scale).abs() >= SCALE_FACTOR_EPSILON {
+            self.scale_factor = new_scale;
+            self.invalidate_plan();
+        }
     }
 
     /// Invalidates the cached render plan, forcing a rebuild on next render.
@@ -1025,9 +1066,12 @@ impl CompositorState {
     }
 
     /// Returns true if HiDPI scaling is needed.
+    /// Returns true if the scale factor differs from 1.0 (standard density).
+    ///
+    /// When true, coordinates need to be scaled for HiDPI rendering.
     #[inline]
     pub fn needs_scaling(&self) -> bool {
-        (self.scale_factor - 1.0).abs() >= 0.001
+        (self.scale_factor - 1.0).abs() >= SCALE_FACTOR_EPSILON
     }
 
     /// Returns the physical width.
@@ -1062,7 +1106,7 @@ mod tests {
     #[test]
     fn state_new_sets_scale_factor() {
         let state = CompositorState::new(800, 600, 2.0);
-        assert!((state.scale_factor - 2.0).abs() < 0.001);
+        assert!((state.scale_factor - 2.0).abs() < SCALE_FACTOR_EPSILON);
     }
 
     #[test]
@@ -1084,7 +1128,57 @@ mod tests {
     fn state_default() {
         let state = CompositorState::default();
         assert_eq!(state.physical_size, (800, 600));
-        assert!((state.scale_factor - 1.0).abs() < 0.001);
+        assert!((state.scale_factor - 1.0).abs() < SCALE_FACTOR_EPSILON);
+    }
+
+    #[test]
+    fn set_scale_factor_updates_value() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+        state.set_scale_factor(2.0);
+        assert!((state.scale_factor - 2.0).abs() < SCALE_FACTOR_EPSILON);
+    }
+
+    #[test]
+    fn set_scale_factor_clamps_to_minimum() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+        state.set_scale_factor(0.0001); // Below MIN_SCALE_FACTOR
+        assert!((state.scale_factor - MIN_SCALE_FACTOR).abs() < SCALE_FACTOR_EPSILON);
+    }
+
+    #[test]
+    fn set_scale_factor_invalidates_plan() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+        state.plan_dirty = false; // Pretend plan is valid
+        state.set_scale_factor(2.0);
+        assert!(state.plan_dirty);
+    }
+
+    #[test]
+    fn set_scale_factor_no_op_if_same() {
+        let mut state = CompositorState::new(800, 600, 2.0);
+        state.plan_dirty = false;
+        state.set_scale_factor(2.0); // Same value
+        assert!(!state.plan_dirty); // Should not invalidate
+    }
+
+    #[test]
+    fn needs_scaling_true_for_hidpi() {
+        let state = CompositorState::new(800, 600, 2.0);
+        assert!(state.needs_scaling());
+    }
+
+    #[test]
+    fn needs_scaling_false_for_standard() {
+        let state = CompositorState::new(800, 600, 1.0);
+        assert!(!state.needs_scaling());
+    }
+
+    #[test]
+    fn scale_factor_constants_consistent() {
+        // Verify the constants are sensible
+        assert!(MIN_SCALE_FACTOR > 0.0);
+        assert!(MIN_SCALE_FACTOR < 0.01); // Should be very small
+        assert_eq!(MIN_SCALE_FACTOR, SCALE_FACTOR_EPSILON);
     }
 
     #[test]
