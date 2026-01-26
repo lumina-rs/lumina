@@ -67,6 +67,24 @@ pub(crate) struct ExecutionContext<'a> {
     /// When provided, the executor propagates damage through the plan,
     /// applying scissor rects to limit GPU work to damaged areas.
     pub damage: Option<DamageRegion>,
+    /// Dynamic blit source rects for backdrop regions.
+    ///
+    /// When blitting Scene to RegionBlur targets, the source_rect must be
+    /// calculated from the current region position (which may have moved).
+    /// The cached plan may have stale source_rect values, so we pass fresh
+    /// values here indexed by region index.
+    pub blit_source_rects: Vec<[f32; 4]>,
+    /// Dynamic physical rects for material composite (scissor position).
+    ///
+    /// The cached plan may have stale physical_rect values if regions moved.
+    /// These are used as scissor rects during composite rendering.
+    pub composite_physical_rects: Vec<[u32; 4]>,
+    /// Dynamic scissor rects for material composite (may include displacement padding).
+    pub composite_scissor_rects: Vec<[u32; 4]>,
+    /// Dynamic source rects for material composite UV mapping.
+    pub composite_source_rects: Vec<[f32; 4]>,
+    /// Dynamic corner radii for material composite.
+    pub composite_corner_radii: Vec<[f32; 4]>,
 }
 
 impl Compositor {
@@ -262,6 +280,8 @@ impl Compositor {
                 output,
                 &target_view,
                 effect,
+                &step.target,
+                ctx,
                 step.load_op,
                 damage,
                 width,
@@ -646,6 +666,8 @@ impl Compositor {
         output: &wgpu::TextureView,
         target: &wgpu::TextureView,
         effect: &Effect,
+        step_target: &RenderTarget,
+        ctx: &ExecutionContext,
         load_op: LoadOp,
         damage: Option<DamageRegion>,
         width: u32,
@@ -693,6 +715,16 @@ impl Compositor {
                     }
                 });
 
+                // Use dynamic source_rect for RegionBlur targets (position may have changed)
+                // The cached plan may have stale source_rect if the region moved.
+                let effective_source_rect = match step_target {
+                    RenderTarget::RegionBlur { region, .. } => {
+                        // Use fresh source_rect from context if available
+                        ctx.blit_source_rects.get(*region).copied()
+                    }
+                    _ => *source_rect,
+                };
+
                 let clear = matches!(load_op, LoadOp::Clear(_));
                 resources.blit_pipeline.encode_copy_isolated(
                     encoder,
@@ -706,7 +738,7 @@ impl Compositor {
                         tint: [1.0, 1.0, 1.0, 1.0],
                         clear,
                         scissor_rect,
-                        source_rect: *source_rect,
+                        source_rect: effective_source_rect,
                         corner_radii: [0.0; 4],
                     },
                 );
@@ -834,6 +866,24 @@ impl Compositor {
                         ))
                     })?;
 
+                // Use dynamic position data if available (region may have moved since plan was cached)
+                let effective_physical_rect = ctx.composite_physical_rects
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(*physical_rect);
+                let effective_scissor_rect = ctx.composite_scissor_rects
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(*scissor_rect);
+                let effective_source_rect = ctx.composite_source_rects
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(*source_rect);
+                let effective_corner_radii = ctx.composite_corner_radii
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(*corner_radii);
+
                 if *adaptive {
                     // Adaptive path: use temporal composite with history blending
                     let resources = self
@@ -857,9 +907,9 @@ impl Compositor {
                         blur_result_in_a,
                         config,
                         adaptive_config,
-                        *source_rect,
-                        *scissor_rect,
-                        *corner_radii,
+                        effective_source_rect,
+                        effective_scissor_rect,
+                        effective_corner_radii,
                     )?;
                 } else {
                     // Standard path: single-sample vibrancy
@@ -874,9 +924,9 @@ impl Compositor {
                         validated_index,
                         blur_result_in_a,
                         config,
-                        *source_rect,
-                        *physical_rect,
-                        *corner_radii,
+                        effective_source_rect,
+                        effective_physical_rect,
+                        effective_corner_radii,
                     )?;
                 }
             }

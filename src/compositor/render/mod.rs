@@ -604,6 +604,11 @@ impl Compositor {
                 clear_color: request.clear_color,
                 texture: request.texture,
                 damage: request.damage.copied(),
+                blit_source_rects: Vec::new(), // No backdrop regions in simple path
+                composite_physical_rects: Vec::new(),
+                composite_scissor_rects: Vec::new(),
+                composite_source_rects: Vec::new(),
+                composite_corner_radii: Vec::new(),
             };
 
             // Build and execute the render plan (with caching)
@@ -862,6 +867,11 @@ impl Compositor {
             clear_color: request.clear_color,
             texture: request.texture,
             damage: request.damage.copied(),
+            blit_source_rects: Vec::new(), // No backdrop regions in feedback path
+            composite_physical_rects: Vec::new(),
+            composite_scissor_rects: Vec::new(),
+            composite_source_rects: Vec::new(),
+            composite_corner_radii: Vec::new(),
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
@@ -1115,6 +1125,13 @@ impl Compositor {
             ExpandedRect::new(region.rect, region.config.blur_radius, (logical_width, logical_height))
         }).collect();
 
+        // Calculate position-dependent data for each region.
+        // These are used both for uniforms AND for the ExecutionContext (to handle cached plans).
+        let mut composite_physical_rects: Vec<[u32; 4]> = Vec::with_capacity(backdrop.regions.len());
+        let mut composite_scissor_rects: Vec<[u32; 4]> = Vec::with_capacity(backdrop.regions.len());
+        let mut composite_source_rects: Vec<[f32; 4]> = Vec::with_capacity(backdrop.regions.len());
+        let mut composite_corner_radii: Vec<[f32; 4]> = Vec::with_capacity(backdrop.regions.len());
+
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             if let Some(ref material_pipeline) = resources.material_pipeline {
@@ -1157,6 +1174,12 @@ impl Compositor {
                     ];
                     let composite_uv = expanded.composite_uv_rect();
 
+                    // Store position data for ExecutionContext
+                    composite_physical_rects.push(physical_rect);
+                    composite_scissor_rects.push(scissor_rect);
+                    composite_source_rects.push(adjusted_source_rect);
+                    composite_corner_radii.push(physical_corner_radii);
+
                     let mut uniform = MaterialUniforms::from_config(
                         config.tint.into(), config.vibrancy, config.brightness,
                         config.noise_intensity, config.linear_space, config.noise_stable,
@@ -1197,6 +1220,13 @@ impl Compositor {
             new_plan
         };
 
+        // Calculate fresh blit source_rects for each region based on current positions.
+        // The cached plan may have stale source_rect values if regions have moved.
+        let blit_source_rects: Vec<[f32; 4]> = expanded_rects
+            .iter()
+            .map(|expanded| expanded.source_uv_rect((logical_width, logical_height)))
+            .collect();
+
         let ctx = ExecutionContext {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
@@ -1205,6 +1235,11 @@ impl Compositor {
             clear_color: request.clear_color,
             texture: request.texture,
             damage: request.damage.copied(),
+            blit_source_rects,
+            composite_physical_rects,
+            composite_scissor_rects,
+            composite_source_rects,
+            composite_corner_radii,
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
@@ -1436,6 +1471,11 @@ impl Compositor {
             clear_color: request.clear_color,
             texture: request.texture,
             damage: request.damage.copied(),
+            blit_source_rects: Vec::new(), // No blur operations in solid backdrop path
+            composite_physical_rects: Vec::new(),
+            composite_scissor_rects: Vec::new(),
+            composite_source_rects: Vec::new(),
+            composite_corner_radii: Vec::new(),
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
