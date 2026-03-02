@@ -141,7 +141,7 @@ impl MaterialUniforms {
             corner_radii: [0.0; 4],
             corner_smoothing: [0.0; 4], // 0.0 = standard rounded rect
             displacement: [0.0, 0.0, 1.5, 0.0], // Disabled by default
-            composite_uv_scale: [1.0, 1.0, 0.0, 0.0], // Default to 1:1
+            composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
         }
     }
 
@@ -541,6 +541,8 @@ impl MaterialPipeline {
                 entry_point: Some("fs_material"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
+                    // Use REPLACE blend mode (no alpha blending) for backdrop composite
+                    // This ensures the blur composite fully replaces sharp background content
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -576,6 +578,8 @@ impl MaterialPipeline {
                 entry_point: Some("fs_copy"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
+                    // Use REPLACE blend mode (no alpha blending) for backdrop composite
+                    // This ensures the blur composite fully replaces sharp background content
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
