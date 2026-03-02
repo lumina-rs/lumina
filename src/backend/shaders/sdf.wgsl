@@ -954,11 +954,13 @@ fn fresnel_schlick(cos_theta: f32, f0: f32) -> f32 {
     return f0 + (1.0 - f0) * pow(1.0 - cos_theta, 5.0);
 }
 
-// Calculate specular highlight intensity
+// Calculate specular highlight: positional highlight + Fresnel rim.
 //
-// Uses a soft gaussian blob model for liquid glass aesthetics.
-// The highlight is centered on the light position with soft falloff,
-// creating a natural curved-surface appearance.
+// The highlight is a soft Gaussian centered on the light position (smooth
+// across the whole shape), NOT dot(sdf_normal, light_dir) which produces
+// hard triangular facets on rectangles. Fresnel-Schlick adds edge
+// brightening using SDF normal magnitude as an edge-proximity proxy,
+// simulating glass IOR ~1.5 (f0 = 0.04).
 fn calculate_specular(
     surface_normal: vec2<f32>,
     light_pos: vec2<f32>,
@@ -970,21 +972,20 @@ fn calculate_specular(
     // Normalize fragment position to [0, 1]
     let norm_pos = (frag_pos / size) + vec2<f32>(0.5);
 
-    // Distance from light position
+    // Soft Gaussian highlight centered on light position
     let to_light = light_pos - norm_pos;
     let dist_sq = dot(to_light, to_light);
-
-    // Gaussian falloff centered on light position
-    // power controls the size: higher power = smaller, tighter highlight
-    // Typical values: 8-16 for soft, 32-64 for sharp
     let sigma = 0.4 / sqrt(max(power, 1.0));
-    let gaussian = exp(-dist_sq / (2.0 * sigma * sigma));
+    let highlight = exp(-dist_sq / (2.0 * sigma * sigma));
 
-    // Soft rim highlight at edges (subtle Fresnel-like effect)
-    let center_dist = length(norm_pos - vec2(0.5));
-    let rim = smoothstep(0.35, 0.5, center_dist) * 0.15;
+    // Fresnel: edges of the shape reflect more light (glass-like)
+    // normal_magnitude is a proxy for surface tilt — edges have stronger
+    // SDF gradients than the flat center, giving more Fresnel reflection
+    let normal_magnitude = length(surface_normal);
+    let cos_theta = clamp(1.0 - normal_magnitude * 0.5, 0.0, 1.0);
+    let fresnel = fresnel_schlick(cos_theta, 0.04);
 
-    return (gaussian + rim) * intensity;
+    return (highlight * 0.7 + fresnel * 0.3) * intensity;
 }
 
 // Get effective light position based on lighting mode
@@ -1010,19 +1011,50 @@ fn get_effective_light_position(
     }
 }
 
-// Calculate inset shadow based on distance from edge
+// Calculate directional inset shadow + inner glow for glass-like depth.
+//
+// Models the inner edge bevel of a glass pane:
+// - Shadow-facing edges get dark inset (shadow_color)
+// - Light-facing edges get white inner glow
+// - The effect is confined to a narrow band near the edge (the bevel),
+//   NOT spread across the flat interior surface
+//
+// `wall_dir` is the direction from shape center to this fragment (normalized).
+// Using position (not SDF gradient) gives smooth angular variation — the SDF
+// gradient is piecewise-constant on rectangles and produces hard facets.
 fn calculate_inset(
     dist: f32,
     spread: f32,
     intensity: f32,
-    shadow_color: vec4<f32>
+    shadow_color: vec4<f32>,
+    wall_dir: vec2<f32>,
+    light_dir: vec2<f32>
 ) -> vec4<f32> {
-    // dist is negative inside the shape
-    // We want darkening that fades from edge (dist=0) toward center
-    let edge_factor = 1.0 - smoothstep(-spread, 0.0, dist);
-    let shadow_alpha = edge_factor * intensity * shadow_color.a;
+    // dist is negative inside the shape, 0 at boundary
+    // depth = how far inside the edge this fragment is
+    let depth = max(-dist, 0.0);
 
-    return vec4<f32>(shadow_color.rgb, shadow_alpha);
+    // Narrow band near the edge: ramp in over the first third,
+    // then fade out toward center. This confines the effect to
+    // the edge bevel — the flat interior gets no shadow/glow.
+    let peak = spread * 0.35;
+    let edge_factor = smoothstep(0.0, peak, depth) * (1.0 - smoothstep(peak, spread, depth));
+
+    // How much this wall faces toward / away from the light
+    let ndotl = dot(wall_dir, light_dir);
+
+    // Shadow side: edges facing away from light (ndotl < 0)
+    let shadow_strength = max(-ndotl, 0.0);
+    let shadow_alpha = edge_factor * shadow_strength * intensity * shadow_color.a;
+    let shadow = vec4<f32>(shadow_color.rgb, shadow_alpha);
+
+    // Glow side: edges facing toward light (ndotl > 0)
+    // Tighter falloff (pow 2.0) and subtler (0.5x) to keep highlights crisp
+    let glow_strength = pow(max(ndotl, 0.0), 2.0) * 0.5;
+    let glow_alpha = edge_factor * glow_strength * intensity;
+    let glow = vec4<f32>(1.0, 1.0, 1.0, glow_alpha);
+
+    return blend_over(shadow, glow);
 }
 
 // Surface effect mode constants
@@ -1261,14 +1293,48 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // -------------------------------------------------------------------------
-    // 3. Inset Effect (edge darkening for depth)
+    // 2b. Shared lighting: surface normal + light position
+    //     Computed once, used by both inset and specular.
+    // -------------------------------------------------------------------------
+    var surface_normal = vec2<f32>(0.0, -1.0);
+    var effective_light_pos = vec2<f32>(0.5, 0.0);
+
+    if mat.inset_intensity > 0.0 || mat.specular_intensity > 0.0 {
+        surface_normal = calculate_surface_normal(
+            skewed_pos,
+            half_size,
+            radii,
+            in.shape_type,
+            in.polygon_id,
+            in.vertex_count,
+            mat.corner_smoothing
+        );
+        effective_light_pos = get_effective_light_position(
+            vec2<f32>(mat.light_position_x, mat.light_position_y),
+            mat.lighting_mode,
+            mat.lighting_strength
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Inset Effect (directional edge shadow + inner glow)
     // -------------------------------------------------------------------------
     if mat.inset_intensity > 0.0 {
+        // Wall direction: from shape center toward this fragment.
+        // Smooth angular variation (no SDF faceting artifacts).
+        let wall_dir = normalize(in.local_pos + vec2<f32>(0.001, 0.001));
+
+        // Light direction in normalized [0,1] space
+        let norm_pos = (in.local_pos / in.size) + vec2<f32>(0.5);
+        let light_dir = normalize(effective_light_pos - norm_pos);
+
         let inset = calculate_inset(
             dist,
             mat.inset_spread,
             mat.inset_intensity,
-            mat.inset_color
+            mat.inset_color,
+            wall_dir,
+            light_dir
         );
         fill_color = blend_over(fill_color, inset);
     }
@@ -1304,28 +1370,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 5. Specular Highlight (top layer, rendered on shape surface)
     // -------------------------------------------------------------------------
     if mat.specular_intensity > 0.0 {
-        // Calculate surface normal from SDF gradient
-        let surface_normal = calculate_surface_normal(
-            skewed_pos,
-            half_size,
-            radii,
-            in.shape_type,
-            in.polygon_id,
-            in.vertex_count,
-            mat.corner_smoothing
-        );
-
-        // Get effective light position based on lighting mode
-        let light_pos = get_effective_light_position(
-            vec2<f32>(mat.light_position_x, mat.light_position_y),
-            mat.lighting_mode,
-            mat.lighting_strength
-        );
-
-        // Calculate specular highlight
+        // Surface normal and light position already computed in step 2b
         let spec = calculate_specular(
             surface_normal,
-            light_pos,
+            effective_light_pos,
             in.local_pos,
             in.size,
             mat.specular_intensity,
