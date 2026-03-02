@@ -359,9 +359,22 @@ impl SortedRenderData {
                     let quad_index = sorted_quads.len() as u32;
                     sorted_quads.push(q);
 
-                    // Try to extend existing quad batch
-                    if let Some(RenderBatch::Quads { count, .. }) = batches.last_mut() {
-                        *count += 1;
+                    // Try to extend existing quad batch only if same material
+                    // Different materials need separate batches for correct z-threshold selection
+                    let can_extend = if let Some(RenderBatch::Quads { start, count }) = batches.last() {
+                        // Check if the previous quad has the same material
+                        let prev_quad_idx = (*start + *count - 1) as usize;
+                        sorted_quads.get(prev_quad_idx)
+                            .map(|prev| prev.material_id == q.material_id)
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
+
+                    if can_extend {
+                        if let Some(RenderBatch::Quads { count, .. }) = batches.last_mut() {
+                            *count += 1;
+                        }
                     } else {
                         batches.push(RenderBatch::Quads {
                             start: quad_index,

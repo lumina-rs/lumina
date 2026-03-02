@@ -25,7 +25,7 @@ pub(crate) use plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, R
 pub(crate) use plan::{BatchRef, TextBatchRange};
 
 use crate::api::Quad;
-use crate::backend::buffers::QuadInstance;
+use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::backend::pipelines::SdfPushConstants;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
@@ -382,7 +382,11 @@ impl Compositor {
                     config,
                 );
                 backdrop_regions.push(region);
-                foreground_quads.push(*quad);
+                // Ensure the quad has Foreground layer so SortedRenderData z-threshold
+                // calculation correctly separates background content from foreground.
+                // Without this, material-based backdrop quads would be counted as
+                // background and mess up the BelowContentBoundary/AtOrAboveContentBoundary split.
+                foreground_quads.push(quad.layer(RenderLayer::Foreground));
             } else {
                 // Regular quad - goes to background
                 background_quads.push(*quad);
