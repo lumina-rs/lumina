@@ -304,7 +304,6 @@ pub struct QuadMaterial {
     pub backdrop_tint: [f32; 4],
 
     // === Optical Material Effects ===
-
     /// Specular highlight intensity (0.0 = disabled).
     /// Higher values create brighter highlights. Typical: 0.4-0.8.
     pub specular_intensity: f32,
@@ -353,7 +352,6 @@ pub struct QuadMaterial {
     pub _pad_lighting: [f32; 2],
 
     // === Corner Smoothing (Liquid Glass squircle) ===
-
     /// Corner smoothing for squircle geometry (G3 continuity).
     ///
     /// Standard rounded rectangles have abrupt curvature changes at corners.
@@ -368,7 +366,6 @@ pub struct QuadMaterial {
     pub _pad_corner: [f32; 3],
 
     // === UV Displacement (Liquid Glass lens effect) ===
-
     /// Displacement shape for UV refraction.
     ///
     /// 0 = None (disabled), 1 = ConvexLens (center magnifies).
@@ -476,13 +473,13 @@ impl QuadMaterial {
         light_position_y: 0.0, // Top-center light by default
         surface_effect_intensity: 0.0,
         surface_effect_chromatic: 1.5, // Glass-like when enabled
-        surface_effect: 0,  // Static
-        surface_effect_speed: 1.0, // Normal speed
+        surface_effect: 0,             // Static
+        surface_effect_speed: 1.0,     // Normal speed
         inset_intensity: 0.0,
         inset_spread: 16.0, // Reasonable default when enabled
         _pad_inset: [0.0; 2],
         inset_color: [0.0, 0.0, 0.0, 1.0], // Black shadow
-        lighting_mode: 0, // Static
+        lighting_mode: 0,                  // Static
         lighting_strength: 0.0,
         _pad_lighting: [0.0; 2],
 
@@ -716,7 +713,12 @@ impl Material {
     /// * `id` - Texture ID from TextureManager
     /// * `blend` - Blend factor (0 = pure color, 1 = pure texture)
     /// * `scale` - Tiling scale [x, y] (values > 1 tile, < 1 stretch)
-    pub fn texture_scaled(mut self, id: crate::api::TextureId, blend: f32, scale: [f32; 2]) -> Self {
+    pub fn texture_scaled(
+        mut self,
+        id: crate::api::TextureId,
+        blend: f32,
+        scale: [f32; 2],
+    ) -> Self {
         self.inner.texture_id = id.0;
         self.inner.texture_blend = blend;
         self.inner.texture_scale = scale;
@@ -1040,7 +1042,8 @@ impl Material {
         self.inner.displacement_ior = ior.clamp(1.0, 3.0);
 
         // Warn if lens effects used without squircle corners (causes diagonal artifacts)
-        let is_lens = shape == DisplacementShape::ConvexLens || shape == DisplacementShape::ConcaveLens;
+        let is_lens =
+            shape == DisplacementShape::ConvexLens || shape == DisplacementShape::ConcaveLens;
         if is_lens && self.inner.corner_smoothing < 0.5 {
             log::warn!(
                 "Lens displacement ({:?}) without corner_smoothing >= 0.5 will show diagonal \
@@ -1173,8 +1176,8 @@ impl Material {
     pub fn energy_field() -> Self {
         Self::new()
             .specular(0.4, 12.0)
-            .light_position(0.5, 0.5)  // Center light
-            .inset(0.25, 16.0)         // Edge glow via inset
+            .light_position(0.5, 0.5) // Center light
+            .inset(0.25, 16.0) // Edge glow via inset
             .dynamic_lighting(LightingMode::Animated, 0.5)
             .surface_effect(SurfaceEffect::Pulse, 0.15) // Pulsing force field
             .surface_effect_chromatic(1.5)
@@ -1190,9 +1193,9 @@ impl Material {
     /// Best for: Audio knobs, hardware controls, premium buttons
     pub fn machined_metal() -> Self {
         Self::new()
-            .specular(0.25, 32.0)      // Subtle, tight metallic highlight
-            .light_position(0.3, 0.1)  // Top-left light (studio lighting)
-            .inset(0.3, 6.0)           // Subtle bevel
+            .specular(0.25, 32.0) // Subtle, tight metallic highlight
+            .light_position(0.3, 0.1) // Top-left light (studio lighting)
+            .inset(0.3, 6.0) // Subtle bevel
             .dynamic_lighting(LightingMode::Cursor, 0.15)
     }
 
@@ -1204,9 +1207,9 @@ impl Material {
     /// Best for: Meters, gauges, embedded displays
     pub fn recessed_display() -> Self {
         Self::new()
-            .specular(0.15, 24.0)      // Very subtle glass reflection
+            .specular(0.15, 24.0) // Very subtle glass reflection
             .light_position(0.5, 0.0)
-            .inset(0.4, 12.0)          // Deep recess
+            .inset(0.4, 12.0) // Deep recess
             .inset_color(Color::new(0.0, 0.0, 0.0, 0.6))
             .border(1.5, Color::new(0.25, 0.25, 0.25, 1.0))
     }
@@ -1219,7 +1222,7 @@ impl Material {
     /// Best for: Kiosk buttons, smart appliance controls, touch panels
     pub fn touch_surface() -> Self {
         Self::new()
-            .specular(0.2, 20.0)       // Subtle highlight
+            .specular(0.2, 20.0) // Subtle highlight
             .light_position(0.5, 0.0)
             .inset(0.15, 10.0)
             .dynamic_lighting(LightingMode::Cursor, 0.4)
@@ -1231,8 +1234,8 @@ impl Material {
     pub fn touch_surface_pressed() -> Self {
         Self::new()
             .specular(0.15, 20.0)
-            .light_position(0.5, 0.2)  // Light moves down
-            .inset(0.25, 12.0)         // Deeper press
+            .light_position(0.5, 0.2) // Light moves down
+            .inset(0.25, 12.0) // Deeper press
             .dynamic_lighting(LightingMode::Static, 0.0)
     }
 
@@ -1245,7 +1248,7 @@ impl Material {
         use crate::compositor::BackdropConfig;
         Self::new()
             .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
-            .specular(0.2, 28.0)       // Subtle, tight highlight
+            .specular(0.2, 28.0) // Subtle, tight highlight
             .light_position(0.5, 0.0)
             .inset(0.08, 3.0)
     }
@@ -1258,12 +1261,8 @@ impl Material {
     pub fn modal_panel() -> Self {
         use crate::compositor::BackdropConfig;
         Self::new()
-            .backdrop_blur(
-                BackdropConfig::default()
-                    .blur_radius(40.0)
-                    .brightness(-0.1),
-            )
-            .specular(0.15, 24.0)      // Very subtle top highlight
+            .backdrop_blur(BackdropConfig::default().blur_radius(40.0).brightness(-0.1))
+            .specular(0.15, 24.0) // Very subtle top highlight
             .light_position(0.5, 0.0)
             .inset(0.2, 16.0)
             .border(1.0, Color::WHITE.with_alpha(0.1))
@@ -1276,7 +1275,7 @@ impl Material {
     /// Best for: Live charts, streaming indicators, active connections
     pub fn live_data() -> Self {
         Self::new()
-            .specular(0.2, 18.0)       // Subtle animated highlight
+            .specular(0.2, 18.0) // Subtle animated highlight
             .light_position(0.5, 0.0)
             .dynamic_lighting(LightingMode::Animated, 0.25)
     }
@@ -1626,9 +1625,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_border() {
-        let mat = Material::new()
-            .border(2.0, RED)
-            .build();
+        let mat = Material::new().border(2.0, RED).build();
 
         assert_eq!(mat.border_width, 2.0);
         let expected: [f32; 4] = RED.into();
@@ -1649,9 +1646,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_gradient() {
-        let mat = Material::new()
-            .gradient(RED, BLUE, 90.0)
-            .build();
+        let mat = Material::new().gradient(RED, BLUE, 90.0).build();
 
         let expected_start: [f32; 4] = RED.into();
         let expected_end: [f32; 4] = BLUE.into();
@@ -1714,7 +1709,11 @@ mod tests {
         let size = std::mem::size_of::<QuadMaterial>();
         // Print size for verification (visible in test output with --nocapture)
         println!("QuadMaterial size: {size} bytes");
-        assert_eq!(size % 16, 0, "QuadMaterial size {size} is not 16-byte aligned");
+        assert_eq!(
+            size % 16,
+            0,
+            "QuadMaterial size {size} is not 16-byte aligned"
+        );
         // With optical effects + corner smoothing + displacement: 320 + 16 = 336 bytes
         assert_eq!(size, 336, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
@@ -1917,10 +1916,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_inset() {
-        let mat = Material::new()
-            .inset(0.4, 16.0)
-            .inset_color(RED)
-            .build();
+        let mat = Material::new().inset(0.4, 16.0).inset_color(RED).build();
 
         assert_eq!(mat.inset_intensity, 0.4);
         assert_eq!(mat.inset_spread, 16.0);
@@ -2024,27 +2020,19 @@ mod tests {
         assert_eq!(mat.corner_smoothing, 0.0);
 
         // Test squircle
-        let mat = Material::new()
-            .corner_smoothing(0.6)
-            .build();
+        let mat = Material::new().corner_smoothing(0.6).build();
         assert_eq!(mat.corner_smoothing, 0.6);
         assert!(!mat.is_empty());
 
         // Test full superellipse
-        let mat = Material::new()
-            .corner_smoothing(1.0)
-            .build();
+        let mat = Material::new().corner_smoothing(1.0).build();
         assert_eq!(mat.corner_smoothing, 1.0);
 
         // Test clamping
-        let mat = Material::new()
-            .corner_smoothing(1.5)
-            .build();
+        let mat = Material::new().corner_smoothing(1.5).build();
         assert_eq!(mat.corner_smoothing, 1.0);
 
-        let mat = Material::new()
-            .corner_smoothing(-0.5)
-            .build();
+        let mat = Material::new().corner_smoothing(-0.5).build();
         assert_eq!(mat.corner_smoothing, 0.0);
     }
 
