@@ -15,6 +15,11 @@ use crate::compositor::{AdaptiveVibrancyConfig, BackdropConfig};
 ///
 /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
 /// The `region_index` must be from the same `prepare_region_uniforms()` call.
+///
+/// # Arguments
+///
+/// * `scissor_rect` - The scissor rect for rendering (may be expanded for displacement)
+/// * `physical_rect` - The original region bounds (used for simple blit path)
 #[allow(clippy::too_many_arguments)]
 pub(super) fn composite_region_standard(
     resources: &CompositorResources,
@@ -27,6 +32,7 @@ pub(super) fn composite_region_standard(
     blur_result_in_a: bool,
     config: &BackdropConfig,
     source_rect: [f32; 4],
+    scissor_rect: [u32; 4],
     physical_rect: [u32; 4],
     physical_corner_radii: [f32; 4],
 ) -> Result<(), CompositorError> {
@@ -73,7 +79,7 @@ pub(super) fn composite_region_standard(
                     stable_noise: config.noise_stable,
                     blue_noise: config.blue_noise,
                     time: 0.0, // Not used - already baked into uniforms
-                    scissor_rect: Some(physical_rect),
+                    scissor_rect: Some(scissor_rect),
                     corner_radii: physical_corner_radii,
                     displacement_shape: config.displacement_shape,
                 },
@@ -110,6 +116,11 @@ pub(super) fn composite_region_standard(
 ///
 /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
 /// The `region_index` must be from the same `prepare_region_uniforms()` call.
+///
+/// # Arguments
+///
+/// * `scissor_rect` - The scissor rect for rendering (may be expanded for displacement)
+/// * `physical_rect` - The original region bounds (used for clip_rect in uniforms)
 #[allow(clippy::too_many_arguments)]
 pub(super) fn composite_region_adaptive(
     resources: &mut CompositorResources,
@@ -123,6 +134,7 @@ pub(super) fn composite_region_adaptive(
     config: &BackdropConfig,
     adaptive_config: &AdaptiveVibrancyConfig,
     source_rect: [f32; 4],
+    scissor_rect: [u32; 4],
     physical_rect: [u32; 4],
     physical_corner_radii: [f32; 4],
 ) -> Result<(), CompositorError> {
@@ -193,7 +205,7 @@ pub(super) fn composite_region_adaptive(
                     stable_noise: config.noise_stable,
                     blue_noise: config.blue_noise,
                     time: 0.0, // Not used - already baked into uniforms
-                    scissor_rect: Some(physical_rect),
+                    scissor_rect: Some(scissor_rect),
                     corner_radii: physical_corner_radii,
                     displacement_shape: config.displacement_shape,
                 },
@@ -203,6 +215,9 @@ pub(super) fn composite_region_adaptive(
             source_rect, // Not used - already baked into uniforms
         );
     }
+
+    // Note: physical_rect is not used here - clip_rect is already set in uniforms
+    let _ = physical_rect;
 
     // Copy the blur result to history for next frame's temporal blending
     {

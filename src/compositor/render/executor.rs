@@ -909,6 +909,7 @@ impl Compositor {
                         adaptive_config,
                         effective_source_rect,
                         effective_scissor_rect,
+                        effective_physical_rect,
                         effective_corner_radii,
                     )?;
                 } else {
@@ -925,6 +926,7 @@ impl Compositor {
                         blur_result_in_a,
                         config,
                         effective_source_rect,
+                        effective_scissor_rect,
                         effective_physical_rect,
                         effective_corner_radii,
                     )?;
