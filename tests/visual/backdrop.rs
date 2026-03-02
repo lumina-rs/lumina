@@ -1046,3 +1046,178 @@ fn debug_displacement_edge_clipping() {
         result.diff_percentage()
     );
 }
+
+/// Debug test: Colored shapes to clearly show if blur is working.
+/// Uses explicit BackdropRegion - blur should soften the shape edges.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_debug_blur_stripes() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Create colored shapes that will have visibly soft edges when blurred
+    let background = vec![
+        // Background
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .color(Color::WHITE),
+        // Red square - edges should blur
+        QuadInstance::new()
+            .at(130.0, 100.0)
+            .size(60.0, 60.0)
+            .color(Color::from_rgb(1.0, 0.0, 0.0)),
+        // Blue square - edges should blur
+        QuadInstance::new()
+            .at(210.0, 120.0)
+            .size(60.0, 60.0)
+            .color(Color::from_rgb(0.0, 0.0, 1.0)),
+    ];
+
+    // Blur with full opacity to clearly show blur effect
+    let config = BackdropConfig::default()
+        .blur_radius(20.0)  // Default blur radius
+        .tint(Color::WHITE); // Full opacity
+
+    let regions = [
+        BackdropRegion::new_rounded(100.0, 75.0, 200.0, 150.0, [0.0; 4], config)
+    ];
+
+    let foreground: Vec<QuadInstance> = vec![];
+
+    let result = harness
+        .render_backdrop_and_compare(
+            "backdrop/debug_blur_stripes",
+            &background,
+            &regions,
+            &foreground,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Debug test: Auto-backdrop path with Material::liquid_glass() preset.
+/// This captures the exact behavior of the liquid_glass preset for debugging.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_debug_liquid_glass_preset() {
+    use lumina::{Material, Quad};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // Use exact liquid_glass preset
+    let material = Material::liquid_glass().build();
+    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+
+    // Create colored shapes as background (z=0)
+    let quads = vec![
+        // White background
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::WHITE),
+        // Red square - should blur
+        Quad::new()
+            .at(130.0, 100.0)
+            .size(60.0, 60.0)
+            .z(0.0)
+            .color(Color::from_rgb(1.0, 0.0, 0.0)),
+        // Blue square - should blur
+        Quad::new()
+            .at(210.0, 120.0)
+            .size(60.0, 60.0)
+            .z(0.0)
+            .color(Color::from_rgb(0.0, 0.0, 1.0)),
+        // Glass panel with liquid_glass material (z=1.0)
+        // Use transparent color so we see the blur effect
+        Quad::new()
+            .at(100.0, 75.0)
+            .size(200.0, 150.0)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .material(mat_id),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare(
+            "backdrop/debug_liquid_glass_preset",
+            &quads,
+            wgpu::Color::WHITE,
+            0.0,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Debug test: PURE blur without any material effects - should show clean blur
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_debug_liquid_glass_no_displacement() {
+    use lumina::{Material, Quad};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    // MINIMAL material: just blur, no vibrancy/brightness to skip material path
+    let mut config = BackdropConfig::default()
+        .blur_radius(40.0)
+        .vibrancy(1.0)      // neutral
+        .brightness(0.0);   // neutral - this should trigger simple blit path
+    config.tint = Color::WHITE;
+    let material = Material::new()
+        .backdrop_blur(config)
+        .build();
+    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+
+    let quads = vec![
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::WHITE),
+        Quad::new()
+            .at(130.0, 100.0)
+            .size(60.0, 60.0)
+            .z(0.0)
+            .color(Color::from_rgb(1.0, 0.0, 0.0)),
+        Quad::new()
+            .at(210.0, 120.0)
+            .size(60.0, 60.0)
+            .z(0.0)
+            .color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(100.0, 75.0)
+            .size(200.0, 150.0)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .material(mat_id),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare(
+            "backdrop/debug_liquid_glass_no_displacement",
+            &quads,
+            wgpu::Color::WHITE,
+            0.0,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
