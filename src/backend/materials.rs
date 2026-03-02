@@ -789,6 +789,18 @@ impl Material {
         self
     }
 
+    /// Overrides the backdrop blur radius.
+    ///
+    /// This is useful for adjusting blur intensity on a preset like `liquid_glass()`
+    /// without replacing the entire backdrop config.
+    ///
+    /// # Arguments
+    /// * `radius` - Blur radius in logical pixels (0.0 = no blur)
+    pub fn blur_radius(mut self, radius: f32) -> Self {
+        self.inner.backdrop_blur_radius = radius.max(0.0);
+        self
+    }
+
     /// Sets horizontal and vertical skew for slanted geometry.
     ///
     /// # Arguments

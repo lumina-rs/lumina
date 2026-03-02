@@ -11,6 +11,7 @@
 //! - **4**: 5-pointed star
 //! - **5**: Vertical capsule (thick line with rounded ends)
 //! - **+/-**: Increase/decrease lens strength (0.08 = Apple default)
+//! - **B/Shift+B**: Increase/decrease blur radius
 //! - **C**: Toggle convex/concave lens
 //! - **Q/Escape**: Quit
 
@@ -79,6 +80,7 @@ struct App {
     glass_shape: GlassShape,
     glass_pos: (f32, f32),
     lens_strength: f32, // 0.0 = no lens, 0.08 = Apple default, higher = more
+    blur_radius: f32,   // backdrop blur radius in logical pixels
     is_convex: bool,    // convex vs concave lens
 
     // Drag state
@@ -100,6 +102,7 @@ impl App {
             glass_shape: GlassShape::Squircle,
             glass_pos: (400.0, 250.0),
             lens_strength: 0.08, // Apple default
+            blur_radius: 10.0,   // matches liquid_glass() preset
             is_convex: true,
 
             dragging: false,
@@ -155,9 +158,10 @@ impl App {
             DisplacementShape::ConcaveLens
         };
 
-        // Use liquid_glass preset with configurable displacement
+        // Use liquid_glass preset with configurable displacement and blur
         let glass_material = Material::liquid_glass()
             .displacement(displacement, self.lens_strength, 1.35)
+            .blur_radius(self.blur_radius)
             .border(1.5, Color::WHITE.with_alpha(0.18));
 
         // Build the glass quad based on shape with z=1.0 (above background)
@@ -259,10 +263,11 @@ impl App {
 
         renderer
             .text(&format!(
-                "[1-5] {}  [C] {}  [+/-] lens={:.2}  [Q] Quit",
+                "[1-5] {}  [C] {}  [+/-] lens={:.2}  [B] blur={:.0}  [Q] Quit",
                 self.glass_shape.name(),
                 lens_type,
-                self.lens_strength
+                self.lens_strength,
+                self.blur_radius,
             ))
             .at(15.0, h - 12.0)
             .size(13.0)
@@ -385,6 +390,7 @@ impl ApplicationHandler for App {
         println!("  Mouse drag - Move the glass");
         println!("  1-5       - Change shape (Circle/Squircle/Horizontal/Star/Capsule)");
         println!("  +/-       - Adjust lens strength (0.08 = Apple default)");
+        println!("  b/B       - Increase/decrease blur radius");
         println!("  C         - Toggle convex/concave");
         println!("  Q         - Quit");
     }
@@ -439,6 +445,18 @@ impl ApplicationHandler for App {
                     PhysicalKey::Code(KeyCode::Minus | KeyCode::NumpadSubtract) => {
                         self.lens_strength = (self.lens_strength - 0.02).max(0.0);
                         println!("Lens strength: {:.2}", self.lens_strength);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyB) => {
+                        if event.repeat {
+                            // Ignore repeats for shift-detection clarity
+                        } else if event.text.as_ref().is_some_and(|t| t.as_str() == "B") {
+                            // Shift+B = decrease blur
+                            self.blur_radius = (self.blur_radius - 5.0).max(0.0);
+                        } else {
+                            // b = increase blur
+                            self.blur_radius = (self.blur_radius + 5.0).min(100.0);
+                        }
+                        println!("Blur radius: {:.0}", self.blur_radius);
                     }
                     _ => {}
                 }
