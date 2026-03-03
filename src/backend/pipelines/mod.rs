@@ -34,6 +34,7 @@ mod dual_filter;
 mod feedback;
 mod kawase;
 mod material;
+mod region_index;
 mod registry;
 mod sdf;
 mod text;
@@ -49,8 +50,9 @@ pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};
 pub use material::{
     AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
-    RegionCapacityError, TemporalCompositeParams,
+    TemporalCompositeParams,
 };
+pub use region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator, StaleRegionIndexError};
 pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
 pub use sdf::{SdfPipeline, SdfPushConstants, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};

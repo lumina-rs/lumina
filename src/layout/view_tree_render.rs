@@ -94,7 +94,7 @@ fn generate_quads_recursive(
     generate_outline_quad(style, x, y, width, height, effective_z, opacity_mult, scale, quads);
 
     // Only generate a quad if the view has visible content
-    if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
+    if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
         let mut quad_style = style.clone();
         // Apply opacity transform
         quad_style.background.a *= opacity_mult;

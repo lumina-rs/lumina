@@ -278,6 +278,29 @@ impl OcclusionTracker {
         self.is_fully_occluded(&viewport_rect, z_index)
     }
 
+    /// Batch query for multiple regions.
+    ///
+    /// More efficient than individual `query_visibility` calls when checking
+    /// many regions, as it sorts once and queries many.
+    ///
+    /// # Arguments
+    ///
+    /// * `queries` - Pairs of (bounds, z_index) to check
+    ///
+    /// # Returns
+    ///
+    /// Vector of `OcclusionResult` in the same order as input queries.
+    pub fn query_visibility_batch(
+        &mut self,
+        queries: &[(Rect, i32)],
+    ) -> Vec<OcclusionResult> {
+        self.ensure_sorted();
+        queries
+            .iter()
+            .map(|(bounds, z)| self.query_visibility_internal(bounds, *z))
+            .collect()
+    }
+
     /// Returns an iterator over regions that are at least partially visible.
     ///
     /// Filters out regions that are fully occluded by layers above.
@@ -574,5 +597,85 @@ mod tests {
         let rect = Rect::new(100.0, 100.0, 200.0, 200.0);
         assert!(tracker.is_fully_occluded(&rect, 0));
         assert!(!tracker.is_fully_occluded(&rect, 10));
+    }
+
+    #[test]
+    fn query_visibility_batch_empty() {
+        let mut tracker = OcclusionTracker::new(1920.0, 1080.0);
+        let results = tracker.query_visibility_batch(&[]);
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn query_visibility_batch_mixed_results() {
+        let mut tracker = OcclusionTracker::new(1920.0, 1080.0);
+
+        // Add occluder covering left half at z=10
+        tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 500.0, 1080.0, 10));
+
+        let queries = vec![
+            (Rect::new(0.0, 0.0, 100.0, 100.0), 5),     // Fully occluded (under left occluder)
+            (Rect::new(600.0, 0.0, 100.0, 100.0), 5),   // Visible (right side)
+            (Rect::new(400.0, 0.0, 200.0, 100.0), 5),   // Partially occluded (crosses boundary)
+            (Rect::new(0.0, 0.0, 100.0, 100.0), 15),    // Visible (in front of occluder)
+        ];
+
+        let results = tracker.query_visibility_batch(&queries);
+        assert_eq!(results.len(), 4);
+        assert_eq!(results[0], OcclusionResult::FullyOccluded);
+        assert_eq!(results[1], OcclusionResult::Visible);
+        assert_eq!(results[2], OcclusionResult::PartiallyOccluded);
+        assert_eq!(results[3], OcclusionResult::Visible);
+    }
+
+    #[test]
+    fn query_visibility_batch_sorts_once() {
+        let mut tracker = OcclusionTracker::new(1920.0, 1080.0);
+
+        // Add occluders in reverse order (should be sorted internally)
+        tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 100.0, 100.0, 1));
+        tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 100.0, 100.0, 5));
+        tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 100.0, 100.0, 10));
+
+        // Batch query should sort once and still give correct results
+        let queries = vec![
+            (Rect::new(0.0, 0.0, 50.0, 50.0), 0),  // Occluded by all
+            (Rect::new(0.0, 0.0, 50.0, 50.0), 3),  // Occluded by z=5 and z=10
+            (Rect::new(0.0, 0.0, 50.0, 50.0), 7),  // Occluded only by z=10
+            (Rect::new(0.0, 0.0, 50.0, 50.0), 10), // Not occluded (same z)
+        ];
+
+        let results = tracker.query_visibility_batch(&queries);
+        assert_eq!(results[0], OcclusionResult::FullyOccluded);
+        assert_eq!(results[1], OcclusionResult::FullyOccluded);
+        assert_eq!(results[2], OcclusionResult::FullyOccluded);
+        assert_eq!(results[3], OcclusionResult::Visible);
+    }
+
+    #[test]
+    fn ensure_sorted_called_on_every_public_query() {
+        let mut tracker = OcclusionTracker::new(1920.0, 1080.0);
+
+        // Add regions in unsorted order
+        tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 50.0, 50.0, 1));
+        tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 1920.0, 1080.0, 10));
+        tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 100.0, 100.0, 5));
+
+        // First query should trigger sort and work correctly
+        let rect = Rect::new(0.0, 0.0, 50.0, 50.0);
+        assert_eq!(
+            tracker.query_visibility(&rect, 0),
+            OcclusionResult::FullyOccluded
+        );
+
+        // Add another region (makes dirty again)
+        tracker.add_opaque(OpaqueRegion::new(500.0, 500.0, 100.0, 100.0, 20));
+
+        // Next query should re-sort and work correctly
+        let rect2 = Rect::new(500.0, 500.0, 50.0, 50.0);
+        assert_eq!(
+            tracker.query_visibility(&rect2, 15),
+            OcclusionResult::FullyOccluded
+        );
     }
 }

@@ -6,6 +6,33 @@
 
 use crate::backend::buffers::QuadInstance;
 
+/// Error when an instance buffer's capacity is exceeded.
+///
+/// This error indicates that more quad instances were requested than the buffer
+/// can hold. Use `CompositorBuilder::buffer_capacity()` to increase the limit.
+#[derive(Debug, Clone)]
+pub struct BufferCapacityError {
+    /// The label of the buffer that overflowed.
+    pub buffer_label: &'static str,
+    /// Number of instances that were requested.
+    pub requested: usize,
+    /// Maximum capacity of the buffer.
+    pub capacity: usize,
+}
+
+impl std::fmt::Display for BufferCapacityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} buffer capacity exceeded: {} instances requested but capacity is {}. \
+             Use CompositorBuilder::buffer_capacity() to increase.",
+            self.buffer_label, self.requested, self.capacity
+        )
+    }
+}
+
+impl std::error::Error for BufferCapacityError {}
+
 // ============================================================================
 // ViewTreeTargetPool - Offscreen render targets for RTT ViewTrees
 // ============================================================================
@@ -309,35 +336,35 @@ impl InstanceBuffer {
     ///
     /// # Returns
     ///
-    /// The number of instances uploaded. If `quads.len() > capacity`,
-    /// only `capacity` instances are uploaded and a warning is logged.
+    /// The number of instances uploaded on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns `BufferCapacityError` if `quads.len() > capacity`.
     ///
     /// # Example
     ///
     /// ```rust,ignore
     /// let quads = vec![QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0)];
-    /// let count = buffer.upload(queue, &quads);
+    /// let count = buffer.upload(queue, &quads)?;
     /// assert_eq!(count, 1);
     /// ```
-    pub fn upload(&mut self, queue: &wgpu::Queue, quads: &[QuadInstance]) -> usize {
-        let count = quads.len().min(self.capacity);
-
+    pub fn upload(&mut self, queue: &wgpu::Queue, quads: &[QuadInstance]) -> Result<usize, BufferCapacityError> {
         if quads.len() > self.capacity {
-            log::warn!(
-                "[lumina::compositor] {} buffer overflow: {} instances requested but only {} capacity. \
-                Use CompositorBuilder::buffer_capacity() to increase.",
-                self.label,
-                quads.len(),
-                self.capacity
-            );
+            return Err(BufferCapacityError {
+                buffer_label: self.label,
+                requested: quads.len(),
+                capacity: self.capacity,
+            });
         }
 
+        let count = quads.len();
         if count > 0 {
-            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&quads[..count]));
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(quads));
         }
 
         self.len = count;
-        count
+        Ok(count)
     }
 
     /// Returns the buffer slice for binding to a render pass.
@@ -373,6 +400,11 @@ impl InstanceBuffer {
     /// For new code, prefer using [`upload()`](Self::upload) and [`slice()`](Self::slice).
     pub fn raw_buffer(&self) -> &wgpu::Buffer {
         &self.buffer
+    }
+
+    /// Returns the maximum number of instances this buffer can hold.
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 }
 
@@ -678,5 +710,30 @@ mod tests {
     fn max_active_targets_constant() {
         // Verify constant for documentation
         assert_eq!(DEFAULT_MAX_ACTIVE_TARGETS, 4);
+    }
+
+    #[test]
+    fn buffer_capacity_error_display() {
+        let error = BufferCapacityError {
+            buffer_label: "background",
+            requested: 10000,
+            capacity: 5000,
+        };
+        let msg = format!("{}", error);
+        assert!(msg.contains("background"));
+        assert!(msg.contains("10000"));
+        assert!(msg.contains("5000"));
+        assert!(msg.contains("buffer_capacity"));
+    }
+
+    #[test]
+    fn buffer_capacity_error_is_std_error() {
+        let error = BufferCapacityError {
+            buffer_label: "test",
+            requested: 100,
+            capacity: 50,
+        };
+        // Verify it implements std::error::Error
+        let _: &dyn std::error::Error = &error;
     }
 }

@@ -83,6 +83,34 @@ impl SdfGlyphLocation {
     }
 }
 
+/// Error when SDF atlas operations fail.
+#[derive(Debug, Clone)]
+pub enum SdfAtlasError {
+    /// Atlas is full and cannot accept more glyphs.
+    Full {
+        /// Current number of glyphs cached
+        cached_glyphs: usize,
+        /// Atlas size in pixels (width = height)
+        atlas_size: u32,
+    },
+}
+
+impl std::fmt::Display for SdfAtlasError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full { cached_glyphs, atlas_size } => {
+                write!(
+                    f,
+                    "SDF glyph atlas full: {} glyphs cached in {}x{} atlas",
+                    cached_glyphs, atlas_size, atlas_size
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for SdfAtlasError {}
+
 /// Cache key for SDF glyphs.
 ///
 /// Unlike raster glyphs, SDF glyphs are resolution-independent, so the key
@@ -292,7 +320,7 @@ impl SdfAtlas {
     /// Inserts an MTSDF glyph into the atlas.
     ///
     /// The glyph data should be RGBA8 format (4 bytes per pixel).
-    /// Returns the UV coordinates and metrics if successful, or `None` if full.
+    /// Returns the UV coordinates and metrics if successful.
     ///
     /// # Arguments
     /// * `queue` - GPU command queue for texture upload
@@ -301,6 +329,10 @@ impl SdfAtlas {
     /// * `height` - Glyph height in pixels
     /// * `data` - RGBA8 pixel data
     /// * `metrics` - Glyph metrics for positioning
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SdfAtlasError::Full`] if the atlas cannot accommodate the glyph.
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
@@ -309,10 +341,10 @@ impl SdfAtlas {
         height: u32,
         data: &[u8],
         metrics: SdfGlyphMetrics,
-    ) -> Option<(SdfGlyphUv, SdfGlyphMetrics)> {
+    ) -> Result<(SdfGlyphUv, SdfGlyphMetrics), SdfAtlasError> {
         // Check if already cached
         if let Some(loc) = self.cache.get(&key) {
-            return Some((loc.to_uv(self.size), loc.metrics));
+            return Ok((loc.to_uv(self.size), loc.metrics));
         }
 
         // Allocate space
@@ -321,13 +353,18 @@ impl SdfAtlas {
             None => {
                 if !self.warned_80_percent {
                     self.warned_80_percent = true;
-                    eprintln!(
-                        "[lumina::text::sdf] WARNING: SDF atlas is FULL ({} glyphs cached). \
+                    log::warn!(
+                        "SDF atlas is FULL ({} glyphs cached in {}x{} atlas). \
                         New glyphs will not be rendered.",
-                        self.cache.len()
+                        self.cache.len(),
+                        self.size,
+                        self.size
                     );
                 }
-                return None;
+                return Err(SdfAtlasError::Full {
+                    cached_glyphs: self.cache.len(),
+                    atlas_size: self.size,
+                });
             }
         };
 
@@ -358,7 +395,7 @@ impl SdfAtlas {
         let uv = location.to_uv(self.size);
         self.cache.insert(key, location);
 
-        Some((uv, metrics))
+        Ok((uv, metrics))
     }
 
     /// Clears the atlas cache (does not clear GPU texture).

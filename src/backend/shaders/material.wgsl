@@ -1054,37 +1054,46 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample source texture with displaced UV
     var color = textureSample(source_texture, source_sampler, displaced_uv);
 
-    // Convert to linear space if enabled (prevents dark halos)
+    // Save raw blur sample before material processing.
+    // Used below with tint.a to control effect intensity without sharp scene bleed.
+    let raw_blur = color.rgb;
+
+    // Convert to linear space if enabled (prevents dark halos in vibrancy)
     if use_linear {
         color = vec4(srgb_to_linear(color.rgb), color.a);
     }
 
-    // Apply brightness adjustment
-    if abs(brightness) > 0.001 {
-        color = vec4(color.rgb + vec3<f32>(brightness), color.a);
-    }
-
-    // Apply vibrancy (selective saturation boost)
+    // Apply vibrancy (selective saturation boost) - works best in linear space
     if abs(vibrancy - 1.0) > 0.001 {
         color = vec4(apply_vibrancy(color.rgb, vibrancy), color.a);
     }
 
-    // Convert back to sRGB if we were in linear
+    // Convert back to sRGB before brightness adjustment
     if use_linear {
         color = vec4(linear_to_srgb(color.rgb), color.a);
     }
 
-    // Apply tint
-    color = color * uniforms.tint;
+    // Apply brightness adjustment in sRGB space (not linear!)
+    // Applying brightness in linear space crushes blurred values while preserving
+    // sharp bright pixels, causing "sharp circles" to appear through the blur.
+    if abs(brightness) > 0.001 {
+        color = vec4(color.rgb + vec3<f32>(brightness), color.a);
+    }
+
+    // Apply tint to RGB channels
+    color = vec4(color.rgb * uniforms.tint.rgb, color.a);
 
     // Apply noise for anti-banding (always in sRGB)
     if noise_intensity > 0.001 {
         color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise, use_blue_noise), color.a);
     }
 
-    // Apply mask alpha for anti-aliased edges and clamp to valid range
-    color.a *= mask_alpha;
-    return clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
+    // Mix between raw blur and processed blur based on tint.a (glass effect intensity).
+    // tint.a=0.78 → 78% processed + 22% raw blur. This controls how strongly material
+    // effects (brightness, vibrancy, tint color) are applied WITHOUT letting sharp
+    // unblurred scene content bleed through (which alpha blending would cause).
+    let final_rgb = mix(raw_blur, color.rgb, uniforms.tint.a);
+    return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
 // Simple copy variant (no material processing, for performance)
@@ -1096,9 +1105,14 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    var color = textureSample(source_texture, source_sampler, in.uv) * uniforms.tint;
-    color.a *= mask_alpha;
-    return color;
+    // Sample texture and apply tint RGB
+    var color = textureSample(source_texture, source_sampler, in.uv);
+    let raw_blur = color.rgb;
+    color = vec4(color.rgb * uniforms.tint.rgb, color.a);
+
+    // Mix raw blur and tinted version based on tint.a (no sharp scene bleed)
+    let final_rgb = mix(raw_blur, color.rgb, uniforms.tint.a);
+    return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
 // Temporal material composite with adaptive vibrancy

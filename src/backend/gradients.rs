@@ -745,22 +745,34 @@ impl GradientBuffer {
     ///
     /// Call this before rendering if gradients have been added or modified.
     /// Does nothing if the buffer is already up-to-date.
-    pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), GradientError> {
+    ///
+    /// # Returns
+    /// - `SyncResult::NoChanges` if buffer was already up-to-date
+    /// - `SyncResult::Updated` if data was uploaded in place
+    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
+    pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<super::SyncResult, GradientError> {
         if !self.dirty {
-            return Ok(());
+            return Ok(super::SyncResult::NoChanges);
         }
 
         // Grow buffer if needed
-        if self.gradients.len() > self.capacity {
+        let reallocated = if self.gradients.len() > self.capacity {
             self.grow_buffer(device);
-        }
+            true
+        } else {
+            false
+        };
 
         // Upload data
         let data = bytemuck::cast_slice(&self.gradients);
         queue.write_buffer(&self.gpu_buffer, 0, data);
         self.dirty = false;
 
-        Ok(())
+        Ok(if reallocated {
+            super::SyncResult::Reallocated
+        } else {
+            super::SyncResult::Updated
+        })
     }
 
     /// Returns the bind group for this buffer.

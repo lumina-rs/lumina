@@ -4,6 +4,82 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::api::Color;
 
+/// Render layer for compositing order.
+///
+/// Layers determine the order of rendering relative to backdrop effects:
+/// - `Background` quads are rendered first, then blurred for backdrop
+/// - `Foreground` quads are rendered after backdrop blur is applied
+/// - `Overlay` quads are rendered last, always on top (debug tools, tooltips)
+///
+/// Within each layer, quads are sorted by z-index (`position[2]`).
+///
+/// # Example
+///
+/// ```
+/// use lumina::{QuadInstance, RenderLayer};
+///
+/// // Background content (default)
+/// let bg = QuadInstance::new().layer(RenderLayer::Background);
+///
+/// // Foreground content with backdrop blur
+/// let card = QuadInstance::new()
+///     .layer(RenderLayer::Foreground)
+///     .needs_backdrop();
+///
+/// // Debug overlay - always on top
+/// let debug = QuadInstance::new().layer(RenderLayer::Overlay);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum RenderLayer {
+    /// Rendered before backdrop blur. Default for most quads.
+    #[default]
+    Background = 0,
+    /// Rendered after backdrop blur is applied.
+    Foreground = 1,
+    /// Always rendered last, on top of everything. Used by Inspector, tooltips, dropdowns.
+    Overlay = 2,
+}
+
+impl RenderLayer {
+    /// Base z-offset for this layer.
+    ///
+    /// Used to separate layers when z-indices overlap. Each layer has a base
+    /// offset that ensures content in higher layers renders above lower layers
+    /// even if they share the same logical z-index.
+    ///
+    /// - Background: 0.0
+    /// - Foreground: 50.0
+    /// - Overlay: 100.0
+    #[inline]
+    pub const fn base_offset(self) -> f32 {
+        match self {
+            Self::Background => 0.0,
+            Self::Foreground => 50.0,
+            Self::Overlay => 100.0,
+        }
+    }
+
+    /// Z-threshold that separates this layer from the layer below.
+    ///
+    /// Used by [`ContentSelector`] to filter batches by layer. Content with
+    /// z-index below this threshold belongs to the previous layer.
+    ///
+    /// - Background: 0.0 (nothing is below background)
+    /// - Foreground: 25.0 (between background and foreground)
+    /// - Overlay: 75.0 (between foreground and overlay)
+    ///
+    /// [`ContentSelector`]: crate::compositor::render::plan::ContentSelector
+    #[inline]
+    pub const fn z_threshold(self) -> f32 {
+        match self {
+            Self::Background => 0.0,
+            Self::Foreground => 25.0,
+            Self::Overlay => 75.0,
+        }
+    }
+}
+
 /// Instance data for a single text glyph quad.
 ///
 /// Used for rendering glyphs from the texture atlas with optional affine
@@ -608,6 +684,12 @@ impl QuadInstance {
     pub const FLAG_VERTEX_COUNT_SHIFT: u32 = 16;
     /// Bit mask for vertex count in flags (bits 16-23, 0-12 valid range).
     pub const FLAG_VERTEX_COUNT_MASK: u32 = 0xFF << 16;
+
+    /// Bit shift for render layer in flags (bits 9-10).
+    /// Layer determines compositing order relative to backdrop effects.
+    pub const FLAG_LAYER_SHIFT: u32 = 9;
+    /// Bit mask for render layer in flags (bits 9-10, 2 bits = 4 layers max).
+    pub const FLAG_LAYER_MASK: u32 = 0b11 << Self::FLAG_LAYER_SHIFT;
 }
 
 impl QuadInstance {
@@ -884,6 +966,9 @@ impl QuadInstance {
     /// 1. Create a backdrop region from this quad's rect and radii
     /// 2. Place this quad in the foreground pass (rendered after blur)
     ///
+    /// This method also sets `RenderLayer::Foreground` automatically, since
+    /// backdrop blur quads must be rendered after the background is blurred.
+    ///
     /// Use this with materials that have `backdrop_blur()` enabled.
     ///
     /// # Example
@@ -893,18 +978,52 @@ impl QuadInstance {
     ///     .size(300.0, 200.0)
     ///     .corner_radius(16.0)
     ///     .material(frosted_glass_material_id)
-    ///     .needs_backdrop();  // Enable backdrop blur processing
+    ///     .needs_backdrop();  // Enable backdrop blur processing + sets Foreground layer
     /// ```
     #[inline]
-    pub const fn needs_backdrop(mut self) -> Self {
-        self.flags |= Self::FLAG_NEEDS_BACKDROP;
-        self
+    pub const fn needs_backdrop(self) -> Self {
+        self.with_flags(self.flags | Self::FLAG_NEEDS_BACKDROP)
+            .layer(RenderLayer::Foreground)
     }
 
     /// Returns true if this quad needs backdrop blur processing.
     #[inline]
     pub const fn has_backdrop(&self) -> bool {
         (self.flags & Self::FLAG_NEEDS_BACKDROP) != 0
+    }
+
+    /// Sets the render layer for backdrop compositing.
+    ///
+    /// Layers determine when this quad is rendered relative to backdrop effects:
+    /// - `Background` (default): Rendered first, becomes part of blurred backdrop
+    /// - `Foreground`: Rendered after backdrop blur is applied
+    /// - `Overlay`: Rendered last, always on top of everything
+    ///
+    /// # Example
+    /// ```
+    /// use lumina::{QuadInstance, RenderLayer};
+    ///
+    /// let debug_overlay = QuadInstance::new()
+    ///     .at(10.0, 10.0)
+    ///     .size(100.0, 30.0)
+    ///     .layer(RenderLayer::Overlay);
+    /// ```
+    #[inline]
+    pub const fn layer(mut self, layer: RenderLayer) -> Self {
+        self.flags = (self.flags & !Self::FLAG_LAYER_MASK) | ((layer as u32) << Self::FLAG_LAYER_SHIFT);
+        self
+    }
+
+    /// Returns the render layer for this quad.
+    ///
+    /// See [`RenderLayer`] for details on how layers affect compositing order.
+    #[inline]
+    pub const fn render_layer(&self) -> RenderLayer {
+        match (self.flags & Self::FLAG_LAYER_MASK) >> Self::FLAG_LAYER_SHIFT {
+            1 => RenderLayer::Foreground,
+            2 => RenderLayer::Overlay,
+            _ => RenderLayer::Background,
+        }
     }
 
     // =========================================================================
@@ -1595,5 +1714,154 @@ mod tests {
         );
         // with_style should also initialize z_index to 0
         assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    // ==========================================================================
+    // RenderLayer Tests
+    // ==========================================================================
+
+    #[test]
+    fn render_layer_default_is_background() {
+        assert_eq!(RenderLayer::default(), RenderLayer::Background);
+    }
+
+    #[test]
+    fn render_layer_repr_values() {
+        assert_eq!(RenderLayer::Background as u8, 0);
+        assert_eq!(RenderLayer::Foreground as u8, 1);
+        assert_eq!(RenderLayer::Overlay as u8, 2);
+    }
+
+    #[test]
+    fn quad_instance_default_layer_is_background() {
+        let instance = QuadInstance::new();
+        assert_eq!(instance.render_layer(), RenderLayer::Background);
+    }
+
+    #[test]
+    fn quad_instance_layer_builder() {
+        let instance = QuadInstance::new().layer(RenderLayer::Foreground);
+        assert_eq!(instance.render_layer(), RenderLayer::Foreground);
+
+        let instance = QuadInstance::new().layer(RenderLayer::Overlay);
+        assert_eq!(instance.render_layer(), RenderLayer::Overlay);
+
+        let instance = QuadInstance::new().layer(RenderLayer::Background);
+        assert_eq!(instance.render_layer(), RenderLayer::Background);
+    }
+
+    #[test]
+    fn quad_instance_layer_in_builder_chain() {
+        let instance = QuadInstance::new()
+            .at(100.0, 200.0)
+            .size(50.0, 50.0)
+            .layer(RenderLayer::Overlay)
+            .color(Color::WHITE);
+
+        assert_eq!(instance.render_layer(), RenderLayer::Overlay);
+        assert_eq!(instance.position[0], 100.0);
+        assert_eq!(instance.size[0], 50.0);
+    }
+
+    #[test]
+    fn quad_instance_needs_backdrop_sets_foreground_layer() {
+        let instance = QuadInstance::new().needs_backdrop();
+        assert!(instance.has_backdrop());
+        assert_eq!(instance.render_layer(), RenderLayer::Foreground);
+    }
+
+    #[test]
+    fn quad_instance_layer_does_not_affect_other_flags() {
+        // Set shape type first, then layer - shape type should be preserved
+        let instance = QuadInstance::new()
+            .with_shape_type(2)  // Polygon
+            .with_vertex_count(6)
+            .layer(RenderLayer::Overlay);
+
+        assert_eq!(instance.shape_type(), 2);
+        assert_eq!(instance.vertex_count(), 6);
+        assert_eq!(instance.render_layer(), RenderLayer::Overlay);
+    }
+
+    #[test]
+    fn quad_instance_layer_does_not_affect_backdrop_flag() {
+        // Set layer first, then backdrop - backdrop flag should be set
+        let instance = QuadInstance::new()
+            .layer(RenderLayer::Background)  // Will be overridden
+            .needs_backdrop();
+
+        assert!(instance.has_backdrop());
+        // needs_backdrop sets Foreground layer
+        assert_eq!(instance.render_layer(), RenderLayer::Foreground);
+    }
+
+    #[test]
+    fn quad_instance_layer_flags_use_correct_bits() {
+        // Verify layer is stored in bits 9-10
+        let bg = QuadInstance::new().layer(RenderLayer::Background);
+        let fg = QuadInstance::new().layer(RenderLayer::Foreground);
+        let overlay = QuadInstance::new().layer(RenderLayer::Overlay);
+
+        // Background = 0b00 << 9 = 0
+        assert_eq!(bg.flags & QuadInstance::FLAG_LAYER_MASK, 0);
+        // Foreground = 0b01 << 9 = 512
+        assert_eq!(fg.flags & QuadInstance::FLAG_LAYER_MASK, 1 << 9);
+        // Overlay = 0b10 << 9 = 1024
+        assert_eq!(overlay.flags & QuadInstance::FLAG_LAYER_MASK, 2 << 9);
+    }
+
+    #[test]
+    fn quad_instance_scaled_preserves_layer() {
+        let instance = QuadInstance::new()
+            .at(100.0, 200.0)
+            .size(50.0, 50.0)
+            .layer(RenderLayer::Overlay);
+        let scaled = instance.scaled(2.0);
+
+        assert_eq!(scaled.render_layer(), RenderLayer::Overlay);
+    }
+
+    // ==========================================================================
+    // RenderLayer Z-Offset Tests
+    // ==========================================================================
+
+    #[test]
+    fn render_layer_base_offsets() {
+        assert_eq!(RenderLayer::Background.base_offset(), 0.0);
+        assert_eq!(RenderLayer::Foreground.base_offset(), 50.0);
+        assert_eq!(RenderLayer::Overlay.base_offset(), 100.0);
+    }
+
+    #[test]
+    fn render_layer_z_thresholds() {
+        assert_eq!(RenderLayer::Background.z_threshold(), 0.0);
+        assert_eq!(RenderLayer::Foreground.z_threshold(), 25.0);
+        assert_eq!(RenderLayer::Overlay.z_threshold(), 75.0);
+    }
+
+    #[test]
+    fn render_layer_thresholds_between_offsets() {
+        // Thresholds should be between adjacent layer offsets
+        let bg_offset = RenderLayer::Background.base_offset();
+        let fg_offset = RenderLayer::Foreground.base_offset();
+        let overlay_offset = RenderLayer::Overlay.base_offset();
+
+        let fg_threshold = RenderLayer::Foreground.z_threshold();
+        let overlay_threshold = RenderLayer::Overlay.z_threshold();
+
+        // Foreground threshold between background and foreground offsets
+        assert!(fg_threshold > bg_offset);
+        assert!(fg_threshold < fg_offset);
+
+        // Overlay threshold between foreground and overlay offsets
+        assert!(overlay_threshold > fg_offset);
+        assert!(overlay_threshold < overlay_offset);
+    }
+
+    #[test]
+    fn render_layer_offsets_ascending() {
+        // Ensure layers have ascending offsets
+        assert!(RenderLayer::Background.base_offset() < RenderLayer::Foreground.base_offset());
+        assert!(RenderLayer::Foreground.base_offset() < RenderLayer::Overlay.base_offset());
     }
 }

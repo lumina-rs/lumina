@@ -1,0 +1,1346 @@
+//! Plan executor for the unified render pipeline.
+//!
+//! This module executes [`RenderPlan`]s by iterating through steps and
+//! dispatching to the appropriate rendering functions.
+//!
+//! # Execution Model
+//!
+//! The executor operates in two phases:
+//!
+//! 1. **Pre-execution** (handled by caller): Text accumulation and buffer uploads
+//! 2. **Execution** (this module): Iterate steps, render content, apply effects
+//!
+//! This separation preserves the wgpu execution model where buffer writes must
+//! complete before render passes begin.
+//!
+//! # Damage Propagation
+//!
+//! When a damage region is provided, the executor propagates it through the plan,
+//! transforming the region as needed for each effect type:
+//!
+//! - **Blur**: Expands damage by blur radius (blur samples neighboring pixels)
+//! - **MaterialComposite**: Intersects damage with region bounds
+//! - **FeedbackTransform**: Expands by max warp distance
+//! - **Blit**: Passes damage through unchanged
+//!
+//! This enables efficient partial redraws where only the damaged portion of
+//! blur effects is recalculated, potentially reducing GPU work by 100x for
+//! small updates.
+
+use std::collections::HashMap;
+
+use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline, SdfPushConstants};
+use crate::compositor::config::BlurAlgorithm;
+use crate::compositor::error::CompositorError;
+use crate::compositor::state::SortedRenderData;
+use crate::compositor::Compositor;
+use crate::engine::DamageRegion;
+
+#[cfg(feature = "text")]
+use crate::compositor::render::TextBatchRange;
+#[cfg(feature = "text")]
+use crate::compositor::state::RenderBatch;
+
+use super::{simple, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
+
+#[cfg(feature = "text")]
+use super::feedback;
+
+/// Context for plan execution.
+///
+/// Contains all the data needed to execute a render plan, including
+/// pre-computed text batch ranges.
+pub(crate) struct ExecutionContext<'a> {
+    /// Pre-sorted render data (quads + batches).
+    pub sorted_data: &'a SortedRenderData,
+    /// Pre-computed text buffer ranges for each batch.
+    #[cfg(feature = "text")]
+    pub text_ranges: HashMap<usize, TextBatchRange>,
+    /// Push constants for SDF pipeline.
+    pub push_constants: SdfPushConstants,
+    /// Clear color for the frame.
+    pub clear_color: wgpu::Color,
+    /// Optional texture bind group for textured quads.
+    pub texture: Option<&'a wgpu::BindGroup>,
+    /// Optional damage region for partial redraws.
+    ///
+    /// When provided, the executor propagates damage through the plan,
+    /// applying scissor rects to limit GPU work to damaged areas.
+    pub damage: Option<DamageRegion>,
+    /// Dynamic blit source rects for backdrop regions.
+    ///
+    /// When blitting Scene to RegionBlur targets, the source_rect must be
+    /// calculated from the current region position (which may have moved).
+    /// The cached plan may have stale source_rect values, so we pass fresh
+    /// values here indexed by region index.
+    pub blit_source_rects: Vec<[f32; 4]>,
+    /// Dynamic physical rects for material composite (scissor position).
+    ///
+    /// The cached plan may have stale physical_rect values if regions moved.
+    /// These are used as scissor rects during composite rendering.
+    pub composite_physical_rects: Vec<[u32; 4]>,
+    /// Dynamic scissor rects for material composite (may include displacement padding).
+    pub composite_scissor_rects: Vec<[u32; 4]>,
+    /// Dynamic source rects for material composite UV mapping.
+    pub composite_source_rects: Vec<[f32; 4]>,
+    /// Dynamic corner radii for material composite.
+    pub composite_corner_radii: Vec<[f32; 4]>,
+}
+
+impl Compositor {
+    /// Executes a render plan.
+    ///
+    /// This method iterates through the plan's steps and dispatches each to
+    /// the appropriate rendering function. The caller must have already:
+    ///
+    /// 1. Created `SortedRenderData` from quads and text
+    /// 2. Accumulated text glyph instances to buffers
+    /// 3. Uploaded all instance data to GPU
+    /// 4. For backdrop plans: called `prepare_region_uniforms()` on the material pipeline
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - WGPU device for resource creation
+    /// * `queue` - WGPU queue for buffer operations
+    /// * `encoder` - Command encoder to record render passes
+    /// * `output` - Final output texture view (swapchain surface)
+    /// * `plan` - The render plan to execute
+    /// * `ctx` - Execution context with pre-computed data
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompositorError`] if resources are missing or rendering fails.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn execute_plan(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        plan: &RenderPlan,
+        ctx: &ExecutionContext,
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+
+        // Clear blur result tracking for this frame
+        self.state.blur_results_in_a.clear();
+
+        // Propagate damage through plan steps
+        let step_damages = self.propagate_damage(plan, ctx.damage, width, height);
+
+        // Track batch rendering state across steps
+        #[cfg(feature = "text")]
+        let mut text_range_idx = 0;
+        #[cfg(feature = "text")]
+        let mut vibrant_range_idx = 0;
+
+        // Note: text_ranges are accessed directly in render_content via ctx.text_ranges
+
+        for (step_idx, step) in plan.steps.iter().enumerate() {
+            let step_damage = step_damages.get(step_idx).copied().flatten();
+            self.execute_step(
+                device,
+                queue,
+                encoder,
+                output,
+                step,
+                ctx,
+                step_damage,
+                width,
+                height,
+                scale,
+                #[cfg(feature = "text")]
+                &mut text_range_idx,
+                #[cfg(feature = "text")]
+                &mut vibrant_range_idx,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    /// Propagates damage through plan steps.
+    ///
+    /// Each effect type transforms the damage region:
+    /// - **Blur**: Expand by blur radius (blur samples neighbors)
+    /// - **MaterialComposite**: Intersect with region bounds
+    /// - **FeedbackTransform**: Expand by max warp distance
+    /// - **Blit**: Pass through unchanged
+    ///
+    /// Returns a vector of damage regions, one per step. `None` means full redraw.
+    fn propagate_damage(
+        &self,
+        plan: &RenderPlan,
+        input: Option<DamageRegion>,
+        viewport_width: u32,
+        viewport_height: u32,
+    ) -> Vec<Option<DamageRegion>> {
+        let Some(input) = input else {
+            // No damage tracking - full redraw for all steps
+            return vec![None; plan.steps.len()];
+        };
+
+        let mut damages = Vec::with_capacity(plan.steps.len());
+        let mut accumulated = input;
+        let scale = self.state.scale_factor;
+
+        for step in &plan.steps {
+            match &step.effect {
+                None => {
+                    // Content-only step: use current damage unchanged
+                    damages.push(Some(accumulated));
+                }
+                Some(Effect::Blur { radius, .. }) => {
+                    // Blur samples neighbors - expand damage by blur radius
+                    let physical_radius = *radius * scale;
+                    let expanded = accumulated.expand_f32(physical_radius);
+                    let clamped = expanded.clamp(viewport_width, viewport_height);
+                    damages.push(Some(clamped));
+                    accumulated = clamped;
+                }
+                Some(Effect::MaterialComposite { physical_rect, .. }) => {
+                    // Composite only affects region bounds - intersect damage
+                    let region_damage = accumulated.intersect_physical(*physical_rect);
+                    damages.push(region_damage);
+                    // This region is now potentially dirty in output
+                    if let Some(rd) = region_damage {
+                        accumulated = accumulated.union(&rd);
+                    }
+                }
+                Some(Effect::Blit { .. }) => {
+                    // Blit preserves damage 1:1
+                    damages.push(Some(accumulated));
+                }
+                Some(Effect::FeedbackTransform { config, .. }) => {
+                    // Feedback warps image - expand by max warp distance
+                    // The warp distance is in normalized UV units (0.0-1.0),
+                    // so we convert to physical pixels based on viewport size
+                    let warp_uv = config.max_warp_distance();
+                    let warp_pixels = warp_uv * (viewport_width.max(viewport_height) as f32);
+                    let expanded = accumulated.expand_f32(warp_pixels);
+                    let clamped = expanded.clamp(viewport_width, viewport_height);
+                    damages.push(Some(clamped));
+                    accumulated = clamped;
+                }
+            }
+        }
+
+        damages
+    }
+
+    /// Executes a single render step.
+    #[allow(clippy::too_many_arguments)]
+    fn execute_step(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        step: &RenderStep,
+        ctx: &ExecutionContext,
+        damage: Option<DamageRegion>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        #[cfg(feature = "text")] text_range_idx: &mut usize,
+        #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
+    ) -> Result<(), CompositorError> {
+        // Resolve target texture view
+        let target_view = self.resolve_target(&step.target, output)?;
+
+        // Render content if specified
+        if let Some(ref selector) = step.content {
+            self.render_content(
+                device,
+                queue,
+                encoder,
+                &target_view,
+                &step.target,
+                ctx,
+                selector,
+                step.load_op,
+                damage,
+                width,
+                height,
+                scale,
+                #[cfg(feature = "text")]
+                text_range_idx,
+                #[cfg(feature = "text")]
+                vibrant_range_idx,
+            )?;
+        }
+
+        // Apply effect if specified
+        if let Some(ref effect) = step.effect {
+            self.apply_effect(
+                device,
+                queue,
+                encoder,
+                output,
+                &target_view,
+                effect,
+                &step.target,
+                ctx,
+                step.load_op,
+                damage,
+                width,
+                height,
+            )?;
+        }
+
+        // Handle case where step has neither content nor effect (just clear)
+        if step.content.is_none() && step.effect.is_none() {
+            if let LoadOp::Clear(color) = step.load_op {
+                self.clear_target(encoder, &target_view, color)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Resolves a render target to an actual texture view.
+    fn resolve_target(
+        &self,
+        target: &RenderTarget,
+        output: &wgpu::TextureView,
+    ) -> Result<wgpu::TextureView, CompositorError> {
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+        match target {
+            RenderTarget::Output => Ok(output.clone()),
+            RenderTarget::Scene => Ok(resources.render_targets.scene.view.clone()),
+            RenderTarget::Feedback(buffer) => {
+                if *buffer == 0 {
+                    resources
+                        .feedback_view_a
+                        .as_ref()
+                        .cloned()
+                        .ok_or_else(|| CompositorError::RenderFailed("Feedback A not initialized".to_string()))
+                } else {
+                    resources
+                        .feedback_view_b
+                        .as_ref()
+                        .cloned()
+                        .ok_or_else(|| CompositorError::RenderFailed("Feedback B not initialized".to_string()))
+                }
+            }
+            RenderTarget::RegionBlur { region, buffer } => {
+                let pool = resources
+                    .region_blur_pool
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                // Region blur uses ping-pong buffers
+                if *buffer == 0 {
+                    Ok(pool.blur_a_view(*region).clone())
+                } else {
+                    Ok(pool.blur_b_view(*region).clone())
+                }
+            }
+        }
+    }
+
+    /// Renders content (batches) to a target.
+    #[allow(clippy::too_many_arguments)]
+    fn render_content(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        target_type: &RenderTarget,
+        ctx: &ExecutionContext,
+        selector: &super::ContentSelector,
+        load_op: LoadOp,
+        damage: Option<DamageRegion>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        #[cfg(feature = "text")] text_range_idx: &mut usize,
+        #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
+    ) -> Result<(), CompositorError> {
+        // Handle SolidRegions special case - renders from solid_region_buffer
+        if let super::ContentSelector::SolidRegions { count } = selector {
+            if *count > 0 {
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let clear = matches!(load_op, LoadOp::Clear(_));
+                let clear_color = if let LoadOp::Clear(color) = load_op {
+                    color
+                } else {
+                    wgpu::Color::TRANSPARENT
+                };
+
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Solid Backdrop Regions"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: if clear {
+                                wgpu::LoadOp::Clear(clear_color)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_push_constants(
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    0,
+                    ctx.push_constants.as_bytes(),
+                );
+                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
+                render_pass.draw(0..6, 0..*count);
+            } else if matches!(load_op, LoadOp::Clear(_)) {
+                // Clear even if no solid regions
+                if let LoadOp::Clear(color) = load_op {
+                    self.clear_target(encoder, target, color)?;
+                }
+            }
+            return Ok(());
+        }
+
+        // Select batches based on selector
+        #[cfg(feature = "text")]
+        let batches = ctx.sorted_data.select_batches(selector, &ctx.text_ranges)
+            .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+
+        #[cfg(not(feature = "text"))]
+        let _ = selector; // Suppress unused warning
+
+        // Only clear on the first batch if the step's load_op is Clear.
+        // If the step wants LoadOp::Load, we should preserve existing content.
+        let mut is_first = matches!(load_op, LoadOp::Clear(_));
+        let is_feedback_target = matches!(target_type, RenderTarget::Feedback(_));
+
+        #[cfg(feature = "text")]
+        for batch_ref in &batches {
+            match batch_ref.batch {
+                RenderBatch::Quads { start, count } => {
+                    if is_feedback_target {
+                        // Render to feedback target
+                        let current_buffer = self.state.feedback_buffer_index;
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        feedback::render_quad_batch_to_feedback_target(
+                            resources,
+                            encoder,
+                            current_buffer,
+                            *start,
+                            *count,
+                            &ctx.push_constants,
+                            ctx.texture,
+                        )?;
+                    } else {
+                        // Render to output/scene
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        simple::render_quad_batch(
+                            resources,
+                            encoder,
+                            target,
+                            *start,
+                            *count,
+                            ctx.clear_color,
+                            &ctx.push_constants,
+                            is_first,
+                            ctx.texture,
+                            damage,
+                            scale,
+                            width,
+                            height,
+                        )?;
+                    }
+                    is_first = false;
+                }
+                RenderBatch::Text(_) => {
+                    if let Some(range) = &batch_ref.text_range {
+                        let (start, count) = *range;
+                        if count > 0 {
+                            if is_feedback_target {
+                                let current_buffer = self.state.feedback_buffer_index;
+                                let stored_queue = self.state.stored_queue.clone()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                feedback::render_text_instance_range_to_feedback_target(
+                                    resources,
+                                    &stored_queue,
+                                    device,
+                                    encoder,
+                                    current_buffer,
+                                    start,
+                                    count,
+                                    width,
+                                    height,
+                                )?;
+                            } else {
+                                self.render_text_instance_range(
+                                    device,
+                                    encoder,
+                                    target,
+                                    start,
+                                    count,
+                                    ctx.clear_color,
+                                    is_first,
+                                    width,
+                                    height,
+                                )?;
+                            }
+                            is_first = false;
+                        }
+                    }
+                    if let Some(range) = &batch_ref.styled_text_range {
+                        let (start, count) = *range;
+                        if count > 0 {
+                            if is_feedback_target {
+                                let current_buffer = self.state.feedback_buffer_index;
+                                let stored_queue = self.state.stored_queue.clone()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                feedback::render_styled_text_instance_range_to_feedback_target(
+                                    resources,
+                                    &stored_queue,
+                                    device,
+                                    encoder,
+                                    current_buffer,
+                                    start,
+                                    count,
+                                    width,
+                                    height,
+                                )?;
+                            } else {
+                                self.render_styled_text_instance_range(
+                                    device,
+                                    encoder,
+                                    target,
+                                    start,
+                                    count,
+                                    ctx.clear_color,
+                                    is_first,
+                                    width,
+                                    height,
+                                )?;
+                            }
+                            is_first = false;
+                        }
+                    }
+                    *text_range_idx += 1;
+                }
+                RenderBatch::VibrantText(texts) => {
+                    if let Some(range) = &batch_ref.vibrant_range {
+                        let (start, count) = *range;
+                        if count > 0 {
+                            // Get config from first text item
+                            let config = texts.first()
+                                .and_then(|t| t.vibrant)
+                                .unwrap_or_default();
+
+                            if is_feedback_target {
+                                // Blit current target to scene for backdrop sampling
+                                let current_buffer = self.state.feedback_buffer_index;
+                                let target_view = self.get_feedback_target_view()?;
+                                self.blit_output_to_scene(device, queue, encoder, &target_view, width, height)?;
+
+                                let stored_queue = self.state.stored_queue.clone()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                feedback::render_vibrant_text_instance_range_to_feedback_target(
+                                    resources,
+                                    &stored_queue,
+                                    device,
+                                    encoder,
+                                    current_buffer,
+                                    start,
+                                    count,
+                                    &config,
+                                    width,
+                                    height,
+                                )?;
+                            } else {
+                                // Blit output to scene for backdrop sampling
+                                self.blit_output_to_scene(device, queue, encoder, target, width, height)?;
+
+                                self.render_vibrant_text_instance_range(
+                                    device,
+                                    encoder,
+                                    target,
+                                    start,
+                                    count,
+                                    &config,
+                                    is_first,
+                                    width,
+                                    height,
+                                )?;
+                            }
+                            is_first = false;
+                        }
+                    }
+                    *vibrant_range_idx += 1;
+                }
+                RenderBatch::TextureQuad { target_index, dest_rect, opacity, corner_radii, content_size, .. } => {
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let rtt_target = resources.view_tree_targets.get(*target_index);
+                    let source_rect = [
+                        0.0,
+                        0.0,
+                        content_size[0] / rtt_target.width as f32,
+                        content_size[1] / rtt_target.height as f32,
+                    ];
+                    resources.blit_pipeline.encode_positioned(
+                        encoder,
+                        device,
+                        &crate::backend::pipelines::BlitPositionedParams {
+                            source: &rtt_target.view,
+                            target,
+                            source_rect,
+                            dest_rect: [
+                                dest_rect[0] * scale,
+                                dest_rect[1] * scale,
+                                dest_rect[2] * scale,
+                                dest_rect[3] * scale,
+                            ],
+                            viewport_size: [width as f32, height as f32],
+                            opacity: *opacity,
+                            corner_radii: [
+                                corner_radii[0] * scale,
+                                corner_radii[1] * scale,
+                                corner_radii[2] * scale,
+                                corner_radii[3] * scale,
+                            ],
+                            clear: is_first,
+                        },
+                    );
+                    is_first = false;
+                }
+            }
+        }
+
+        // Non-text path: just render quads
+        #[cfg(not(feature = "text"))]
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let count = resources.background_buffer.len();
+            if count > 0 {
+                simple::render_quad_batch(
+                    resources,
+                    encoder,
+                    target,
+                    0,
+                    count as u32,
+                    ctx.clear_color,
+                    &ctx.push_constants,
+                    true,
+                    ctx.texture,
+                    None,
+                    scale,
+                    width,
+                    height,
+                )?;
+            }
+        }
+
+        // Clear if nothing was rendered
+        if is_first {
+            if let LoadOp::Clear(color) = load_op {
+                self.clear_target(encoder, target, color)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Applies an effect to a target.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_effect(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        effect: &Effect,
+        step_target: &RenderTarget,
+        ctx: &ExecutionContext,
+        load_op: LoadOp,
+        damage: Option<DamageRegion>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        match effect {
+            Effect::FeedbackTransform { source, config } => {
+                let source_view = self.resolve_target(source, output)?;
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let feedback_pipeline = resources
+                    .feedback_pipeline
+                    .as_ref()
+                    .ok_or_else(|| CompositorError::RenderFailed("Feedback pipeline not initialized".to_string()))?;
+
+                // Clear target first if needed
+                if let LoadOp::Clear(color) = load_op {
+                    self.clear_target(encoder, target, color)?;
+                }
+
+                // Apply feedback transform
+                feedback_pipeline.encode_feedback(
+                    encoder,
+                    queue,
+                    device,
+                    &FeedbackPassParams {
+                        source: &source_view,
+                        target,
+                        config,
+                    },
+                );
+            }
+            Effect::Blit { source, source_rect } => {
+                let source_view = self.resolve_target(source, output)?;
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+                // Convert damage to scissor rect if provided
+                let scissor_rect = damage.and_then(|d| {
+                    // Skip scissor if damage covers full viewport
+                    if d.is_full_viewport(width, height) {
+                        None
+                    } else {
+                        let (x, y, w, h) = d.as_scissor_rect();
+                        crate::compositor::clamp_scissor_rect(x, y, w, h, width, height)
+                            .map(|(cx, cy, cw, ch)| [cx, cy, cw, ch])
+                    }
+                });
+
+                // Use dynamic source_rect for RegionBlur targets (position may have changed)
+                // The cached plan may have stale source_rect if the region moved.
+                let effective_source_rect = match step_target {
+                    RenderTarget::RegionBlur { region, .. } => {
+                        // Use fresh source_rect from context if available
+                        ctx.blit_source_rects.get(*region).copied()
+                    }
+                    _ => *source_rect,
+                };
+
+                let clear = matches!(load_op, LoadOp::Clear(_));
+                resources.blit_pipeline.encode_copy_isolated(
+                    encoder,
+                    queue,
+                    device,
+                    &BlitCopyParams {
+                        source: &source_view,
+                        target,
+                        viewport_width: width,
+                        viewport_height: height,
+                        tint: [1.0, 1.0, 1.0, 1.0],
+                        clear,
+                        scissor_rect,
+                        source_rect: effective_source_rect,
+                        corner_radii: [0.0; 4],
+                    },
+                );
+            }
+            Effect::Blur { source, algorithm, radius, linear_space } => {
+                // Extract region index from source (must be a RegionBlur target)
+                let region_index = match source {
+                    RenderTarget::RegionBlur { region, .. } => *region,
+                    _ => {
+                        return Err(CompositorError::RenderFailed(
+                            "Effect::Blur source must be a RegionBlur target".to_string(),
+                        ));
+                    }
+                };
+
+                // Get blur pool and dimensions
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let pool = resources
+                    .region_blur_pool
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let (blur_width, blur_height) = pool.size();
+                let blur_a = pool.blur_a_view(region_index);
+                let blur_b = pool.blur_b_view(region_index);
+
+                // Helper closure to apply Kawase blur
+                let apply_kawase = |encoder: &mut wgpu::CommandEncoder, resources: &crate::compositor::resources::CompositorResources| -> bool {
+                    if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
+                        let iterations = KawasePipeline::radius_to_iterations(*radius);
+                        kawase_pipeline.encode_blur_isolated(
+                            encoder,
+                            device,
+                            blur_a,
+                            blur_b,
+                            blur_width,
+                            blur_height,
+                            iterations,
+                            *linear_space,
+                        )
+                    } else {
+                        log::warn!("No Kawase pipeline available - backdrop blur disabled");
+                        true // No blur applied, result stays in A
+                    }
+                };
+
+                let result_in_a = match algorithm {
+                    BlurAlgorithm::Gaussian => {
+                        if let Some(ref blur_pipeline) = resources.blur_pipeline {
+                            blur_pipeline.encode_horizontal_pass(
+                                encoder,
+                                queue,
+                                device,
+                                &BlurPassParams {
+                                    source: blur_a,
+                                    target: blur_b,
+                                    width: blur_width,
+                                    height: blur_height,
+                                    sigma: *radius,
+                                },
+                            );
+                            blur_pipeline.encode_vertical_pass(
+                                encoder,
+                                queue,
+                                device,
+                                &BlurPassParams {
+                                    source: blur_b,
+                                    target: blur_a,
+                                    width: blur_width,
+                                    height: blur_height,
+                                    sigma: *radius,
+                                },
+                            );
+                            true // Gaussian result ends in A (H: A→B, V: B→A)
+                        } else {
+                            // Fall back to Kawase
+                            log::debug!("Gaussian blur pipeline not available, falling back to Kawase");
+                            apply_kawase(encoder, resources)
+                        }
+                    }
+                    BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => {
+                        // Use Kawase for both (DualFilter falls back to Kawase in per-region mode)
+                        apply_kawase(encoder, resources)
+                    }
+                };
+
+                // Track which buffer has the result for this region
+                self.state.blur_results_in_a.insert(region_index, result_in_a);
+            }
+            Effect::MaterialComposite {
+                source: _,
+                region_index,
+                config,
+                physical_rect,
+                corner_radii,
+                source_rect,
+                scissor_rect,
+                adaptive,
+            } => {
+                // Get which blur buffer has the result for this region
+                // Explicit error if no blur was executed for this region
+                let blur_result_in_a = self
+                    .state
+                    .blur_results_in_a
+                    .get(region_index)
+                    .copied()
+                    .ok_or_else(|| {
+                        CompositorError::RenderFailed(format!(
+                            "MaterialComposite references region {} but no blur was executed for it. \
+                             Ensure blur step runs before composite step in the render plan.",
+                            region_index
+                        ))
+                    })?;
+
+                // Get the validated RegionIndex for this region
+                let validated_index = self
+                    .state
+                    .region_indices
+                    .get(*region_index)
+                    .copied()
+                    .ok_or_else(|| {
+                        CompositorError::RenderFailed(format!(
+                            "MaterialComposite references region {} but only {} region indices were prepared",
+                            region_index,
+                            self.state.region_indices.len()
+                        ))
+                    })?;
+
+                // Use dynamic position data if available (region may have moved since plan was cached)
+                let effective_physical_rect = ctx.composite_physical_rects
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(*physical_rect);
+                let effective_scissor_rect = ctx.composite_scissor_rects
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(*scissor_rect);
+                let effective_source_rect = ctx.composite_source_rects
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(*source_rect);
+                let effective_corner_radii = ctx.composite_corner_radii
+                    .get(*region_index)
+                    .copied()
+                    .unwrap_or(*corner_radii);
+
+                if *adaptive {
+                    // Adaptive path: use temporal composite with history blending
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let adaptive_config = config
+                        .adaptive
+                        .as_ref()
+                        .ok_or(CompositorError::RenderFailed(
+                            "MaterialComposite marked adaptive but config.adaptive is None".to_string(),
+                        ))?;
+                    super::composite::composite_region_adaptive(
+                        resources,
+                        (width, height),
+                        device,
+                        queue,
+                        encoder,
+                        target,
+                        validated_index,
+                        blur_result_in_a,
+                        config,
+                        adaptive_config,
+                        effective_source_rect,
+                        effective_scissor_rect,
+                        effective_physical_rect,
+                        effective_corner_radii,
+                    )?;
+                } else {
+                    // Standard path: single-sample vibrancy
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    super::composite::composite_region_standard(
+                        resources,
+                        (width, height),
+                        device,
+                        queue,
+                        encoder,
+                        target,
+                        validated_index,
+                        blur_result_in_a,
+                        config,
+                        effective_source_rect,
+                        effective_scissor_rect,
+                        effective_physical_rect,
+                        effective_corner_radii,
+                    )?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Clears a render target with the specified color.
+    fn clear_target(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        color: wgpu::Color,
+    ) -> Result<(), CompositorError> {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Executor Clear Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(color),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        Ok(())
+    }
+
+    /// Gets the current feedback target view (opposite of current buffer).
+    #[cfg(feature = "text")]
+    fn get_feedback_target_view(&self) -> Result<wgpu::TextureView, CompositorError> {
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let current_buffer = self.state.feedback_buffer_index;
+        if current_buffer == 0 {
+            resources
+                .feedback_view_b
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| CompositorError::RenderFailed("Feedback B not initialized".to_string()))
+        } else {
+            resources
+                .feedback_view_a
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| CompositorError::RenderFailed("Feedback A not initialized".to_string()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compositor::config::BlurAlgorithm;
+    use crate::compositor::feedback::{FeedbackConfig, WarpMode};
+    use crate::compositor::render::plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
+    use crate::engine::DamageRegion;
+
+    /// Helper to call propagate_damage without a full Compositor.
+    /// Since propagate_damage only reads state.scale_factor, we can test it
+    /// by creating a minimal Compositor-like struct.
+    struct DamagePropagator {
+        scale_factor: f32,
+    }
+
+    impl DamagePropagator {
+        fn new(scale_factor: f32) -> Self {
+            Self { scale_factor }
+        }
+
+        fn propagate_damage(
+            &self,
+            plan: &RenderPlan,
+            input: Option<DamageRegion>,
+            viewport_width: u32,
+            viewport_height: u32,
+        ) -> Vec<Option<DamageRegion>> {
+            let Some(input) = input else {
+                return vec![None; plan.steps.len()];
+            };
+
+            let mut damages = Vec::with_capacity(plan.steps.len());
+            let mut accumulated = input;
+            let scale = self.scale_factor;
+
+            for step in &plan.steps {
+                match &step.effect {
+                    None => {
+                        damages.push(Some(accumulated));
+                    }
+                    Some(Effect::Blur { radius, .. }) => {
+                        let physical_radius = *radius * scale;
+                        let expanded = accumulated.expand_f32(physical_radius);
+                        let clamped = expanded.clamp(viewport_width, viewport_height);
+                        damages.push(Some(clamped));
+                        accumulated = clamped;
+                    }
+                    Some(Effect::MaterialComposite { physical_rect, .. }) => {
+                        let region_damage = accumulated.intersect_physical(*physical_rect);
+                        damages.push(region_damage);
+                        if let Some(rd) = region_damage {
+                            accumulated = accumulated.union(&rd);
+                        }
+                    }
+                    Some(Effect::Blit { .. }) => {
+                        damages.push(Some(accumulated));
+                    }
+                    Some(Effect::FeedbackTransform { config, .. }) => {
+                        let warp_uv = config.max_warp_distance();
+                        let warp_pixels = warp_uv * (viewport_width.max(viewport_height) as f32);
+                        let expanded = accumulated.expand_f32(warp_pixels);
+                        let clamped = expanded.clamp(viewport_width, viewport_height);
+                        damages.push(Some(clamped));
+                        accumulated = clamped;
+                    }
+                }
+            }
+
+            damages
+        }
+    }
+
+    #[test]
+    fn test_damage_propagation_no_damage() {
+        let propagator = DamagePropagator::new(2.0);
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Step 1",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::All),
+                    effect: None,
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, None, 1920, 1080);
+        assert_eq!(damages.len(), 1);
+        assert!(damages[0].is_none()); // No damage = full redraw
+    }
+
+    #[test]
+    fn test_damage_propagation_content_only_step() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(100, 100, 200, 200);
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Content only",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::All),
+                    effect: None,
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+        assert_eq!(damages[0], Some(input)); // Damage unchanged
+    }
+
+    #[test]
+    fn test_damage_propagation_blur_expands() {
+        let propagator = DamagePropagator::new(2.0); // 2x scale factor
+        let input = DamageRegion::new(100, 100, 200, 200);
+        let blur_radius = 10.0; // In logical pixels
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Blur",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::Scene,
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: blur_radius,
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+
+        let expanded = damages[0].unwrap();
+        // Physical radius = 10.0 * 2.0 = 20.0, ceil = 20
+        assert_eq!(expanded.x, 80);  // 100 - 20
+        assert_eq!(expanded.y, 80);  // 100 - 20
+        assert_eq!(expanded.width, 240);  // 200 + 40
+        assert_eq!(expanded.height, 240); // 200 + 40
+    }
+
+    #[test]
+    fn test_damage_propagation_blit_passthrough() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(50, 50, 100, 100);
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Blit",
+                    target: RenderTarget::Output,
+                    content: None,
+                    effect: Some(Effect::Blit {
+                        source: RenderTarget::Scene,
+                        source_rect: None,
+                    }),
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+        assert_eq!(damages[0], Some(input)); // Blit passes through unchanged
+    }
+
+    #[test]
+    fn test_damage_propagation_material_composite_intersects() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(100, 100, 300, 300);
+        let physical_rect = [150, 150, 100, 100]; // Region rect
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Composite",
+                    target: RenderTarget::Output,
+                    content: None,
+                    effect: Some(Effect::MaterialComposite {
+                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        region_index: 0,
+                        config: crate::compositor::config::BackdropConfig::default(),
+                        physical_rect,
+                        corner_radii: [0.0; 4],
+                        source_rect: [0.0, 0.0, 1.0, 1.0],
+                        scissor_rect: physical_rect,
+                        adaptive: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+
+        // Should be intersection of damage (100,100,300,300) and region (150,150,100,100)
+        let intersected = damages[0].unwrap();
+        assert_eq!(intersected.x, 150);
+        assert_eq!(intersected.y, 150);
+        assert_eq!(intersected.width, 100);
+        assert_eq!(intersected.height, 100);
+    }
+
+    #[test]
+    fn test_damage_propagation_feedback_transform_expands() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(500, 500, 200, 200);
+
+        let config = FeedbackConfig {
+            warp: WarpMode::Wave {
+                amplitude: 0.05, // 5% of viewport
+                frequency: 2.0,
+                phase: 0.0,
+            },
+            ..Default::default()
+        };
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Feedback Transform",
+                    target: RenderTarget::Feedback(1),
+                    content: None,
+                    effect: Some(Effect::FeedbackTransform {
+                        source: RenderTarget::Feedback(0),
+                        config: config.clone(),
+                    }),
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 1);
+
+        let expanded = damages[0].unwrap();
+        // max_warp_distance for Wave is amplitude = 0.05
+        // warp_pixels = 0.05 * max(1920, 1080) = 0.05 * 1920 = 96
+        // Expansion by ceil(96) = 96
+        assert!(expanded.x < input.x);
+        assert!(expanded.y < input.y);
+        assert!(expanded.width > input.width);
+        assert!(expanded.height > input.height);
+    }
+
+    #[test]
+    fn test_damage_propagation_clamps_to_viewport() {
+        let propagator = DamagePropagator::new(1.0);
+        // Damage near edge that would expand outside viewport
+        let input = DamageRegion::new(10, 10, 100, 100);
+
+        let plan = RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Blur",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::Scene,
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: 50.0, // Large blur radius
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 800, 600);
+        assert_eq!(damages.len(), 1);
+
+        let clamped = damages[0].unwrap();
+        // Should be clamped to viewport (expansion would go to -40, -40)
+        assert_eq!(clamped.x, 0);
+        assert_eq!(clamped.y, 0);
+        // Width/height should be clamped to viewport bounds
+        assert!(clamped.x + clamped.width <= 800);
+        assert!(clamped.y + clamped.height <= 600);
+    }
+
+    #[test]
+    fn test_damage_propagation_multi_step_accumulation() {
+        let propagator = DamagePropagator::new(1.0);
+        let input = DamageRegion::new(100, 100, 100, 100);
+
+        let plan = RenderPlan {
+            steps: vec![
+                // Step 0: Content render (damage unchanged)
+                RenderStep {
+                    label: "Background",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::ZBelow(50.0)),
+                    effect: None,
+                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
+                },
+                // Step 1: Blur (damage expands)
+                RenderStep {
+                    label: "Blur",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::Scene,
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: 10.0,
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+                // Step 2: Blit (damage passes through)
+                RenderStep {
+                    label: "Blit",
+                    target: RenderTarget::Output,
+                    content: None,
+                    effect: Some(Effect::Blit {
+                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        source_rect: None,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        let damages = propagator.propagate_damage(&plan, Some(input), 1920, 1080);
+        assert_eq!(damages.len(), 3);
+
+        // Step 0: unchanged
+        assert_eq!(damages[0], Some(input));
+
+        // Step 1: expanded by blur radius (10 pixels)
+        let after_blur = damages[1].unwrap();
+        assert_eq!(after_blur.x, 90);
+        assert_eq!(after_blur.y, 90);
+        assert_eq!(after_blur.width, 120);
+        assert_eq!(after_blur.height, 120);
+
+        // Step 2: same as after blur (blit passthrough)
+        assert_eq!(damages[2], Some(after_blur));
+    }
+}

@@ -949,6 +949,7 @@ impl Compositor {
     pub fn set_scale_factor(&mut self, scale: f32) {
         let clamped = scale.max(0.001); // Prevent division by zero
         self.state.scale_factor = clamped;
+        self.state.invalidate_plan(); // Physical rect calculations change
 
         // Propagate to TextRenderer for consistent HiDPI text rendering
         #[cfg(feature = "text")]
@@ -1261,6 +1262,7 @@ impl Compositor {
 
         self.state.feedback_config = Some(config);
         self.state.feedback_needs_clear = true; // Clear on first frame
+        self.state.invalidate_plan(); // Plan structure changed
         Ok(())
     }
 
@@ -1270,6 +1272,7 @@ impl Compositor {
     /// frame will not be fed back to the next frame.
     pub fn disable_feedback(&mut self) {
         self.state.feedback_config = None;
+        self.state.invalidate_plan(); // Plan structure changed
     }
 
     /// Updates the feedback configuration without resetting the feedback buffer.
@@ -1287,9 +1290,14 @@ impl Compositor {
     /// config.rotation = 0.01 * intensity;
     /// compositor.update_feedback(config);
     /// ```
+    ///
+    /// Note: For animated feedback, the cached render plan is invalidated each
+    /// frame the config changes. This is correct but provides no caching benefit.
+    /// For maximum performance with static UIs, avoid calling this every frame.
     pub fn update_feedback(&mut self, config: FeedbackConfig) {
         if self.state.feedback_config.is_some() {
             self.state.feedback_config = Some(config);
+            self.state.invalidate_plan(); // Config values embedded in plan
         }
     }
 
@@ -1543,6 +1551,34 @@ impl Compositor {
             a: c.a as f64,
         }).unwrap_or(wgpu::Color::TRANSPARENT);
 
+        // Sync materials, gradients, and polygons to GPU
+        // This is critical - without this, gradient/material data isn't uploaded
+        {
+            let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+            let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+            if let Some(resources) = self.resources.as_mut() {
+                let mat_sync = resources.materials.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let grad_sync = resources.gradients.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let poly_sync = resources.polygons.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+
+                // Only rebuild bind group if any buffer was reallocated
+                if mat_sync.needs_bind_group_rebuild()
+                    || grad_sync.needs_bind_group_rebuild()
+                    || poly_sync.needs_bind_group_rebuild()
+                {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        &device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                    );
+                }
+            }
+        }
+
         // Prepare push constants
         let push_constants = SdfPushConstants::without_cursor(
             [width as f32, height as f32],
@@ -1589,7 +1625,7 @@ impl Compositor {
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
-                );
+                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // =========================================================================

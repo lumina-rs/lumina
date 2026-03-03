@@ -304,7 +304,6 @@ pub struct QuadMaterial {
     pub backdrop_tint: [f32; 4],
 
     // === Optical Material Effects ===
-
     /// Specular highlight intensity (0.0 = disabled).
     /// Higher values create brighter highlights. Typical: 0.4-0.8.
     pub specular_intensity: f32,
@@ -353,7 +352,6 @@ pub struct QuadMaterial {
     pub _pad_lighting: [f32; 2],
 
     // === Corner Smoothing (Liquid Glass squircle) ===
-
     /// Corner smoothing for squircle geometry (G3 continuity).
     ///
     /// Standard rounded rectangles have abrupt curvature changes at corners.
@@ -368,7 +366,6 @@ pub struct QuadMaterial {
     pub _pad_corner: [f32; 3],
 
     // === UV Displacement (Liquid Glass lens effect) ===
-
     /// Displacement shape for UV refraction.
     ///
     /// 0 = None (disabled), 1 = ConvexLens (center magnifies).
@@ -392,6 +389,47 @@ impl Default for QuadMaterial {
         Self::DEFAULT
     }
 }
+
+// ============================================================================
+// Compile-Time WGSL Alignment Verification
+// ============================================================================
+//
+// These assertions verify at compile time that the Rust struct matches
+// the WGSL shader struct layout exactly. If these fail, the shader will
+// read garbage data from the GPU buffer.
+//
+// WGSL Alignment Rules:
+// - vec4<f32> requires 16-byte alignment
+// - vec3<f32> has 16-byte alignment in WGSL (not 12!)
+// - vec2<f32> requires 8-byte alignment
+// - f32 requires 4-byte alignment
+//
+// We avoid vec2/vec3 in the struct to prevent alignment mismatches.
+// All fields use f32, u32, or [f32; 4] (which maps to vec4).
+
+/// Expected size of QuadMaterial in WGSL (in bytes).
+/// This value is computed by counting the struct fields in sdf.wgsl.
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 336;
+
+const _QUAD_MATERIAL_SIZE_CHECK: () = {
+    // Verify struct size matches WGSL layout
+    assert!(
+        std::mem::size_of::<QuadMaterial>() == QUAD_MATERIAL_WGSL_SIZE,
+        "QuadMaterial size mismatch: Rust struct does not match WGSL layout (expected 336 bytes)"
+    );
+
+    // Verify 16-byte alignment for GPU storage buffer compatibility
+    assert!(
+        std::mem::align_of::<QuadMaterial>() >= 4,
+        "QuadMaterial must have at least 4-byte alignment for GPU"
+    );
+
+    // Verify size is multiple of 16 (required for storage buffers with array stride)
+    assert!(
+        std::mem::size_of::<QuadMaterial>() % 16 == 0,
+        "QuadMaterial size must be multiple of 16 for GPU storage buffer alignment"
+    );
+};
 
 impl QuadMaterial {
     /// Default material with all effects disabled.
@@ -435,13 +473,13 @@ impl QuadMaterial {
         light_position_y: 0.0, // Top-center light by default
         surface_effect_intensity: 0.0,
         surface_effect_chromatic: 1.5, // Glass-like when enabled
-        surface_effect: 0,  // Static
-        surface_effect_speed: 1.0, // Normal speed
+        surface_effect: 0,             // Static
+        surface_effect_speed: 1.0,     // Normal speed
         inset_intensity: 0.0,
         inset_spread: 16.0, // Reasonable default when enabled
         _pad_inset: [0.0; 2],
         inset_color: [0.0, 0.0, 0.0, 1.0], // Black shadow
-        lighting_mode: 0, // Static
+        lighting_mode: 0,                  // Static
         lighting_strength: 0.0,
         _pad_lighting: [0.0; 2],
 
@@ -675,7 +713,12 @@ impl Material {
     /// * `id` - Texture ID from TextureManager
     /// * `blend` - Blend factor (0 = pure color, 1 = pure texture)
     /// * `scale` - Tiling scale [x, y] (values > 1 tile, < 1 stretch)
-    pub fn texture_scaled(mut self, id: crate::api::TextureId, blend: f32, scale: [f32; 2]) -> Self {
+    pub fn texture_scaled(
+        mut self,
+        id: crate::api::TextureId,
+        blend: f32,
+        scale: [f32; 2],
+    ) -> Self {
         self.inner.texture_id = id.0;
         self.inner.texture_blend = blend;
         self.inner.texture_scale = scale;
@@ -743,6 +786,18 @@ impl Material {
         self.inner.backdrop_brightness = 0.0;
         self.inner.backdrop_noise = 0.0;
         self.inner.backdrop_tint = tint.into();
+        self
+    }
+
+    /// Overrides the backdrop blur radius.
+    ///
+    /// This is useful for adjusting blur intensity on a preset like `liquid_glass()`
+    /// without replacing the entire backdrop config.
+    ///
+    /// # Arguments
+    /// * `radius` - Blur radius in logical pixels (0.0 = no blur)
+    pub fn blur_radius(mut self, radius: f32) -> Self {
+        self.inner.backdrop_blur_radius = radius.max(0.0);
         self
     }
 
@@ -999,7 +1054,8 @@ impl Material {
         self.inner.displacement_ior = ior.clamp(1.0, 3.0);
 
         // Warn if lens effects used without squircle corners (causes diagonal artifacts)
-        let is_lens = shape == DisplacementShape::ConvexLens || shape == DisplacementShape::ConcaveLens;
+        let is_lens =
+            shape == DisplacementShape::ConvexLens || shape == DisplacementShape::ConcaveLens;
         if is_lens && self.inner.corner_smoothing < 0.5 {
             log::warn!(
                 "Lens displacement ({:?}) without corner_smoothing >= 0.5 will show diagonal \
@@ -1132,8 +1188,8 @@ impl Material {
     pub fn energy_field() -> Self {
         Self::new()
             .specular(0.4, 12.0)
-            .light_position(0.5, 0.5)  // Center light
-            .inset(0.25, 16.0)         // Edge glow via inset
+            .light_position(0.5, 0.5) // Center light
+            .inset(0.25, 16.0) // Edge glow via inset
             .dynamic_lighting(LightingMode::Animated, 0.5)
             .surface_effect(SurfaceEffect::Pulse, 0.15) // Pulsing force field
             .surface_effect_chromatic(1.5)
@@ -1149,9 +1205,9 @@ impl Material {
     /// Best for: Audio knobs, hardware controls, premium buttons
     pub fn machined_metal() -> Self {
         Self::new()
-            .specular(0.25, 32.0)      // Subtle, tight metallic highlight
-            .light_position(0.3, 0.1)  // Top-left light (studio lighting)
-            .inset(0.3, 6.0)           // Subtle bevel
+            .specular(0.25, 32.0) // Subtle, tight metallic highlight
+            .light_position(0.3, 0.1) // Top-left light (studio lighting)
+            .inset(0.3, 6.0) // Subtle bevel
             .dynamic_lighting(LightingMode::Cursor, 0.15)
     }
 
@@ -1163,9 +1219,9 @@ impl Material {
     /// Best for: Meters, gauges, embedded displays
     pub fn recessed_display() -> Self {
         Self::new()
-            .specular(0.15, 24.0)      // Very subtle glass reflection
+            .specular(0.15, 24.0) // Very subtle glass reflection
             .light_position(0.5, 0.0)
-            .inset(0.4, 12.0)          // Deep recess
+            .inset(0.4, 12.0) // Deep recess
             .inset_color(Color::new(0.0, 0.0, 0.0, 0.6))
             .border(1.5, Color::new(0.25, 0.25, 0.25, 1.0))
     }
@@ -1178,7 +1234,7 @@ impl Material {
     /// Best for: Kiosk buttons, smart appliance controls, touch panels
     pub fn touch_surface() -> Self {
         Self::new()
-            .specular(0.2, 20.0)       // Subtle highlight
+            .specular(0.2, 20.0) // Subtle highlight
             .light_position(0.5, 0.0)
             .inset(0.15, 10.0)
             .dynamic_lighting(LightingMode::Cursor, 0.4)
@@ -1190,8 +1246,8 @@ impl Material {
     pub fn touch_surface_pressed() -> Self {
         Self::new()
             .specular(0.15, 20.0)
-            .light_position(0.5, 0.2)  // Light moves down
-            .inset(0.25, 12.0)         // Deeper press
+            .light_position(0.5, 0.2) // Light moves down
+            .inset(0.25, 12.0) // Deeper press
             .dynamic_lighting(LightingMode::Static, 0.0)
     }
 
@@ -1204,7 +1260,7 @@ impl Material {
         use crate::compositor::BackdropConfig;
         Self::new()
             .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
-            .specular(0.2, 28.0)       // Subtle, tight highlight
+            .specular(0.2, 28.0) // Subtle, tight highlight
             .light_position(0.5, 0.0)
             .inset(0.08, 3.0)
     }
@@ -1217,12 +1273,8 @@ impl Material {
     pub fn modal_panel() -> Self {
         use crate::compositor::BackdropConfig;
         Self::new()
-            .backdrop_blur(
-                BackdropConfig::default()
-                    .blur_radius(40.0)
-                    .brightness(-0.1),
-            )
-            .specular(0.15, 24.0)      // Very subtle top highlight
+            .backdrop_blur(BackdropConfig::default().blur_radius(40.0).brightness(-0.1))
+            .specular(0.15, 24.0) // Very subtle top highlight
             .light_position(0.5, 0.0)
             .inset(0.2, 16.0)
             .border(1.0, Color::WHITE.with_alpha(0.1))
@@ -1235,7 +1287,7 @@ impl Material {
     /// Best for: Live charts, streaming indicators, active connections
     pub fn live_data() -> Self {
         Self::new()
-            .specular(0.2, 18.0)       // Subtle animated highlight
+            .specular(0.2, 18.0) // Subtle animated highlight
             .light_position(0.5, 0.0)
             .dynamic_lighting(LightingMode::Animated, 0.25)
     }
@@ -1355,28 +1407,41 @@ impl MaterialBuffer {
     /// * `device` - The wgpu device (needed if buffer needs to grow)
     /// * `queue` - The wgpu queue for buffer writes
     ///
+    /// # Returns
+    /// - `SyncResult::NoChanges` if buffer was already up-to-date
+    /// - `SyncResult::Updated` if data was uploaded in place
+    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
+    ///
     /// # Errors
     /// Returns `MaterialError::SyncFailed` if buffer write fails.
     pub fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(), MaterialError> {
+    ) -> Result<super::SyncResult, MaterialError> {
         if !self.dirty {
-            return Ok(());
+            return Ok(super::SyncResult::NoChanges);
         }
 
         // Check if we need to grow the buffer
-        if self.materials.len() > self.capacity {
+        let reallocated = if self.materials.len() > self.capacity {
             self.grow_buffer(device)?;
-        }
+            true
+        } else {
+            false
+        };
 
         // Upload data
         let data = bytemuck::cast_slice(&self.materials);
         queue.write_buffer(&self.gpu_buffer, 0, data);
 
         self.dirty = false;
-        Ok(())
+
+        Ok(if reallocated {
+            super::SyncResult::Reallocated
+        } else {
+            super::SyncResult::Updated
+        })
     }
 
     /// Grows the GPU buffer to accommodate more materials.
@@ -1508,13 +1573,18 @@ impl MaterialCache {
 
     /// Syncs underlying buffer to GPU.
     ///
+    /// # Returns
+    /// - `SyncResult::NoChanges` if buffer was already up-to-date
+    /// - `SyncResult::Updated` if data was uploaded in place
+    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
+    ///
     /// # Errors
     /// Returns `MaterialError::SyncFailed` if buffer write fails.
     pub fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(), MaterialError> {
+    ) -> Result<super::SyncResult, MaterialError> {
         self.buffer.sync(device, queue)
     }
 
@@ -1567,9 +1637,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_border() {
-        let mat = Material::new()
-            .border(2.0, RED)
-            .build();
+        let mat = Material::new().border(2.0, RED).build();
 
         assert_eq!(mat.border_width, 2.0);
         let expected: [f32; 4] = RED.into();
@@ -1590,9 +1658,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_gradient() {
-        let mat = Material::new()
-            .gradient(RED, BLUE, 90.0)
-            .build();
+        let mat = Material::new().gradient(RED, BLUE, 90.0).build();
 
         let expected_start: [f32; 4] = RED.into();
         let expected_end: [f32; 4] = BLUE.into();
@@ -1655,9 +1721,121 @@ mod tests {
         let size = std::mem::size_of::<QuadMaterial>();
         // Print size for verification (visible in test output with --nocapture)
         println!("QuadMaterial size: {size} bytes");
-        assert_eq!(size % 16, 0, "QuadMaterial size {size} is not 16-byte aligned");
+        assert_eq!(
+            size % 16,
+            0,
+            "QuadMaterial size {size} is not 16-byte aligned"
+        );
         // With optical effects + corner smoothing + displacement: 320 + 16 = 336 bytes
         assert_eq!(size, 336, "QuadMaterial size changed unexpectedly");
+        // Also verify compile-time constant matches
+        assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
+    }
+
+    /// Verifies field offsets match the WGSL struct layout in sdf.wgsl.
+    ///
+    /// These offsets are computed from the WGSL struct definition:
+    /// - Each row is 16 bytes (aligned to vec4)
+    /// - Fields are packed to fill each row
+    ///
+    /// If any of these assertions fail, the shader will read incorrect data.
+    #[test]
+    fn test_quad_material_field_offsets() {
+        use std::mem::offset_of;
+
+        // Row 0: border_width + _pad0 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, border_width), 0);
+        assert_eq!(offset_of!(QuadMaterial, _pad0), 4);
+
+        // Row 1: border_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, border_color), 16);
+
+        // Row 2: shadow_softness + _pad1 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, shadow_softness), 32);
+        assert_eq!(offset_of!(QuadMaterial, _pad1), 36);
+
+        // Row 3: shadow_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, shadow_color), 48);
+
+        // Row 4: shadow_offset + _pad2 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, shadow_offset), 64);
+        assert_eq!(offset_of!(QuadMaterial, _pad2), 72);
+
+        // Row 5: gradient_start (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_start), 80);
+
+        // Row 6: gradient_end (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_end), 96);
+
+        // Row 7: gradient_angle + gradient_id + _pad3 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_angle), 112);
+        assert_eq!(offset_of!(QuadMaterial, gradient_id), 116);
+        assert_eq!(offset_of!(QuadMaterial, _pad3), 120);
+
+        // Row 8: skew + distortion + _pad4 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, skew), 128);
+        assert_eq!(offset_of!(QuadMaterial, distortion), 136);
+        assert_eq!(offset_of!(QuadMaterial, _pad4), 140);
+
+        // Row 9: texture_id + _pad5 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_id), 144);
+        assert_eq!(offset_of!(QuadMaterial, _pad5), 148);
+
+        // Row 10: texture_blend + texture_scale + _pad6 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_blend), 160);
+        assert_eq!(offset_of!(QuadMaterial, texture_scale), 164);
+        assert_eq!(offset_of!(QuadMaterial, _pad6), 172);
+
+        // Row 11: backdrop_blur_enabled/radius/vibrancy/brightness (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_enabled), 176);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_radius), 180);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_vibrancy), 184);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_brightness), 188);
+
+        // Row 12: backdrop_noise + _pad7 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_noise), 192);
+        assert_eq!(offset_of!(QuadMaterial, _pad7), 196);
+
+        // Row 13: backdrop_tint (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_tint), 208);
+
+        // Row 14: specular_intensity/power + light_position_x/y (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, specular_intensity), 224);
+        assert_eq!(offset_of!(QuadMaterial, specular_power), 228);
+        assert_eq!(offset_of!(QuadMaterial, light_position_x), 232);
+        assert_eq!(offset_of!(QuadMaterial, light_position_y), 236);
+
+        // Row 15: surface_effect fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_intensity), 240);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_chromatic), 244);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect), 248);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 252);
+
+        // Row 16: inset_intensity/spread + _pad_inset (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, inset_intensity), 256);
+        assert_eq!(offset_of!(QuadMaterial, inset_spread), 260);
+        assert_eq!(offset_of!(QuadMaterial, _pad_inset), 264);
+
+        // Row 17: inset_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, inset_color), 272);
+
+        // Row 18: lighting_mode/strength + _pad_lighting (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, lighting_mode), 288);
+        assert_eq!(offset_of!(QuadMaterial, lighting_strength), 292);
+        assert_eq!(offset_of!(QuadMaterial, _pad_lighting), 296);
+
+        // Row 19: corner_smoothing + _pad_corner (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, corner_smoothing), 304);
+        assert_eq!(offset_of!(QuadMaterial, _pad_corner), 308);
+
+        // Row 20: displacement fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, displacement_shape), 320);
+        assert_eq!(offset_of!(QuadMaterial, displacement_strength), 324);
+        assert_eq!(offset_of!(QuadMaterial, displacement_ior), 328);
+        assert_eq!(offset_of!(QuadMaterial, _pad_displacement), 332);
+
+        // Final size check (21 rows × 16 bytes = 336 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 336);
     }
 
     #[test]
@@ -1750,10 +1928,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_inset() {
-        let mat = Material::new()
-            .inset(0.4, 16.0)
-            .inset_color(RED)
-            .build();
+        let mat = Material::new().inset(0.4, 16.0).inset_color(RED).build();
 
         assert_eq!(mat.inset_intensity, 0.4);
         assert_eq!(mat.inset_spread, 16.0);
@@ -1857,27 +2032,19 @@ mod tests {
         assert_eq!(mat.corner_smoothing, 0.0);
 
         // Test squircle
-        let mat = Material::new()
-            .corner_smoothing(0.6)
-            .build();
+        let mat = Material::new().corner_smoothing(0.6).build();
         assert_eq!(mat.corner_smoothing, 0.6);
         assert!(!mat.is_empty());
 
         // Test full superellipse
-        let mat = Material::new()
-            .corner_smoothing(1.0)
-            .build();
+        let mat = Material::new().corner_smoothing(1.0).build();
         assert_eq!(mat.corner_smoothing, 1.0);
 
         // Test clamping
-        let mat = Material::new()
-            .corner_smoothing(1.5)
-            .build();
+        let mat = Material::new().corner_smoothing(1.5).build();
         assert_eq!(mat.corner_smoothing, 1.0);
 
-        let mat = Material::new()
-            .corner_smoothing(-0.5)
-            .build();
+        let mat = Material::new().corner_smoothing(-0.5).build();
         assert_eq!(mat.corner_smoothing, 0.0);
     }
 

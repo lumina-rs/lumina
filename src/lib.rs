@@ -88,7 +88,7 @@ pub use api::{
 };
 
 // Backend re-exports - buffer types
-pub use backend::buffers::QuadInstance;
+pub use backend::buffers::{QuadInstance, RenderLayer};
 #[cfg(feature = "text")]
 pub use backend::buffers::{StyledTextInstance, TextInstance};
 

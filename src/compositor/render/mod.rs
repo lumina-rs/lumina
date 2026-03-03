@@ -8,23 +8,29 @@
 mod text_helpers;
 
 mod composite;
+mod plan;
 
 #[cfg(feature = "text")]
 mod text;
 
 mod simple;
 mod feedback;
+mod plans;
+mod executor;
+
+pub(crate) use executor::ExecutionContext;
+
+pub(crate) use plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
+#[cfg(feature = "text")]
+pub(crate) use plan::{BatchRef, TextBatchRange};
 
 use crate::api::Quad;
-use crate::backend::buffers::QuadInstance;
-use crate::backend::pipelines::{
-    BlitCopyParams, BlitPositionedParams, BlurPassParams, FeedbackPassParams, KawasePipeline,
-    SdfPushConstants,
-};
-use crate::compositor::config::BlurAlgorithm;
+use crate::backend::buffers::{QuadInstance, RenderLayer};
+use crate::backend::pipelines::SdfPushConstants;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
+use crate::compositor::state::CachedPlanType;
 use crate::compositor::Compositor;
 
 impl Compositor {
@@ -60,19 +66,25 @@ impl Compositor {
 
         // Sync materials and gradients to GPU
         if let Some(resources) = self.resources.as_mut() {
-            resources.materials.sync(device, queue)
+            let mat_sync = resources.materials.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            resources.gradients.sync(device, queue)
+            let grad_sync = resources.gradients.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            resources.polygons.sync(device, queue)
+            let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-            resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                device,
-                resources.materials.gpu_buffer(),
-                resources.gradients.gpu_buffer(),
-                resources.polygons.gpu_buffer(),
-            );
+            // Only rebuild bind group if any buffer was reallocated
+            if mat_sync.needs_bind_group_rebuild()
+                || grad_sync.needs_bind_group_rebuild()
+                || poly_sync.needs_bind_group_rebuild()
+            {
+                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                    device,
+                    resources.materials.gpu_buffer(),
+                    resources.gradients.gpu_buffer(),
+                    resources.polygons.gpu_buffer(),
+                );
+            }
         }
 
         // Create a dummy slice for the request (we'll use the pre-converted instances)
@@ -169,22 +181,26 @@ impl Compositor {
             .unwrap_or_default();
 
         // Sync materials and gradients to GPU if any were added/modified
-        // Then rebuild the combined bind group in case buffers were reallocated
         if let Some(resources) = self.resources.as_mut() {
-            resources.materials.sync(device, queue)
+            let mat_sync = resources.materials.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            resources.gradients.sync(device, queue)
+            let grad_sync = resources.gradients.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            resources.polygons.sync(device, queue)
+            let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-            // Rebuild combined bind group (cheap operation, ensures we use current buffers)
-            resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                device,
-                resources.materials.gpu_buffer(),
-                resources.gradients.gpu_buffer(),
-                resources.polygons.gpu_buffer(),
-            );
+            // Only rebuild bind group if any buffer was reallocated
+            if mat_sync.needs_bind_group_rebuild()
+                || grad_sync.needs_bind_group_rebuild()
+                || poly_sync.needs_bind_group_rebuild()
+            {
+                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                    device,
+                    resources.materials.gpu_buffer(),
+                    resources.gradients.gpu_buffer(),
+                    resources.polygons.gpu_buffer(),
+                );
+            }
         }
 
         // Fast path: no backdrop effects
@@ -366,7 +382,11 @@ impl Compositor {
                     config,
                 );
                 backdrop_regions.push(region);
-                foreground_quads.push(*quad);
+                // Ensure the quad has Foreground layer so SortedRenderData z-threshold
+                // calculation correctly separates background content from foreground.
+                // Without this, material-based backdrop quads would be counted as
+                // background and mess up the BelowContentBoundary/AtOrAboveContentBoundary split.
+                foreground_quads.push(quad.layer(RenderLayer::Foreground));
             } else {
                 // Regular quad - goes to background
                 background_quads.push(*quad);
@@ -472,151 +492,47 @@ impl Compositor {
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
-                );
+                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // =========================================================================
-            // PRE-PASS: Accumulate ALL text glyph instances BEFORE any render passes
+            // PRE-PASS: Accumulate ALL text glyph instances using shared helpers
             // =========================================================================
-            // Collect text batch ranges: (batch_index, plain_start, plain_count, styled_start, styled_count)
-            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            // Collect vibrant text batch ranges: (batch_index, start, count, config)
-            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
 
+            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
+            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                if let RenderBatch::Text(text_items) = batch {
-                    let plain_start = self.state.scaled_text_buffer.len() as u32;
-                    let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-
-                    for text in text_items {
+                match batch {
+                    RenderBatch::Text(texts) => {
+                        let plain_start = self.state.scaled_text_buffer.len() as u32;
+                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-                        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-                        let buffer = if let Some(max_width) = text.max_width {
-                            text_renderer.create_buffer_with_width(
-                                &text.content,
-                                text.font_size,
-                                text.line_height,
-                                max_width,
-                            )
-                        } else {
-                            text_renderer.create_buffer(
-                                &text.content,
-                                text.font_size,
-                                text.line_height,
-                            )
-                        };
-
-                        let z = text.z_index;
-
-                        if let Some(style) = text.style {
-                            let instances = text_renderer.prepare_buffer_styled(
-                                &buffer,
-                                glyph_atlas,
-                                queue,
-                                text.position,
-                                style,
-                            );
-
-                            if (scale - 1.0).abs() >= 0.001 {
-                                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
-                                    let mut scaled = i.scaled(scale);
-                                    scaled.z_index[0] = z;
-                                    scaled
-                                }));
-                            } else {
-                                self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                                    i.z_index[0] = z;
-                                    i
-                                }));
-                            }
-                        } else {
-                            let instances = text_renderer.prepare_buffer(
-                                &buffer,
-                                glyph_atlas,
-                                queue,
-                                text.position,
-                                text.color.into(),
-                            );
-
-                            if (scale - 1.0).abs() >= 0.001 {
-                                self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
-                                    let mut scaled = i.scaled(scale);
-                                    scaled.z_index[0] = z;
-                                    scaled
-                                }));
-                            } else {
-                                self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                                    i.z_index[0] = z;
-                                    i
-                                }));
-                            }
+                        for text in texts {
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
+                        }
+                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
+                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
+                        if plain_count > 0 || styled_count > 0 {
+                            text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
                         }
                     }
-
-                    let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                    let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                    if plain_count > 0 || styled_count > 0 {
-                        text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
-                    }
-                } else if let RenderBatch::VibrantText(text_items) = batch {
-                    let vibrant_start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                    // Use the first item's config for this batch (consecutive vibrant texts share config)
-                    let config = text_items.first()
-                        .and_then(|t| t.vibrant)
-                        .unwrap_or_default();
-
-                    for text in text_items {
+                    RenderBatch::VibrantText(texts) => {
+                        let start = self.state.scaled_vibrant_text_buffer.len() as u32;
+                        let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-                        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-                        let buffer = if let Some(max_width) = text.max_width {
-                            text_renderer.create_buffer_with_width(
-                                &text.content,
-                                text.font_size,
-                                text.line_height,
-                                max_width,
-                            )
-                        } else {
-                            text_renderer.create_buffer(
-                                &text.content,
-                                text.font_size,
-                                text.line_height,
-                            )
-                        };
-
-                        let instances = text_renderer.prepare_buffer(
-                            &buffer,
-                            glyph_atlas,
-                            queue,
-                            text.position,
-                            text.color.into(),
-                        );
-
-                        let z = text.z_index;
-                        if (scale - 1.0).abs() >= 0.001 {
-                            self.state.scaled_vibrant_text_buffer.extend(instances.iter().map(|i| {
-                                let mut scaled = i.scaled(scale);
-                                scaled.z_index[0] = z;
-                                scaled
-                            }));
-                        } else {
-                            self.state.scaled_vibrant_text_buffer.extend(instances.into_iter().map(|mut i| {
-                                i.z_index[0] = z;
-                                i
-                            }));
+                        for text in texts {
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
+                        }
+                        let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
+                        if count > 0 {
+                            vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-
-                    let vibrant_count = self.state.scaled_vibrant_text_buffer.len() as u32 - vibrant_start;
-                    if vibrant_count > 0 {
-                        vibrant_batch_ranges.push((batch_idx, vibrant_start, vibrant_count, config));
-                    }
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
@@ -678,159 +594,44 @@ impl Compositor {
             }
 
             // =========================================================================
-            // RENDER PASS: Interleave quad and text batches in z-order
+            // EXECUTE PLAN: Use unified executor for rendering
             // =========================================================================
-            let mut first_batch = true;
-            let mut text_range_idx = 0;
-            let mut vibrant_range_idx = 0;
 
-            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                        simple::render_quad_batch(
-                            resources,
-                            request.encoder,
-                            request.output,
-                            *start,
-                            *count,
-                            request.clear_color,
-                            &push_constants,
-                            first_batch,
-                            request.texture,
-                            request.damage.copied(),
-                            scale,
-                            width,
-                            height,
-                        )?;
-                        first_batch = false;
-                    }
-                    RenderBatch::Text(_) => {
-                        if text_range_idx < text_batch_ranges.len() {
-                            let (range_batch_idx, plain_start, plain_count, styled_start, styled_count) = text_batch_ranges[text_range_idx];
-                            if range_batch_idx == batch_idx {
-                                if plain_count > 0 {
-                                    self.render_text_instance_range(
-                                        device,
-                                        request.encoder,
-                                        request.output,
-                                        plain_start,
-                                        plain_count,
-                                        request.clear_color,
-                                        first_batch,
-                                        width,
-                                        height,
-                                    )?;
-                                    first_batch = false;
-                                }
-                                if styled_count > 0 {
-                                    self.render_styled_text_instance_range(
-                                        device,
-                                        request.encoder,
-                                        request.output,
-                                        styled_start,
-                                        styled_count,
-                                        request.clear_color,
-                                        first_batch,
-                                        width,
-                                        height,
-                                    )?;
-                                    first_batch = false;
-                                }
-                            }
-                            text_range_idx += 1;
-                        }
-                    }
-                    RenderBatch::VibrantText(_) => {
-                        // Find the pre-computed ranges for this vibrant text batch
-                        if vibrant_range_idx < vibrant_batch_ranges.len() {
-                            let (range_batch_idx, start, count, ref config) = vibrant_batch_ranges[vibrant_range_idx];
-                            if range_batch_idx == batch_idx && count > 0 {
-                                // Blit current output to scene texture for backdrop sampling
-                                self.blit_output_to_scene(device, queue, request.encoder, request.output, width, height)?;
+            // Convert batch ranges to executor format
+            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
-                                // Render vibrant text instances from pre-accumulated buffer
-                                self.render_vibrant_text_instance_range(
-                                    device,
-                                    request.encoder,
-                                    request.output,
-                                    start,
-                                    count,
-                                    config,
-                                    first_batch,
-                                    width,
-                                    height,
-                                )?;
-                                first_batch = false;
-                            }
-                            vibrant_range_idx += 1;
-                        }
-                    }
-                    RenderBatch::TextureQuad { target_index, dest_rect, opacity, corner_radii, content_size, .. } => {
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                        let target = resources.view_tree_targets.get(*target_index);
-                        // Compute source UV rect based on content size vs actual texture size
-                        // Both are in logical pixels (RTT textures are rendered at 1x)
-                        let source_rect = [
-                            0.0,
-                            0.0,
-                            content_size[0] / target.width as f32,
-                            content_size[1] / target.height as f32,
-                        ];
-                        resources.blit_pipeline.encode_positioned(
-                            request.encoder,
-                            device,
-                            &BlitPositionedParams {
-                                source: &target.view,
-                                target: request.output,
-                                source_rect,
-                                dest_rect: [
-                                    dest_rect[0] * scale,
-                                    dest_rect[1] * scale,
-                                    dest_rect[2] * scale,
-                                    dest_rect[3] * scale,
-                                ],
-                                viewport_size: [width as f32, height as f32],
-                                opacity: *opacity,
-                                corner_radii: [
-                                    corner_radii[0] * scale,
-                                    corner_radii[1] * scale,
-                                    corner_radii[2] * scale,
-                                    corner_radii[3] * scale,
-                                ],
-                                clear: first_batch,
-                            },
-                        );
-                        first_batch = false;
-                    }
-                }
-            }
+            // Build execution context
+            let ctx = ExecutionContext {
+                sorted_data: &render_data,
+                text_ranges,
+                push_constants,
+                clear_color: request.clear_color,
+                texture: request.texture,
+                damage: request.damage.copied(),
+                blit_source_rects: Vec::new(), // No backdrop regions in simple path
+                composite_physical_rects: Vec::new(),
+                composite_scissor_rects: Vec::new(),
+                composite_source_rects: Vec::new(),
+                composite_corner_radii: Vec::new(),
+            };
 
-            // If no batches were rendered, clear the screen
-            if first_batch {
-                let _render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Clear Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: request.output,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(request.clear_color),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-            }
+            // Build and execute the render plan (with caching)
+            let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Simple) {
+                cached.clone()
+            } else {
+                let new_plan = self.plan_simple(request.clear_color, &render_data);
+                self.state.cache_plan(new_plan.clone(), CachedPlanType::Simple);
+                new_plan
+            };
+            self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
         }
 
         // Non-text feature: just render quads
         #[cfg(not(feature = "text"))]
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let count = resources.background_buffer.len();
@@ -880,14 +681,13 @@ impl Compositor {
 
     /// Renders a frame with feedback effects.
     ///
-    /// This method handles the feedback rendering pipeline:
-    /// 1. Clear scene target
-    /// 2. Blit transformed previous feedback to scene (as base layer)
-    /// 3. Render current frame content (quads + text interleaved by z-index) on top
-    /// 4. Copy scene to output
-    /// 5. Swap feedback buffers for next frame
+    /// This method handles the feedback rendering pipeline using the unified executor:
+    /// 1. Transform the previous frame's feedback buffer (zoom, rotate, warp, fade)
+    /// 2. Render current frame content on top of the transformed feedback
+    /// 3. Blit the result to the output
+    /// 4. Swap feedback buffers for next frame
     ///
-    /// Uses unified batching to interleave quads and text by z-index.
+    /// Uses unified batching to interleave quads and text by z-index (painter's algorithm).
     fn render_with_feedback(
         &mut self,
         device: &wgpu::Device,
@@ -905,11 +705,9 @@ impl Compositor {
             self.state.surface_format
         );
 
-        // Get feedback configuration
-        let feedback_config = self.state.feedback_config
+        // Validate feedback is enabled
+        let _ = self.state.feedback_config
             .ok_or(CompositorError::RenderFailed("Feedback not enabled".to_string()))?;
-        let needs_clear = self.state.feedback_needs_clear;
-        let current_buffer = self.state.feedback_buffer_index;
 
         // Prepare push constants for SDF pipeline
         let push_constants = SdfPushConstants::new(
@@ -919,17 +717,16 @@ impl Compositor {
         );
 
         // =========================================================================
-        // Unified rendering: interleave quads and text by z-index (painter's algorithm)
+        // UNIFIED EXECUTOR-BASED FEEDBACK RENDERING
         // =========================================================================
         #[cfg(feature = "text")]
-        {
+        let (render_data, text_ranges) = {
             use crate::compositor::state::{RenderBatch, SortedRenderData};
 
             // Include ALL text (vibrant and non-vibrant) in z-sorted batches
             let all_text = std::mem::take(&mut self.state.queued_text);
 
             // Sort all items by z-index and group into batches
-            // Vibrant text will be separated into VibrantText batches by from_items()
             let mut render_data = SortedRenderData::from_items(instances, all_text);
 
             // Inject pending RTT composites as TextureQuad batches (from Frame API)
@@ -958,108 +755,45 @@ impl Compositor {
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
-                );
+                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
-            // PRE-PASS: Accumulate ALL text glyph instances BEFORE any render passes
-            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+            // PRE-PASS: Accumulate ALL text glyph instances using shared helpers
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
 
+            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
+            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                if let RenderBatch::Text(text_items) = batch {
-                    let plain_start = self.state.scaled_text_buffer.len() as u32;
-                    let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-
-                    for text in text_items {
+                match batch {
+                    RenderBatch::Text(texts) => {
+                        let plain_start = self.state.scaled_text_buffer.len() as u32;
+                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-                        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-                        let buffer = if let Some(max_width) = text.max_width {
-                            text_renderer.create_buffer_with_width(&text.content, text.font_size, text.line_height, max_width)
-                        } else {
-                            text_renderer.create_buffer(&text.content, text.font_size, text.line_height)
-                        };
-
-                        let z = text.z_index;
-
-                        if let Some(style) = text.style {
-                            let instances = text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, text.position, style);
-                            if (scale - 1.0).abs() >= 0.001 {
-                                self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
-                                    let mut scaled = i.scaled(scale);
-                                    scaled.z_index[0] = z;
-                                    scaled
-                                }));
-                            } else {
-                                self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                                    i.z_index[0] = z;
-                                    i
-                                }));
-                            }
-                        } else {
-                            let instances = text_renderer.prepare_buffer(&buffer, glyph_atlas, queue, text.position, text.color.into());
-                            if (scale - 1.0).abs() >= 0.001 {
-                                self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
-                                    let mut scaled = i.scaled(scale);
-                                    scaled.z_index[0] = z;
-                                    scaled
-                                }));
-                            } else {
-                                self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                                    i.z_index[0] = z;
-                                    i
-                                }));
-                            }
+                        for text in texts {
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
+                        }
+                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
+                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
+                        if plain_count > 0 || styled_count > 0 {
+                            text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
                         }
                     }
-
-                    let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                    let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                    if plain_count > 0 || styled_count > 0 {
-                        text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
-                    }
-                } else if let RenderBatch::VibrantText(text_items) = batch {
-                    let vibrant_start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                    let config = text_items.first()
-                        .and_then(|t| t.vibrant)
-                        .unwrap_or_default();
-
-                    for text in text_items {
+                    RenderBatch::VibrantText(texts) => {
+                        let start = self.state.scaled_vibrant_text_buffer.len() as u32;
+                        let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-                        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-
-                        let buffer = if let Some(max_width) = text.max_width {
-                            text_renderer.create_buffer_with_width(&text.content, text.font_size, text.line_height, max_width)
-                        } else {
-                            text_renderer.create_buffer(&text.content, text.font_size, text.line_height)
-                        };
-
-                        let instances = text_renderer.prepare_buffer(&buffer, glyph_atlas, queue, text.position, text.color.into());
-
-                        let z = text.z_index;
-                        if (scale - 1.0).abs() >= 0.001 {
-                            self.state.scaled_vibrant_text_buffer.extend(instances.iter().map(|i| {
-                                let mut scaled = i.scaled(scale);
-                                scaled.z_index[0] = z;
-                                scaled
-                            }));
-                        } else {
-                            self.state.scaled_vibrant_text_buffer.extend(instances.into_iter().map(|mut i| {
-                                i.z_index[0] = z;
-                                i
-                            }));
+                        for text in texts {
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
+                        }
+                        let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
+                        if count > 0 {
+                            vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-
-                    let vibrant_count = self.state.scaled_vibrant_text_buffer.len() as u32 - vibrant_start;
-                    if vibrant_count > 0 {
-                        vibrant_batch_ranges.push((batch_idx, vibrant_start, vibrant_count, config));
-                    }
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
@@ -1097,267 +831,58 @@ impl Compositor {
                 queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
             }
 
-            // Step 1: Apply feedback transform to target buffer
-            {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let feedback_pipeline = resources.feedback_pipeline.as_ref()
-                    .ok_or(CompositorError::RenderFailed("Feedback pipeline not initialized".to_string()))?;
-
-                let (source_view, target_view) = if current_buffer == 0 {
-                    (
-                        resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback texture A not initialized".to_string()))?,
-                        resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback texture B not initialized".to_string()))?,
-                    )
-                } else {
-                    (
-                        resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback texture B not initialized".to_string()))?,
-                        resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback texture A not initialized".to_string()))?,
-                    )
-                };
-
-                if needs_clear {
-                    let _clear_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Feedback Initial Clear"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(request.clear_color),
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                } else {
-                    {
-                        let _clear_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Feedback Clear Pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: target_view,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(request.clear_color),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                                depth_slice: None,
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                        });
-                    }
-                    feedback_pipeline.encode_feedback(
-                        request.encoder,
-                        queue,
-                        device,
-                        &FeedbackPassParams {
-                            source: source_view,
-                            target: target_view,
-                            config: &feedback_config,
-                        },
-                    );
-                }
-            }
-
-            // Step 2: Render batches interleaved by z-order (to target buffer)
-            let mut text_range_idx = 0;
-            let mut vibrant_range_idx = 0;
-            let stored_queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
-            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                        feedback::render_quad_batch_to_feedback_target(
-                            resources,
-                            request.encoder,
-                            current_buffer,
-                            *start,
-                            *count,
-                            &push_constants,
-                            request.texture,
-                        )?;
-                    }
-                    RenderBatch::Text(_) => {
-                        if text_range_idx < text_batch_ranges.len() {
-                            let (range_batch_idx, plain_start, plain_count, styled_start, styled_count) = text_batch_ranges[text_range_idx];
-                            if range_batch_idx == batch_idx {
-                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                                if plain_count > 0 {
-                                    feedback::render_text_instance_range_to_feedback_target(resources, &stored_queue, device, request.encoder, current_buffer, plain_start, plain_count, width, height)?;
-                                }
-                                if styled_count > 0 {
-                                    feedback::render_styled_text_instance_range_to_feedback_target(resources, &stored_queue, device, request.encoder, current_buffer, styled_start, styled_count, width, height)?;
-                                }
-                            }
-                            text_range_idx += 1;
-                        }
-                    }
-                    RenderBatch::VibrantText(_) => {
-                        if vibrant_range_idx < vibrant_batch_ranges.len() {
-                            let (range_batch_idx, start, count, ref config) = vibrant_batch_ranges[vibrant_range_idx];
-                            if range_batch_idx == batch_idx && count > 0 {
-                                // Blit current feedback target to scene texture for backdrop sampling
-                                let target_view = {
-                                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                                    if current_buffer == 0 {
-                                        resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?.clone()
-                                    } else {
-                                        resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?.clone()
-                                    }
-                                };
-                                self.blit_output_to_scene(device, queue, request.encoder, &target_view, width, height)?;
-
-                                // Render vibrant text to feedback target
-                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                                feedback::render_vibrant_text_instance_range_to_feedback_target(
-                                    resources,
-                                    &stored_queue,
-                                    device,
-                                    request.encoder,
-                                    current_buffer,
-                                    start,
-                                    count,
-                                    config,
-                                    width,
-                                    height,
-                                )?;
-                            }
-                            vibrant_range_idx += 1;
-                        }
-                    }
-                    RenderBatch::TextureQuad { .. } => {
-                        // TextureQuad in feedback path not yet implemented
-                        log::debug!("TextureQuad batch skipped in feedback render path");
-                    }
-                }
-            }
-
-            // Step 3: Copy target buffer to output
-            {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let target_view = if current_buffer == 0 {
-                    resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback texture B not initialized".to_string()))?
-                } else {
-                    resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback texture A not initialized".to_string()))?
-                };
-                resources.blit_pipeline.encode_copy(
-                    request.encoder,
-                    queue,
-                    device,
-                    &BlitCopyParams {
-                        source: target_view,
-                        target: request.output,
-                        viewport_width: width,
-                        viewport_height: height,
-                        tint: [1.0, 1.0, 1.0, 1.0],
-                        clear: true,
-                        scissor_rect: None,
-                        source_rect: None,
-                        corner_radii: [0.0; 4],
-                    },
-                );
-            }
-
-            // Update state for next frame
-            self.state.feedback_needs_clear = false;
-            self.state.feedback_buffer_index = 1 - current_buffer;
-        }
+            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
+            (render_data, text_ranges)
+        };
 
         // Non-text feature path
         #[cfg(not(feature = "text"))]
-        {
+        let (render_data, text_ranges) = {
+            use crate::compositor::state::SortedRenderData;
+            use std::collections::HashMap;
+
+            let render_data = SortedRenderData::from_items(instances, Vec::new());
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
+            self.state.scale_and_upload_to_buffer_with_z_range(
+                queue,
+                &mut resources.background_buffer,
+                &render_data.sorted_quads,
+                Some(render_data.min_z),
+                Some(render_data.max_z),
+            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let text_ranges: HashMap<usize, TextBatchRange> = HashMap::new();
+            (render_data, text_ranges)
+        };
 
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let feedback_pipeline = resources.feedback_pipeline.as_ref()
-                .ok_or(CompositorError::RenderFailed("Feedback pipeline not initialized".to_string()))?;
+        // Build and execute render plan (with caching)
+        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Feedback) {
+            cached.clone()
+        } else {
+            let new_plan = self.plan_feedback(request.clear_color, &render_data);
+            self.state.cache_plan(new_plan.clone(), CachedPlanType::Feedback);
+            new_plan
+        };
 
-            let (source_view, target_view) = if current_buffer == 0 {
-                (resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?,
-                 resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?)
-            } else {
-                (resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?,
-                 resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?)
-            };
+        let ctx = ExecutionContext {
+            sorted_data: &render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+            push_constants,
+            clear_color: request.clear_color,
+            texture: request.texture,
+            damage: request.damage.copied(),
+            blit_source_rects: Vec::new(), // No backdrop regions in feedback path
+            composite_physical_rects: Vec::new(),
+            composite_scissor_rects: Vec::new(),
+            composite_source_rects: Vec::new(),
+            composite_corner_radii: Vec::new(),
+        };
 
-            if needs_clear {
-                let _clear_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Feedback Initial Clear"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target_view,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(request.clear_color), store: wgpu::StoreOp::Store },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-            } else {
-                {
-                    let _clear_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Feedback Clear Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(request.clear_color), store: wgpu::StoreOp::Store },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                }
-                feedback_pipeline.encode_feedback(request.encoder, queue, device, &FeedbackPassParams {
-                    source: source_view,
-                    target: target_view,
-                    config: &feedback_config,
-                });
-            }
+        self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
 
-            let count = resources.background_buffer.len();
-            if count > 0 {
-                let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Feedback Content Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target_view,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                let tex_bind_group = request.texture.unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
-                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                render_pass.set_bind_group(0, tex_bind_group, &[]);
-                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                render_pass.draw(0..6, 0..count as u32);
-            }
-
-            resources.blit_pipeline.encode_copy(request.encoder, queue, device, &BlitCopyParams {
-                source: target_view,
-                target: request.output,
-                viewport_width: width,
-                viewport_height: height,
-                tint: [1.0, 1.0, 1.0, 1.0],
-                clear: true,
-                scissor_rect: None,
-                source_rect: None,
-                corner_radii: [0.0; 4],
-            });
-
-            self.state.feedback_needs_clear = false;
-            self.state.feedback_buffer_index = 1 - current_buffer;
-        }
+        // Update state for next frame
+        self.state.feedback_needs_clear = false;
+        self.state.feedback_buffer_index = 1 - self.state.feedback_buffer_index;
 
         Ok(())
     }
@@ -1457,12 +982,13 @@ impl Compositor {
         }
 
         // =========================================================================
-        // BUFFER UPLOAD: Each render stage uses its own buffer
+        // UNIFIED EXECUTOR-BASED BACKDROP RENDERING
         // =========================================================================
-        // Using separate buffers eliminates the timing-dependent overwrite bug
-        // that occurred when background and foreground shared a single buffer.
+        // This implementation uses the unified render plan/executor architecture.
+        // All quads are combined into a single SortedRenderData and filtered by
+        // z-threshold using ContentSelector during plan execution.
 
-        // Prepare push constants for SDF pipeline (with optional cursor for late-latching)
+        // Prepare push constants for SDF pipeline
         let push_constants = SdfPushConstants::new(
             [width as f32, height as f32],
             time,
@@ -1470,43 +996,39 @@ impl Compositor {
         );
 
         // =========================================================================
-        // Unified batching: partition text by z relative to backdrop regions
+        // Combine all quads into unified SortedRenderData
         // =========================================================================
+        // NOTE: z-offset calculation is now handled automatically in
+        // SortedRenderData::from_items() based on RenderLayer. Quads with
+        // RenderLayer::Foreground (set by .needs_backdrop() or .layer()) are
+        // automatically offset to ensure clean separation from Background.
         #[cfg(feature = "text")]
-        let (bg_text_ranges, fg_text_ranges, bg_vibrant_ranges, fg_vibrant_ranges, bg_render_data, fg_render_data) = {
+        let (render_data, text_ranges) = {
             use crate::compositor::state::{RenderBatch, SortedRenderData};
 
-            // Get min z-index of foreground (backdrop) quads to partition text
-            let min_backdrop_z = foreground_instances
-                .iter()
-                .map(|q| q.position[2])
-                .fold(f32::INFINITY, f32::min);
+            // Combine all quads - layer-based z-adjustment happens in from_items()
+            let mut all_quads = instances.to_vec();
+            all_quads.extend_from_slice(foreground_instances);
 
-            // Partition ALL text by z relative to backdrop (including vibrant)
-            // from_items() will separate vibrant text into VibrantText batches internally
+            // Get all text
             let all_text = std::mem::take(&mut self.state.queued_text);
-            let (background_text, foreground_text): (Vec<_>, Vec<_>) = all_text
-                .into_iter()
-                .partition(|t| t.z_index < min_backdrop_z);
 
-            // Create sorted render data for background and foreground
-            let bg_render_data = SortedRenderData::from_items(instances, background_text);
-            let fg_render_data = SortedRenderData::from_items(foreground_instances, foreground_text);
+            // Create unified sorted render data
+            let render_data = SortedRenderData::from_items(&all_quads, all_text);
 
-            // Clear text buffers and pre-accumulate ALL text instances before any render passes
+            // Clear text buffers and accumulate ALL text instances
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
 
             let scale = self.state.scale_factor;
-
-            // Get mutable resources reference for text accumulation
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
 
-            // Accumulate background text, track ranges per batch (including vibrant)
-            let mut bg_text_ranges: Vec<(u32, u32, u32, u32)> = Vec::new(); // (plain_start, plain_count, styled_start, styled_count)
-            let mut bg_vibrant_ranges: Vec<(u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
-            for batch in &bg_render_data.batches {
+            // Track text ranges per batch for executor
+            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
+            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+
+            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
                     RenderBatch::Text(texts) => {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
@@ -1516,7 +1038,7 @@ impl Compositor {
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
                         let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        bg_text_ranges.push((plain_start, plain_count, styled_start, styled_count));
+                        text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
                     }
                     RenderBatch::VibrantText(texts) => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
@@ -1526,733 +1048,205 @@ impl Compositor {
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
-                            bg_vibrant_ranges.push((start, count, config));
+                            vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } => {}
-                    RenderBatch::TextureQuad { .. } => {} // No text accumulation needed
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
-            // Accumulate foreground text, track ranges per batch (including vibrant)
-            let mut fg_text_ranges: Vec<(u32, u32, u32, u32)> = Vec::new();
-            let mut fg_vibrant_ranges: Vec<(u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
-            for batch in &fg_render_data.batches {
-                match batch {
-                    RenderBatch::Text(texts) => {
-                        let plain_start = self.state.scaled_text_buffer.len() as u32;
-                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-                        for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
-                        }
-                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        fg_text_ranges.push((plain_start, plain_count, styled_start, styled_count));
-                    }
-                    RenderBatch::VibrantText(texts) => {
-                        let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
-                        for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
-                        }
-                        let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
-                        if count > 0 {
-                            fg_vibrant_ranges.push((start, count, config));
-                        }
-                    }
-                    RenderBatch::Quads { .. } => {}
-                    RenderBatch::TextureQuad { .. } => {} // No text accumulation needed
-                }
-            }
+            // Normalize z_index values for all text
+            let min_z = render_data.min_z;
+            let max_z = render_data.max_z;
 
-            // Normalize z_index values for both background and foreground
-            // Use combined z range for consistent normalization across all text
-            let min_z = bg_render_data.min_z.min(fg_render_data.min_z);
-            let max_z = bg_render_data.max_z.max(fg_render_data.max_z);
-
-            // Normalize and upload plain text instances
             if !self.state.scaled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_text_buffer {
                     inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
-
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
                 let buffer_capacity = self.state.buffer_capacity;
                 let total_instances = self.state.scaled_text_buffer.len().min(buffer_capacity);
-
-                queue.write_buffer(
-                    text_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]),
-                );
+                queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]));
             }
 
-            // Normalize and upload styled text instances
             if !self.state.scaled_styled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_styled_text_buffer {
                     inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
-
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
                 let buffer_capacity = self.state.buffer_capacity;
                 let total_instances = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
-
-                queue.write_buffer(
-                    styled_text_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]),
-                );
+                queue.write_buffer(styled_text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]));
             }
 
-            // Normalize and upload vibrant text instances
             if !self.state.scaled_vibrant_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_vibrant_text_buffer {
                     inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                 }
-
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
                 let buffer_capacity = self.state.buffer_capacity;
                 let total_instances = self.state.scaled_vibrant_text_buffer.len().min(buffer_capacity);
-
-                queue.write_buffer(
-                    vibrant_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]),
-                );
+                queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]));
             }
 
-            (bg_text_ranges, fg_text_ranges, bg_vibrant_ranges, fg_vibrant_ranges, bg_render_data, fg_render_data)
+            // Convert to executor text_ranges format
+            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
+
+            (render_data, text_ranges)
         };
 
         #[cfg(not(feature = "text"))]
-        let (bg_text_ranges, fg_text_ranges, bg_vibrant_ranges, fg_vibrant_ranges, bg_render_data, fg_render_data) = {
+        let (render_data, text_ranges) = {
             use crate::compositor::state::SortedRenderData;
-            (
-                Vec::<(u32, u32, u32, u32)>::new(),
-                Vec::<(u32, u32, u32, u32)>::new(),
-                Vec::<(u32, u32, crate::compositor::state::VibrantTextConfig)>::new(),
-                Vec::<(u32, u32, crate::compositor::state::VibrantTextConfig)>::new(),
-                SortedRenderData::from_items(instances, Vec::new()),
-                SortedRenderData::from_items(foreground_instances, Vec::new()),
-            )
+            use std::collections::HashMap;
+
+            let mut all_quads = instances.to_vec();
+            all_quads.extend_from_slice(foreground_instances);
+            let render_data = SortedRenderData::from_items(&all_quads, Vec::new());
+            let text_ranges: HashMap<usize, TextBatchRange> = HashMap::new();
+            (render_data, text_ranges)
         };
 
-        // Upload background quads to dedicated buffer (must use sorted data to match batch indices)
+        // Upload unified quads to background_buffer (used by executor's render_content)
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, &bg_render_data.sorted_quads);
-        }
-
-        // Upload foreground quads to dedicated buffer (must use sorted data to match batch indices)
-        {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, &fg_render_data.sorted_quads);
-        }
-
-        // =========================================================================
-        // Pass 1a: Render background with unified batching to OUTPUT
-        // =========================================================================
-        // NOTE: We render to output first because blitting scene→swapchain doesn't
-        // work reliably on all platforms. This ensures the background is visible.
-        {
-            use crate::compositor::state::RenderBatch;
-            let mut first_batch = true;
-            let mut text_batch_idx = 0;
-
-            for batch in &bg_render_data.batches {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        if *count > 0 {
-                            // Render quad batch
-                            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                            let tex_bind_group = request.texture.unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
-
-                            let load_op = if first_batch {
-                                wgpu::LoadOp::Clear(request.clear_color)
-                            } else {
-                                wgpu::LoadOp::Load
-                            };
-
-                            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some("Lumina Background Quads to Output"),
-                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                    view: request.output,
-                                    resolve_target: None,
-                                    ops: wgpu::Operations {
-                                        load: load_op,
-                                        store: wgpu::StoreOp::Store,
-                                    },
-                                    depth_slice: None,
-                                })],
-                                depth_stencil_attachment: None,
-                                timestamp_writes: None,
-                                occlusion_query_set: None,
-                            });
-
-                            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                            render_pass.set_bind_group(0, tex_bind_group, &[]);
-                            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                            render_pass.draw(0..6, *start..(*start + *count));
-
-                            first_batch = false;
-                        }
-                    }
-                    RenderBatch::Text(_) => {
-                        #[cfg(feature = "text")]
-                        if text_batch_idx < bg_text_ranges.len() {
-                            let (plain_start, plain_count, styled_start, styled_count) = bg_text_ranges[text_batch_idx];
-
-                            if plain_count > 0 {
-                                self.render_text_instance_range(
-                                    device, request.encoder, request.output,
-                                    plain_start, plain_count,
-                                    request.clear_color, first_batch, width, height,
-                                )?;
-                                first_batch = false;
-                            }
-
-                            if styled_count > 0 {
-                                self.render_styled_text_instance_range(
-                                    device, request.encoder, request.output,
-                                    styled_start, styled_count,
-                                    request.clear_color, first_batch, width, height,
-                                )?;
-                                first_batch = false;
-                            }
-
-                            text_batch_idx += 1;
-                        }
-                    }
-                    RenderBatch::VibrantText(_) => {
-                        // Vibrant text z-interleaving in backdrop path not yet implemented
-                        log::debug!("VibrantText batch skipped in render_with_backdrop_internal bg pass");
-                    }
-                    RenderBatch::TextureQuad { .. } => {
-                        // TextureQuad in backdrop bg pass not yet implemented
-                        log::debug!("TextureQuad batch skipped in render_with_backdrop_internal bg pass");
-                    }
-                }
-            }
-
-            // Clear if no batches were rendered
-            if first_batch {
-                let _render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Background Clear"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: request.output,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(request.clear_color),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-            }
-        }
-
-        // =========================================================================
-        // Pass 1b: Render background with unified batching to scene texture
-        // =========================================================================
-        // We need scene texture for blur regions to sample from
-        {
-            use crate::compositor::state::RenderBatch;
-            let mut first_batch = true;
-            let mut text_batch_idx = 0;
-
-            // Get scene view for rendering
-            let scene_view = {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                // Clone the view reference - we can't hold it across the loop
-                resources.render_targets.scene.view.clone()
-            };
-
-            for batch in &bg_render_data.batches {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        if *count > 0 {
-                            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                            let tex_bind_group = request.texture.unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
-
-                            let load_op = if first_batch {
-                                wgpu::LoadOp::Clear(request.clear_color)
-                            } else {
-                                wgpu::LoadOp::Load
-                            };
-
-                            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some("Lumina Background Quads to Scene"),
-                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                    view: &scene_view,
-                                    resolve_target: None,
-                                    ops: wgpu::Operations {
-                                        load: load_op,
-                                        store: wgpu::StoreOp::Store,
-                                    },
-                                    depth_slice: None,
-                                })],
-                                depth_stencil_attachment: None,
-                                timestamp_writes: None,
-                                occlusion_query_set: None,
-                            });
-
-                            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                            render_pass.set_bind_group(0, tex_bind_group, &[]);
-                            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                            render_pass.draw(0..6, *start..(*start + *count));
-
-                            first_batch = false;
-                        }
-                    }
-                    RenderBatch::Text(_) => {
-                        #[cfg(feature = "text")]
-                        if text_batch_idx < bg_text_ranges.len() {
-                            let (plain_start, plain_count, styled_start, styled_count) = bg_text_ranges[text_batch_idx];
-
-                            if plain_count > 0 {
-                                self.render_text_instance_range(
-                                    device, request.encoder, &scene_view,
-                                    plain_start, plain_count,
-                                    request.clear_color, first_batch, width, height,
-                                )?;
-                                first_batch = false;
-                            }
-
-                            if styled_count > 0 {
-                                self.render_styled_text_instance_range(
-                                    device, request.encoder, &scene_view,
-                                    styled_start, styled_count,
-                                    request.clear_color, first_batch, width, height,
-                                )?;
-                                first_batch = false;
-                            }
-
-                            text_batch_idx += 1;
-                        }
-                    }
-                    RenderBatch::VibrantText(_) => {
-                        // Vibrant text z-interleaving in backdrop scene pass not yet implemented
-                        log::debug!("VibrantText batch skipped in render_with_backdrop_internal scene pass");
-                    }
-                    RenderBatch::TextureQuad { .. } => {
-                        // TextureQuad in backdrop scene pass not yet implemented
-                        log::debug!("TextureQuad batch skipped in render_with_backdrop_internal scene pass");
-                    }
-                }
-            }
-
-            // Clear scene if no batches were rendered
-            if first_batch {
-                let _render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Scene Clear"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &scene_view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(request.clear_color),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-            }
-        }
-
-        // =========================================================================
-        // Phase 1: Blit each region's expanded area to its dedicated blur target
-        // =========================================================================
-        let mut expanded_rects = Vec::with_capacity(backdrop.regions.len());
-        for (i, region) in backdrop.regions.iter().enumerate() {
-            let config = &region.config;
-
-            // Calculate expanded rect with padding for clean blur edges
-            let expanded = ExpandedRect::new(
-                region.rect,
-                config.blur_radius,
-                (logical_width, logical_height),
-            );
-            expanded_rects.push(expanded);
-
-            // Source UV rect: sample just this region from the scene texture
-            let source_uv = expanded.source_uv_rect((logical_width, logical_height));
-
-            // Blit scene[expanded_rect] → pool.blur_a[i]
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let scene_view = &resources.render_targets.scene.view;
-            let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let (pool_w, pool_h) = pool.size();
-
-            resources.blit_pipeline.encode_copy_isolated(
-                request.encoder,
+            self.state.scale_and_upload_to_buffer_with_z_range(
                 queue,
-                device,
-                &BlitCopyParams {
-                    source: scene_view,
-                    target: pool.blur_a_view(i),
-                    viewport_width: pool_w,
-                    viewport_height: pool_h,
-                    tint: [1.0, 1.0, 1.0, 1.0],
-                    clear: true,
-                    scissor_rect: None,
-                    source_rect: Some(source_uv),
-                    corner_radii: [0.0; 4],
-                },
-            );
+                &mut resources.background_buffer,
+                &render_data.sorted_quads,
+                Some(render_data.min_z),
+                Some(render_data.max_z),
+            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
         }
 
         // =========================================================================
-        // Phase 2: Blur each region's target
+        // Prepare material uniforms for all regions (must complete before execution)
         // =========================================================================
-        let mut blur_results_in_a = Vec::with_capacity(backdrop.regions.len());
-        for (i, region) in backdrop.regions.iter().enumerate() {
-            let config = &region.config;
-
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let blur_a = pool.blur_a_view(i);
-            let blur_b = pool.blur_b_view(i);
-
-            // Helper closure to apply Kawase blur (used as fallback for Gaussian/DualFilter)
-            let apply_kawase = |encoder: &mut wgpu::CommandEncoder| -> bool {
-                if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
-                    let iterations = KawasePipeline::radius_to_iterations(config.blur_radius);
-                    kawase_pipeline.encode_blur_isolated(
-                        encoder,
-                        device,
-                        blur_a,
-                        blur_b,
-                        blur_width,
-                        blur_height,
-                        iterations,
-                        config.linear_space,
-                    )
-                } else {
-                    log::warn!("No blur pipeline available - backdrop blur disabled");
-                    true // No blur applied, result stays in A
-                }
-            };
-
-            let result_in_a = match config.algorithm {
-                BlurAlgorithm::Gaussian => {
-                    if let Some(ref blur_pipeline) = resources.blur_pipeline {
-                        let sigma = config.blur_radius;
-
-                        blur_pipeline.encode_horizontal_pass(
-                            request.encoder,
-                            queue,
-                            device,
-                            &BlurPassParams {
-                                source: blur_a,
-                                target: blur_b,
-                                width: blur_width,
-                                height: blur_height,
-                                sigma,
-                            },
-                        );
-                        blur_pipeline.encode_vertical_pass(
-                            request.encoder,
-                            queue,
-                            device,
-                            &BlurPassParams {
-                                source: blur_b,
-                                target: blur_a,
-                                width: blur_width,
-                                height: blur_height,
-                                sigma,
-                            },
-                        );
-                        true
-                    } else {
-                        // Fall back to Kawase when Gaussian pipeline not available
-                        log::debug!("Gaussian blur pipeline not available, falling back to Kawase");
-                        apply_kawase(request.encoder)
-                    }
-                }
-                BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => {
-                    // Use Kawase for both (DualFilter falls back to Kawase in per-region mode)
-                    apply_kawase(request.encoder)
-                }
-            };
-            blur_results_in_a.push(result_in_a);
-        }
-
-        // =========================================================================
-        // Phase 3: Composite each region to the output
-        // =========================================================================
-
-        // Pre-compute all region data for uniform preparation
-        let region_data: Vec<_> = backdrop.regions.iter().enumerate().map(|(i, region)| {
-            let config = &region.config;
-            let expanded = &expanded_rects[i];
-
-            let (rx, ry, rw, rh) = region.bounds();
-
-            // Scale original rect to physical pixels for SDF clip masking
-            let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
-            let physical_rect = [
-                physical_rect_f[0] as u32,
-                physical_rect_f[1] as u32,
-                physical_rect_f[2].ceil() as u32,
-                physical_rect_f[3].ceil() as u32,
-            ];
-
-            // Calculate scissor rect - expanded when displacement is enabled
-            // The scissor rect allows pixels to be rendered; the SDF mask clips to rounded corners
-            let scissor_rect = if config.displacement_strength > 0.001 {
-                // Calculate displacement padding in pixels (same formula as ExpandedRect)
-                let max_uv_displacement = config.displacement_strength
-                    * config.displacement_ior.max(1.0);
-                let region_size = rw.max(rh);
-                let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
-                let padding = displacement_padding * scale;
-
-                // Expand scissor rect by displacement padding, clamped to viewport
-                let sx = (physical_rect_f[0] - padding).max(0.0);
-                let sy = (physical_rect_f[1] - padding).max(0.0);
-                let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(width as f32);
-                let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(height as f32);
-                [sx as u32, sy as u32, (sr - sx).ceil() as u32, (sb - sy).ceil() as u32]
-            } else {
-                physical_rect
-            };
-
-            // Calculate adjusted source_rect that compensates for scissor position
-            // Use the expanded scissor rect for proper UV mapping
-            let scissor_rect_f = [
-                scissor_rect[0] as f32,
-                scissor_rect[1] as f32,
-                scissor_rect[2] as f32,
-                scissor_rect[3] as f32,
-            ];
-            let adjusted_source_rect = expanded
-                .adjusted_source_rect_for_scissor(scissor_rect_f, (width as f32, height as f32));
-
-            // Scale corner radii to physical pixels
-            let physical_corner_radii = [
-                region.corner_radii[0] * scale,
-                region.corner_radii[1] * scale,
-                region.corner_radii[2] * scale,
-                region.corner_radii[3] * scale,
-            ];
-
-            // Get composite UV rect for displacement calculations
-            // This maps local (0-1) coordinates to blur texture UV coordinates
-            // xy = offset (where original region starts in blur texture)
-            // zw = scale (size of original region / expanded region)
-            let composite_uv = expanded.composite_uv_rect();
-            let composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
-
-            (config, physical_rect, scissor_rect, adjusted_source_rect, physical_corner_radii, composite_uv_scale)
+        let expanded_rects: Vec<_> = backdrop.regions.iter().map(|region| {
+            ExpandedRect::new(region.rect, region.config.blur_radius, (logical_width, logical_height))
         }).collect();
 
-        // Prepare all region uniforms upfront to avoid race condition
-        // (All uniform writes must complete before any render passes execute)
+        // Calculate position-dependent data for each region.
+        // These are used both for uniforms AND for the ExecutionContext (to handle cached plans).
+        let mut composite_physical_rects: Vec<[u32; 4]> = Vec::with_capacity(backdrop.regions.len());
+        let mut composite_scissor_rects: Vec<[u32; 4]> = Vec::with_capacity(backdrop.regions.len());
+        let mut composite_source_rects: Vec<[f32; 4]> = Vec::with_capacity(backdrop.regions.len());
+        let mut composite_corner_radii: Vec<[f32; 4]> = Vec::with_capacity(backdrop.regions.len());
+
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             if let Some(ref material_pipeline) = resources.material_pipeline {
                 use crate::backend::pipelines::MaterialUniforms;
 
-                let uniforms: Vec<_> = region_data.iter().map(|(config, physical_rect, _scissor_rect, adjusted_source_rect, physical_corner_radii, composite_uv_scale)| {
+                let uniforms: Vec<_> = backdrop.regions.iter().enumerate().map(|(i, region)| {
+                    let config = &region.config;
+                    let expanded = &expanded_rects[i];
+                    let (rx, ry, rw, rh) = region.bounds();
+
+                    let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
+                    let physical_rect = [
+                        physical_rect_f[0] as u32,
+                        physical_rect_f[1] as u32,
+                        physical_rect_f[2].ceil() as u32,
+                        physical_rect_f[3].ceil() as u32,
+                    ];
+
+                    let scissor_rect = if config.displacement_strength > 0.001 {
+                        let max_uv_displacement = config.displacement_strength * config.displacement_ior.max(1.0);
+                        let region_size = rw.max(rh);
+                        let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
+                        let padding = displacement_padding * scale;
+                        let sx = (physical_rect_f[0] - padding).max(0.0);
+                        let sy = (physical_rect_f[1] - padding).max(0.0);
+                        let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(width as f32);
+                        let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(height as f32);
+                        [sx as u32, sy as u32, (sr - sx).ceil() as u32, (sb - sy).ceil() as u32]
+                    } else {
+                        physical_rect
+                    };
+
+                    let scissor_rect_f = [scissor_rect[0] as f32, scissor_rect[1] as f32, scissor_rect[2] as f32, scissor_rect[3] as f32];
+                    let adjusted_source_rect = expanded.adjusted_source_rect_for_scissor(scissor_rect_f, (width as f32, height as f32));
+                    let physical_corner_radii = [
+                        region.corner_radii[0] * scale,
+                        region.corner_radii[1] * scale,
+                        region.corner_radii[2] * scale,
+                        region.corner_radii[3] * scale,
+                    ];
+                    let composite_uv = expanded.composite_uv_rect();
+
+                    // Store position data for ExecutionContext
+                    composite_physical_rects.push(physical_rect);
+                    composite_scissor_rects.push(scissor_rect);
+                    composite_source_rects.push(adjusted_source_rect);
+                    composite_corner_radii.push(physical_corner_radii);
+
                     let mut uniform = MaterialUniforms::from_config(
-                        config.tint.into(),
-                        config.vibrancy,
-                        config.brightness,
-                        config.noise_intensity,
-                        config.linear_space,
-                        config.noise_stable,
-                        config.blue_noise,
-                        time,
+                        config.tint.into(), config.vibrancy, config.brightness,
+                        config.noise_intensity, config.linear_space, config.noise_stable,
+                        config.blue_noise, time,
                     );
-                    uniform.source_rect = *adjusted_source_rect;
-                    uniform.clip_rect = [
-                        physical_rect[0] as f32,
-                        physical_rect[1] as f32,
-                        physical_rect[2] as f32,
-                        physical_rect[3] as f32,
-                    ];
-                    uniform.corner_radii = *physical_corner_radii;
-                    // Add corner smoothing for squircle SDF mask (Liquid Glass)
+                    uniform.source_rect = adjusted_source_rect;
+                    uniform.clip_rect = [physical_rect[0] as f32, physical_rect[1] as f32, physical_rect[2] as f32, physical_rect[3] as f32];
+                    uniform.corner_radii = physical_corner_radii;
                     uniform.corner_smoothing = [config.corner_smoothing, 0.0, 0.0, 0.0];
-                    // Add displacement parameters for Liquid Glass lens effect
-                    // w = raw time for animated effects (Ripple, HeatHaze, Swirl)
-                    uniform.displacement = [
-                        config.displacement_shape as f32,
-                        config.displacement_strength,
-                        config.displacement_ior,
-                        time, // raw time for animated displacement effects
-                    ];
-                    // Add composite UV scale for correct displacement mapping
-                    uniform.composite_uv_scale = *composite_uv_scale;
+                    uniform.displacement = [config.displacement_shape as f32, config.displacement_strength, config.displacement_ior, time];
+                    uniform.composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
                     uniform
                 }).collect();
 
-                // This writes all uniforms to the dynamic buffer with proper offsets
-                if let Err(e) = material_pipeline.prepare_region_uniforms(queue, &uniforms) {
-                    return Err(CompositorError::TooManyBackdropRegions {
-                        requested: e.requested,
-                        capacity: e.capacity,
-                    });
-                }
-            }
-        }
-
-        // Now composite each region using the pre-prepared uniforms
-        let physical_size = self.state.physical_size;
-        for (i, _region) in backdrop.regions.iter().enumerate() {
-            // scissor_rect is expanded for displacement; physical_rect is the original for SDF masking
-            let (config, _physical_rect, scissor_rect, adjusted_source_rect, physical_corner_radii, _composite_uv_scale) = region_data[i];
-
-            // Check if this region uses adaptive vibrancy
-            if let Some(ref adaptive_config) = config.adaptive {
-                // Adaptive path: use temporal composite with history blending
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                composite::composite_region_adaptive(
-                    resources,
-                    physical_size,
-                    device,
-                    queue,
-                    request.encoder,
-                    request.output,
-                    i,
-                    blur_results_in_a[i],
-                    config,
-                    adaptive_config,
-                    adjusted_source_rect,
-                    scissor_rect,
-                    physical_corner_radii,
-                )?;
-            } else {
-                // Standard path: single-sample vibrancy
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                composite::composite_region_standard(
-                    resources,
-                    physical_size,
-                    device,
-                    queue,
-                    request.encoder,
-                    request.output,
-                    i,
-                    blur_results_in_a[i],
-                    config,
-                    adjusted_source_rect,
-                    scissor_rect,
-                    physical_corner_radii,
-                )?;
-            }
-        }
-
-        // =========================================================================
-        // Pass 4: Render foreground with unified batching (interleaved quads + text)
-        // =========================================================================
-        {
-            use crate::compositor::state::RenderBatch;
-            let mut text_batch_idx = 0;
-            let mut vibrant_batch_idx = 0;
-
-            for batch in &fg_render_data.batches {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        if *count > 0 {
-                            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-
-                            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some("Lumina Foreground Quads"),
-                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                    view: request.output,
-                                    resolve_target: None,
-                                    ops: wgpu::Operations {
-                                        load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
-                                    },
-                                    depth_slice: None,
-                                })],
-                                depth_stencil_attachment: None,
-                                timestamp_writes: None,
-                                occlusion_query_set: None,
-                            });
-
-                            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                            render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                            render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                            render_pass.draw(0..6, *start..(*start + *count));
-                        }
+                // Store the validated region indices for use by the executor
+                match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
+                    Ok(indices) => {
+                        self.state.region_indices = indices;
                     }
-                    RenderBatch::Text(_) => {
-                        #[cfg(feature = "text")]
-                        if text_batch_idx < fg_text_ranges.len() {
-                            let (plain_start, plain_count, styled_start, styled_count) = fg_text_ranges[text_batch_idx];
-
-                            if plain_count > 0 {
-                                self.render_text_instance_range(
-                                    device, request.encoder, request.output,
-                                    plain_start, plain_count,
-                                    request.clear_color, false, width, height,
-                                )?;
-                            }
-
-                            if styled_count > 0 {
-                                self.render_styled_text_instance_range(
-                                    device, request.encoder, request.output,
-                                    styled_start, styled_count,
-                                    request.clear_color, false, width, height,
-                                )?;
-                            }
-
-                            text_batch_idx += 1;
-                        }
-                    }
-                    RenderBatch::VibrantText(_) => {
-                        #[cfg(feature = "text")]
-                        if vibrant_batch_idx < fg_vibrant_ranges.len() {
-                            let (start, count, ref config) = fg_vibrant_ranges[vibrant_batch_idx];
-                            if count > 0 {
-                                // Blit output→scene for backdrop sampling
-                                self.blit_output_to_scene(device, queue, request.encoder, request.output, width, height)?;
-
-                                // Render vibrant text
-                                self.render_vibrant_text_instance_range(
-                                    device,
-                                    request.encoder,
-                                    request.output,
-                                    start,
-                                    count,
-                                    config,
-                                    false,
-                                    width,
-                                    height,
-                                )?;
-                            }
-                            vibrant_batch_idx += 1;
-                        }
-                    }
-                    RenderBatch::TextureQuad { .. } => {
-                        // TextureQuad in backdrop fg pass not yet implemented
-                        log::debug!("TextureQuad batch skipped in render_with_backdrop_internal fg pass");
+                    Err(e) => {
+                        return Err(CompositorError::TooManyBackdropRegions { requested: e.requested, capacity: e.capacity });
                     }
                 }
             }
         }
 
-        // bg_vibrant_ranges not used - bg VibrantText skipped (can't sample from scene during bg render)
-        let _ = &bg_vibrant_ranges;
+        // =========================================================================
+        // Build and execute render plan (with caching)
+        // =========================================================================
+        // Note: The plan uses BelowContentBoundary/AtOrAboveContentBoundary selectors
+        // which compute the z-threshold dynamically from sorted_data at selection time.
+        // This means the cached plan works correctly even if content z-indices change.
+        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Backdrop) {
+            cached.clone()
+        } else {
+            let new_plan = self.plan_backdrop(request.clear_color, &render_data, &backdrop.regions, time);
+            self.state.cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
+            new_plan
+        };
+
+        // Calculate fresh blit source_rects for each region based on current positions.
+        // The cached plan may have stale source_rect values if regions have moved.
+        let blit_source_rects: Vec<[f32; 4]> = expanded_rects
+            .iter()
+            .map(|expanded| expanded.source_uv_rect((logical_width, logical_height)))
+            .collect();
+
+        let ctx = ExecutionContext {
+            sorted_data: &render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+            push_constants,
+            clear_color: request.clear_color,
+            texture: request.texture,
+            damage: request.damage.copied(),
+            blit_source_rects,
+            composite_physical_rects,
+            composite_scissor_rects,
+            composite_source_rects,
+            composite_corner_radii,
+        };
+
+        self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
 
         Ok(())
     }
@@ -2266,9 +1260,7 @@ impl Compositor {
     /// Instead of blur effects, each region is rendered as a solid color quad using
     /// the region's `solid_fallback_color`.
     ///
-    /// Uses unified batching to interleave text with quads by z-index:
-    /// - Text with z < min_backdrop_z renders with background
-    /// - Text with z >= min_backdrop_z renders after backdrop regions
+    /// Uses unified executor with plan_solid_backdrop for consistent rendering.
     fn render_with_solid_backdrop(
         &mut self,
         device: &wgpu::Device,
@@ -2281,36 +1273,52 @@ impl Compositor {
 
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
-        let time = request.time;
 
         // Prepare push constants for SDF pipeline
         let push_constants = SdfPushConstants::new(
             [width as f32, height as f32],
-            time,
+            request.time,
             request.cursor,
         );
 
         // =========================================================================
-        // Unified batching: partition text by z relative to backdrop regions
+        // UNIFIED EXECUTOR-BASED SOLID BACKDROP RENDERING
         // =========================================================================
+        // NOTE: z-offset calculation is now handled automatically in
+        // SortedRenderData::from_items() based on RenderLayer. Quads with
+        // RenderLayer::Foreground (set by .needs_backdrop() or .layer()) are
+        // automatically offset to ensure clean separation from Background.
         #[cfg(feature = "text")]
-        {
+        let (render_data, text_ranges) = {
             use crate::compositor::state::{RenderBatch, SortedRenderData};
 
-            // Get min z-index of foreground (backdrop) quads to partition text
-            let min_backdrop_z = foreground_instances
-                .iter()
-                .map(|q| q.position[2])
-                .fold(f32::INFINITY, f32::min);
+            // Combine all quads - layer-based z-adjustment happens in from_items()
+            let mut all_quads = instances.to_vec();
+            all_quads.extend_from_slice(foreground_instances);
 
-            // Partition ALL text by z relative to backdrop (including vibrant)
-            // from_items() will separate vibrant text into VibrantText batches internally
+            // Get all text
             let all_text = std::mem::take(&mut self.state.queued_text);
-            let (background_text, foreground_text): (Vec<_>, Vec<_>) = all_text
-                .into_iter()
-                .partition(|t| t.z_index < min_backdrop_z);
 
-            // Create solid color quads for regions
+            // Create unified sorted render data
+            let render_data = SortedRenderData::from_items(&all_quads, all_text);
+
+            // Store global z range
+            self.state.current_min_z = Some(render_data.min_z);
+            self.state.current_max_z = Some(render_data.max_z);
+
+            // Upload ALL sorted quads to background buffer
+            if !render_data.sorted_quads.is_empty() {
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                self.state.scale_and_upload_to_buffer_with_z_range(
+                    queue,
+                    &mut resources.background_buffer,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            }
+
+            // Generate and upload solid region quads
             let solid_quads: Vec<QuadInstance> = backdrop
                 .regions
                 .iter()
@@ -2325,117 +1333,54 @@ impl Compositor {
                 })
                 .collect();
 
-            // Sort background quads + text together
-            let bg_render_data = SortedRenderData::from_items(instances, background_text);
-
-            // Sort foreground quads + text together
-            let fg_render_data = SortedRenderData::from_items(foreground_instances, foreground_text);
-
-            // Compute combined z range for consistent normalization
-            self.state.current_min_z = Some(bg_render_data.min_z.min(fg_render_data.min_z));
-            self.state.current_max_z = Some(bg_render_data.max_z.max(fg_render_data.max_z));
-            let min_z = self.state.current_min_z.unwrap();
-            let max_z = self.state.current_max_z.unwrap();
-
-            // Upload background quads with consistent z normalization
-            if !bg_render_data.sorted_quads.is_empty() {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(queue, &mut resources.background_buffer, &bg_render_data.sorted_quads, Some(min_z), Some(max_z));
-            }
-
-            // Upload foreground quads with consistent z normalization
-            if !fg_render_data.sorted_quads.is_empty() {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(queue, &mut resources.foreground_buffer, &fg_render_data.sorted_quads, Some(min_z), Some(max_z));
-            }
-
-            // Upload solid regions
             {
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads);
+                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
-            // Pre-accumulate ALL text for both phases (including vibrant)
-            let mut bg_text_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut fg_text_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut bg_vibrant_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
-            let mut fg_vibrant_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+            // Accumulate text using shared helpers
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
 
-            // Get mutable resources reference for text accumulation
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
+            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
 
-            // Accumulate background text (including vibrant)
-            for (batch_idx, batch) in bg_render_data.batches.iter().enumerate() {
+            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
-                    RenderBatch::Text(text_items) => {
+                    RenderBatch::Text(texts) => {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-
-                        for text in text_items {
+                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        for text in texts {
                             text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
-
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
                         let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
                         if plain_count > 0 || styled_count > 0 {
-                            bg_text_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
+                            text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
                         }
                     }
                     RenderBatch::VibrantText(texts) => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
+                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
                             text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
-                            bg_vibrant_ranges.push((batch_idx, start, count, config));
+                            vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } => {}
-                    RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
-            // Accumulate foreground text (including vibrant)
-            for (batch_idx, batch) in fg_render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Text(text_items) => {
-                        let plain_start = self.state.scaled_text_buffer.len() as u32;
-                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-
-                        for text in text_items {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
-                        }
-
-                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        if plain_count > 0 || styled_count > 0 {
-                            fg_text_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
-                        }
-                    }
-                    RenderBatch::VibrantText(texts) => {
-                        let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
-                        for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
-                        }
-                        let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
-                        if count > 0 {
-                            fg_vibrant_ranges.push((batch_idx, start, count, config));
-                        }
-                    }
-                    RenderBatch::Quads { .. } => {}
-                    RenderBatch::TextureQuad { .. } => {}
-                }
-            }
-
-            // Normalize and upload all text instances ONCE
-            let min_z = self.state.current_min_z.unwrap_or(0.0);
-            let max_z = self.state.current_max_z.unwrap_or(1.0);
+            // Normalize z_index values and upload ALL text instances
+            let min_z = render_data.min_z;
+            let max_z = render_data.max_z;
 
             if !self.state.scaled_text_buffer.is_empty() {
                 for inst in &mut self.state.scaled_text_buffer {
@@ -2467,256 +1412,77 @@ impl Compositor {
                 queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
             }
 
-            // =========================================================================
-            // Pass 1: Render background (quads + text interleaved)
-            // =========================================================================
-            let mut first_batch = true;
-            let mut bg_text_idx = 0;
+            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
+            (render_data, text_ranges)
+        };
 
-            for (batch_idx, batch) in bg_render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                        simple::render_quad_batch(
-                            resources,
-                            request.encoder, request.output, *start, *count,
-                            request.clear_color, &push_constants, first_batch,
-                            request.texture, None, scale, width, height,
-                        )?;
-                        first_batch = false;
-                    }
-                    RenderBatch::Text(_) => {
-                        if bg_text_idx < bg_text_ranges.len() && bg_text_ranges[bg_text_idx].0 == batch_idx {
-                            let (_, plain_start, plain_count, styled_start, styled_count) = bg_text_ranges[bg_text_idx];
-                            if plain_count > 0 {
-                                self.render_text_instance_range(device, request.encoder, request.output, plain_start, plain_count, request.clear_color, first_batch, width, height)?;
-                                first_batch = false;
-                            }
-                            if styled_count > 0 {
-                                self.render_styled_text_instance_range(device, request.encoder, request.output, styled_start, styled_count, request.clear_color, first_batch, width, height)?;
-                                first_batch = false;
-                            }
-                            bg_text_idx += 1;
-                        }
-                    }
-                    RenderBatch::VibrantText(_) => {
-                        // Vibrant text z-interleaving in solid backdrop path not yet implemented
-                        log::debug!("VibrantText batch skipped in render_with_solid_backdrop bg pass");
-                    }
-                    RenderBatch::TextureQuad { .. } => {
-                        // TextureQuad in solid backdrop bg pass not yet implemented
-                        log::debug!("TextureQuad batch skipped in render_with_solid_backdrop bg pass");
-                    }
-                }
-            }
-
-            // Clear if nothing rendered yet
-            if first_batch {
-                let _pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Clear Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: request.output,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(request.clear_color), store: wgpu::StoreOp::Store },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-            }
-
-            // =========================================================================
-            // Pass 2: Render solid color quads for backdrop regions
-            // =========================================================================
-            {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let count = resources.solid_region_buffer.len();
-                if count > 0 {
-                    let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Solid Backdrop Regions"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: request.output,
-                            resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                    render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
-                    render_pass.draw(0..6, 0..count as u32);
-                }
-            }
-
-            // =========================================================================
-            // Pass 3: Render foreground (quads + text interleaved)
-            // =========================================================================
-            let mut fg_text_idx = 0;
-            let mut fg_vibrant_idx = 0;
-            for (batch_idx, batch) in fg_render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                        let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Lumina Foreground Quad Batch"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: request.output,
-                                resolve_target: None,
-                                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                                depth_slice: None,
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                        });
-                        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                        render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                        render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                        render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                        render_pass.draw(0..6, *start..*start + *count);
-                    }
-                    RenderBatch::Text(_) => {
-                        if fg_text_idx < fg_text_ranges.len() && fg_text_ranges[fg_text_idx].0 == batch_idx {
-                            let (_, plain_start, plain_count, styled_start, styled_count) = fg_text_ranges[fg_text_idx];
-                            if plain_count > 0 {
-                                self.render_text_instance_range(device, request.encoder, request.output, plain_start, plain_count, request.clear_color, false, width, height)?;
-                            }
-                            if styled_count > 0 {
-                                self.render_styled_text_instance_range(device, request.encoder, request.output, styled_start, styled_count, request.clear_color, false, width, height)?;
-                            }
-                            fg_text_idx += 1;
-                        }
-                    }
-                    RenderBatch::VibrantText(_) => {
-                        if fg_vibrant_idx < fg_vibrant_ranges.len() && fg_vibrant_ranges[fg_vibrant_idx].0 == batch_idx {
-                            let (_, start, count, ref config) = fg_vibrant_ranges[fg_vibrant_idx];
-                            if count > 0 {
-                                // Blit output→scene for backdrop sampling
-                                self.blit_output_to_scene(device, queue, request.encoder, request.output, width, height)?;
-
-                                // Render vibrant text
-                                self.render_vibrant_text_instance_range(
-                                    device,
-                                    request.encoder,
-                                    request.output,
-                                    start,
-                                    count,
-                                    config,
-                                    false,
-                                    width,
-                                    height,
-                                )?;
-                            }
-                            fg_vibrant_idx += 1;
-                        }
-                    }
-                    RenderBatch::TextureQuad { .. } => {
-                        // TextureQuad in solid backdrop fg pass not yet implemented
-                        log::debug!("TextureQuad batch skipped in render_with_solid_backdrop fg pass");
-                    }
-                }
-            }
-
-            // bg_vibrant_ranges not used - bg VibrantText skipped (solid fallback doesn't need vibrant sampling)
-            let _ = &bg_vibrant_ranges;
-        }
-
-        // Non-text path
+        // Non-text feature path
         #[cfg(not(feature = "text"))]
-        {
+        let (render_data, text_ranges) = {
+            use crate::compositor::state::SortedRenderData;
+            use std::collections::HashMap;
+
+            // Combine all quads
+            let mut all_quads = instances.to_vec();
+            all_quads.extend_from_slice(foreground_instances);
+
+            let render_data = SortedRenderData::from_items(&all_quads, Vec::new());
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer_with_z_range(
+                queue,
+                &mut resources.background_buffer,
+                &render_data.sorted_quads,
+                Some(render_data.min_z),
+                Some(render_data.max_z),
+            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+
+            // Generate and upload solid region quads
             let solid_quads: Vec<QuadInstance> = backdrop.regions.iter()
                 .filter(|r| r.config.reduced_transparency)
                 .map(|region| {
                     let (x, y, w, h) = region.bounds();
                     QuadInstance::new().at(x, y).size(w, h).color(region.config.solid_fallback_color).corner_radii(region.corner_radii)
                 }).collect();
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-            {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances);
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads);
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.foreground_buffer, foreground_instances);
-            }
+            let text_ranges: HashMap<usize, TextBatchRange> = HashMap::new();
+            (render_data, text_ranges)
+        };
 
-            // Pass 1: Background
-            {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let count = resources.background_buffer.len();
-                let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Background Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: request.output, resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(request.clear_color), store: wgpu::StoreOp::Store },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
-                });
-                if count > 0 {
-                    let tex = request.texture.unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
-                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                    render_pass.set_bind_group(0, tex, &[]); render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                    render_pass.draw(0..6, 0..count as u32);
-                }
-            }
-            // Pass 2: Solid regions
-            {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let count = resources.solid_region_buffer.len();
-                if count > 0 {
-                    let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Solid Regions"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: request.output, resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
-                    });
-                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                    render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
-                    render_pass.draw(0..6, 0..count as u32);
-                }
-            }
-            // Pass 3: Foreground
-            {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let count = resources.foreground_buffer.len();
-                if count > 0 {
-                    let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Foreground Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: request.output, resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
-                    });
-                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
-                    render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                    render_pass.draw(0..6, 0..count as u32);
-                }
-            }
-        }
+        // Count solid regions for the plan
+        let solid_region_count = {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            resources.solid_region_buffer.len() as u32
+        };
+
+        // Build and execute render plan (with caching)
+        // Note: The plan uses dynamic content boundary selectors, so the cached plan
+        // works correctly even if content z-indices change.
+        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::SolidBackdrop) {
+            cached.clone()
+        } else {
+            let new_plan = self.plan_solid_backdrop(request.clear_color, &render_data, solid_region_count);
+            self.state.cache_plan(new_plan.clone(), CachedPlanType::SolidBackdrop);
+            new_plan
+        };
+
+        let ctx = ExecutionContext {
+            sorted_data: &render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+            push_constants,
+            clear_color: request.clear_color,
+            texture: request.texture,
+            damage: request.damage.copied(),
+            blit_source_rects: Vec::new(), // No blur operations in solid backdrop path
+            composite_physical_rects: Vec::new(),
+            composite_scissor_rects: Vec::new(),
+            composite_source_rects: Vec::new(),
+            composite_corner_radii: Vec::new(),
+        };
+
+        self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
 
         Ok(())
     }

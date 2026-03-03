@@ -14,6 +14,43 @@
 //! - **Web/WASM**: Uses [`WebContext`] with HTML canvas integration
 //! - **Custom platforms**: Implement [`PlatformBackend`] trait (requires `platform-trait` feature)
 
+/// Result of a buffer sync operation.
+///
+/// This enum indicates whether a GPU buffer was reallocated during sync,
+/// which is critical for determining when bind groups need to be rebuilt.
+///
+/// # Usage
+///
+/// ```ignore
+/// let mat_sync = materials.sync(device, queue)?;
+/// let grad_sync = gradients.sync(device, queue)?;
+///
+/// // Only rebuild bind groups if any buffer was reallocated
+/// if mat_sync.needs_bind_group_rebuild() || grad_sync.needs_bind_group_rebuild() {
+///     bind_group = create_bind_group(device, materials.gpu_buffer(), gradients.gpu_buffer());
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncResult {
+    /// No changes were made (buffer was already up-to-date).
+    NoChanges,
+    /// Data was updated in place, existing bind groups remain valid.
+    Updated,
+    /// Buffer was reallocated, all bind groups referencing this buffer must be recreated.
+    Reallocated,
+}
+
+impl SyncResult {
+    /// Returns true if bind groups referencing this buffer need to be rebuilt.
+    ///
+    /// Only returns true for `Reallocated`, as in-place updates don't invalidate
+    /// existing bind groups.
+    #[inline]
+    pub fn needs_bind_group_rebuild(self) -> bool {
+        matches!(self, Self::Reallocated)
+    }
+}
+
 pub mod blue_noise;
 pub mod buffers;
 pub mod cursors;
@@ -63,3 +100,32 @@ pub use web::{WebContext, WebError};
 pub use platform_trait::{
     PlatformBackend, PlatformError, PlatformEvent, PlatformKey, PlatformModifiers,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_result_no_changes_does_not_need_rebuild() {
+        assert!(!SyncResult::NoChanges.needs_bind_group_rebuild());
+    }
+
+    #[test]
+    fn sync_result_updated_does_not_need_rebuild() {
+        assert!(!SyncResult::Updated.needs_bind_group_rebuild());
+    }
+
+    #[test]
+    fn sync_result_reallocated_needs_rebuild() {
+        assert!(SyncResult::Reallocated.needs_bind_group_rebuild());
+    }
+
+    #[test]
+    fn sync_result_equality() {
+        assert_eq!(SyncResult::NoChanges, SyncResult::NoChanges);
+        assert_eq!(SyncResult::Updated, SyncResult::Updated);
+        assert_eq!(SyncResult::Reallocated, SyncResult::Reallocated);
+        assert_ne!(SyncResult::NoChanges, SyncResult::Updated);
+        assert_ne!(SyncResult::Updated, SyncResult::Reallocated);
+    }
+}

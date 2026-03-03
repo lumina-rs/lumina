@@ -418,6 +418,14 @@ impl CompositorTestHarness {
         self.compare_golden(name, &pixels)
     }
 
+    /// Returns a mutable reference to the compositor's material cache.
+    ///
+    /// Use this to register custom materials for testing auto-backdrop functionality.
+    /// Materials are synced to GPU automatically during render calls.
+    pub fn materials_mut(&mut self) -> Option<&mut crate::backend::materials::MaterialCache> {
+        self.compositor.materials_mut()
+    }
+
     /// Enables feedback effects on the compositor.
     ///
     /// The compositor must be built with feedback support (use `new_with_feedback()`).

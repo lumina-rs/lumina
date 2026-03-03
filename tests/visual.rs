@@ -71,3 +71,6 @@ mod multi_viewtree;
 
 #[path = "visual/vibrant_text.rs"]
 mod vibrant_text;
+
+#[path = "visual/backdrop_text.rs"]
+mod backdrop_text;

@@ -4,7 +4,10 @@
 //! They are separated from the render paths because they're shared across multiple
 //! render implementations (simple, backdrop, feedback).
 
+use std::collections::HashMap;
+
 use crate::compositor::error::CompositorError;
+use crate::compositor::render::TextBatchRange;
 use crate::compositor::resources::CompositorResources;
 use crate::compositor::state::{CompositorState, QueuedText};
 
@@ -149,4 +152,40 @@ pub(super) fn accumulate_vibrant_text_instances(
     }
 
     Ok(())
+}
+
+/// Converts old-style batch ranges to the unified TextBatchRange format.
+///
+/// The old format uses separate vectors for text and vibrant text ranges:
+/// - `text_batch_ranges`: `Vec<(batch_idx, plain_start, plain_count, styled_start, styled_count)>`
+/// - `vibrant_batch_ranges`: `Vec<(batch_idx, start, count, config)>`
+///
+/// This function merges them into a single `HashMap<batch_idx, TextBatchRange>`.
+#[cfg(feature = "text")]
+pub(super) fn convert_batch_ranges(
+    text_batch_ranges: &[(usize, u32, u32, u32, u32)],
+    vibrant_batch_ranges: &[(usize, u32, u32, crate::compositor::state::VibrantTextConfig)],
+) -> HashMap<usize, TextBatchRange> {
+    let mut result: HashMap<usize, TextBatchRange> = HashMap::new();
+
+    // Add text batch ranges
+    for &(batch_idx, plain_start, plain_count, styled_start, styled_count) in text_batch_ranges {
+        let entry = result.entry(batch_idx).or_default();
+        if plain_count > 0 {
+            entry.plain = Some((plain_start, plain_count));
+        }
+        if styled_count > 0 {
+            entry.styled = Some((styled_start, styled_count));
+        }
+    }
+
+    // Add vibrant batch ranges
+    for &(batch_idx, start, count, _config) in vibrant_batch_ranges {
+        let entry = result.entry(batch_idx).or_default();
+        if count > 0 {
+            entry.vibrant = Some((start, count));
+        }
+    }
+
+    result
 }
