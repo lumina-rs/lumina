@@ -357,15 +357,33 @@ impl Compositor {
         // Get materials to scan for backdrop-enabled quads
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
 
-        // Partition quads into background and foreground based on backdrop material
+        // Partition quads into background and foreground based on backdrop material.
+        //
+        // Two passes: first find the minimum z-index of any backdrop blur quad,
+        // then partition all quads relative to that z. Quads ABOVE the backdrop
+        // (e.g. overlay content) must go to foreground so they render sharp on top
+        // of the blur, not get blurred themselves.
         let mut background_quads: Vec<QuadInstance> = Vec::new();
         let mut foreground_quads: Vec<QuadInstance> = Vec::new();
         let mut backdrop_regions: Vec<BackdropRegion> = Vec::new();
 
+        // Pass 1: find minimum z of any backdrop blur quad
+        let mut min_backdrop_z = f32::MAX;
         for quad in &instances {
-            // Check for backdrop in two ways:
-            // 1. Material-based: material.backdrop_blur_enabled (from inline_material or Material API)
-            // 2. Flag-based: quad.has_backdrop() (from style.backdrop = true)
+            let material_id = quad.material_id;
+            let material = resources.materials.get(material_id);
+            let has_material_backdrop = material
+                .map(|m| m.backdrop_blur_enabled != 0)
+                .unwrap_or(false);
+            let has_flag_backdrop = quad.has_backdrop();
+
+            if has_material_backdrop || has_flag_backdrop {
+                min_backdrop_z = min_backdrop_z.min(quad.position[2]);
+            }
+        }
+
+        // Pass 2: partition quads
+        for quad in &instances {
             let material_id = quad.material_id;
             let material = resources.materials.get(material_id);
 
@@ -376,11 +394,9 @@ impl Compositor {
 
             if has_material_backdrop || has_flag_backdrop {
                 // This quad has backdrop blur - extract region and add to foreground
-                // Use material config if available, otherwise fall back to global config
                 let config = if has_material_backdrop {
                     crate::compositor::BackdropConfig::from_material(material.unwrap())
                 } else {
-                    // Use global backdrop config (set via set_backdrop_config)
                     self.state.backdrop_config
                 };
                 let region = BackdropRegion::new_rounded_shape(
@@ -393,14 +409,24 @@ impl Compositor {
                     quad.shape_type(),
                 ).with_polygon(quad.polygon_id, quad.vertex_count());
                 backdrop_regions.push(region);
-                // Ensure the quad has Foreground layer so SortedRenderData z-threshold
-                // calculation correctly separates background content from foreground.
-                // Without this, material-based backdrop quads would be counted as
-                // background and mess up the BelowContentBoundary/AtOrAboveContentBoundary split.
+                foreground_quads.push(quad.layer(RenderLayer::Foreground));
+            } else if quad.position[2] > min_backdrop_z {
+                // Above backdrop z - render sharp on top (overlay content)
                 foreground_quads.push(quad.layer(RenderLayer::Foreground));
             } else {
-                // Regular quad - goes to background
+                // Below backdrop z - gets blurred (background content)
                 background_quads.push(*quad);
+            }
+        }
+
+        // Partition queued text by z relative to backdrop threshold.
+        // Text above the backdrop must render sharp on top (Foreground layer),
+        // while text below gets blurred with the background.
+        if min_backdrop_z < f32::MAX {
+            for text in &mut self.state.queued_text {
+                if text.z_index > min_backdrop_z {
+                    text.render_layer = crate::backend::buffers::RenderLayer::Foreground;
+                }
             }
         }
 

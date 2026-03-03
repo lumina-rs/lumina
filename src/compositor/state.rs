@@ -87,9 +87,10 @@ impl RenderItem {
 
     /// Returns the render layer for sorting.
     ///
-    /// Quads return their explicit layer. Text returns its assigned layer
-    /// (set during `SortedRenderData::from_items()` based on z-index relative
-    /// to foreground quads).
+    /// Both quads and text return their explicit layer. Text above a backdrop
+    /// blur boundary is promoted to `Foreground` (either by the caller or
+    /// auto-promoted in `SortedRenderData::from_items()`) so it renders sharp
+    /// on top.
     pub fn render_layer(&self) -> RenderLayer {
         match self {
             RenderItem::Quad(q) => q.render_layer(),
@@ -320,11 +321,19 @@ impl SortedRenderData {
         // foreground quads. Text with z >= min foreground z should render ON TOP
         // of backdrop blur effects, not get captured as background content.
         for mut t in text {
-            if !fg_min.is_infinite() && t.z_index >= fg_min {
-                // This text is at or above the foreground layer — apply the same
-                // z-offset as foreground quads so it sorts correctly.
-                t.z_index += fg_offset;
+            // Auto-promote background text above the foreground threshold
+            if !fg_min.is_infinite() && t.z_index >= fg_min && t.render_layer == RenderLayer::Background {
                 t.render_layer = RenderLayer::Foreground;
+            }
+            // Apply z-offset based on final render layer
+            match t.render_layer {
+                RenderLayer::Background => {} // No adjustment
+                RenderLayer::Foreground => {
+                    t.z_index += fg_offset;
+                }
+                RenderLayer::Overlay => {
+                    t.z_index += fg_offset + overlay_offset;
+                }
             }
             items.push(RenderItem::Text(t));
         }
@@ -741,12 +750,12 @@ pub struct QueuedText {
     /// the backdrop behind it (Apple-style vibrancy). This requires the
     /// backdrop blur system to be enabled.
     pub vibrant: Option<VibrantTextConfig>,
-    /// Render layer for backdrop z-ordering.
+    /// Render layer for backdrop blur partitioning.
     ///
-    /// Defaults to Background. Automatically promoted to Foreground by
-    /// `SortedRenderData::from_items()` when the text's z-index is at or
-    /// above the foreground quad layer, ensuring text renders sharp on top
-    /// of backdrop blur effects rather than being captured as background.
+    /// Defaults to `Background`. Auto-promoted to `Foreground` by
+    /// `SortedRenderData::from_items()` when above the foreground z-threshold,
+    /// or set explicitly by `render_with_auto_backdrop` for text above the
+    /// backdrop blur boundary.
     pub render_layer: RenderLayer,
 }
 
@@ -1834,9 +1843,14 @@ mod tests {
             vibrant: None,
             render_layer: RenderLayer::Background,
         };
-        let item = RenderItem::Text(text);
-
-        // Text defaults to Background layer (promoted by from_items when above foreground z)
+        let item = RenderItem::Text(text.clone());
         assert_eq!(item.render_layer(), RenderLayer::Background);
+
+        let fg_text = QueuedText {
+            render_layer: RenderLayer::Foreground,
+            ..text
+        };
+        let item = RenderItem::Text(fg_text);
+        assert_eq!(item.render_layer(), RenderLayer::Foreground);
     }
 }

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use crate::api::Color;
-use crate::backend::buffers::QuadInstance;
+use crate::backend::buffers::{QuadInstance, RenderLayer};
 #[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
 #[cfg(feature = "text")]
