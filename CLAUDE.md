@@ -112,6 +112,21 @@ When planning changes to data structures, trace the complete flow:
 
 Don't stop at "update the struct"—follow data to where it's used.
 
+### Semantic Placement Over Physical Convenience
+
+**Never put data into a field, struct, bind group, or container just because it has room.** Before proposing where to place new data, verify:
+
+1. Does the **name** of the container accurately describe this data?
+2. Would a new contributor reading the name understand why this data is here?
+3. If the answer to either is **no** — rename the container or create a properly named one.
+
+Red flags to catch immediately:
+- "X.z and X.w are available" — available does not mean appropriate
+- "We can add it to the existing Y bind group/struct" — only if Y's name and purpose cover the new data
+- "There's padding/reserved space in Z" — reserved space is for extending Z's own purpose, not smuggling in unrelated data
+
+The cost of renaming or adding a new binding is trivial. The cost of semantic confusion compounds forever.
+
 ### Avoid Over-Engineering
 
 - Only make changes directly requested or clearly necessary
