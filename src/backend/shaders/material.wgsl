@@ -21,8 +21,10 @@ struct MaterialUniforms {
     material: vec4<f32>,
     // Screen position for stable noise (updated per-frame if not stable)
     screen_offset: vec2<f32>,
-    // Padding for alignment
-    _padding: vec2<f32>,
+    // Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2+=RoundedRect fallback)
+    shape_type: f32,
+    // Reserved for future use
+    _reserved: f32,
     // Clip rect in pixels: (x, y, width, height). For SDF corner masking.
     // Set to (0, 0, 0, 0) to disable masking.
     clip_rect: vec4<f32>,
@@ -334,15 +336,16 @@ fn displacement_convex_lens_sdf(
     clip_pos: vec2<f32>,
     clip_size: vec2<f32>,
     radii: vec4<f32>,
-    smoothing: f32
+    smoothing: f32,
+    shape_type: u32
 ) -> vec2<f32> {
     // Position relative to element center (in pixels)
     let center = clip_pos + clip_size * 0.5;
     let p = frag_pos - center;
     let half_size = clip_size * 0.5;
 
-    // Use SDF for shape masking (respects squircle corners)
-    let sdf_dist = sd_rounded_box_smooth(p, half_size, radii, smoothing);
+    // Use SDF for shape masking (dispatches based on shape type)
+    let sdf_dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
     if sdf_dist >= 0.0 {
         return uv;
     }
@@ -363,7 +366,7 @@ fn displacement_convex_lens_sdf(
 
     // === EFFECT 2: EDGE REFRACTION (Snell's law) ===
     // Compute SDF gradient for surface normal direction
-    let gradient = sdf_gradient(p, half_size, radii, smoothing);
+    let gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
 
     // Lens thickness controls the "dome" profile for edge refraction
     let thickness = min(half_size.x, half_size.y) * 0.5;
@@ -412,15 +415,16 @@ fn displacement_concave_lens_sdf(
     clip_pos: vec2<f32>,
     clip_size: vec2<f32>,
     radii: vec4<f32>,
-    smoothing: f32
+    smoothing: f32,
+    shape_type: u32
 ) -> vec2<f32> {
     // Position relative to element center (in pixels)
     let center = clip_pos + clip_size * 0.5;
     let p = frag_pos - center;
     let half_size = clip_size * 0.5;
 
-    // Use SDF for shape masking (respects squircle corners)
-    let sdf_dist = sd_rounded_box_smooth(p, half_size, radii, smoothing);
+    // Use SDF for shape masking (dispatches based on shape type)
+    let sdf_dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
     if sdf_dist >= 0.0 {
         return uv;
     }
@@ -441,7 +445,7 @@ fn displacement_concave_lens_sdf(
 
     // === EFFECT 2: EDGE REFRACTION (inverted Snell's law) ===
     // Compute SDF gradient for surface normal direction
-    let gradient = sdf_gradient(p, half_size, radii, smoothing);
+    let gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
 
     // Lens thickness controls the "dome" profile for edge refraction
     let thickness = min(half_size.x, half_size.y) * 0.5;
@@ -657,7 +661,8 @@ fn apply_displacement_sdf(
     clip_pos: vec2<f32>,
     clip_size: vec2<f32>,
     radii: vec4<f32>,
-    smoothing: f32
+    smoothing: f32,
+    geom_shape_type: u32
 ) -> vec2<f32> {
     // Shape 0 = None (no displacement)
     if shape == 0u || strength < 0.001 {
@@ -666,12 +671,12 @@ fn apply_displacement_sdf(
 
     // Shape 1 = Convex Lens (SDF-based)
     if shape == 1u {
-        return displacement_convex_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing);
+        return displacement_convex_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type);
     }
 
     // Shape 2 = Concave Lens (SDF-based, inverted)
     if shape == 2u {
-        return displacement_concave_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing);
+        return displacement_concave_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type);
     }
 
     // Shape 3 = Ripple (animated) - edge_strength not applicable
@@ -765,6 +770,43 @@ fn sd_rounded_box_smooth(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, smoothing: f3
     return mix(standard, se_dist, blend);
 }
 
+// Signed distance function for an ellipse (copied from sdf.wgsl)
+// p: point relative to ellipse center
+// ab: half-axes [a, b] where a is horizontal, b is vertical
+fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
+    if ab.x <= 0.0 || ab.y <= 0.0 {
+        return length(p);
+    }
+    let q = abs(p);
+    let ab_safe = max(ab, vec2<f32>(0.0001));
+    let ratio = ab_safe.x / ab_safe.y;
+    let scaled = vec2<f32>(q.x, q.y * ratio);
+    return (length(scaled) - ab_safe.x) / max(ratio, 1.0);
+}
+
+// Compute SDF distance for a given shape type.
+// Dispatches to the correct SDF based on shape_type:
+//   0 = RoundedRect (sd_rounded_box_smooth)
+//   1 = Ellipse (sd_ellipse)
+//   2+ = RoundedRect fallback
+fn sdf_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, smoothing: f32, shape_type: u32) -> f32 {
+    if shape_type == 1u {
+        return sd_ellipse(p, half_size);
+    }
+    return sd_rounded_box_smooth(p, half_size, radii, smoothing);
+}
+
+// Compute SDF gradient via central differences for a given shape type.
+fn sdf_gradient_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, smoothing: f32, shape_type: u32) -> vec2<f32> {
+    let eps = 1.0;
+    let h = vec2<f32>(eps, 0.0);
+    let gx = sdf_for_shape(p + h.xy, half_size, radii, smoothing, shape_type)
+           - sdf_for_shape(p - h.xy, half_size, radii, smoothing, shape_type);
+    let gy = sdf_for_shape(p + h.yx, half_size, radii, smoothing, shape_type)
+           - sdf_for_shape(p - h.yx, half_size, radii, smoothing, shape_type);
+    return vec2<f32>(gx, gy);
+}
+
 // Calculate alpha for SDF-based masking with anti-aliasing
 fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     // Check if masking is enabled (clip_rect has non-zero size)
@@ -773,21 +815,26 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
         return 1.0; // No masking
     }
 
-    // Check if any corner radius is non-zero
-    let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
-                         max(uniforms.corner_radii.z, uniforms.corner_radii.w));
-    if max_radius <= 0.0 {
-        return 1.0; // No rounded corners, scissor rect handles clipping
+    let shape_type = u32(uniforms.shape_type);
+
+    // For non-ellipse shapes, check if any corner radius is non-zero
+    // Ellipse shapes always need SDF masking (they don't use corner_radii)
+    if shape_type != 1u {
+        let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
+                             max(uniforms.corner_radii.z, uniforms.corner_radii.w));
+        if max_radius <= 0.0 {
+            return 1.0; // No rounded corners, scissor rect handles clipping
+        }
     }
 
     // Calculate position relative to clip rect center
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
     let p = frag_pos - clip_center;
 
-    // Calculate SDF with corner smoothing (squircle support)
+    // Calculate SDF based on shape type
     let half_size = clip_size * 0.5;
     let corner_smoothing = uniforms.corner_smoothing.x;
-    let dist = sd_rounded_box_smooth(p, half_size, uniforms.corner_radii, corner_smoothing);
+    let dist = sdf_for_shape(p, half_size, uniforms.corner_radii, corner_smoothing, shape_type);
 
     // Anti-aliased edge (1 pixel transition)
     return 1.0 - smoothstep(-1.0, 1.0, dist);
@@ -973,21 +1020,25 @@ fn apply_border_blend(frag_pos: vec2<f32>, border_blend: f32) -> f32 {
         return 1.0;
     }
 
-    // Check for corner radii
-    let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
-                         max(uniforms.corner_radii.z, uniforms.corner_radii.w));
-    if max_radius <= 0.0 {
-        return 1.0;
+    let shape_type = u32(uniforms.shape_type);
+
+    // For non-ellipse shapes, check for corner radii
+    if shape_type != 1u {
+        let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
+                             max(uniforms.corner_radii.z, uniforms.corner_radii.w));
+        if max_radius <= 0.0 {
+            return 1.0;
+        }
     }
 
     // Calculate position relative to clip rect center
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
     let p = frag_pos - clip_center;
 
-    // Calculate SDF with corner smoothing (squircle support)
+    // Calculate SDF based on shape type
     let half_size = clip_size * 0.5;
     let corner_smoothing = uniforms.corner_smoothing.x;
-    let dist = sd_rounded_box_smooth(p, half_size, uniforms.corner_radii, corner_smoothing);
+    let dist = sdf_for_shape(p, half_size, uniforms.corner_radii, corner_smoothing, shape_type);
 
     // Interpolate feather width: 2.0px at border_blend=0, 0.5px at border_blend=1
     let feather = mix(2.0, 0.5, border_blend);
@@ -1041,6 +1092,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     let displacement_edge_strength = uniforms.corner_smoothing.y;
 
     // Use SDF-aware displacement for lens effects (works for any shape)
+    let geom_shape_type = u32(uniforms.shape_type);
     let displaced_local = apply_displacement_sdf(
         local_uv,
         displacement_shape,
@@ -1052,7 +1104,8 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         clip_pos,
         clip_size,
         uniforms.corner_radii,
-        uniforms.corner_smoothing.x
+        uniforms.corner_smoothing.x,
+        geom_shape_type
     );
 
     // Compute displaced UV directly from displaced local coordinates

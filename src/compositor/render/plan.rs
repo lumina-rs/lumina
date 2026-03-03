@@ -260,6 +260,8 @@ pub enum Effect {
         scissor_rect: [u32; 4],
         /// Whether this region uses adaptive vibrancy (temporal blending).
         adaptive: bool,
+        /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line).
+        shape_type: u8,
     },
     /// Copy from source to target.
     ///

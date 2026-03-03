@@ -54,8 +54,10 @@ pub struct MaterialUniforms {
     pub material: [f32; 4],
     /// Screen offset for animated noise
     pub screen_offset: [f32; 2],
-    /// Padding for alignment
-    pub _padding: [f32; 2],
+    /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2+=RoundedRect fallback).
+    pub shape_type: f32,
+    /// Reserved for future use.
+    pub _reserved: f32,
     /// Clip rect in pixels: (x, y, width, height). Used for SDF corner masking.
     /// Set to (0, 0, 0, 0) to disable masking.
     pub clip_rect: [f32; 4],
@@ -86,7 +88,8 @@ impl Default for MaterialUniforms {
             source_rect: [0.0, 0.0, 1.0, 1.0],
             material: [1.0, 0.0, 0.0, 3.0], // vibrancy=1, brightness=0, noise=0, flags=3 (linear+stable)
             screen_offset: [0.0, 0.0],
-            _padding: [0.0, 0.0],
+            shape_type: 0.0,
+            _reserved: 0.0,
             clip_rect: [0.0, 0.0, 0.0, 0.0], // Disabled by default
             corner_radii: [0.0; 4],
             corner_smoothing: [0.0; 4], // 0.0 = standard rounded rect
@@ -136,7 +139,8 @@ impl MaterialUniforms {
             source_rect: [0.0, 0.0, 1.0, 1.0],
             material: [vibrancy, brightness, noise_intensity, flags],
             screen_offset: [time.sin() * 0.5 + 0.5, time.cos() * 0.5 + 0.5],
-            _padding: [0.0, 0.0],
+            shape_type: 0.0,
+            _reserved: 0.0,
             clip_rect: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [0.0; 4],
             corner_smoothing: [0.0; 4], // 0.0 = standard rounded rect

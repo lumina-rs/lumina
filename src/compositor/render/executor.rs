@@ -836,6 +836,7 @@ impl Compositor {
                 source_rect,
                 scissor_rect,
                 adaptive,
+                shape_type: _,
             } => {
                 // Get which blur buffer has the result for this region
                 // Explicit error if no blur was executed for this region
@@ -1183,6 +1184,7 @@ mod tests {
                         source_rect: [0.0, 0.0, 1.0, 1.0],
                         scissor_rect: physical_rect,
                         adaptive: false,
+                        shape_type: 0,
                     }),
                     load_op: LoadOp::Load,
                 },

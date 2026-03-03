@@ -373,13 +373,14 @@ impl Compositor {
                     // Use global backdrop config (set via set_backdrop_config)
                     self.state.backdrop_config
                 };
-                let region = BackdropRegion::new_rounded(
+                let region = BackdropRegion::new_rounded_shape(
                     quad.position[0],
                     quad.position[1],
                     quad.size[0],
                     quad.size[1],
                     quad.radii,
                     config,
+                    quad.shape_type(),
                 );
                 backdrop_regions.push(region);
                 // Ensure the quad has Foreground layer so SortedRenderData z-threshold
@@ -1196,6 +1197,7 @@ impl Compositor {
                     uniform.corner_smoothing = [config.corner_smoothing, config.displacement_edge_strength, 0.0, 0.0];
                     uniform.displacement = [config.displacement_shape as f32, config.displacement_strength, config.displacement_ior, time];
                     uniform.composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
+                    uniform.shape_type = region.shape_type as f32;
                     uniform
                 }).collect();
 

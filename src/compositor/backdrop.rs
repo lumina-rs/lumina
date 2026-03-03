@@ -17,6 +17,9 @@ pub struct BackdropRegion {
     pub corner_radii: [f32; 4],
     /// Configuration for this region's backdrop effect.
     pub config: BackdropConfig,
+    /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line).
+    /// Used by the material composite shader to select the correct SDF mask.
+    pub shape_type: u8,
 }
 
 impl BackdropRegion {
@@ -26,6 +29,7 @@ impl BackdropRegion {
             rect: [x, y, width, height],
             corner_radii: [0.0; 4],
             config,
+            shape_type: 0,
         }
     }
 
@@ -48,6 +52,32 @@ impl BackdropRegion {
             rect: [x, y, width, height],
             corner_radii,
             config,
+            shape_type: 0,
+        }
+    }
+
+    /// Creates a new backdrop region with rounded corners and a specific shape type.
+    ///
+    /// # Arguments
+    /// * `x`, `y` - Position in logical pixels
+    /// * `width`, `height` - Size in logical pixels
+    /// * `corner_radii` - Corner radii [top-left, top-right, bottom-right, bottom-left]
+    /// * `config` - Backdrop configuration
+    /// * `shape_type` - Shape type (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line)
+    pub fn new_rounded_shape(
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        corner_radii: [f32; 4],
+        config: BackdropConfig,
+        shape_type: u8,
+    ) -> Self {
+        Self {
+            rect: [x, y, width, height],
+            corner_radii,
+            config,
+            shape_type,
         }
     }
 
@@ -77,6 +107,13 @@ impl BackdropRegion {
     #[must_use]
     pub fn with_corner_radii(mut self, radii: [f32; 4]) -> Self {
         self.corner_radii = radii;
+        self
+    }
+
+    /// Sets the shape type, returning self for chaining.
+    #[must_use]
+    pub fn with_shape_type(mut self, shape_type: u8) -> Self {
+        self.shape_type = shape_type;
         self
     }
 
@@ -116,6 +153,7 @@ impl BackdropRegion {
             rect: [quad.position[0], quad.position[1], quad.size[0], quad.size[1]],
             corner_radii: quad.radii,
             config,
+            shape_type: quad.shape_type(),
         }
     }
 

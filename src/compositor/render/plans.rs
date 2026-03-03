@@ -409,6 +409,7 @@ impl Compositor {
                     source_rect: adjusted_source_rect,
                     scissor_rect,
                     adaptive: config.adaptive.is_some(),
+                    shape_type: region.shape_type,
                 }),
                 load_op: LoadOp::Load,
             });
@@ -675,6 +676,7 @@ impl Compositor {
                     source_rect: adjusted_source_rect,
                     scissor_rect,
                     adaptive: config.adaptive.is_some(),
+                    shape_type: region.shape_type,
                 }),
                 load_op: LoadOp::Load,
             });
@@ -875,6 +877,7 @@ mod tests {
             rect: [100.0, 100.0, 200.0, 150.0],
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
+            shape_type: 0,
         }];
 
         let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, 0.0);
@@ -935,11 +938,13 @@ mod tests {
                 rect: [100.0, 100.0, 200.0, 150.0],
                 corner_radii: [10.0, 10.0, 10.0, 10.0],
                 config: BackdropConfig::default(),
+                shape_type: 0,
             },
             BackdropRegion {
                 rect: [400.0, 200.0, 150.0, 100.0],
                 corner_radii: [5.0, 5.0, 5.0, 5.0],
                 config: BackdropConfig::default(),
+                shape_type: 0,
             },
         ];
 
@@ -1019,6 +1024,7 @@ mod tests {
             rect: [100.0, 100.0, 200.0, 150.0],
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
+            shape_type: 0,
         }];
 
         let plan = compositor.plan_backdrop_with_feedback(wgpu::Color::BLACK, &data, &regions, 0.0);
@@ -1088,11 +1094,13 @@ mod tests {
                 rect: [100.0, 100.0, 200.0, 150.0],
                 corner_radii: [10.0, 10.0, 10.0, 10.0],
                 config: BackdropConfig::default(),
+                shape_type: 0,
             },
             BackdropRegion {
                 rect: [400.0, 200.0, 150.0, 100.0],
                 corner_radii: [5.0, 5.0, 5.0, 5.0],
                 config: BackdropConfig::default(),
+                shape_type: 0,
             },
         ];
 
@@ -1166,6 +1174,7 @@ mod tests {
             rect: [100.0, 100.0, 200.0, 150.0],
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
+            shape_type: 0,
         }];
 
         let config = PlanConfig {
@@ -1196,6 +1205,7 @@ mod tests {
             rect: [100.0, 100.0, 200.0, 150.0],
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default().with_reduced_transparency(None),
+            shape_type: 0,
         }];
 
         let config = PlanConfig {
@@ -1229,6 +1239,7 @@ mod tests {
             rect: [100.0, 100.0, 200.0, 150.0],
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
+            shape_type: 0,
         }];
 
         let config = PlanConfig {
