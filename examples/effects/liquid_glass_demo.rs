@@ -8,7 +8,7 @@
 //! - **1**: Circle
 //! - **2**: Squircle (iOS-style)
 //! - **3**: Horizontal squircle (3:1 ratio)
-//! - **4**: 5-pointed star
+//! - **4**: Pentagon
 //! - **5**: Vertical capsule (thick line with rounded ends)
 //! - **R**: Toggle Regular / Clear glass variant
 //! - **T**: Toggle green tint on/off
@@ -43,7 +43,7 @@ enum GlassShape {
     Circle,
     Squircle,
     HorizontalSquircle,
-    Star,
+    Pentagon,
     Capsule,
 }
 
@@ -53,7 +53,7 @@ impl GlassShape {
             GlassShape::Circle => "Circle",
             GlassShape::Squircle => "Squircle",
             GlassShape::HorizontalSquircle => "Horizontal (3:1)",
-            GlassShape::Star => "Star",
+            GlassShape::Pentagon => "Pentagon",
             GlassShape::Capsule => "Capsule",
         }
     }
@@ -63,7 +63,7 @@ impl GlassShape {
             GlassShape::Circle => (200.0, 200.0),
             GlassShape::Squircle => (200.0, 200.0),
             GlassShape::HorizontalSquircle => (300.0, 100.0),
-            GlassShape::Star => (220.0, 220.0),
+            GlassShape::Pentagon => (220.0, 220.0),
             GlassShape::Capsule => (60.0, 200.0),
         }
     }
@@ -228,13 +228,13 @@ impl App {
                         .with_material(glass_material),
                 ),
 
-            GlassShape::Star => Quad::new()
+            GlassShape::Pentagon => Quad::new()
                 .at(gx, gy)
                 .size(gw, gh)
                 .z(1.0)
                 .with_style(
                     Style::new()
-                        .shape(Shape::star(5, lumina::CLASSIC_STAR_RATIO))
+                        .shape(Shape::regular_polygon(5))
                         .background(Color::WHITE.with_alpha(0.1))
                         .with_material(glass_material),
                 ),
@@ -416,7 +416,7 @@ impl ApplicationHandler for App {
         println!();
         println!("Controls:");
         println!("  Mouse drag - Move the glass");
-        println!("  1-5       - Change shape (Circle/Squircle/Horizontal/Star/Capsule)");
+        println!("  1-5       - Change shape (Circle/Squircle/Horizontal/Pentagon/Capsule)");
         println!("  R         - Toggle Regular / Clear glass variant");
         println!("  T         - Toggle green tint on/off");
         println!("  +/-       - Adjust lens strength (0.08 = Apple default)");
@@ -453,7 +453,7 @@ impl ApplicationHandler for App {
                         println!("Shape: {}", self.glass_shape.name());
                     }
                     PhysicalKey::Code(KeyCode::Digit4) => {
-                        self.glass_shape = GlassShape::Star;
+                        self.glass_shape = GlassShape::Pentagon;
                         println!("Shape: {}", self.glass_shape.name());
                     }
                     PhysicalKey::Code(KeyCode::Digit5) => {
