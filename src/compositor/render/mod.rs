@@ -73,7 +73,7 @@ impl Compositor {
             let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-            // Only rebuild bind group if any buffer was reallocated
+            // Only rebuild SDF bind group if any buffer was reallocated
             if mat_sync.needs_bind_group_rebuild()
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
@@ -84,6 +84,16 @@ impl Compositor {
                     resources.gradients.gpu_buffer(),
                     resources.polygons.gpu_buffer(),
                 );
+            }
+
+            // Update material pipeline's polygon buffer when polygon data changes.
+            // Must trigger on Updated (not just Reallocated) because the material
+            // pipeline starts with a default empty buffer that must be replaced
+            // with the real polygon buffer on the first sync.
+            if !matches!(poly_sync, crate::backend::SyncResult::NoChanges) {
+                if let Some(ref mut material_pipeline) = resources.material_pipeline {
+                    material_pipeline.update_polygon_buffer(device, resources.polygons.gpu_buffer());
+                }
             }
         }
 
@@ -381,7 +391,7 @@ impl Compositor {
                     quad.radii,
                     config,
                     quad.shape_type(),
-                );
+                ).with_polygon(quad.polygon_id, quad.vertex_count());
                 backdrop_regions.push(region);
                 // Ensure the quad has Foreground layer so SortedRenderData z-threshold
                 // calculation correctly separates background content from foreground.
@@ -1198,6 +1208,8 @@ impl Compositor {
                     uniform.displacement = [config.displacement_shape as f32, config.displacement_strength, config.displacement_ior, time];
                     uniform.composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
                     uniform.shape_type = region.shape_type as f32;
+                    uniform.polygon_id = region.polygon_id as f32;
+                    uniform.vertex_count = region.vertex_count as f32;
                     uniform
                 }).collect();
 

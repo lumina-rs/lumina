@@ -36,7 +36,7 @@ use super::region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator
 const UNIFORM_ALIGNMENT: u64 = 256;
 
 /// Size of MaterialUniforms padded to alignment boundary.
-const ALIGNED_UNIFORM_SIZE: u64 = UNIFORM_ALIGNMENT; // 96 bytes padded to 256
+const ALIGNED_UNIFORM_SIZE: u64 = UNIFORM_ALIGNMENT; // 160 bytes padded to 256
 
 /// Uniform data for material composite operations.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -54,10 +54,11 @@ pub struct MaterialUniforms {
     pub material: [f32; 4],
     /// Screen offset for animated noise
     pub screen_offset: [f32; 2],
-    /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2+=RoundedRect fallback).
+    /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line).
     pub shape_type: f32,
-    /// Reserved for future use.
-    pub _reserved: f32,
+    /// Polygon ID for polygon SDF masking (index into polygon storage buffer).
+    /// Only used when shape_type == 2 (Polygon).
+    pub polygon_id: f32,
     /// Clip rect in pixels: (x, y, width, height). Used for SDF corner masking.
     /// Set to (0, 0, 0, 0) to disable masking.
     pub clip_rect: [f32; 4],
@@ -79,6 +80,11 @@ pub struct MaterialUniforms {
     /// z, w: UV scale (original region size / expanded region size)
     /// This maps local (0-1) coordinates to blur texture UV: uv = offset + local * scale
     pub composite_uv_scale: [f32; 4],
+    /// Vertex count for polygon SDF masking.
+    /// Only used when shape_type == 2 (Polygon).
+    pub vertex_count: f32,
+    /// Padding to maintain 16-byte alignment (struct size must be multiple of 16).
+    pub _pad2: [f32; 3],
 }
 
 impl Default for MaterialUniforms {
@@ -89,12 +95,14 @@ impl Default for MaterialUniforms {
             material: [1.0, 0.0, 0.0, 3.0], // vibrancy=1, brightness=0, noise=0, flags=3 (linear+stable)
             screen_offset: [0.0, 0.0],
             shape_type: 0.0,
-            _reserved: 0.0,
+            polygon_id: 0.0,
             clip_rect: [0.0, 0.0, 0.0, 0.0], // Disabled by default
             corner_radii: [0.0; 4],
             corner_smoothing: [0.0; 4], // 0.0 = standard rounded rect
             displacement: [0.0, 0.0, 1.5, 0.0], // shape=none, strength=0, ior=1.5 (glass default), time=0
             composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
+            vertex_count: 0.0,
+            _pad2: [0.0; 3],
         }
     }
 }
@@ -140,12 +148,14 @@ impl MaterialUniforms {
             material: [vibrancy, brightness, noise_intensity, flags],
             screen_offset: [time.sin() * 0.5 + 0.5, time.cos() * 0.5 + 0.5],
             shape_type: 0.0,
-            _reserved: 0.0,
+            polygon_id: 0.0,
             clip_rect: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [0.0; 4],
             corner_smoothing: [0.0; 4], // 0.0 = standard rounded rect
             displacement: [0.0, 0.0, 1.5, 0.0], // Disabled by default
             composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
+            vertex_count: 0.0,
+            _pad2: [0.0; 3],
         }
     }
 
@@ -298,10 +308,16 @@ pub struct MaterialPipeline {
     adaptive_uniform_buffer: wgpu::Buffer,
     sampler: wgpu::Sampler,
     /// Blue noise texture for high-quality dithering (64x64 R8Unorm).
-    /// Stored to keep alive since `blue_noise_bind_group` references its view.
+    /// Stored to keep alive since `auxiliary_bind_group` references its view.
     blue_noise_texture: wgpu::Texture,
-    /// Blue noise bind group (group 3).
-    blue_noise_bind_group: wgpu::BindGroup,
+    /// Blue noise sampler (repeat addressing, non-filtering).
+    /// Stored for auxiliary bind group recreation when polygon buffer changes.
+    blue_noise_sampler: wgpu::Sampler,
+    /// Auxiliary bind group layout (group 2): blue noise + polygon storage buffer.
+    /// Stored for bind group recreation when polygon buffer changes.
+    auxiliary_bind_group_layout: wgpu::BindGroupLayout,
+    /// Auxiliary bind group (group 2): blue noise texture/sampler + polygon storage buffer.
+    auxiliary_bind_group: wgpu::BindGroup,
     /// Cached bind groups keyed by texture view pointer address.
     cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
     /// Cached temporal bind groups keyed by (source, previous) texture view pointer addresses.
@@ -436,10 +452,10 @@ impl MaterialPipeline {
                 ],
             });
 
-        // Create blue noise bind group layout (group 3)
-        let blue_noise_bind_group_layout =
+        // Create auxiliary bind group layout (group 2): blue noise + polygon storage buffer
+        let auxiliary_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Material Blue Noise Bind Group Layout"),
+                label: Some("Material Auxiliary Bind Group Layout"),
                 entries: &[
                     // Blue noise texture (64x64 R8Unorm)
                     wgpu::BindGroupLayoutEntry {
@@ -459,16 +475,37 @@ impl MaterialPipeline {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                         count: None,
                     },
+                    // Polygon storage buffer for polygon SDF masking
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
                 ],
             });
 
-        // Create blue noise texture and bind group
+        // Create blue noise texture and sampler
         let (blue_noise_texture, blue_noise_view) =
             blue_noise::create_blue_noise_texture(device, queue);
         let blue_noise_sampler = blue_noise::create_blue_noise_sampler(device);
-        let blue_noise_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Material Blue Noise Bind Group"),
-            layout: &blue_noise_bind_group_layout,
+
+        // Create default polygon buffer (single PolygonData::DEFAULT for initialization)
+        let default_polygon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Material Default Polygon Buffer"),
+            size: 144, // size_of::<PolygonData>()
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Create auxiliary bind group with blue noise + default polygon buffer
+        let auxiliary_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material Auxiliary Bind Group"),
+            layout: &auxiliary_bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -478,28 +515,32 @@ impl MaterialPipeline {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&blue_noise_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: default_polygon_buffer.as_entire_binding(),
+                },
             ],
         });
 
-        // Pipeline layout: groups 0 (uniforms), 1 (source), 2 (blue noise)
+        // Pipeline layout: groups 0 (uniforms), 1 (source), 2 (auxiliary: blue noise + polygons)
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Material Pipeline Layout"),
             bind_group_layouts: &[
                 &uniform_bind_group_layout,
                 &texture_bind_group_layout,
-                &blue_noise_bind_group_layout,
+                &auxiliary_bind_group_layout,
             ],
             push_constant_ranges: &[],
         });
 
-        // Temporal pipeline layout: groups 0 (uniforms), 1 (source), 2 (blue noise), 3 (temporal)
+        // Temporal pipeline layout: groups 0 (uniforms), 1 (source), 2 (auxiliary), 3 (temporal)
         let temporal_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Material Temporal Pipeline Layout"),
                 bind_group_layouts: &[
                     &uniform_bind_group_layout,
                     &texture_bind_group_layout,
-                    &blue_noise_bind_group_layout,
+                    &auxiliary_bind_group_layout,
                     &temporal_bind_group_layout,
                 ],
                 push_constant_ranges: &[],
@@ -512,7 +553,7 @@ impl MaterialPipeline {
                 bind_group_layouts: &[
                     &dynamic_uniform_bind_group_layout,
                     &texture_bind_group_layout,
-                    &blue_noise_bind_group_layout,
+                    &auxiliary_bind_group_layout,
                 ],
                 push_constant_ranges: &[],
             });
@@ -524,7 +565,7 @@ impl MaterialPipeline {
                 bind_group_layouts: &[
                     &dynamic_uniform_bind_group_layout,
                     &texture_bind_group_layout,
-                    &blue_noise_bind_group_layout,
+                    &auxiliary_bind_group_layout,
                     &temporal_bind_group_layout,
                 ],
                 push_constant_ranges: &[],
@@ -820,7 +861,9 @@ impl MaterialPipeline {
             adaptive_uniform_buffer,
             sampler,
             blue_noise_texture,
-            blue_noise_bind_group,
+            blue_noise_sampler,
+            auxiliary_bind_group_layout,
+            auxiliary_bind_group,
             cached_bind_groups: RefCell::new(HashMap::new()),
             cached_temporal_bind_groups: RefCell::new(HashMap::new()),
             // Multi-region support
@@ -1035,7 +1078,7 @@ impl MaterialPipeline {
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -1113,7 +1156,7 @@ impl MaterialPipeline {
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -1202,7 +1245,7 @@ impl MaterialPipeline {
         render_pass.set_pipeline(&self.temporal_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*source_bind_group, &[]);
-        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
         render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
 
         render_pass.draw(0..3, 0..1);
@@ -1286,7 +1329,7 @@ impl MaterialPipeline {
         render_pass.set_pipeline(&self.temporal_pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*source_bind_group, &[]);
-        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
         render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
 
         render_pass.draw(0..3, 0..1);
@@ -1299,6 +1342,34 @@ impl MaterialPipeline {
     /// Returns the maximum number of regions this pipeline supports.
     pub fn max_regions(&self) -> usize {
         self.max_regions
+    }
+
+    /// Updates the polygon storage buffer in the auxiliary bind group.
+    ///
+    /// Call this after the polygon buffer has been reallocated (i.e., when
+    /// `PolygonBuffer::sync()` returns `SyncResult::Reallocated`).
+    /// Recreates the auxiliary bind group with the new polygon buffer while
+    /// preserving the existing blue noise texture and sampler bindings.
+    pub fn update_polygon_buffer(&mut self, device: &wgpu::Device, polygon_buffer: &wgpu::Buffer) {
+        let blue_noise_view = self.blue_noise_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.auxiliary_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material Auxiliary Bind Group"),
+            layout: &self.auxiliary_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&blue_noise_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blue_noise_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: polygon_buffer.as_entire_binding(),
+                },
+            ],
+        });
     }
 
     /// Prepares uniform data for multiple regions in a single batch write.
@@ -1417,7 +1488,7 @@ impl MaterialPipeline {
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
         render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
 
         // Note: source_rect is already baked into the uniforms via prepare_region_uniforms
@@ -1494,7 +1565,7 @@ impl MaterialPipeline {
         render_pass.set_pipeline(&self.dynamic_temporal_pipeline);
         render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
         render_pass.set_bind_group(1, &*source_bind_group, &[]);
-        render_pass.set_bind_group(2, &self.blue_noise_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
         render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
 
         render_pass.draw(0..3, 0..1);
@@ -1520,9 +1591,11 @@ mod tests {
 
     #[test]
     fn material_uniforms_size() {
-        // Verify uniform struct is 144 bytes (36 x f32)
-        // tint(4) + source_rect(4) + material(4) + screen_offset(2) + padding(2) + clip_rect(4) + corner_radii(4) + corner_smoothing(4) + displacement(4) + composite_uv_scale(4)
-        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 144);
+        // Verify uniform struct is 160 bytes (40 x f32)
+        // tint(4) + source_rect(4) + material(4) + screen_offset(2) + shape_type(1) + polygon_id(1)
+        // + clip_rect(4) + corner_radii(4) + corner_smoothing(4) + displacement(4)
+        // + composite_uv_scale(4) + vertex_count(1) + _pad2(3)
+        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 160);
     }
 
     #[test]

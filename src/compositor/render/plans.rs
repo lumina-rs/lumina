@@ -878,6 +878,8 @@ mod tests {
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
             shape_type: 0,
+            polygon_id: 0,
+            vertex_count: 0,
         }];
 
         let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, 0.0);
@@ -939,12 +941,16 @@ mod tests {
                 corner_radii: [10.0, 10.0, 10.0, 10.0],
                 config: BackdropConfig::default(),
                 shape_type: 0,
+                polygon_id: 0,
+                vertex_count: 0,
             },
             BackdropRegion {
                 rect: [400.0, 200.0, 150.0, 100.0],
                 corner_radii: [5.0, 5.0, 5.0, 5.0],
                 config: BackdropConfig::default(),
                 shape_type: 0,
+                polygon_id: 0,
+                vertex_count: 0,
             },
         ];
 
@@ -1025,6 +1031,8 @@ mod tests {
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
             shape_type: 0,
+            polygon_id: 0,
+            vertex_count: 0,
         }];
 
         let plan = compositor.plan_backdrop_with_feedback(wgpu::Color::BLACK, &data, &regions, 0.0);
@@ -1095,12 +1103,16 @@ mod tests {
                 corner_radii: [10.0, 10.0, 10.0, 10.0],
                 config: BackdropConfig::default(),
                 shape_type: 0,
+                polygon_id: 0,
+                vertex_count: 0,
             },
             BackdropRegion {
                 rect: [400.0, 200.0, 150.0, 100.0],
                 corner_radii: [5.0, 5.0, 5.0, 5.0],
                 config: BackdropConfig::default(),
                 shape_type: 0,
+                polygon_id: 0,
+                vertex_count: 0,
             },
         ];
 
@@ -1175,6 +1187,8 @@ mod tests {
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
             shape_type: 0,
+            polygon_id: 0,
+            vertex_count: 0,
         }];
 
         let config = PlanConfig {
@@ -1206,6 +1220,8 @@ mod tests {
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default().with_reduced_transparency(None),
             shape_type: 0,
+            polygon_id: 0,
+            vertex_count: 0,
         }];
 
         let config = PlanConfig {
@@ -1240,6 +1256,8 @@ mod tests {
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
             shape_type: 0,
+            polygon_id: 0,
+            vertex_count: 0,
         }];
 
         let config = PlanConfig {

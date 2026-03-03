@@ -21,10 +21,11 @@ struct MaterialUniforms {
     material: vec4<f32>,
     // Screen position for stable noise (updated per-frame if not stable)
     screen_offset: vec2<f32>,
-    // Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2+=RoundedRect fallback)
+    // Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line)
     shape_type: f32,
-    // Reserved for future use
-    _reserved: f32,
+    // Polygon ID for polygon SDF masking (index into polygon storage buffer).
+    // Only used when shape_type == 2 (Polygon).
+    polygon_id: f32,
     // Clip rect in pixels: (x, y, width, height). For SDF corner masking.
     // Set to (0, 0, 0, 0) to disable masking.
     clip_rect: vec4<f32>,
@@ -46,6 +47,13 @@ struct MaterialUniforms {
     // z, w: UV scale (original region size / expanded region size)
     // This maps local (0-1) coordinates directly to blur texture UV coordinates.
     composite_uv_rect: vec4<f32>,
+    // Vertex count for polygon SDF masking.
+    // Only used when shape_type == 2 (Polygon).
+    vertex_count: f32,
+    // Padding to maintain 16-byte alignment
+    _pad2a: f32,
+    _pad2b: f32,
+    _pad2c: f32,
 }
 
 @group(0) @binding(0)
@@ -64,6 +72,26 @@ var blue_noise_texture: texture_2d<f32>;
 
 @group(2) @binding(1)
 var blue_noise_sampler: sampler;
+
+// Polygon storage buffer for polygon SDF masking (bind group 2, binding 2)
+// Shares the auxiliary bind group with blue noise.
+struct PolygonData {
+    // Vertices 0-11 as 6 vec4s (pairs of x,y coords)
+    verts_01: vec4<f32>,  // [v0.x, v0.y, v1.x, v1.y]
+    verts_23: vec4<f32>,  // [v2.x, v2.y, v3.x, v3.y]
+    verts_45: vec4<f32>,  // [v4.x, v4.y, v5.x, v5.y]
+    verts_67: vec4<f32>,  // [v6.x, v6.y, v7.x, v7.y]
+    verts_89: vec4<f32>,  // [v8.x, v8.y, v9.x, v9.y]
+    verts_ab: vec4<f32>,  // [v10.x, v10.y, v11.x, v11.y]
+
+    // Per-vertex corner radii as 3 vec4s
+    radii_0: vec4<f32>,   // [r0, r1, r2, r3]
+    radii_1: vec4<f32>,   // [r4, r5, r6, r7]
+    radii_2: vec4<f32>,   // [r8, r9, r10, r11]
+}
+
+@group(2) @binding(2)
+var<storage, read> polygons: array<PolygonData>;
 
 // Adaptive vibrancy uniforms (bind group 3, only when using temporal/adaptive path)
 struct AdaptiveUniforms {
@@ -784,14 +812,133 @@ fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
     return (length(scaled) - ab_safe.x) / max(ratio, 1.0);
 }
 
+// ============================================================================
+// Polygon SDF Functions (adapted from sdf.wgsl for material masking)
+// ============================================================================
+
+// General polygon SDF (based on Inigo Quilez winding-number method)
+// Works for any convex or concave simple polygon
+fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 12>, n: i32) -> f32 {
+    if n < 3 {
+        return 1e10;
+    }
+
+    // Distance to closest edge
+    var d = dot(p - v[0], p - v[0]);
+
+    // Winding number sign
+    var s = 1.0;
+
+    var j = n - 1;
+    for (var i = 0; i < n; i++) {
+        // Edge from v[j] to v[i]
+        let e = v[j] - v[i];
+        let w = p - v[i];
+
+        // Distance to edge segment
+        let b = w - e * clamp(dot(w, e) / dot(e, e), 0.0, 1.0);
+        d = min(d, dot(b, b));
+
+        // Winding number contribution
+        let c = vec3<bool>(
+            p.y >= v[i].y,
+            p.y < v[j].y,
+            e.x * w.y > e.y * w.x
+        );
+        if all(c) || all(!c) {
+            s = -s;
+        }
+
+        j = i;
+    }
+
+    return s * sqrt(d);
+}
+
+// Polygon SDF with per-vertex corner rounding
+fn sd_polygon_rounded(
+    p: vec2<f32>,
+    v: array<vec2<f32>, 12>,
+    r: array<f32, 12>,
+    n: i32
+) -> f32 {
+    // Get base polygon distance
+    var base_dist = sd_polygon_general(p, v, n);
+
+    // Apply corner rounding by subtracting radius from corners
+    for (var i = 0; i < n; i++) {
+        if r[i] > 0.0 {
+            let to_vertex = length(p - v[i]);
+            if to_vertex < r[i] * 2.0 {
+                let corner_dist = to_vertex - r[i];
+                base_dist = max(base_dist, corner_dist * 0.5);
+            }
+        }
+    }
+
+    return base_dist;
+}
+
+// Extract vertices from PolygonData, transforming from normalized (0-1) to element-local coords
+fn get_polygon_vertices(polygon_id: u32, size: vec2<f32>, half_size: vec2<f32>) -> array<vec2<f32>, 12> {
+    let poly = polygons[polygon_id];
+    var v: array<vec2<f32>, 12>;
+
+    v[0] = vec2<f32>(poly.verts_01.x, poly.verts_01.y) * size - half_size;
+    v[1] = vec2<f32>(poly.verts_01.z, poly.verts_01.w) * size - half_size;
+    v[2] = vec2<f32>(poly.verts_23.x, poly.verts_23.y) * size - half_size;
+    v[3] = vec2<f32>(poly.verts_23.z, poly.verts_23.w) * size - half_size;
+    v[4] = vec2<f32>(poly.verts_45.x, poly.verts_45.y) * size - half_size;
+    v[5] = vec2<f32>(poly.verts_45.z, poly.verts_45.w) * size - half_size;
+    v[6] = vec2<f32>(poly.verts_67.x, poly.verts_67.y) * size - half_size;
+    v[7] = vec2<f32>(poly.verts_67.z, poly.verts_67.w) * size - half_size;
+    v[8] = vec2<f32>(poly.verts_89.x, poly.verts_89.y) * size - half_size;
+    v[9] = vec2<f32>(poly.verts_89.z, poly.verts_89.w) * size - half_size;
+    v[10] = vec2<f32>(poly.verts_ab.x, poly.verts_ab.y) * size - half_size;
+    v[11] = vec2<f32>(poly.verts_ab.z, poly.verts_ab.w) * size - half_size;
+
+    return v;
+}
+
+// Extract per-vertex radii, scaled by element size
+fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 12> {
+    let poly = polygons[polygon_id];
+    var r: array<f32, 12>;
+
+    r[0] = poly.radii_0.x * scale;
+    r[1] = poly.radii_0.y * scale;
+    r[2] = poly.radii_0.z * scale;
+    r[3] = poly.radii_0.w * scale;
+    r[4] = poly.radii_1.x * scale;
+    r[5] = poly.radii_1.y * scale;
+    r[6] = poly.radii_1.z * scale;
+    r[7] = poly.radii_1.w * scale;
+    r[8] = poly.radii_2.x * scale;
+    r[9] = poly.radii_2.y * scale;
+    r[10] = poly.radii_2.z * scale;
+    r[11] = poly.radii_2.w * scale;
+
+    return r;
+}
+
 // Compute SDF distance for a given shape type.
 // Dispatches to the correct SDF based on shape_type:
 //   0 = RoundedRect (sd_rounded_box_smooth)
 //   1 = Ellipse (sd_ellipse)
-//   2+ = RoundedRect fallback
+//   2 = Polygon (sd_polygon_rounded via storage buffer)
+//   3+ = RoundedRect fallback
 fn sdf_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, smoothing: f32, shape_type: u32) -> f32 {
     if shape_type == 1u {
         return sd_ellipse(p, half_size);
+    }
+    if shape_type == 2u {
+        let polygon_id = u32(uniforms.polygon_id);
+        let vertex_count = u32(uniforms.vertex_count);
+        let size = half_size * 2.0;
+        let v = get_polygon_vertices(polygon_id, size, half_size);
+        let scale = min(size.x, size.y);
+        let r = get_polygon_radii(polygon_id, scale);
+        return sd_polygon_rounded(p, v, r, i32(vertex_count));
     }
     return sd_rounded_box_smooth(p, half_size, radii, smoothing);
 }
@@ -817,9 +964,10 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
 
     let shape_type = u32(uniforms.shape_type);
 
-    // For non-ellipse shapes, check if any corner radius is non-zero
-    // Ellipse shapes always need SDF masking (they don't use corner_radii)
-    if shape_type != 1u {
+    // Ellipse and polygon shapes always need SDF masking regardless of uniforms.corner_radii.
+    // Ellipses define shape purely from half_size; polygons store per-vertex radii in the
+    // polygon storage buffer — neither uses the corner_radii uniform field.
+    if shape_type != 1u && shape_type != 2u {
         let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
                              max(uniforms.corner_radii.z, uniforms.corner_radii.w));
         if max_radius <= 0.0 {

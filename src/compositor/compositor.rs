@@ -1576,6 +1576,16 @@ impl Compositor {
                         resources.polygons.gpu_buffer(),
                     );
                 }
+
+                // Update material pipeline's polygon buffer when polygon data changes.
+                // Must trigger on Updated (not just Reallocated) because the material
+                // pipeline starts with a default empty buffer that must be replaced
+                // with the real polygon buffer on the first sync.
+                if !matches!(poly_sync, crate::backend::SyncResult::NoChanges) {
+                    if let Some(ref mut material_pipeline) = resources.material_pipeline {
+                        material_pipeline.update_polygon_buffer(&device, resources.polygons.gpu_buffer());
+                    }
+                }
             }
         }
 

@@ -20,6 +20,12 @@ pub struct BackdropRegion {
     /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line).
     /// Used by the material composite shader to select the correct SDF mask.
     pub shape_type: u8,
+    /// Polygon ID for polygon SDF masking (index into polygon storage buffer).
+    /// Only used when shape_type == 2 (Polygon).
+    pub polygon_id: u32,
+    /// Vertex count for polygon shapes.
+    /// Only used when shape_type == 2 (Polygon).
+    pub vertex_count: u8,
 }
 
 impl BackdropRegion {
@@ -30,6 +36,8 @@ impl BackdropRegion {
             corner_radii: [0.0; 4],
             config,
             shape_type: 0,
+            polygon_id: 0,
+            vertex_count: 0,
         }
     }
 
@@ -53,6 +61,8 @@ impl BackdropRegion {
             corner_radii,
             config,
             shape_type: 0,
+            polygon_id: 0,
+            vertex_count: 0,
         }
     }
 
@@ -78,6 +88,8 @@ impl BackdropRegion {
             corner_radii,
             config,
             shape_type,
+            polygon_id: 0,
+            vertex_count: 0,
         }
     }
 
@@ -114,6 +126,16 @@ impl BackdropRegion {
     #[must_use]
     pub fn with_shape_type(mut self, shape_type: u8) -> Self {
         self.shape_type = shape_type;
+        self
+    }
+
+    /// Sets polygon data for polygon SDF masking, returning self for chaining.
+    ///
+    /// Only meaningful when shape_type == 2 (Polygon).
+    #[must_use]
+    pub fn with_polygon(mut self, polygon_id: u32, vertex_count: u8) -> Self {
+        self.polygon_id = polygon_id;
+        self.vertex_count = vertex_count;
         self
     }
 
@@ -154,6 +176,8 @@ impl BackdropRegion {
             corner_radii: quad.radii,
             config,
             shape_type: quad.shape_type(),
+            polygon_id: quad.polygon_id,
+            vertex_count: quad.vertex_count(),
         }
     }
 
