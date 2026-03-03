@@ -1318,9 +1318,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         let (mut quads, text) = tree.generate_render_data();
         self.renderer.compositor.queue_positioned_text(&text);
 
-        // Render overlays on top
-        let viewport_w = self.renderer.surface_config.width as f32;
-        let viewport_h = self.renderer.surface_config.height as f32;
+        // Render overlays on top (use logical size to match main tree coordinates)
+        let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
         self.render_overlays(tree, &mut quads, viewport_w, viewport_h, false);
 
         self.view_tree_quads = Some(quads);
@@ -1364,9 +1363,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             .generate_animated_render_data(&self.renderer.interaction_state);
         self.renderer.compositor.queue_positioned_text(&text);
 
-        // Render overlays on top
-        let viewport_w = self.renderer.surface_config.width as f32;
-        let viewport_h = self.renderer.surface_config.height as f32;
+        // Render overlays on top (use logical size to match main tree coordinates)
+        let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
         self.render_overlays(tree, &mut quads, viewport_w, viewport_h, true);
 
         self.view_tree_quads = Some(quads);
