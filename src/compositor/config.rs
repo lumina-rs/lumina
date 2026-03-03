@@ -385,6 +385,15 @@ pub struct BackdropConfig {
     /// Default: 0.0
     pub displacement_strength: f32,
 
+    /// Displacement edge refraction strength.
+    ///
+    /// Controls edge refraction independently from center magnification.
+    /// Only applies to lens shapes (ConvexLens, ConcaveLens).
+    /// When 0.0, the shader uses `displacement_strength` for both.
+    ///
+    /// Default: 0.0
+    pub displacement_edge_strength: f32,
+
     /// Index of refraction / secondary parameter for displacement.
     ///
     /// The meaning varies by shape:
@@ -429,6 +438,7 @@ impl Default for BackdropConfig {
             adaptive: None,
             displacement_shape: 0,
             displacement_strength: 0.0,
+            displacement_edge_strength: 0.0,
             displacement_ior: 1.5,
             corner_smoothing: 0.0,
         }

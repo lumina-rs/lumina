@@ -361,7 +361,8 @@ impl Compositor {
 
             // Calculate scissor rect - expanded when displacement is enabled
             let scissor_rect = if config.displacement_strength > 0.001 {
-                let max_uv_displacement = config.displacement_strength
+                let effective_strength = config.displacement_strength.max(config.displacement_edge_strength);
+                let max_uv_displacement = effective_strength
                     * config.displacement_ior.max(1.0);
                 let region_size = rw.max(rh);
                 let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
@@ -628,7 +629,8 @@ impl Compositor {
             ];
 
             let scissor_rect = if config.displacement_strength > 0.001 {
-                let max_uv_displacement = config.displacement_strength
+                let effective_strength = config.displacement_strength.max(config.displacement_edge_strength);
+                let max_uv_displacement = effective_strength
                     * config.displacement_ior.max(1.0);
                 let region_size = rw.max(rh);
                 let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;

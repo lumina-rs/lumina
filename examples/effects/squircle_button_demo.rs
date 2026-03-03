@@ -13,7 +13,8 @@
 //!
 //!   **Displacement**
 //!   D           - Cycle displacement shape (None/ConvexLens/ConcaveLens/Ripple/HeatHaze/Swirl)
-//!   Up/Down     - Adjust displacement strength +/- 0.02
+//!   Up/Down     - Adjust center displacement strength +/- 0.02
+//!   E/R         - Adjust edge refraction strength +/- 0.02
 //!   Left/Right  - Adjust IOR (index of refraction) +/- 0.1
 //!
 //!   **Backdrop Blur & Vibrancy**
@@ -72,6 +73,7 @@ struct ButtonSettings {
     // Displacement
     displacement_shape: DisplacementShape,
     displacement_strength: f32,
+    displacement_edge_strength: f32,
     displacement_ior: f32,
 
     // Backdrop blur
@@ -93,6 +95,7 @@ impl Default for ButtonSettings {
 
             displacement_shape: DisplacementShape::ConvexLens,
             displacement_strength: 0.15,
+            displacement_edge_strength: 0.08,
             displacement_ior: 1.5,
 
             blur_radius: 20.0,
@@ -175,6 +178,7 @@ impl ButtonSettings {
             .brightness(self.brightness);
         backdrop_config.displacement_shape = self.displacement_shape as u32;
         backdrop_config.displacement_strength = self.displacement_strength;
+        backdrop_config.displacement_edge_strength = self.displacement_edge_strength;
         backdrop_config.displacement_ior = self.displacement_ior;
         backdrop_config.corner_smoothing = self.corner_smoothing;
 
@@ -509,7 +513,8 @@ impl App {
         );
         println!();
         println!("Displacement: {}", self.settings.displacement_name());
-        println!("  Strength: {:.2}", self.settings.displacement_strength);
+        println!("  Center Strength: {:.2}", self.settings.displacement_strength);
+        println!("  Edge Strength: {:.2}", self.settings.displacement_edge_strength);
         println!("  IOR: {:.1}", self.settings.displacement_ior);
         println!();
         println!("Backdrop Blur:");
@@ -803,6 +808,22 @@ impl ApplicationHandler for App {
                         self.settings.displacement_ior =
                             (self.settings.displacement_ior - 0.1).max(1.0);
                         println!("IOR: {:.1}", self.settings.displacement_ior);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyE) => {
+                        self.settings.displacement_edge_strength =
+                            (self.settings.displacement_edge_strength + 0.02).min(0.5);
+                        println!(
+                            "Edge strength: {:.2}",
+                            self.settings.displacement_edge_strength
+                        );
+                    }
+                    PhysicalKey::Code(KeyCode::KeyR) => {
+                        self.settings.displacement_edge_strength =
+                            (self.settings.displacement_edge_strength - 0.02).max(0.0);
+                        println!(
+                            "Edge strength: {:.2}",
+                            self.settings.displacement_edge_strength
+                        );
                     }
 
                     // Backdrop blur

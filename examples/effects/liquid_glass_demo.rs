@@ -10,7 +10,8 @@
 //! - **3**: Horizontal squircle (3:1 ratio)
 //! - **4**: 5-pointed star
 //! - **5**: Vertical capsule (thick line with rounded ends)
-//! - **+/-**: Increase/decrease lens strength (0.08 = Apple default)
+//! - **+/-**: Increase/decrease center lens strength (0.08 = Apple default)
+//! - **e/E**: Increase/decrease edge refraction strength
 //! - **B/Shift+B**: Increase/decrease blur radius
 //! - **C**: Toggle convex/concave lens
 //! - **Q/Escape**: Quit
@@ -79,9 +80,10 @@ struct App {
     // Glass shape state
     glass_shape: GlassShape,
     glass_pos: (f32, f32),
-    lens_strength: f32, // 0.0 = no lens, 0.08 = Apple default, higher = more
-    blur_radius: f32,   // backdrop blur radius in logical pixels
-    is_convex: bool,    // convex vs concave lens
+    lens_strength: f32,      // 0.0 = no lens, 0.08 = Apple default, higher = more
+    edge_strength: f32,      // 0.0 = use center strength, or explicit edge refraction
+    blur_radius: f32,        // backdrop blur radius in logical pixels
+    is_convex: bool,         // convex vs concave lens
 
     // Drag state
     dragging: bool,
@@ -102,6 +104,7 @@ impl App {
             glass_shape: GlassShape::Squircle,
             glass_pos: (400.0, 250.0),
             lens_strength: 0.08, // Apple default
+            edge_strength: 0.05, // Subtle edge refraction
             blur_radius: 10.0,   // matches liquid_glass() preset
             is_convex: true,
 
@@ -160,7 +163,7 @@ impl App {
 
         // Use liquid_glass preset with configurable displacement and blur
         let glass_material = Material::liquid_glass()
-            .displacement(displacement, self.lens_strength, 1.35)
+            .displacement(displacement, self.lens_strength, self.edge_strength, 1.35)
             .blur_radius(self.blur_radius)
             .border(1.5, Color::WHITE.with_alpha(0.18));
 
@@ -263,10 +266,11 @@ impl App {
 
         renderer
             .text(&format!(
-                "[1-5] {}  [C] {}  [+/-] lens={:.2}  [B] blur={:.0}  [Q] Quit",
+                "[1-5] {}  [C] {}  [+/-] center={:.2}  [e/E] edge={:.2}  [B] blur={:.0}  [Q] Quit",
                 self.glass_shape.name(),
                 lens_type,
                 self.lens_strength,
+                self.edge_strength,
                 self.blur_radius,
             ))
             .at(15.0, h - 12.0)
@@ -445,6 +449,16 @@ impl ApplicationHandler for App {
                     PhysicalKey::Code(KeyCode::Minus | KeyCode::NumpadSubtract) => {
                         self.lens_strength = (self.lens_strength - 0.02).max(0.0);
                         println!("Lens strength: {:.2}", self.lens_strength);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyE) => {
+                        if event.text.as_ref().is_some_and(|t| t.as_str() == "E") {
+                            // Shift+E = decrease edge strength
+                            self.edge_strength = (self.edge_strength - 0.02).max(0.0);
+                        } else {
+                            // e = increase edge strength
+                            self.edge_strength = (self.edge_strength + 0.02).min(0.5);
+                        }
+                        println!("Edge strength: {:.2}", self.edge_strength);
                     }
                     PhysicalKey::Code(KeyCode::KeyB) => {
                         if event.repeat {

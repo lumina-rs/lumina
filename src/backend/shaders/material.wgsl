@@ -30,7 +30,8 @@ struct MaterialUniforms {
     corner_radii: vec4<f32>,
     // Corner smoothing for squircle geometry (Liquid Glass)
     // x: corner_smoothing (0.0=standard rounded rect, 0.6=squircle, 1.0=superellipse)
-    // y, z, w: reserved/padding
+    // y: displacement_edge_strength (0.0 = use center strength for both)
+    // z, w: reserved/padding
     corner_smoothing: vec4<f32>,
     // UV Displacement (Liquid Glass lens effect)
     // x: displacement_shape (0=none, 1=convex_lens, 2=concave_lens, 3=ripple, 4=heat_haze, 5=swirl)
@@ -327,6 +328,7 @@ fn compute_refraction_offset(normal: vec3<f32>, ior: f32, strength: f32) -> vec2
 fn displacement_convex_lens_sdf(
     uv: vec2<f32>,
     strength: f32,
+    edge_strength: f32,
     ior: f32,
     frag_pos: vec2<f32>,
     clip_pos: vec2<f32>,
@@ -369,8 +371,10 @@ fn displacement_convex_lens_sdf(
     // Build 3D normal: steep at edges (strong refraction), flat at center
     let normal = sdf_to_normal(sdf_dist, gradient, thickness);
 
-    // Compute Snell's law refraction offset
-    let refraction_offset = compute_refraction_offset(normal, ior, strength);
+    // Use edge_strength for refraction (independent from center magnification)
+    // When edge_strength is 0, fall back to center strength for backwards compat
+    let effective_edge = select(strength, edge_strength, edge_strength > 0.0);
+    let refraction_offset = compute_refraction_offset(normal, ior, effective_edge);
 
     // Edge refraction is strongest near edges (where normal tilts)
     // The sdf_to_normal already handles this via xy_strength
@@ -402,6 +406,7 @@ fn displacement_convex_lens_sdf(
 fn displacement_concave_lens_sdf(
     uv: vec2<f32>,
     strength: f32,
+    edge_strength: f32,
     ior: f32,
     frag_pos: vec2<f32>,
     clip_pos: vec2<f32>,
@@ -445,8 +450,10 @@ fn displacement_concave_lens_sdf(
     let convex_normal = sdf_to_normal(sdf_dist, gradient, thickness);
     let normal = vec3<f32>(-convex_normal.xy, convex_normal.z);
 
-    // Compute Snell's law refraction offset (with inverted normal)
-    let refraction_offset = compute_refraction_offset(normal, ior, strength);
+    // Use edge_strength for refraction (independent from center minification)
+    // When edge_strength is 0, fall back to center strength for backwards compat
+    let effective_edge = select(strength, edge_strength, edge_strength > 0.0);
+    let refraction_offset = compute_refraction_offset(normal, ior, effective_edge);
 
     // Add edge refraction
     result_uv = result_uv + refraction_offset;
@@ -643,6 +650,7 @@ fn apply_displacement_sdf(
     uv: vec2<f32>,
     shape: u32,
     strength: f32,
+    edge_strength: f32,
     ior: f32,
     time: f32,
     frag_pos: vec2<f32>,
@@ -658,25 +666,25 @@ fn apply_displacement_sdf(
 
     // Shape 1 = Convex Lens (SDF-based)
     if shape == 1u {
-        return displacement_convex_lens_sdf(uv, strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing);
+        return displacement_convex_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing);
     }
 
     // Shape 2 = Concave Lens (SDF-based, inverted)
     if shape == 2u {
-        return displacement_concave_lens_sdf(uv, strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing);
+        return displacement_concave_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing);
     }
 
-    // Shape 3 = Ripple (animated)
+    // Shape 3 = Ripple (animated) - edge_strength not applicable
     if shape == 3u {
         return displacement_ripple(uv, strength, ior, time);
     }
 
-    // Shape 4 = Heat Haze (animated)
+    // Shape 4 = Heat Haze (animated) - edge_strength not applicable
     if shape == 4u {
         return displacement_heat_haze(uv, strength, ior, time);
     }
 
-    // Shape 5 = Swirl
+    // Shape 5 = Swirl - edge_strength not applicable
     if shape == 5u {
         return displacement_swirl(uv, strength, ior, time);
     }
@@ -686,6 +694,7 @@ fn apply_displacement_sdf(
 }
 
 // Legacy apply_displacement (without SDF access, for backwards compatibility)
+// Legacy functions don't support separate edge_strength — uses strength for both
 fn apply_displacement(uv: vec2<f32>, shape: u32, strength: f32, ior: f32, time: f32) -> vec2<f32> {
     if shape == 0u || strength < 0.001 { return uv; }
     if shape == 1u { return displacement_convex_lens(uv, strength, ior); }
@@ -1028,12 +1037,15 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // Apply displacement in local space
     // Use displacement.w as raw animation time for animated effects (Ripple, HeatHaze, Swirl)
     let time = uniforms.displacement.w;
+    // Edge strength for independent center/edge control on lens shapes
+    let displacement_edge_strength = uniforms.corner_smoothing.y;
 
     // Use SDF-aware displacement for lens effects (works for any shape)
     let displaced_local = apply_displacement_sdf(
         local_uv,
         displacement_shape,
         displacement_strength,
+        displacement_edge_strength,
         displacement_ior,
         time,
         in.position.xy,

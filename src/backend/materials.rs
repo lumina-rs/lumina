@@ -108,13 +108,13 @@ pub enum SurfaceEffect {
 /// ```ignore
 /// // Liquid Glass with convex lens displacement
 /// Material::liquid_glass()
-///     .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
+///     .displacement(DisplacementShape::ConvexLens, 0.15, 0.08, 1.5)
 ///     .corner_smoothing(0.6)
 ///
-/// // Water ripple effect
+/// // Water ripple effect (edge_strength ignored for non-lens shapes)
 /// Material::new()
 ///     .backdrop_blur_simple(1.0, Color::TRANSPARENT)
-///     .displacement(DisplacementShape::Ripple, 0.1, 1.0)
+///     .displacement(DisplacementShape::Ripple, 0.1, 0.0, 1.0)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
@@ -337,8 +337,14 @@ pub struct QuadMaterial {
     /// Inset shadow spread (how far from edge the darkening extends, in pixels).
     /// Typical: 8.0-32.0.
     pub inset_spread: f32,
-    /// Padding for GPU alignment (vec4 needs 16-byte alignment).
-    pub _pad_inset: [f32; 2],
+    /// Fresnel rim intensity (0.0 = default 0.3 weight, >0 = explicit weight).
+    ///
+    /// Controls the Fresnel reflection component of specular highlights.
+    /// - 0.0 = use default (0.3 Fresnel / 0.7 Gaussian)
+    /// - 0.1-1.0 = explicit Fresnel weight (higher = more edge glow)
+    pub fresnel_intensity: f32,
+    /// Padding for GPU alignment.
+    pub _pad_inset_b: f32,
     /// Inset shadow color [r, g, b, a].
     pub inset_color: [f32; 4],
 
@@ -380,8 +386,12 @@ pub struct QuadMaterial {
     /// 1.0 = air (no refraction), 1.5 = glass, 2.0 = heavy crystal.
     /// Higher values increase the magnification effect.
     pub displacement_ior: f32,
-    /// Padding for GPU alignment.
-    pub _pad_displacement: f32,
+    /// Displacement edge refraction strength.
+    ///
+    /// Controls edge refraction independently from center magnification.
+    /// Only applies to lens shapes (ConvexLens, ConcaveLens).
+    /// When 0.0, the shader uses `displacement_strength` for both center and edge.
+    pub displacement_edge_strength: f32,
 }
 
 impl Default for QuadMaterial {
@@ -477,7 +487,8 @@ impl QuadMaterial {
         surface_effect_speed: 1.0,     // Normal speed
         inset_intensity: 0.0,
         inset_spread: 16.0, // Reasonable default when enabled
-        _pad_inset: [0.0; 2],
+        fresnel_intensity: 0.0,
+        _pad_inset_b: 0.0,
         inset_color: [0.0, 0.0, 0.0, 1.0], // Black shadow
         lighting_mode: 0,                  // Static
         lighting_strength: 0.0,
@@ -491,7 +502,7 @@ impl QuadMaterial {
         displacement_shape: 0, // DisplacementShape::None
         displacement_strength: 0.0,
         displacement_ior: 1.5, // Glass-like when enabled
-        _pad_displacement: 0.0,
+        displacement_edge_strength: 0.0,
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -566,6 +577,7 @@ impl QuadMaterial {
         self.surface_effect_speed.to_bits().hash(&mut hasher);
         self.inset_intensity.to_bits().hash(&mut hasher);
         self.inset_spread.to_bits().hash(&mut hasher);
+        self.fresnel_intensity.to_bits().hash(&mut hasher);
         for c in &self.inset_color {
             c.to_bits().hash(&mut hasher);
         }
@@ -577,6 +589,7 @@ impl QuadMaterial {
         self.displacement_shape.hash(&mut hasher);
         self.displacement_strength.to_bits().hash(&mut hasher);
         self.displacement_ior.to_bits().hash(&mut hasher);
+        self.displacement_edge_strength.to_bits().hash(&mut hasher);
 
         hasher.finish()
     }
@@ -752,6 +765,7 @@ impl Material {
         // Copy displacement settings from config
         self.inner.displacement_shape = config.displacement_shape;
         self.inner.displacement_strength = config.displacement_strength;
+        self.inner.displacement_edge_strength = config.displacement_edge_strength;
         self.inner.displacement_ior = config.displacement_ior;
         // Copy corner smoothing from config, but only if explicitly set (non-zero)
         // This allows .corner_smoothing(0.6).backdrop_blur(config) to work
@@ -845,6 +859,27 @@ impl Material {
     pub fn specular(mut self, intensity: f32, power: f32) -> Self {
         self.inner.specular_intensity = intensity;
         self.inner.specular_power = power;
+        self
+    }
+
+    /// Sets the Fresnel rim intensity for specular highlights.
+    ///
+    /// Controls the Fresnel (edge glow) component independently from
+    /// the Gaussian (center highlight) component. The specular result
+    /// is `highlight * (1 - fresnel_weight) + fresnel * fresnel_weight`.
+    ///
+    /// # Arguments
+    /// * `intensity` - Fresnel weight (0.0 = default 0.3, up to 1.0 = all Fresnel)
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Strong edge glow, subtle center highlight
+    /// Material::new()
+    ///     .specular(0.5, 12.0)
+    ///     .fresnel(0.6)
+    /// ```
+    pub fn fresnel(mut self, intensity: f32) -> Self {
+        self.inner.fresnel_intensity = intensity.clamp(0.0, 2.0);
         self
     }
 
@@ -1023,10 +1058,15 @@ impl Material {
     /// distorts the UV coordinates used to sample the backdrop texture, creating
     /// realistic refraction effects like looking through glass.
     ///
+    /// For lens shapes, `strength` controls center magnification and
+    /// `edge_strength` controls edge refraction independently. When
+    /// `edge_strength` is 0.0, the shader uses `strength` for both.
+    ///
     /// # Arguments
     /// * `shape` - The displacement pattern ([`DisplacementShape`])
-    /// * `strength` - Magnification amount (0.0-0.5, typical: 0.1-0.2)
-    /// * `ior` - Index of refraction (1.0-2.0, glass ≈ 1.5)
+    /// * `strength` - Center magnification amount (0.0-1.0, typical: 0.1-0.2)
+    /// * `edge_strength` - Edge refraction amount (0.0-1.0, 0.0 = use center strength)
+    /// * `ior` - Index of refraction (1.0-3.0, glass ≈ 1.5)
     ///
     /// # Corner Smoothing for Lens Effects
     ///
@@ -1042,15 +1082,22 @@ impl Material {
     /// // Liquid Glass with convex lens (includes corner smoothing)
     /// Material::liquid_glass()
     ///
-    /// // Manual setup with proper corner smoothing
+    /// // Manual setup: strong center magnification, subtle edge refraction
     /// Material::new()
     ///     .corner_smoothing(0.6)  // Required for lens effects!
     ///     .backdrop_blur_simple(1.0, Color::WHITE.with_alpha(0.1))
-    ///     .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
+    ///     .displacement(DisplacementShape::ConvexLens, 0.15, 0.08, 1.5)
     /// ```
-    pub fn displacement(mut self, shape: DisplacementShape, strength: f32, ior: f32) -> Self {
+    pub fn displacement(
+        mut self,
+        shape: DisplacementShape,
+        strength: f32,
+        edge_strength: f32,
+        ior: f32,
+    ) -> Self {
         self.inner.displacement_shape = shape as u32;
         self.inner.displacement_strength = strength.clamp(0.0, 1.0);
+        self.inner.displacement_edge_strength = edge_strength.clamp(0.0, 1.0);
         self.inner.displacement_ior = ior.clamp(1.0, 3.0);
 
         // Warn if lens effects used without squircle corners (causes diagonal artifacts)
@@ -1097,7 +1144,8 @@ impl Material {
             .brightness(-0.25); // Significant darkening like Apple's Dock
         // Subtle convex lens - matches Apple's actual implementation
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.08;
+        backdrop.displacement_strength = 0.08; // Center magnification
+        backdrop.displacement_edge_strength = 0.05; // Subtle edge refraction
         backdrop.displacement_ior = 1.35;
         backdrop.corner_smoothing = 0.6;
 
@@ -1130,7 +1178,8 @@ impl Material {
             .vibrancy(1.05)
             .brightness(-0.02);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.15; // More visible magnification
+        backdrop.displacement_strength = 0.15; // More visible center magnification
+        backdrop.displacement_edge_strength = 0.10; // Visible edge refraction
         backdrop.displacement_ior = 1.45;
         backdrop.corner_smoothing = 0.6; // G2 corners for smooth normals
 
@@ -1811,10 +1860,11 @@ mod tests {
         assert_eq!(offset_of!(QuadMaterial, surface_effect), 248);
         assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 252);
 
-        // Row 16: inset_intensity/spread + _pad_inset (16 bytes)
+        // Row 16: inset_intensity/spread + fresnel_intensity + pad (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, inset_intensity), 256);
         assert_eq!(offset_of!(QuadMaterial, inset_spread), 260);
-        assert_eq!(offset_of!(QuadMaterial, _pad_inset), 264);
+        assert_eq!(offset_of!(QuadMaterial, fresnel_intensity), 264);
+        assert_eq!(offset_of!(QuadMaterial, _pad_inset_b), 268);
 
         // Row 17: inset_color (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, inset_color), 272);
@@ -1832,7 +1882,7 @@ mod tests {
         assert_eq!(offset_of!(QuadMaterial, displacement_shape), 320);
         assert_eq!(offset_of!(QuadMaterial, displacement_strength), 324);
         assert_eq!(offset_of!(QuadMaterial, displacement_ior), 328);
-        assert_eq!(offset_of!(QuadMaterial, _pad_displacement), 332);
+        assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 332);
 
         // Final size check (21 rows × 16 bytes = 336 bytes)
         assert_eq!(std::mem::size_of::<QuadMaterial>(), 336);
@@ -2060,34 +2110,62 @@ mod tests {
 
     #[test]
     fn test_material_builder_displacement() {
-        // Test basic displacement
+        // Test basic displacement with center and edge strength
         let mat = Material::new()
-            .displacement(DisplacementShape::ConvexLens, 0.15, 1.5)
+            .displacement(DisplacementShape::ConvexLens, 0.15, 0.08, 1.5)
             .build();
 
         assert_eq!(mat.displacement_shape, DisplacementShape::ConvexLens as u32);
         assert_eq!(mat.displacement_strength, 0.15);
+        assert_eq!(mat.displacement_edge_strength, 0.08);
         assert_eq!(mat.displacement_ior, 1.5);
         assert!(!mat.is_empty());
 
+        // Test edge_strength = 0.0 (use center strength for both)
+        let mat = Material::new()
+            .displacement(DisplacementShape::ConvexLens, 0.15, 0.0, 1.5)
+            .build();
+        assert_eq!(mat.displacement_strength, 0.15);
+        assert_eq!(mat.displacement_edge_strength, 0.0);
+
         // Test disabled displacement
         let mat = Material::new()
-            .displacement(DisplacementShape::None, 0.0, 1.0)
+            .displacement(DisplacementShape::None, 0.0, 0.0, 1.0)
             .build();
         assert_eq!(mat.displacement_shape, DisplacementShape::None as u32);
 
         // Test clamping
         let mat = Material::new()
-            .displacement(DisplacementShape::ConvexLens, 2.0, 5.0)
+            .displacement(DisplacementShape::ConvexLens, 2.0, 2.0, 5.0)
             .build();
         assert_eq!(mat.displacement_strength, 1.0); // clamped to max
+        assert_eq!(mat.displacement_edge_strength, 1.0); // clamped to max
         assert_eq!(mat.displacement_ior, 3.0); // clamped to max
 
         let mat = Material::new()
-            .displacement(DisplacementShape::ConvexLens, -0.5, 0.5)
+            .displacement(DisplacementShape::ConvexLens, -0.5, -0.5, 0.5)
             .build();
         assert_eq!(mat.displacement_strength, 0.0); // clamped to min
+        assert_eq!(mat.displacement_edge_strength, 0.0); // clamped to min
         assert_eq!(mat.displacement_ior, 1.0); // clamped to min
+    }
+
+    #[test]
+    fn test_material_builder_fresnel() {
+        // Test default (0.0 = use hardcoded 0.3 weight)
+        let mat = Material::new().build();
+        assert_eq!(mat.fresnel_intensity, 0.0);
+
+        // Test explicit fresnel
+        let mat = Material::new().fresnel(0.5).build();
+        assert_eq!(mat.fresnel_intensity, 0.5);
+
+        // Test clamping
+        let mat = Material::new().fresnel(3.0).build();
+        assert_eq!(mat.fresnel_intensity, 2.0);
+
+        let mat = Material::new().fresnel(-1.0).build();
+        assert_eq!(mat.fresnel_intensity, 0.0);
     }
 
     #[test]
@@ -2095,18 +2173,21 @@ mod tests {
         // Displacement should work with all other effects
         let mat = Material::new()
             .backdrop_blur_simple(1.1, Color::WHITE.with_alpha(0.2))
-            .displacement(DisplacementShape::ConvexLens, 0.12, 1.45)
+            .displacement(DisplacementShape::ConvexLens, 0.12, 0.06, 1.45)
             .corner_smoothing(0.6)
             .specular(0.3, 12.0)
+            .fresnel(0.4)
             .border(1.0, Color::WHITE.with_alpha(0.1))
             .build();
 
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.displacement_shape, DisplacementShape::ConvexLens as u32);
         assert_eq!(mat.displacement_strength, 0.12);
+        assert_eq!(mat.displacement_edge_strength, 0.06);
         assert_eq!(mat.displacement_ior, 1.45);
         assert_eq!(mat.corner_smoothing, 0.6);
         assert_eq!(mat.specular_intensity, 0.3);
+        assert_eq!(mat.fresnel_intensity, 0.4);
         assert_eq!(mat.border_width, 1.0);
     }
 }

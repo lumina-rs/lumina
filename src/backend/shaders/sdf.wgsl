@@ -83,7 +83,7 @@ struct QuadMaterial {
     // Inset shadow (edge darkening)
     inset_intensity: f32,     // 0.0 = disabled
     inset_spread: f32,        // pixels from edge
-    _pad_inset_a: f32, _pad_inset_b: f32,
+    fresnel_intensity: f32, _pad_inset_b: f32,
     inset_color: vec4<f32>,   // shadow color
 
     // Dynamic lighting
@@ -96,10 +96,10 @@ struct QuadMaterial {
     _pad_corner_a: f32, _pad_corner_b: f32, _pad_corner_c: f32,
 
     // UV Displacement (Liquid Glass lens effect)
-    displacement_shape: u32,      // 0=none, 1=convex_lens
-    displacement_strength: f32,   // magnification amount (0.0-1.0)
-    displacement_ior: f32,        // index of refraction (1.0-3.0)
-    _pad_displacement: f32,
+    displacement_shape: u32,          // 0=none, 1=convex_lens
+    displacement_strength: f32,       // center magnification (0.0-1.0)
+    displacement_ior: f32,            // index of refraction (1.0-3.0)
+    displacement_edge_strength: f32,  // edge refraction (0.0 = use center)
 }
 
 struct InstanceInput {
@@ -967,7 +967,8 @@ fn calculate_specular(
     frag_pos: vec2<f32>,
     size: vec2<f32>,
     intensity: f32,
-    power: f32
+    power: f32,
+    fresnel_weight_override: f32
 ) -> f32 {
     // Normalize fragment position to [0, 1]
     let norm_pos = (frag_pos / size) + vec2<f32>(0.5);
@@ -985,7 +986,10 @@ fn calculate_specular(
     let cos_theta = clamp(1.0 - normal_magnitude * 0.5, 0.0, 1.0);
     let fresnel = fresnel_schlick(cos_theta, 0.04);
 
-    return (highlight * 0.7 + fresnel * 0.3) * intensity;
+    // When fresnel_weight_override > 0, use it; otherwise default 0.3
+    let f_weight = select(0.3, fresnel_weight_override, fresnel_weight_override > 0.0);
+    let h_weight = 1.0 - f_weight;
+    return (highlight * h_weight + fresnel * f_weight) * intensity;
 }
 
 // Get effective light position based on lighting mode
@@ -1377,7 +1381,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             in.local_pos,
             in.size,
             mat.specular_intensity,
-            mat.specular_power
+            mat.specular_power,
+            mat.fresnel_intensity
         );
 
         // Apply specular as white highlight, masked by shape
