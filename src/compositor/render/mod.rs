@@ -925,6 +925,11 @@ impl Compositor {
 
         let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
 
+        // Invalidate cached plan — backdrop regions carry per-material blur config
+        // that changes when materials change (e.g., toggling glass_regular vs glass_clear).
+        // The blur radius is baked into the plan steps, so we must rebuild each frame.
+        self.state.invalidate_plan();
+
         // Accessibility: Check if any region has reduced_transparency enabled.
         // When enabled, we skip blur effects and use solid colors instead.
         // This respects platform preferences like macOS "Reduce transparency".
@@ -1210,6 +1215,8 @@ impl Compositor {
                     uniform.shape_type = region.shape_type as f32;
                     uniform.polygon_id = region.polygon_id as f32;
                     uniform.vertex_count = region.vertex_count as f32;
+                    uniform.glass_fill_color = config.glass_fill_color.into();
+                    uniform.glass_tint_color = config.glass_tint_color.into();
                     uniform
                 }).collect();
 

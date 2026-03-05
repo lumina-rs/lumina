@@ -100,6 +100,9 @@ struct QuadMaterial {
     displacement_strength: f32,       // center magnification (0.0-1.0)
     displacement_ior: f32,            // index of refraction (1.0-3.0)
     displacement_edge_strength: f32,  // edge refraction (0.0 = use center)
+    // Glass fill & tint (Liquid Glass presets)
+    backdrop_glass_fill_color: vec4<f32>,  // blended over blur before processing
+    backdrop_glass_tint_color: vec4<f32>,  // overlay after all processing
 }
 
 struct InstanceInput {
@@ -986,10 +989,18 @@ fn calculate_specular(
     let cos_theta = clamp(1.0 - normal_magnitude * 0.5, 0.0, 1.0);
     let fresnel = fresnel_schlick(cos_theta, 0.04);
 
+    // Directional Fresnel: weight rim brightness by alignment with light direction.
+    // Creates dome-like specular on circles (bright arc facing light) and
+    // subtle directional bias on rects. Physically more correct than uniform rim.
+    let normal_dir = normalize(surface_normal + vec2<f32>(0.0001));
+    let light_dir = normalize(light_pos - vec2<f32>(0.5));
+    let directional_weight = dot(normal_dir, light_dir) * 0.5 + 0.5;
+    let weighted_fresnel = fresnel * mix(0.3, 1.0, directional_weight);
+
     // When fresnel_weight_override > 0, use it; otherwise default 0.3
     let f_weight = select(0.3, fresnel_weight_override, fresnel_weight_override > 0.0);
     let h_weight = 1.0 - f_weight;
-    return (highlight * h_weight + fresnel * f_weight) * intensity;
+    return (highlight * h_weight + weighted_fresnel * f_weight) * intensity;
 }
 
 // Get effective light position based on lighting mode
@@ -1258,7 +1269,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         );
 
         // Soft shadow using smoothstep with configurable softness
-        let shadow_alpha = 1.0 - smoothstep(-mat.shadow_softness, mat.shadow_softness * 0.5, shadow_dist);
+        var shadow_alpha = 1.0 - smoothstep(-mat.shadow_softness, mat.shadow_softness * 0.5, shadow_dist);
+
+        // For backdrop/glass materials, mask out shadow inside the shape boundary.
+        // Without this, the shadow bleeds through the transparent glass fill,
+        // darkening the backdrop content visible through the glass.
+        if mat.backdrop_blur_enabled != 0u {
+            let inside = 1.0 - smoothstep(-aa_width, aa_width, dist);
+            shadow_alpha *= (1.0 - inside);
+        }
+
         let shadow_color = vec4<f32>(mat.shadow_color.rgb, mat.shadow_color.a * shadow_alpha);
 
         // Shadow is behind everything

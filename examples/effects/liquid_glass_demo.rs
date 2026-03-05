@@ -10,9 +10,10 @@
 //! - **3**: Horizontal squircle (3:1 ratio)
 //! - **4**: 5-pointed star
 //! - **5**: Vertical capsule (thick line with rounded ends)
+//! - **R**: Toggle Regular / Clear glass variant
+//! - **T**: Toggle green tint on/off
 //! - **+/-**: Increase/decrease center lens strength (0.08 = Apple default)
 //! - **e/E**: Increase/decrease edge refraction strength
-//! - **B/Shift+B**: Increase/decrease blur radius
 //! - **C**: Toggle convex/concave lens
 //! - **Q/Escape**: Quit
 
@@ -72,6 +73,22 @@ impl GlassShape {
 // Application State
 // ============================================================================
 
+/// Glass variant: Regular (heavy frosted) or Clear (translucent).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GlassVariant {
+    Regular,
+    Clear,
+}
+
+impl GlassVariant {
+    fn name(&self) -> &'static str {
+        match self {
+            GlassVariant::Regular => "Regular",
+            GlassVariant::Clear => "Clear",
+        }
+    }
+}
+
 struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer<'static>>,
@@ -79,10 +96,11 @@ struct App {
 
     // Glass shape state
     glass_shape: GlassShape,
+    glass_variant: GlassVariant,
+    glass_tinted: bool,
     glass_pos: (f32, f32),
     lens_strength: f32,      // 0.0 = no lens, 0.08 = Apple default, higher = more
     edge_strength: f32,      // 0.0 = use center strength, or explicit edge refraction
-    blur_radius: f32,        // backdrop blur radius in logical pixels
     is_convex: bool,         // convex vs concave lens
 
     // Drag state
@@ -102,10 +120,11 @@ impl App {
             start_time: Instant::now(),
 
             glass_shape: GlassShape::Squircle,
+            glass_variant: GlassVariant::Regular,
+            glass_tinted: false,
             glass_pos: (400.0, 250.0),
             lens_strength: 0.08, // Apple default
             edge_strength: 0.05, // Subtle edge refraction
-            blur_radius: 10.0,   // matches liquid_glass() preset
             is_convex: true,
 
             dragging: false,
@@ -161,11 +180,17 @@ impl App {
             DisplacementShape::ConcaveLens
         };
 
-        // Use liquid_glass preset with configurable displacement and blur
-        let glass_material = Material::liquid_glass()
-            .displacement(displacement, self.lens_strength, self.edge_strength, 1.35)
-            .blur_radius(self.blur_radius)
-            .border(1.5, Color::WHITE.with_alpha(0.18));
+        // Use glass variant preset with configurable displacement and blur
+        let base_material = match self.glass_variant {
+            GlassVariant::Regular => Material::glass_regular(),
+            GlassVariant::Clear => Material::glass_clear(),
+        };
+        let glass_material = if self.glass_tinted {
+            base_material.glass_tint(Color::new(0.2, 0.7, 0.3, 0.25))
+        } else {
+            base_material
+        }
+        .displacement(displacement, self.lens_strength, self.edge_strength, 1.35);
 
         // Build the glass quad based on shape with z=1.0 (above background)
         // Note: with_material() expects Material (builder), not QuadMaterial
@@ -248,16 +273,17 @@ impl App {
 
         // === Render ===
         let clear_color = wgpu::Color {
-            r: 0.1,
-            g: 0.12,
-            b: 0.18,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
             a: 1.0,
         };
 
         // Queue UI text with z=3.0 (on top of everything)
         let lens_type = if self.is_convex { "convex" } else { "concave" };
+        let tint_str = if self.glass_tinted { "ON" } else { "off" };
         renderer
-            .text("Liquid Glass Demo")
+            .text(&format!("Liquid Glass Demo — {} variant", self.glass_variant.name()))
             .at(15.0, 15.0)
             .size(18.0)
             .color(Color::WHITE)
@@ -266,12 +292,13 @@ impl App {
 
         renderer
             .text(&format!(
-                "[1-5] {}  [C] {}  [+/-] center={:.2}  [e/E] edge={:.2}  [B] blur={:.0}  [Q] Quit",
+                "[1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}",
                 self.glass_shape.name(),
+                self.glass_variant.name(),
+                tint_str,
                 lens_type,
                 self.lens_strength,
                 self.edge_strength,
-                self.blur_radius,
             ))
             .at(15.0, h - 12.0)
             .size(13.0)
@@ -302,19 +329,19 @@ impl App {
 fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
     // Create text lines
     let text_lines = [
-        ("The quick brown fox jumps over the lazy dog.", 24.0, Color::from_rgb(0.95, 0.90, 0.80)),
-        ("Pack my box with five dozen liquor jugs.", 24.0, Color::from_rgb(0.80, 0.90, 0.95)),
-        ("How vexingly quick daft zebras jump!", 24.0, Color::from_rgb(0.95, 0.85, 0.90)),
-        ("The five boxing wizards jump quickly.", 24.0, Color::from_rgb(0.85, 0.95, 0.85)),
-        ("Sphinx of black quartz, judge my vow.", 24.0, Color::from_rgb(0.90, 0.85, 0.95)),
+        ("The quick brown fox jumps over the lazy dog.", 24.0, Color::from_rgb(0.8, 0.2, 0.1)),
+        ("Pack my box with five dozen liquor jugs.", 24.0, Color::from_rgb(0.1, 0.4, 0.8)),
+        ("How vexingly quick daft zebras jump!", 24.0, Color::from_rgb(0.6, 0.1, 0.6)),
+        ("The five boxing wizards jump quickly.", 24.0, Color::from_rgb(0.1, 0.6, 0.2)),
+        ("Sphinx of black quartz, judge my vow.", 24.0, Color::from_rgb(0.7, 0.5, 0.1)),
         ("", 20.0, Color::TRANSPARENT),
-        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 22.0, Color::from_rgb(0.9, 0.7, 0.5)),
-        ("abcdefghijklmnopqrstuvwxyz", 22.0, Color::from_rgb(0.5, 0.7, 0.9)),
-        ("0123456789 !@#$%^&*()_+-=", 22.0, Color::from_rgb(0.7, 0.9, 0.6)),
+        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 22.0, Color::from_rgb(0.9, 0.3, 0.2)),
+        ("abcdefghijklmnopqrstuvwxyz", 22.0, Color::from_rgb(0.2, 0.3, 0.9)),
+        ("0123456789 !@#$%^&*()_+-=", 22.0, Color::from_rgb(0.2, 0.7, 0.3)),
         ("", 20.0, Color::TRANSPARENT),
-        ("Lorem ipsum dolor sit amet, consectetur adipiscing", 20.0, Color::from_rgb(0.8, 0.8, 0.85)),
-        ("elit. Sed do eiusmod tempor incididunt ut labore", 20.0, Color::from_rgb(0.85, 0.8, 0.8)),
-        ("et dolore magna aliqua. Ut enim ad minim veniam.", 20.0, Color::from_rgb(0.8, 0.85, 0.8)),
+        ("Lorem ipsum dolor sit amet, consectetur adipiscing", 20.0, Color::from_rgb(0.3, 0.3, 0.35)),
+        ("elit. Sed do eiusmod tempor incididunt ut labore", 20.0, Color::from_rgb(0.35, 0.3, 0.3)),
+        ("et dolore magna aliqua. Ut enim ad minim veniam.", 20.0, Color::from_rgb(0.3, 0.35, 0.3)),
     ];
 
     let text_views: Vec<View> = text_lines
@@ -327,7 +354,7 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
         })
         .collect();
 
-    // Root with gradient background
+    // Root with white background (matches Apple's LiquidGlassPlayground)
     let root = View::new()
         .with_style(|mut s| {
             s.width = Dimension::Px(width);
@@ -337,10 +364,7 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
             s.align_items = AlignItems::Center;
             s.gap = 8.0;
             s.padding = [60.0, 40.0, 50.0, 40.0]; // Top padding for header
-            s.gradient_enabled = true;
-            s.gradient_start = Color::from_rgb(0.12, 0.14, 0.22);
-            s.gradient_end = Color::from_rgb(0.22, 0.14, 0.18);
-            s.gradient_angle = std::f32::consts::FRAC_PI_4 * 3.0; // 135 degrees
+            s.background = Color::WHITE;
             s
         })
         .children(text_views);
@@ -393,8 +417,9 @@ impl ApplicationHandler for App {
         println!("Controls:");
         println!("  Mouse drag - Move the glass");
         println!("  1-5       - Change shape (Circle/Squircle/Horizontal/Star/Capsule)");
+        println!("  R         - Toggle Regular / Clear glass variant");
+        println!("  T         - Toggle green tint on/off");
         println!("  +/-       - Adjust lens strength (0.08 = Apple default)");
-        println!("  b/B       - Increase/decrease blur radius");
         println!("  C         - Toggle convex/concave");
         println!("  Q         - Quit");
     }
@@ -435,6 +460,17 @@ impl ApplicationHandler for App {
                         self.glass_shape = GlassShape::Capsule;
                         println!("Shape: {}", self.glass_shape.name());
                     }
+                    PhysicalKey::Code(KeyCode::KeyR) => {
+                        self.glass_variant = match self.glass_variant {
+                            GlassVariant::Regular => GlassVariant::Clear,
+                            GlassVariant::Clear => GlassVariant::Regular,
+                        };
+                        println!("Variant: {}", self.glass_variant.name());
+                    }
+                    PhysicalKey::Code(KeyCode::KeyT) => {
+                        self.glass_tinted = !self.glass_tinted;
+                        println!("Tint: {}", if self.glass_tinted { "ON" } else { "off" });
+                    }
                     PhysicalKey::Code(KeyCode::KeyC) => {
                         self.is_convex = !self.is_convex;
                         println!(
@@ -461,16 +497,8 @@ impl ApplicationHandler for App {
                         println!("Edge strength: {:.2}", self.edge_strength);
                     }
                     PhysicalKey::Code(KeyCode::KeyB) => {
-                        if event.repeat {
-                            // Ignore repeats for shift-detection clarity
-                        } else if event.text.as_ref().is_some_and(|t| t.as_str() == "B") {
-                            // Shift+B = decrease blur
-                            self.blur_radius = (self.blur_radius - 5.0).max(0.0);
-                        } else {
-                            // b = increase blur
-                            self.blur_radius = (self.blur_radius + 5.0).min(100.0);
-                        }
-                        println!("Blur radius: {:.0}", self.blur_radius);
+                        // Blur radius is now controlled by glass preset (Regular/Clear)
+                        println!("Blur radius is set by glass preset. Use [R] to toggle variant.");
                     }
                     _ => {}
                 }

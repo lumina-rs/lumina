@@ -2758,6 +2758,7 @@ impl Compositor {
     #[cfg(feature = "text")]
     pub fn queue_positioned_text(&mut self, text_items: &[PositionedText]) {
         use crate::compositor::state::QueuedText;
+        use crate::backend::buffers::RenderLayer;
         use crate::text::TextStyle;
 
         for item in text_items {
@@ -2796,6 +2797,7 @@ impl Compositor {
                 style,
                 clip_bounds: item.clip_bounds,
                 vibrant: item.vibrant,
+                render_layer: RenderLayer::Background,
             });
         }
     }
@@ -3242,6 +3244,7 @@ impl Compositor {
     ) -> Result<usize, CompositorError> {
         use crate::backend::pipelines::SdfPushConstants;
         use crate::compositor::state::{QueuedText, SortedRenderData};
+        use crate::backend::buffers::RenderLayer;
 
         // Get bounds - layout must be computed
         let bounds = tree.cached_bounds().ok_or(CompositorError::LayoutNotComputed)?;
@@ -3291,6 +3294,7 @@ impl Compositor {
                 style,
                 clip_bounds: p.clip_bounds,
                 vibrant: p.vibrant,
+                render_layer: RenderLayer::Background,
             }
         }).collect();
 
@@ -3403,6 +3407,7 @@ impl Compositor {
     ) -> Result<usize, CompositorError> {
         use crate::backend::pipelines::SdfPushConstants;
         use crate::compositor::state::{QueuedText, SortedRenderData};
+        use crate::backend::buffers::RenderLayer;
 
         // Calculate size from bounds
         let (width, height) = (bounds.width.ceil() as u32, bounds.height.ceil() as u32);
@@ -3457,6 +3462,7 @@ impl Compositor {
                 style,
                 clip_bounds,
                 vibrant: p.vibrant,
+                render_layer: RenderLayer::Background,
             }
         }).collect();
 

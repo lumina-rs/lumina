@@ -74,3 +74,6 @@ mod vibrant_text;
 
 #[path = "visual/backdrop_text.rs"]
 mod backdrop_text;
+
+#[path = "visual/glass_comparison.rs"]
+mod glass_comparison;

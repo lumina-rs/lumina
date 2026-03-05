@@ -50,10 +50,16 @@ struct MaterialUniforms {
     // Vertex count for polygon SDF masking.
     // Only used when shape_type == 2 (Polygon).
     vertex_count: f32,
-    // Padding to maintain 16-byte alignment
+    // Padding for vertex_count alignment
     _pad2a: f32,
     _pad2b: f32,
     _pad2c: f32,
+    // Glass fill color (blended over blurred backdrop before processing).
+    // Alpha controls blend strength. Default (0,0,0,0) = no fill.
+    glass_fill_color: vec4<f32>,
+    // Glass tint overlay color (applied after all processing).
+    // Alpha controls blend strength. Default (0,0,0,0) = no tint overlay.
+    glass_tint_color: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -1267,8 +1273,16 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample source texture with displaced UV
     var color = textureSample(source_texture, source_sampler, displaced_uv);
 
-    // Save raw blur sample before material processing.
+    // Apply glass fill (semi-opaque base color of the glass material).
+    // This sits between the blurred backdrop and all processing, providing
+    // the base opacity that presets like glass_regular() need.
+    if uniforms.glass_fill_color.a > 0.001 {
+        color = vec4(mix(color.rgb, uniforms.glass_fill_color.rgb, uniforms.glass_fill_color.a), color.a);
+    }
+
+    // Save raw blur sample (after fill) before material processing.
     // Used below with tint.a to control effect intensity without sharp scene bleed.
+    // Captured after fill so effect intensity mix blends filled-blur vs processed-filled-blur.
     let raw_blur = color.rgb;
 
     // Convert to linear space if enabled (prevents dark halos in vibrancy)
@@ -1305,7 +1319,15 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // tint.a=0.78 → 78% processed + 22% raw blur. This controls how strongly material
     // effects (brightness, vibrancy, tint color) are applied WITHOUT letting sharp
     // unblurred scene content bleed through (which alpha blending would cause).
-    let final_rgb = mix(raw_blur, color.rgb, uniforms.tint.a);
+    var final_rgb = mix(raw_blur, color.rgb, uniforms.tint.a);
+
+    // Apply glass tint color overlay (user-facing .glass_tint() color).
+    // Applied after effect intensity mix so it composites on top of the
+    // fully-processed glass surface, matching Apple's tint behavior.
+    if uniforms.glass_tint_color.a > 0.001 {
+        final_rgb = mix(final_rgb, uniforms.glass_tint_color.rgb, uniforms.glass_tint_color.a);
+    }
+
     return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
 }
 

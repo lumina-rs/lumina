@@ -392,6 +392,17 @@ pub struct QuadMaterial {
     /// Only applies to lens shapes (ConvexLens, ConcaveLens).
     /// When 0.0, the shader uses `displacement_strength` for both center and edge.
     pub displacement_edge_strength: f32,
+
+    // === Glass Fill & Tint (Liquid Glass presets) ===
+    /// Glass fill color [r, g, b, a] blended over blurred backdrop before processing.
+    /// Provides the semi-opaque base for glass opacity control.
+    /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
+    pub backdrop_glass_fill_color: [f32; 4],
+    /// Glass tint overlay color [r, g, b, a] applied after all processing.
+    /// This is the user-facing tint (Apple's `.tint(.blue)`), separate from
+    /// the existing `backdrop_tint` which controls effect intensity.
+    /// Alpha controls blend strength. Default [0,0,0,0] = no tint overlay.
+    pub backdrop_glass_tint_color: [f32; 4],
 }
 
 impl Default for QuadMaterial {
@@ -419,13 +430,13 @@ impl Default for QuadMaterial {
 
 /// Expected size of QuadMaterial in WGSL (in bytes).
 /// This value is computed by counting the struct fields in sdf.wgsl.
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 336;
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 368;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
     assert!(
         std::mem::size_of::<QuadMaterial>() == QUAD_MATERIAL_WGSL_SIZE,
-        "QuadMaterial size mismatch: Rust struct does not match WGSL layout (expected 336 bytes)"
+        "QuadMaterial size mismatch: Rust struct does not match WGSL layout (expected 368 bytes)"
     );
 
     // Verify 16-byte alignment for GPU storage buffer compatibility
@@ -503,6 +514,8 @@ impl QuadMaterial {
         displacement_strength: 0.0,
         displacement_ior: 1.5, // Glass-like when enabled
         displacement_edge_strength: 0.0,
+        backdrop_glass_fill_color: [0.0; 4],
+        backdrop_glass_tint_color: [0.0; 4],
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -590,6 +603,12 @@ impl QuadMaterial {
         self.displacement_strength.to_bits().hash(&mut hasher);
         self.displacement_ior.to_bits().hash(&mut hasher);
         self.displacement_edge_strength.to_bits().hash(&mut hasher);
+        for c in &self.backdrop_glass_fill_color {
+            c.to_bits().hash(&mut hasher);
+        }
+        for c in &self.backdrop_glass_tint_color {
+            c.to_bits().hash(&mut hasher);
+        }
 
         hasher.finish()
     }
@@ -767,6 +786,8 @@ impl Material {
         self.inner.displacement_strength = config.displacement_strength;
         self.inner.displacement_edge_strength = config.displacement_edge_strength;
         self.inner.displacement_ior = config.displacement_ior;
+        self.inner.backdrop_glass_fill_color = config.glass_fill_color.into();
+        self.inner.backdrop_glass_tint_color = config.glass_tint_color.into();
         // Copy corner smoothing from config, but only if explicitly set (non-zero)
         // This allows .corner_smoothing(0.6).backdrop_blur(config) to work
         if config.corner_smoothing > 0.0 {
@@ -1118,50 +1139,98 @@ impl Material {
     // Material Presets
     // =========================================================================
 
-    /// Apple-style liquid glass (macOS Sequoia / iOS 18).
+    /// Apple-style liquid glass — heavy frosted, opaque-ish (`.regular` variant).
     ///
-    /// Elegant frosted glass with subtle lens refraction:
+    /// Matches Apple's iOS 26 / macOS 26 `.regular` glass:
+    /// - Heavy blur (content unreadable through glass)
+    /// - Semi-opaque dark fill for controlled opacity
     /// - G2-continuous squircle corners
-    /// - Soft backdrop blur with subtle vibrancy
-    /// - Very subtle convex lens distortion (like Apple's Dock)
+    /// - Subtle convex lens distortion
     /// - Cursor-reactive specular highlights
     /// - Thin bright edge highlight
     ///
     /// Best for: Floating panels, sidebars, modal overlays, volume controls
     ///
-    /// Note: For proper translucency, use with a semi-transparent fill color
-    /// like `Color::new(0.1, 0.1, 0.12, 0.7)`.
+    /// See also: [`glass_clear()`](Self::glass_clear) for translucent glass.
     pub fn liquid_glass() -> Self {
+        Self::glass_regular()
+    }
+
+    /// Heavy frosted glass — Apple's `.regular` variant.
+    ///
+    /// Opaque-ish glass where backdrop content is unreadable.
+    /// Semi-opaque dark fill provides the signature dark-tinted appearance.
+    ///
+    /// Best for: Floating panels, sidebars, modal overlays, volume controls
+    pub fn glass_regular() -> Self {
         use crate::compositor::BackdropConfig;
 
-        // Apple's Liquid Glass has subtle lens distortion - visible but not heavy.
-        // The glass also significantly darkens/dims the backdrop.
-        // Note: blur_radius=40 gives 8 Kawase iterations at 0.5x resolution,
-        // which creates a strong frosted glass effect similar to Apple's.
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(40.0) // Strong blur for true frosted glass effect
-            .vibrancy(1.0) // No saturation boost - Apple's is fairly neutral
-            .brightness(-0.25); // Significant darkening like Apple's Dock
-        // Subtle convex lens - matches Apple's actual implementation
+            .blur_radius(48.0)
+            .vibrancy(1.0)
+            .brightness(-0.30);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.08; // Center magnification
-        backdrop.displacement_edge_strength = 0.05; // Subtle edge refraction
-        backdrop.displacement_ior = 1.35;
-        backdrop.corner_smoothing = 0.6;
+        backdrop.displacement_strength = 0.55;
+        backdrop.displacement_edge_strength = 0.35;
+        backdrop.displacement_ior = 1.45;
+        backdrop.glass_fill_color = Color::new(0.18, 0.18, 0.20, 0.82);
+        backdrop.tint = Color::WHITE.with_alpha(0.85);
 
         Self::new()
-            // Geometry: G2-continuous squircle corners
-            .corner_smoothing(0.6)
-            // Backdrop: Frosted glass with subtle refraction
             .backdrop_blur(backdrop)
-            // Surface: Subtle specular for depth, cursor-reactive
             .specular(0.25, 20.0)
-            .light_position(0.5, -0.3) // Light from above
+            .fresnel(0.3)
+            .light_position(0.5, -0.3)
             .dynamic_lighting(LightingMode::Cursor, 0.2)
-            // Depth: Very subtle inset
             .inset(0.08, 20.0)
-            // Thin bright top edge - the signature Apple look
-            .border(1.0, Color::WHITE.with_alpha(0.15))
+            .shadow(20.0, Color::BLACK.with_alpha(0.35), [0.0, 4.0])
+            .border(1.0, Color::WHITE.with_alpha(0.12))
+    }
+
+    /// Translucent refractive glass — Apple's `.clear` variant.
+    ///
+    /// Light blur where backdrop content remains readable.
+    /// Visible lens refraction with brighter Fresnel rim.
+    ///
+    /// Best for: Toolbars, tab bars, overlays where content should show through
+    pub fn glass_clear() -> Self {
+        use crate::compositor::BackdropConfig;
+
+        let mut backdrop = BackdropConfig::default()
+            .blur_radius(4.0)
+            .vibrancy(1.05)
+            .brightness(0.02);
+        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
+        backdrop.displacement_strength = 0.65;
+        backdrop.displacement_edge_strength = 0.40;
+        backdrop.displacement_ior = 1.50;
+        backdrop.glass_fill_color = Color::new(1.0, 1.0, 1.0, 0.06);
+        backdrop.tint = Color::WHITE.with_alpha(0.25);
+
+        Self::new()
+            .backdrop_blur(backdrop)
+            .specular(0.15, 24.0)
+            .fresnel(0.5)
+            .light_position(0.5, -0.3)
+            .dynamic_lighting(LightingMode::Cursor, 0.2)
+            .inset(0.06, 20.0)
+            .shadow(16.0, Color::BLACK.with_alpha(0.25), [0.0, 3.0])
+            .border(0.8, Color::WHITE.with_alpha(0.20))
+    }
+
+    /// Apply a tint color to glass, like Apple's `.tint(.blue)`.
+    ///
+    /// The tint is overlaid on the fully-processed glass surface.
+    /// Works with any glass preset (`glass_regular()`, `glass_clear()`).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// Material::glass_regular().glass_tint(Color::new(0.2, 0.4, 0.9, 0.3))
+    /// ```
+    pub fn glass_tint(mut self, color: Color) -> Self {
+        self.inner.backdrop_glass_tint_color = color.into();
+        self
     }
 
     /// Liquid Glass with stronger lens refraction effect.
@@ -1775,8 +1844,8 @@ mod tests {
             0,
             "QuadMaterial size {size} is not 16-byte aligned"
         );
-        // With optical effects + corner smoothing + displacement: 320 + 16 = 336 bytes
-        assert_eq!(size, 336, "QuadMaterial size changed unexpectedly");
+        // With optical effects + corner smoothing + displacement + glass fill/tint: 336 + 32 = 368 bytes
+        assert_eq!(size, 368, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -1884,8 +1953,14 @@ mod tests {
         assert_eq!(offset_of!(QuadMaterial, displacement_ior), 328);
         assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 332);
 
-        // Final size check (21 rows × 16 bytes = 336 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 336);
+        // Row 21: glass fill color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 336);
+
+        // Row 22: glass tint color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_tint_color), 352);
+
+        // Final size check (23 rows × 16 bytes = 368 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 368);
     }
 
     #[test]

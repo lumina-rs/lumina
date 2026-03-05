@@ -416,6 +416,10 @@ name = "liquid_glass_demo"
 path = "examples/effects/liquid_glass_demo.rs"
 
 [[example]]
+name = "glass_comparison"
+path = "examples/effects/glass_comparison.rs"
+
+[[example]]
 name = "squircle_button_demo"
 path = "examples/effects/squircle_button_demo.rs"
 

@@ -67,7 +67,8 @@ pub struct MaterialUniforms {
     pub corner_radii: [f32; 4],
     /// Corner smoothing for squircle geometry (Liquid Glass):
     /// x: corner_smoothing (0.0=standard rounded rect, 0.6=squircle, 1.0=superellipse)
-    /// y, z, w: reserved/padding
+    /// y: displacement_edge_strength (0.0 = use center strength for both)
+    /// z, w: reserved/padding
     pub corner_smoothing: [f32; 4],
     /// UV Displacement (Liquid Glass lens effect):
     /// x: displacement_shape (0=none, 1=convex_lens, 2=concave_lens, 3=ripple, 4=heat_haze, 5=swirl)
@@ -83,8 +84,14 @@ pub struct MaterialUniforms {
     /// Vertex count for polygon SDF masking.
     /// Only used when shape_type == 2 (Polygon).
     pub vertex_count: f32,
-    /// Padding to maintain 16-byte alignment (struct size must be multiple of 16).
+    /// Padding for vertex_count alignment.
     pub _pad2: [f32; 3],
+    /// Glass fill color [r, g, b, a]. Blended over blurred backdrop before processing.
+    /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
+    pub glass_fill_color: [f32; 4],
+    /// Glass tint overlay color [r, g, b, a]. Applied after all processing.
+    /// Alpha controls blend strength. Default [0,0,0,0] = no tint overlay.
+    pub glass_tint_color: [f32; 4],
 }
 
 impl Default for MaterialUniforms {
@@ -103,6 +110,8 @@ impl Default for MaterialUniforms {
             composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
             vertex_count: 0.0,
             _pad2: [0.0; 3],
+            glass_fill_color: [0.0; 4],
+            glass_tint_color: [0.0; 4],
         }
     }
 }
@@ -156,6 +165,8 @@ impl MaterialUniforms {
             composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
             vertex_count: 0.0,
             _pad2: [0.0; 3],
+            glass_fill_color: [0.0; 4],
+            glass_tint_color: [0.0; 4],
         }
     }
 
@@ -1591,11 +1602,12 @@ mod tests {
 
     #[test]
     fn material_uniforms_size() {
-        // Verify uniform struct is 160 bytes (40 x f32)
+        // Verify uniform struct is 192 bytes (48 x f32)
         // tint(4) + source_rect(4) + material(4) + screen_offset(2) + shape_type(1) + polygon_id(1)
         // + clip_rect(4) + corner_radii(4) + corner_smoothing(4) + displacement(4)
         // + composite_uv_scale(4) + vertex_count(1) + _pad2(3)
-        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 160);
+        // + glass_fill_color(4) + glass_tint_color(4)
+        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 192);
     }
 
     #[test]

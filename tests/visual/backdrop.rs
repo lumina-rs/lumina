@@ -1221,3 +1221,203 @@ fn golden_debug_liquid_glass_no_displacement() {
         result.diff_percentage()
     );
 }
+
+/// Test glass_regular() preset over white background with colored content.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_glass_regular() {
+    use lumina::{Material, Quad};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::glass_regular().build();
+    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+
+    let quads = vec![
+        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
+        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.6, 0.0)),
+        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(75.0, 50.0)
+            .size(250.0, 200.0)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .corner_radius(24.0)
+            .material(mat_id),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare("backdrop/glass_regular", &quads, wgpu::Color::WHITE, 0.0)
+        .expect("Render failed");
+
+    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+}
+
+/// Test glass_clear() preset over white background with colored content.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_glass_clear() {
+    use lumina::{Material, Quad};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::glass_clear().build();
+    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+
+    let quads = vec![
+        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
+        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.6, 0.0)),
+        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(75.0, 50.0)
+            .size(250.0, 200.0)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .corner_radius(24.0)
+            .material(mat_id),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare("backdrop/glass_clear", &quads, wgpu::Color::WHITE, 0.0)
+        .expect("Render failed");
+
+    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+}
+
+/// Test glass_regular() with green tint applied.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_glass_regular_tinted() {
+    use lumina::{Material, Quad};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::glass_regular()
+        .glass_tint(Color::from_rgba(0.2, 0.7, 0.3, 0.25))
+        .build();
+    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+
+    let quads = vec![
+        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
+        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.6, 0.0)),
+        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(75.0, 50.0)
+            .size(250.0, 200.0)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .corner_radius(24.0)
+            .material(mat_id),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare("backdrop/glass_regular_tinted", &quads, wgpu::Color::WHITE, 0.0)
+        .expect("Render failed");
+
+    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+}
+
+/// Test glass_clear() with green tint applied.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_glass_clear_tinted() {
+    use lumina::{Material, Quad};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::glass_clear()
+        .glass_tint(Color::from_rgba(0.2, 0.7, 0.3, 0.25))
+        .build();
+    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+
+    let quads = vec![
+        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
+        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.6, 0.0)),
+        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(75.0, 50.0)
+            .size(250.0, 200.0)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .corner_radius(24.0)
+            .material(mat_id),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare("backdrop/glass_clear_tinted", &quads, wgpu::Color::WHITE, 0.0)
+        .expect("Render failed");
+
+    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+}
+
+/// Test glass_regular() with circle (ellipse) shape for dome specular effect.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_glass_regular_circle() {
+    use lumina::{Material, Quad, Shape, Style};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let quads = vec![
+        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
+        Quad::new().at(80.0, 60.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(200.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(100.0, 50.0)
+            .size(200.0, 200.0)
+            .z(1.0)
+            .with_style(
+                Style::new()
+                    .shape(Shape::Ellipse)
+                    .background(Color::TRANSPARENT)
+                    .with_material(Material::glass_regular()),
+            ),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare("backdrop/glass_regular_circle", &quads, wgpu::Color::WHITE, 0.0)
+        .expect("Render failed");
+
+    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+}
+
+/// Test glass_clear() with circle (ellipse) shape for dome specular effect.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_glass_clear_circle() {
+    use lumina::{Material, Quad, Shape, Style};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let quads = vec![
+        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
+        Quad::new().at(80.0, 60.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(200.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(100.0, 50.0)
+            .size(200.0, 200.0)
+            .z(1.0)
+            .with_style(
+                Style::new()
+                    .shape(Shape::Ellipse)
+                    .background(Color::TRANSPARENT)
+                    .with_material(Material::glass_clear()),
+            ),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare("backdrop/glass_clear_circle", &quads, wgpu::Color::WHITE, 0.0)
+        .expect("Render failed");
+
+    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+}

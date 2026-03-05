@@ -417,6 +417,23 @@ pub struct BackdropConfig {
     ///
     /// Default: 0.0
     pub corner_smoothing: f32,
+
+    /// Glass fill color blended over the blurred backdrop before processing.
+    ///
+    /// Provides the semi-opaque base that controls overall glass opacity.
+    /// For `.regular` glass: dark gray at ~55% opacity.
+    /// For `.clear` glass: white at ~12% opacity.
+    ///
+    /// Alpha controls blend strength. Default: transparent (disabled).
+    pub glass_fill_color: Color,
+
+    /// Glass tint overlay color applied after all material processing.
+    ///
+    /// This is the user-facing tint (like Apple's `.tint(.blue)`), separate
+    /// from the existing `tint` field which controls effect intensity.
+    ///
+    /// Alpha controls blend strength. Default: transparent (disabled).
+    pub glass_tint_color: Color,
 }
 
 impl Default for BackdropConfig {
@@ -441,6 +458,8 @@ impl Default for BackdropConfig {
             displacement_edge_strength: 0.0,
             displacement_ior: 1.5,
             corner_smoothing: 0.0,
+            glass_fill_color: Color::TRANSPARENT,
+            glass_tint_color: Color::TRANSPARENT,
         }
     }
 }
@@ -991,8 +1010,21 @@ impl BackdropConfig {
             ),
             displacement_shape: material.displacement_shape,
             displacement_strength: material.displacement_strength,
+            displacement_edge_strength: material.displacement_edge_strength,
             displacement_ior: material.displacement_ior,
             corner_smoothing: material.corner_smoothing,
+            glass_fill_color: Color::from_rgba(
+                material.backdrop_glass_fill_color[0],
+                material.backdrop_glass_fill_color[1],
+                material.backdrop_glass_fill_color[2],
+                material.backdrop_glass_fill_color[3],
+            ),
+            glass_tint_color: Color::from_rgba(
+                material.backdrop_glass_tint_color[0],
+                material.backdrop_glass_tint_color[1],
+                material.backdrop_glass_tint_color[2],
+                material.backdrop_glass_tint_color[3],
+            ),
             ..Default::default()
         }
     }

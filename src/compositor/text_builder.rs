@@ -25,6 +25,7 @@
 //! ```
 
 use crate::api::Color;
+use crate::backend::buffers::RenderLayer;
 use crate::compositor::state::{QueuedText, VibrantTextConfig};
 use crate::compositor::Compositor;
 use crate::text::TextStyle;
@@ -497,6 +498,7 @@ impl<'c> TextBuilder<'c> {
             style: self.style,
             clip_bounds: self.clip_bounds,
             vibrant: self.vibrant,
+            render_layer: RenderLayer::Background,
         });
     }
 }

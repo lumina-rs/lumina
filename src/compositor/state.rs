@@ -87,12 +87,13 @@ impl RenderItem {
 
     /// Returns the render layer for sorting.
     ///
-    /// Quads return their explicit layer. Text defaults to Background
-    /// (text rendering doesn't participate in backdrop blur directly).
+    /// Quads return their explicit layer. Text returns its assigned layer
+    /// (set during `SortedRenderData::from_items()` based on z-index relative
+    /// to foreground quads).
     pub fn render_layer(&self) -> RenderLayer {
         match self {
             RenderItem::Quad(q) => q.render_layer(),
-            RenderItem::Text(_) => RenderLayer::Background,
+            RenderItem::Text(t) => t.render_layer,
         }
     }
 }
@@ -314,7 +315,17 @@ impl SortedRenderData {
             }
             items.push(RenderItem::Quad(adjusted));
         }
-        for t in text {
+
+        // Assign text to the correct render layer based on z-index relative to
+        // foreground quads. Text with z >= min foreground z should render ON TOP
+        // of backdrop blur effects, not get captured as background content.
+        for mut t in text {
+            if !fg_min.is_infinite() && t.z_index >= fg_min {
+                // This text is at or above the foreground layer — apply the same
+                // z-offset as foreground quads so it sorts correctly.
+                t.z_index += fg_offset;
+                t.render_layer = RenderLayer::Foreground;
+            }
             items.push(RenderItem::Text(t));
         }
 
@@ -730,6 +741,13 @@ pub struct QueuedText {
     /// the backdrop behind it (Apple-style vibrancy). This requires the
     /// backdrop blur system to be enabled.
     pub vibrant: Option<VibrantTextConfig>,
+    /// Render layer for backdrop z-ordering.
+    ///
+    /// Defaults to Background. Automatically promoted to Foreground by
+    /// `SortedRenderData::from_items()` when the text's z-index is at or
+    /// above the foreground quad layer, ensuring text renders sharp on top
+    /// of backdrop blur effects rather than being captured as background.
+    pub render_layer: RenderLayer,
 }
 
 /// Default buffer capacity for quad instances
@@ -1378,6 +1396,7 @@ mod tests {
                 style: None,
                 clip_bounds: None,
                 vibrant: None,
+                render_layer: RenderLayer::Background,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1418,6 +1437,7 @@ mod tests {
                 style: None,
                 clip_bounds: None,
                 vibrant: None,
+                render_layer: RenderLayer::Background,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1459,6 +1479,7 @@ mod tests {
                 style: None,
                 clip_bounds: None,
                 vibrant: None,
+                render_layer: RenderLayer::Background,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1811,10 +1832,11 @@ mod tests {
             style: None,
             clip_bounds: None,
             vibrant: None,
+            render_layer: RenderLayer::Background,
         };
         let item = RenderItem::Text(text);
 
-        // Text always returns Background layer
+        // Text defaults to Background layer (promoted by from_items when above foreground z)
         assert_eq!(item.render_layer(), RenderLayer::Background);
     }
 }
