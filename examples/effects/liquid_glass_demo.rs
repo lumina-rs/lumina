@@ -121,6 +121,11 @@ struct App {
 
     // Background ViewTree (text content to be distorted)
     background_tree: Option<ViewTree>,
+
+    // FPS tracking
+    frame_count: u32,
+    fps_timer: Instant,
+    current_fps: f32,
 }
 
 impl App {
@@ -145,6 +150,10 @@ impl App {
             mouse_pos: (0.0, 0.0),
 
             background_tree: None,
+
+            frame_count: 0,
+            fps_timer: Instant::now(),
+            current_fps: 0.0,
         }
     }
 
@@ -175,6 +184,15 @@ impl App {
     }
 
     fn render(&mut self) {
+        // FPS tracking
+        self.frame_count += 1;
+        let elapsed = self.fps_timer.elapsed().as_secs_f32();
+        if elapsed >= 0.5 {
+            self.current_fps = self.frame_count as f32 / elapsed;
+            self.frame_count = 0;
+            self.fps_timer = Instant::now();
+        }
+
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -287,9 +305,9 @@ impl App {
 
         // === Render ===
         let clear_color = wgpu::Color {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
+            r: 0.72,
+            g: 0.75,
+            b: 0.82,
             a: 1.0,
         };
 
@@ -305,6 +323,14 @@ impl App {
             .queue();
 
         renderer
+            .text(&format!("{:.0} fps", self.current_fps))
+            .at(w - 70.0, 15.0)
+            .size(14.0)
+            .color(Color::WHITE.with_alpha(0.7))
+            .z(3.0)
+            .queue();
+
+        renderer
             .text(&format!(
                 "[1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}",
                 self.glass_shape.name(),
@@ -314,7 +340,7 @@ impl App {
                 self.lens_strength,
                 self.edge_strength,
             ))
-            .at(15.0, h - 12.0)
+            .at(15.0, h - 24.0)
             .size(13.0)
             .color(Color::WHITE.with_alpha(0.9))
             .z(3.0)
@@ -353,9 +379,9 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
         ("abcdefghijklmnopqrstuvwxyz", 22.0, Color::from_rgb(0.2, 0.3, 0.9)),
         ("0123456789 !@#$%^&*()_+-=", 22.0, Color::from_rgb(0.2, 0.7, 0.3)),
         ("", 20.0, Color::TRANSPARENT),
-        ("Lorem ipsum dolor sit amet, consectetur adipiscing", 20.0, Color::from_rgb(0.3, 0.3, 0.35)),
-        ("elit. Sed do eiusmod tempor incididunt ut labore", 20.0, Color::from_rgb(0.35, 0.3, 0.3)),
-        ("et dolore magna aliqua. Ut enim ad minim veniam.", 20.0, Color::from_rgb(0.3, 0.35, 0.3)),
+        ("Lorem ipsum dolor sit amet, consectetur adipiscing", 20.0, Color::BLACK),
+        ("elit. Sed do eiusmod tempor incididunt ut labore", 20.0, Color::BLACK),
+        ("et dolore magna aliqua. Ut enim ad minim veniam.", 20.0, Color::BLACK),
     ];
 
     let text_views: Vec<View> = text_lines
@@ -378,7 +404,7 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
             s.align_items = AlignItems::Center;
             s.gap = 8.0;
             s.padding = [60.0, 40.0, 50.0, 40.0]; // Top padding for header
-            s.background = Color::WHITE;
+            s.background = Color::from_rgb(0.72, 0.75, 0.82);
             s
         })
         .children(text_views);
