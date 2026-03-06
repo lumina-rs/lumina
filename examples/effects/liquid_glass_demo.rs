@@ -10,9 +10,9 @@
 //! - **3**: Horizontal squircle (3:1 ratio)
 //! - **4**: Pentagon
 //! - **5**: Vertical capsule (thick line with rounded ends)
-//! - **R**: Toggle Regular / Clear glass variant
+//! - **R**: Cycle Regular / Regular (Dark) / Clear glass variant
 //! - **T**: Toggle green tint on/off
-//! - **+/-**: Increase/decrease center lens strength (0.08 = Apple default)
+//! - **+/-**: Increase/decrease displacement strength
 //! - **e/E**: Increase/decrease edge refraction strength
 //! - **C**: Toggle convex/concave lens
 //! - **Q/Escape**: Quit
@@ -73,10 +73,11 @@ impl GlassShape {
 // Application State
 // ============================================================================
 
-/// Glass variant: Regular (heavy frosted) or Clear (translucent).
+/// Glass variant: Regular, Regular (Dark), or Clear.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum GlassVariant {
     Regular,
+    RegularDark,
     Clear,
 }
 
@@ -84,7 +85,16 @@ impl GlassVariant {
     fn name(&self) -> &'static str {
         match self {
             GlassVariant::Regular => "Regular",
+            GlassVariant::RegularDark => "Regular (Dark)",
             GlassVariant::Clear => "Clear",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            GlassVariant::Regular => GlassVariant::RegularDark,
+            GlassVariant::RegularDark => GlassVariant::Clear,
+            GlassVariant::Clear => GlassVariant::Regular,
         }
     }
 }
@@ -99,8 +109,9 @@ struct App {
     glass_variant: GlassVariant,
     glass_tinted: bool,
     glass_pos: (f32, f32),
-    lens_strength: f32,      // 0.0 = no lens, 0.08 = Apple default, higher = more
-    edge_strength: f32,      // 0.0 = use center strength, or explicit edge refraction
+    lens_strength: f32,      // displacement strength from preset
+    edge_strength: f32,      // edge refraction strength from preset
+    ior: f32,                // index of refraction from preset
     is_convex: bool,         // convex vs concave lens
 
     // Drag state
@@ -123,8 +134,10 @@ impl App {
             glass_variant: GlassVariant::Regular,
             glass_tinted: false,
             glass_pos: (400.0, 250.0),
-            lens_strength: 0.08, // Apple default
-            edge_strength: 0.05, // Subtle edge refraction
+            // Match glass_regular() preset defaults
+            lens_strength: 0.55,
+            edge_strength: 0.35,
+            ior: 1.45,
             is_convex: true,
 
             dragging: false,
@@ -183,6 +196,7 @@ impl App {
         // Use glass variant preset with configurable displacement and blur
         let base_material = match self.glass_variant {
             GlassVariant::Regular => Material::glass_regular(),
+            GlassVariant::RegularDark => Material::glass_regular_dark(),
             GlassVariant::Clear => Material::glass_clear(),
         };
         let glass_material = if self.glass_tinted {
@@ -190,7 +204,7 @@ impl App {
         } else {
             base_material
         }
-        .displacement(displacement, self.lens_strength, self.edge_strength, 1.35);
+        .displacement(displacement, self.lens_strength, self.edge_strength, self.ior);
 
         // Build the glass quad based on shape with z=1.0 (above background)
         // Note: with_material() expects Material (builder), not QuadMaterial
@@ -417,9 +431,9 @@ impl ApplicationHandler for App {
         println!("Controls:");
         println!("  Mouse drag - Move the glass");
         println!("  1-5       - Change shape (Circle/Squircle/Horizontal/Pentagon/Capsule)");
-        println!("  R         - Toggle Regular / Clear glass variant");
+        println!("  R         - Cycle Regular / Regular (Dark) / Clear glass variant");
         println!("  T         - Toggle green tint on/off");
-        println!("  +/-       - Adjust lens strength (0.08 = Apple default)");
+        println!("  +/-       - Adjust displacement strength");
         println!("  C         - Toggle convex/concave");
         println!("  Q         - Quit");
     }
@@ -461,10 +475,20 @@ impl ApplicationHandler for App {
                         println!("Shape: {}", self.glass_shape.name());
                     }
                     PhysicalKey::Code(KeyCode::KeyR) => {
-                        self.glass_variant = match self.glass_variant {
-                            GlassVariant::Regular => GlassVariant::Clear,
-                            GlassVariant::Clear => GlassVariant::Regular,
-                        };
+                        self.glass_variant = self.glass_variant.next();
+                        // Reset displacement params to match new preset
+                        match self.glass_variant {
+                            GlassVariant::Regular | GlassVariant::RegularDark => {
+                                self.lens_strength = 0.55;
+                                self.edge_strength = 0.35;
+                                self.ior = 1.45;
+                            }
+                            GlassVariant::Clear => {
+                                self.lens_strength = 0.65;
+                                self.edge_strength = 0.40;
+                                self.ior = 1.50;
+                            }
+                        }
                         println!("Variant: {}", self.glass_variant.name());
                     }
                     PhysicalKey::Code(KeyCode::KeyT) => {
