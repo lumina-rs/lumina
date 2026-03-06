@@ -223,6 +223,10 @@ pub struct Renderer<'window> {
     // Interaction state for ViewTrees (hover, focus, pressed, animations).
     // Managed internally by Renderer - users don't need to worry about it.
     interaction_state: InteractionContext,
+
+    // Window reference for automatic platform output (cursor, IME).
+    // Set by `from_arc_window`; None for raw surface targets.
+    window: Option<Arc<winit::window::Window>>,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -386,6 +390,7 @@ impl<'window> Renderer<'window> {
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
+            window: None,
         })
     }
 
@@ -551,6 +556,35 @@ impl<'window> Renderer<'window> {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Dispatches a winit event to both the Renderer and a ViewTree in one call.
+    ///
+    /// This handles everything an application needs for input:
+    /// 1. Renderer concerns (resize, scale factor, cursor late-latching)
+    /// 2. ViewTree input dispatch (pointer, keyboard, IME → focused view)
+    /// 3. Platform output (cursor style, IME state) applied to the window
+    ///
+    /// Requires the Renderer to have been created with [`from_arc_window`](Self::from_arc_window).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// fn window_event(&mut self, event: WindowEvent) {
+    ///     renderer.dispatch_event(&mut view_tree, &event);
+    /// }
+    /// ```
+    pub fn dispatch_event(
+        &mut self,
+        tree: &mut crate::layout::ViewTree,
+        event: &winit::event::WindowEvent,
+    ) {
+        self.handle_window_event(event);
+        if let Some(output) = tree.handle_window_event(&mut self.interaction_state, event) {
+            if let Some(window) = &self.window {
+                crate::platform::winit::apply(window, &output);
+            }
         }
     }
 
@@ -1084,8 +1118,9 @@ impl Renderer<'static> {
         height: u32,
     ) -> Result<Self, RenderError> {
         let scale_factor = window.scale_factor() as f32;
-        let mut renderer = Self::new(window, width, height).await?;
+        let mut renderer = Self::new(window.clone(), width, height).await?;
         renderer.set_scale_factor(scale_factor);
+        renderer.window = Some(window);
         Ok(renderer)
     }
 }
