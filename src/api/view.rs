@@ -446,7 +446,7 @@ impl View {
     /// (clicks on child elements bubble up to the nearest interactive ancestor).
     #[inline]
     pub fn is_interactive(&self) -> bool {
-        self.interactive.is_some() || self.user_data.is_some()
+        self.interactive.is_some() || self.handlers.is_some() || self.user_data.is_some()
     }
 
     /// Returns true if this view has a scroll handler.
