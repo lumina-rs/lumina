@@ -94,7 +94,8 @@ fn generate_quads_recursive(
     generate_outline_quad(style, x, y, width, height, effective_z, opacity_mult, scale, quads);
 
     // Only generate a quad if the view has visible content
-    if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
+    let has_visible_border = style.border_width > 0.0 && style.border_color.a > 0.0;
+    if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
         let mut quad_style = style.clone();
         // Apply opacity transform
         quad_style.background.a *= opacity_mult;
@@ -239,7 +240,8 @@ fn generate_clipped_quads_recursive(
     let effective_z = parent_z + style.z_index;
 
     // Generate quad for this view if it has visible content
-    if style.background.a > 0.0 || style.material_id > 0 || style.inline_material.is_some() {
+    let has_visible_border = style.border_width > 0.0 && style.border_color.a > 0.0;
+    if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() {
         let mut quad_style = style.clone();
         // Apply opacity transform
         quad_style.background.a *= opacity_mult;
@@ -432,7 +434,10 @@ fn generate_animated_quads_recursive(
     );
 
     // Only generate a quad if the view has visible content
+    let has_visible_border =
+        effective_style.border_width > 0.0 && effective_style.border_color.a > 0.0;
     if effective_style.background.a > 0.0
+        || has_visible_border
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
     {
@@ -598,7 +603,10 @@ fn generate_animated_clipped_quads_recursive(
     }
 
     // Only generate a quad if the view has visible content
+    let has_visible_border =
+        effective_style.border_width > 0.0 && effective_style.border_color.a > 0.0;
     if effective_style.background.a > 0.0
+        || has_visible_border
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
     {

@@ -81,6 +81,13 @@ pub struct StyleOverride {
     /// Applied to the background color's alpha.
     pub opacity: Option<f32>,
 
+    // === Backdrop Properties ===
+
+    /// Backdrop blur radius override.
+    /// Animates from the base style's blur (or 0.0) to this value.
+    /// When the interpolated blur is > 0, backdrop is automatically enabled.
+    pub backdrop_blur: Option<f32>,
+
     // === Outline (Focus Ring) Properties ===
 
     /// Outline width in pixels (for focus rings).
@@ -111,6 +118,7 @@ impl StyleOverride {
             brightness: None,
             saturation: None,
             opacity: None,
+            backdrop_blur: None,
             outline_width: None,
             outline_color: None,
             outline_offset: None,
@@ -303,6 +311,24 @@ impl StyleOverride {
         self
     }
 
+    /// Sets the backdrop blur radius override.
+    ///
+    /// When animated, the blur radius smoothly interpolates from the base
+    /// style's blur (or 0.0 if backdrop is disabled) to the target value.
+    /// The backdrop effect is automatically enabled when blur > 0.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Add glass blur on press
+    /// StyleOverride::new().backdrop_blur(10.0)
+    /// ```
+    #[inline]
+    pub const fn backdrop_blur(mut self, blur: f32) -> Self {
+        self.backdrop_blur = Some(blur);
+        self
+    }
+
     /// Sets the outline (focus ring) properties.
     ///
     /// Outlines render outside the element bounds, similar to CSS `outline`.
@@ -352,6 +378,7 @@ impl StyleOverride {
             && self.brightness.is_none()
             && self.saturation.is_none()
             && self.opacity.is_none()
+            && self.backdrop_blur.is_none()
             && self.outline_width.is_none()
             && self.outline_color.is_none()
             && self.outline_offset.is_none()

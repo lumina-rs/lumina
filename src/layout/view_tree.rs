@@ -108,6 +108,8 @@ pub struct ViewTree {
     pub(super) pointer_down_time: Instant,
     /// View that has captured all pointer events (for drag operations)
     pub(super) captured_view: Option<ViewId>,
+    /// Bitmask of currently held mouse buttons (bit 0 = left, 1 = right, 2 = middle)
+    pub(super) buttons_down: u8,
 
     // === Render Transform ===
     /// Transform applied during render data generation (for overlays, modals, etc.)
@@ -180,6 +182,7 @@ impl ViewTree {
             pointer_down_view: None,
             pointer_down_time: now,
             captured_view: None,
+            buttons_down: 0,
             // Render transform
             render_transform: None,
             cached_root_bounds: None,
@@ -254,13 +257,16 @@ impl ViewTree {
     ///
     /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
     pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
-        // Preserve captured view by key (for drag operations across rebuilds)
+        // Preserve captured_view and pointer_down_view by key across rebuilds
         let old_key_to_id = std::mem::take(&mut self.key_to_id);
         let old_captured_key = self
             .captured_view
             .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
+        let old_down_key = self
+            .pointer_down_view
+            .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
 
-        // Clear transient click-detection state (ViewIds are about to become invalid)
+        // Clear transient state (ViewIds are about to become invalid)
         self.captured_view = None;
         self.pointer_down_view = None;
 
@@ -268,11 +274,16 @@ impl ViewTree {
         self.root = root;
         self.build_layout_tree()?;
 
-        // Restore captured view by key (preserves drag across rebuilds)
-        if let Some(key) = old_captured_key
-            && let Some(&new_id) = self.key_to_id.get(&key)
+        // Restore by key
+        if let Some(ref key) = old_captured_key
+            && let Some(&new_id) = self.key_to_id.get(key)
         {
             self.captured_view = Some(new_id);
+        }
+        if let Some(ref key) = old_down_key
+            && let Some(&new_id) = self.key_to_id.get(key)
+        {
+            self.pointer_down_view = Some(new_id);
         }
 
         Ok(())

@@ -358,7 +358,7 @@ impl Style {
             // Outline defaults
             outline_width: 0.0,
             outline_color: Color::TRANSPARENT,
-            outline_offset: 2.0, // 2px gap by default
+            outline_offset: 0.0,
         }
     }
 
@@ -1634,6 +1634,13 @@ impl Style {
         if let Some(opacity) = override_style.opacity {
             let target_alpha = result.background.a * opacity;
             result.background.a = lerp_f32(result.background.a, target_alpha, t);
+        }
+
+        // Backdrop blur
+        if let Some(target_blur) = override_style.backdrop_blur {
+            let base_blur = if result.backdrop { result.backdrop_blur } else { 0.0 };
+            result.backdrop_blur = lerp_f32(base_blur, target_blur, t);
+            result.backdrop = result.backdrop_blur > 0.0;
         }
 
         // Outline properties

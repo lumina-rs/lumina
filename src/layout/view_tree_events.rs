@@ -31,6 +31,7 @@ impl ViewTree {
             .map(|r| (r.x, r.y))
             .unwrap_or((0.0, 0.0));
 
+        let bounds = self.get_bounds(view_id);
         let event = PointerEvent {
             x,
             y,
@@ -40,6 +41,9 @@ impl ViewTree {
             click_count: 1,
             pointer_type: PointerType::Keyboard,
             modifiers: self.modifiers,
+            buttons_down: 0,
+            view_width: bounds.map(|b| b.width).unwrap_or(0.0),
+            view_height: bounds.map(|b| b.height).unwrap_or(0.0),
         };
 
         if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event) {
@@ -117,11 +121,13 @@ impl ViewTree {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
 
-        // Compute local coordinates if we have bounds
+        // Compute local coordinates and view dimensions from bounds
         let event = if let Some(bounds) = self.get_bounds(view_id) {
             PointerEvent {
                 local_x: event.x - bounds.x,
                 local_y: event.y - bounds.y,
+                view_width: bounds.width,
+                view_height: bounds.height,
                 ..*event
             }
         } else {
@@ -545,6 +551,9 @@ impl ViewTree {
                 click_count: 1,
                 pointer_type: PointerType::Mouse,
                 modifiers: *modifiers,
+                buttons_down: 0,
+                view_width: bounds.width,
+                view_height: bounds.height,
             };
             if let Some(result) =
                 self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)

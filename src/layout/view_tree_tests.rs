@@ -2167,6 +2167,9 @@ fn overlay_pointer_event_hits_overlay_content() {
         click_count: 1,
         pointer_type: PointerType::Mouse,
         modifiers: Modifiers::default(),
+        buttons_down: 0,
+        view_width: 0.0,
+        view_height: 0.0,
     };
 
     // Should be handled by overlay (returns true)
@@ -2204,6 +2207,9 @@ fn overlay_blocking_prevents_main_tree_events() {
         click_count: 1,
         pointer_type: PointerType::Mouse,
         modifiers: Modifiers::default(),
+        buttons_down: 0,
+        view_width: 0.0,
+        view_height: 0.0,
     };
 
     // Should be blocked (returns true, but main tree doesn't see it)
@@ -2241,6 +2247,9 @@ fn overlay_non_blocking_allows_passthrough() {
         click_count: 1,
         pointer_type: PointerType::Mouse,
         modifiers: Modifiers::default(),
+        buttons_down: 0,
+        view_width: 0.0,
+        view_height: 0.0,
     };
 
     // Should pass through to main tree (which has no handler, so returns false)

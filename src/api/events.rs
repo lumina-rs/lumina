@@ -56,6 +56,21 @@ pub struct PointerEvent {
     pub pointer_type: PointerType,
     /// Active modifier keys.
     pub modifiers: Modifiers,
+    /// Bitmask of currently held mouse buttons.
+    ///
+    /// Bit 0 = left/primary, bit 1 = right/secondary, bit 2 = middle.
+    /// Set by ViewTree from tracked button state. Useful for drag detection
+    /// in widgets that rebuild during drag (e.g., sliders).
+    pub buttons_down: u8,
+    /// Width of the receiving view in logical pixels.
+    ///
+    /// Set by ViewTree when dispatching events. Useful for widgets that need
+    /// to map pointer position to a normalized value (e.g., sliders).
+    pub view_width: f32,
+    /// Height of the receiving view in logical pixels.
+    ///
+    /// Set by ViewTree when dispatching events.
+    pub view_height: f32,
 }
 
 impl Default for PointerEvent {
@@ -69,6 +84,9 @@ impl Default for PointerEvent {
             click_count: 1,
             pointer_type: PointerType::default(),
             modifiers: Modifiers::default(),
+            buttons_down: 0,
+            view_width: 0.0,
+            view_height: 0.0,
         }
     }
 }

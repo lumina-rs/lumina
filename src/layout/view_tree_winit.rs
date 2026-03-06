@@ -141,6 +141,9 @@ impl ViewTree {
                     click_count: 0,
                     pointer_type: PointerType::Mouse,
                     modifiers: self.modifiers,
+                    buttons_down: self.buttons_down,
+                    view_width: 0.0,  // Computed by call_handler when dispatched
+                    view_height: 0.0,
                 };
                 self.handle_pointer_event(state, event, PointerEventKind::Move);
                 Some(self.platform_output(state))
@@ -159,6 +162,14 @@ impl ViewTree {
                     MouseButton::Forward => 4,
                     MouseButton::Other(n) => *n as u8,
                 };
+
+                // Track button state
+                if button_num < 8 {
+                    match element_state {
+                        ElementState::Pressed => self.buttons_down |= 1 << button_num,
+                        ElementState::Released => self.buttons_down &= !(1 << button_num),
+                    }
+                }
 
                 let kind = match element_state {
                     ElementState::Pressed => PointerEventKind::Down,
@@ -181,6 +192,9 @@ impl ViewTree {
                     click_count,
                     pointer_type: PointerType::Mouse,
                     modifiers: self.modifiers,
+                    buttons_down: self.buttons_down,
+                    view_width: 0.0,  // Computed by call_handler when dispatched
+                    view_height: 0.0,
                 };
                 self.handle_pointer_event(state, event, kind);
                 Some(self.platform_output(state))
