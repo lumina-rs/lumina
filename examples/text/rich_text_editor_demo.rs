@@ -819,6 +819,22 @@ impl App {
         }
     }
 
+    fn insert_text(&mut self, text: &str) {
+        let mut cursor = self.state.selection.active;
+        if self.state.selection.is_selection() {
+            let start = self.state.selection.start();
+            let end = self.state.selection.end();
+            let old = self.state.plain_text[start..end].to_string();
+            let cmd = ReplaceSelection::new(start, end, old, text);
+            self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+        } else {
+            let cmd = InsertText::new(cursor, text);
+            self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+        }
+        self.state.selection = TextSelection::cursor(cursor);
+        self.state.preferred_x = None;
+    }
+
     fn render(&mut self) {
         let time = self.start_time.elapsed().as_secs_f32();
 
@@ -1195,6 +1211,7 @@ impl ApplicationHandler for App {
             .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
+        window.set_ime_allowed(true);
         let size = window.inner_size();
 
         let renderer =
@@ -1375,19 +1392,81 @@ impl ApplicationHandler for App {
                                 self.redo();
                             }
 
-                            // === Actions not implemented in this demo ===
-                            TextEditAction::DeleteBackward
-                            | TextEditAction::DeleteForward
-                            | TextEditAction::DeleteWordBackward
+                            // === Delete Operations ===
+                            TextEditAction::DeleteBackward => {
+                                let mut cursor = self.state.selection.active;
+                                if self.state.selection.is_selection() {
+                                    let start = self.state.selection.start();
+                                    let end = self.state.selection.end();
+                                    let old = self.state.plain_text[start..end].to_string();
+                                    let cmd = DeleteText::new(start, end, &old);
+                                    self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+                                    self.state.selection = TextSelection::cursor(start);
+                                } else if cursor > 0 {
+                                    let prev = self.state.plain_text[..cursor]
+                                        .char_indices().next_back()
+                                        .map(|(i, _)| i).unwrap_or(0);
+                                    let old = self.state.plain_text[prev..cursor].to_string();
+                                    let cmd = DeleteText::new(prev, cursor, &old);
+                                    self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+                                    self.state.selection = TextSelection::cursor(prev);
+                                }
+                                self.state.preferred_x = None;
+                            }
+                            TextEditAction::DeleteForward => {
+                                let mut cursor = self.state.selection.active;
+                                if self.state.selection.is_selection() {
+                                    let start = self.state.selection.start();
+                                    let end = self.state.selection.end();
+                                    let old = self.state.plain_text[start..end].to_string();
+                                    let cmd = DeleteText::new(start, end, &old);
+                                    self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+                                    self.state.selection = TextSelection::cursor(start);
+                                } else if cursor < self.state.plain_text.len() {
+                                    let next = self.state.plain_text[cursor..]
+                                        .char_indices().nth(1)
+                                        .map(|(i, _)| cursor + i)
+                                        .unwrap_or(self.state.plain_text.len());
+                                    let old = self.state.plain_text[cursor..next].to_string();
+                                    let cmd = DeleteText::new(cursor, next, &old);
+                                    self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+                                    self.state.selection = TextSelection::cursor(cursor);
+                                }
+                                self.state.preferred_x = None;
+                            }
+                            TextEditAction::InsertNewline => {
+                                self.insert_text("\n");
+                            }
+                            TextEditAction::InsertTab => {
+                                self.insert_text("    ");
+                            }
+                            TextEditAction::DeleteWordBackward
                             | TextEditAction::DeleteWordForward
                             | TextEditAction::DeleteToLineStart
-                            | TextEditAction::DeleteToLineEnd
-                            | TextEditAction::InsertNewline
-                            | TextEditAction::InsertTab => {
-                                // Not implemented in this clipboard demo
+                            | TextEditAction::DeleteToLineEnd => {
+                                // TODO: word/line deletion
                             }
                         }
+                        return;
                     }
+                }
+
+                // Character input: insert typed text
+                if let Some(ref text) = event.text {
+                    let s: String = text.chars().filter(|c| !c.is_control() || *c == '\t').collect();
+                    if !s.is_empty() {
+                        self.insert_text(&s);
+                    }
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                use lumina::ImeEvent;
+                let event = ImeEvent::from_winit(&ime);
+                match event {
+                    ImeEvent::Commit(text) => {
+                        self.insert_text(&text);
+                    }
+                    _ => {}
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
