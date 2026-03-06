@@ -826,6 +826,8 @@ impl<'window> Renderer<'window> {
             clipped_groups: None,
             #[cfg(feature = "text")]
             platform_cursor: None,
+            #[cfg(feature = "text")]
+            platform_ime_allowed: false,
             filtered_quads: None,
         })
     }
@@ -1140,6 +1142,9 @@ pub struct Frame<'r, 'window> {
     /// Cursor from the last ViewTree processed (for PlatformOutput).
     #[cfg(feature = "text")]
     platform_cursor: Option<crate::api::CursorStyle>,
+    /// Whether the focused view wants IME input (for PlatformOutput).
+    #[cfg(feature = "text")]
+    platform_ime_allowed: bool,
     /// Filtered quads after occlusion culling (allocated only when quads are culled).
     filtered_quads: Option<Vec<Quad>>,
 }
@@ -1281,6 +1286,13 @@ impl<'r, 'window> Frame<'r, 'window> {
             .unwrap_or_default()
     }
 
+    /// Captures both cursor and IME state from the ViewTree for PlatformOutput.
+    #[cfg(feature = "text")]
+    fn capture_platform_state(&mut self, tree: &crate::layout::ViewTree) {
+        self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
+        self.platform_ime_allowed = tree.focused_view_wants_ime(&self.renderer.interaction_state);
+    }
+
     /// Renders a ViewTree, including both quads and positioned text.
     ///
     /// This extracts quads and text from the tree, queues the text for rendering,
@@ -1311,8 +1323,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         );
         self.used_view_tree = true;
 
-        // Capture cursor for platform output
-        self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
+        // Capture cursor and IME state for platform output
+        self.capture_platform_state(tree);
 
         // Generate main tree data
         let (mut quads, text) = tree.generate_render_data();
@@ -1355,8 +1367,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         );
         self.used_view_tree = true;
 
-        // Capture cursor for platform output
-        self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
+        // Capture cursor and IME state for platform output
+        self.capture_platform_state(tree);
 
         // Generate main tree data with animations using external interaction state
         let (mut quads, text) = tree
@@ -1410,8 +1422,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         );
         self.used_view_tree = true;
 
-        // Capture cursor for platform output
-        self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
+        // Capture cursor and IME state for platform output
+        self.capture_platform_state(tree);
 
         // Generate clipped quad groups with animations and interpolated scroll offsets
         // using external interaction state
@@ -1614,6 +1626,9 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.platform_cursor = Some(cursor);
         }
 
+        // IME: any tree with a focused IME view enables it
+        self.platform_ime_allowed |= tree.focused_view_wants_ime(&self.renderer.interaction_state);
+
         // Check if this tree needs render-to-texture (has active RenderTransform)
         if tree.needs_rtt() {
             // Generate untransformed data and store for deferred RTT rendering
@@ -1674,6 +1689,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
             self.platform_cursor = Some(cursor);
         }
+
+        // IME: any tree with a focused IME view enables it
+        self.platform_ime_allowed |= tree.focused_view_wants_ime(&self.renderer.interaction_state);
 
         // Check if this tree needs render-to-texture (has active RenderTransform)
         if tree.needs_rtt() {
@@ -2078,7 +2096,15 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(not(feature = "text"))]
         let cursor = None;
 
-        Ok(crate::api::PlatformOutput::with_cursor(cursor))
+        #[cfg(feature = "text")]
+        let ime_allowed = self.platform_ime_allowed;
+        #[cfg(not(feature = "text"))]
+        let ime_allowed = false;
+
+        Ok(crate::api::PlatformOutput {
+            cursor,
+            ime_allowed,
+        })
     }
 }
 

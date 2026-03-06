@@ -52,6 +52,15 @@ pub struct PlatformOutput {
     /// Applications should apply this cursor to their window after each frame
     /// where `cursor` differs from the previous frame.
     pub cursor: Option<CursorStyle>,
+
+    /// Whether IME (Input Method Editor) should be enabled for the window.
+    ///
+    /// This is `true` when the focused view has an IME handler, enabling
+    /// international text input. When `false`, the OS IME is disabled.
+    ///
+    /// Applications should call `window.set_ime_allowed(output.ime_allowed)`
+    /// after each event, or use [`platform::winit::apply()`](crate::platform::winit::apply).
+    pub ime_allowed: bool,
 }
 
 impl PlatformOutput {
@@ -64,7 +73,10 @@ impl PlatformOutput {
     /// Creates platform output with the specified cursor.
     #[inline]
     pub fn with_cursor(cursor: Option<CursorStyle>) -> Self {
-        Self { cursor }
+        Self {
+            cursor,
+            ..Self::default()
+        }
     }
 }
 
@@ -76,11 +88,13 @@ mod tests {
     fn default_is_empty() {
         let output = PlatformOutput::default();
         assert_eq!(output.cursor, None);
+        assert!(!output.ime_allowed);
     }
 
     #[test]
     fn with_cursor_sets_cursor() {
         let output = PlatformOutput::with_cursor(Some(CursorStyle::Pointer));
         assert_eq!(output.cursor, Some(CursorStyle::Pointer));
+        assert!(!output.ime_allowed);
     }
 }

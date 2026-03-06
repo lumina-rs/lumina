@@ -60,8 +60,9 @@ pub fn apply_cursor(window: &Window, cursor: Option<CursorStyle>) {
 
 /// Applies all platform output effects to a winit window.
 ///
-/// Currently this only applies cursor changes, but may be extended in the future
-/// to handle other platform-specific effects.
+/// This applies cursor changes and IME (Input Method Editor) state.
+/// IME is automatically enabled when the focused view has an IME handler,
+/// and disabled otherwise.
 ///
 /// # Example
 ///
@@ -75,6 +76,7 @@ pub fn apply_cursor(window: &Window, cursor: Option<CursorStyle>) {
 #[inline]
 pub fn apply(window: &Window, output: &crate::api::PlatformOutput) {
     apply_cursor(window, output.cursor);
+    window.set_ime_allowed(output.ime_allowed);
 }
 
 /// Integration helper that tracks cursor state to avoid redundant window updates.
@@ -94,6 +96,7 @@ pub fn apply(window: &Window, output: &crate::api::PlatformOutput) {
 #[derive(Debug, Clone, Default)]
 pub struct WinitState {
     last_cursor: Option<CursorStyle>,
+    last_ime_allowed: bool,
 }
 
 impl WinitState {
@@ -108,6 +111,10 @@ impl WinitState {
         if output.cursor != self.last_cursor {
             apply_cursor(window, output.cursor);
             self.last_cursor = output.cursor;
+        }
+        if output.ime_allowed != self.last_ime_allowed {
+            window.set_ime_allowed(output.ime_allowed);
+            self.last_ime_allowed = output.ime_allowed;
         }
     }
 

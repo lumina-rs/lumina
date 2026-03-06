@@ -38,11 +38,11 @@ impl ViewTree {
         self.scale_factor
     }
 
-    /// Returns `PlatformOutput` with the cursor style based on hover state.
+    /// Returns `PlatformOutput` with cursor style and IME state based on interaction state.
     ///
     /// This is used internally by [`handle_window_event`](Self::handle_window_event)
-    /// to provide cursor feedback after pointer events.
-    /// Checks both the main tree and overlay trees for the hovered view.
+    /// to provide cursor and IME feedback after input events.
+    /// Checks both the main tree and overlay trees for the hovered/focused view.
     pub fn platform_output(&self, state: &super::InteractionContext) -> PlatformOutput {
         let cursor = state
             .hovered()
@@ -63,7 +63,41 @@ impl ViewTree {
                     })
             })
             .unwrap_or_default();
-        PlatformOutput::with_cursor(Some(cursor))
+
+        let ime_allowed = self.focused_view_wants_ime(state);
+
+        PlatformOutput {
+            cursor: Some(cursor),
+            ime_allowed,
+        }
+    }
+
+    /// Returns whether the currently focused view has an IME handler.
+    ///
+    /// This checks both overlay trees and the main tree. When `true`,
+    /// the window should enable IME input via `window.set_ime_allowed(true)`.
+    pub fn focused_view_wants_ime(&self, state: &super::InteractionContext) -> bool {
+        let Some(focused_key) = state.focused() else {
+            return false;
+        };
+
+        // Check overlay trees first (front-to-back)
+        for overlay in self.overlays.iter().rev() {
+            if let Some(id) = overlay.tree.find_view_by_key(focused_key) {
+                return overlay.tree.view_has_ime_handler(id);
+            }
+        }
+
+        // Fall back to main tree
+        self.find_view_by_key(focused_key)
+            .is_some_and(|id| self.view_has_ime_handler(id))
+    }
+
+    /// Returns whether a specific view has an IME handler attached.
+    fn view_has_ime_handler(&self, view_id: crate::api::ViewId) -> bool {
+        self.find_view_recursive(&self.root, view_id)
+            .and_then(|view| view.handlers.as_ref())
+            .is_some_and(|h| h.on_ime.is_some())
     }
 
     /// Handles winit window events, converting and dispatching to the appropriate handlers.
@@ -221,18 +255,30 @@ impl ViewTree {
             WindowEvent::KeyboardInput {
                 event: key_input, ..
             } => {
-                let PhysicalKey::Code(code) = key_input.physical_key else {
-                    return None;
-                };
+                // Dispatch physical key event (Down/Up) for shortcuts and navigation
+                if let PhysicalKey::Code(code) = key_input.physical_key {
+                    if let Some(key) = Key::from_winit(code) {
+                        let key_event = match key_input.state {
+                            ElementState::Pressed => KeyEvent::down(key, self.modifiers),
+                            ElementState::Released => KeyEvent::up(key, self.modifiers),
+                        };
+                        self.handle_key_event(state, key_event);
+                    }
+                }
 
-                let key = Key::from_winit(code)?;
+                // On key press, also dispatch character input from the produced text.
+                // This enables text input without requiring IME to be enabled.
+                if key_input.state == ElementState::Pressed {
+                    if let Some(ref text) = key_input.text {
+                        for ch in text.chars() {
+                            let char_event = KeyEvent::char(ch, self.modifiers);
+                            self.handle_key_event(state, char_event);
+                        }
+                    }
+                }
 
-                let key_event = match key_input.state {
-                    ElementState::Pressed => KeyEvent::down(key, self.modifiers),
-                    ElementState::Released => KeyEvent::up(key, self.modifiers),
-                };
-                self.handle_key_event(state, key_event);
-                Some(PlatformOutput::default())
+                // Tab/arrow keys can change focus, which affects IME state
+                Some(self.platform_output(state))
             }
 
             // IME is handled differently on WASM (via WebIme bridge)

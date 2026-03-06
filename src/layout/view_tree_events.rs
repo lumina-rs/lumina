@@ -578,7 +578,14 @@ impl ViewTree {
                     return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
                 }
             }
-            KeyEvent::Char { .. } => {}
+            KeyEvent::Char { .. } => {
+                // Deliver character events to the focused view's key_down handler
+                if let Some(result) =
+                    self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
+                {
+                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                }
+            }
         }
         false
     }

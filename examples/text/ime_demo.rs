@@ -348,7 +348,8 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
 
-        // Enable IME
+        // Enable IME manually — this demo doesn't use a ViewTree, so automatic
+        // IME management via PlatformOutput isn't available.
         window.set_ime_allowed(true);
 
         let size = window.inner_size();
