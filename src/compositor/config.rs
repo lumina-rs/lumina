@@ -439,7 +439,7 @@ pub struct BackdropConfig {
 impl Default for BackdropConfig {
     fn default() -> Self {
         Self {
-            blur_radius: 20.0,
+            blur_radius: 10.0,
             downsample_factor: 0.5,
             algorithm: BlurAlgorithm::Kawase,
             vibrancy: 1.0,
@@ -1077,7 +1077,7 @@ mod tests {
     fn backdrop_config_default_values() {
         let config = BackdropConfig::default();
         assert_eq!(config.algorithm, BlurAlgorithm::Kawase);
-        assert!((config.blur_radius - 20.0).abs() < 0.001);
+        assert!((config.blur_radius - 10.0).abs() < 0.001);
         assert!((config.downsample_factor - 0.5).abs() < 0.001);
         assert!((config.vibrancy - 1.0).abs() < 0.001);
         assert!((config.brightness - 0.0).abs() < 0.001);

@@ -409,6 +409,7 @@ impl Quad {
             || self.style.distortion != 0.0
             || self.style.gradient_enabled
             || (self.style.texture_mix > 0.0 && self.style.texture.0 > 0)
+            || self.style.backdrop
     }
 
     /// Returns true if this quad needs backdrop blur processing.
@@ -485,6 +486,14 @@ impl Quad {
                 self.style.texture,
                 self.style.texture_mix,
                 self.style.texture_scale,
+            );
+        }
+
+        // Add backdrop blur if enabled
+        if self.style.backdrop {
+            use crate::compositor::BackdropConfig;
+            mat = mat.backdrop_blur(
+                BackdropConfig::default().blur_radius(self.style.backdrop_blur),
             );
         }
 

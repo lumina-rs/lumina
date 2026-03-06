@@ -45,7 +45,7 @@ fn compositor_backdrop_config_default() {
     let compositor = Compositor::create_empty(800, 600, 1.0);
     assert!(compositor.backdrop_enabled());
     assert_eq!(compositor.backdrop_config().algorithm, BlurAlgorithm::Kawase);
-    assert!((compositor.backdrop_config().blur_radius - 20.0).abs() < 0.001);
+    assert!((compositor.backdrop_config().blur_radius - 10.0).abs() < 0.001);
     assert!(compositor.backdrop_config().linear_space);
 }
 
