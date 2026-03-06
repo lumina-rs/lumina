@@ -206,7 +206,7 @@ fn style_new_defaults() {
     assert_eq!(style.flex_grow, 0.0);
     assert_eq!(style.flex_shrink, 1.0);
     assert_eq!(style.position, Position::Relative);
-    assert!(style.inset_top.is_none());
+    assert_eq!(style.inset_top, Dimension::Auto);
     assert!(!style.gradient_enabled);
     assert!(!style.backdrop);
 }
@@ -403,34 +403,46 @@ fn style_absolute() {
 #[test]
 fn style_top() {
     let style = Style::new().top(10.0);
-    assert_eq!(style.inset_top, Some(10.0));
+    assert_eq!(style.inset_top, Dimension::Px(10.0));
+}
+
+#[test]
+fn style_top_percent() {
+    let style = Style::new().top_percent(50.0);
+    assert_eq!(style.inset_top, Dimension::Percent(50.0));
 }
 
 #[test]
 fn style_right() {
     let style = Style::new().right(20.0);
-    assert_eq!(style.inset_right, Some(20.0));
+    assert_eq!(style.inset_right, Dimension::Px(20.0));
 }
 
 #[test]
 fn style_bottom() {
     let style = Style::new().bottom(30.0);
-    assert_eq!(style.inset_bottom, Some(30.0));
+    assert_eq!(style.inset_bottom, Dimension::Px(30.0));
 }
 
 #[test]
 fn style_left() {
     let style = Style::new().left(40.0);
-    assert_eq!(style.inset_left, Some(40.0));
+    assert_eq!(style.inset_left, Dimension::Px(40.0));
+}
+
+#[test]
+fn style_left_percent() {
+    let style = Style::new().left_percent(25.0);
+    assert_eq!(style.inset_left, Dimension::Percent(25.0));
 }
 
 #[test]
 fn style_inset() {
     let style = Style::new().inset(1.0, 2.0, 3.0, 4.0);
-    assert_eq!(style.inset_top, Some(1.0));
-    assert_eq!(style.inset_right, Some(2.0));
-    assert_eq!(style.inset_bottom, Some(3.0));
-    assert_eq!(style.inset_left, Some(4.0));
+    assert_eq!(style.inset_top, Dimension::Px(1.0));
+    assert_eq!(style.inset_right, Dimension::Px(2.0));
+    assert_eq!(style.inset_bottom, Dimension::Px(3.0));
+    assert_eq!(style.inset_left, Dimension::Px(4.0));
 }
 
 // === Visual Builder Tests ===
@@ -704,8 +716,8 @@ fn style_absolute_positioning_chain() {
         .size(50.0, 50.0);
 
     assert_eq!(style.position, Position::Absolute);
-    assert_eq!(style.inset_top, Some(10.0));
-    assert_eq!(style.inset_right, Some(20.0));
+    assert_eq!(style.inset_top, Dimension::Px(10.0));
+    assert_eq!(style.inset_right, Dimension::Px(20.0));
     assert_eq!(style.width, Dimension::Px(50.0));
 }
 

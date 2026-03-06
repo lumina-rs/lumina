@@ -62,11 +62,12 @@ pub fn convert_position(pos: Position) -> taffy::style::Position {
     }
 }
 
-/// Converts an optional inset value to Taffy's LengthPercentageAuto.
-pub fn convert_inset(inset: Option<f32>) -> LengthPercentageAuto {
+/// Converts an inset Dimension to Taffy's LengthPercentageAuto.
+pub fn convert_inset(inset: crate::api::Dimension) -> LengthPercentageAuto {
     match inset {
-        Some(px) => LengthPercentageAuto::length(px),
-        None => LengthPercentageAuto::auto(),
+        crate::api::Dimension::Px(px) => LengthPercentageAuto::length(px),
+        crate::api::Dimension::Percent(p) => LengthPercentageAuto::percent(p / 100.0),
+        crate::api::Dimension::Auto => LengthPercentageAuto::auto(),
     }
 }
 

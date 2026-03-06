@@ -241,7 +241,7 @@ fn generate_clipped_quads_recursive(
 
     // Generate quad for this view if it has visible content
     let has_visible_border = style.border_width > 0.0 && style.border_color.a > 0.0;
-    if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() {
+    if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
         let mut quad_style = style.clone();
         // Apply opacity transform
         quad_style.background.a *= opacity_mult;
@@ -440,6 +440,7 @@ fn generate_animated_quads_recursive(
         || has_visible_border
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
+        || effective_style.gradient_enabled
     {
         quads.push((
             effective_z,
@@ -609,6 +610,7 @@ fn generate_animated_clipped_quads_recursive(
         || has_visible_border
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
+        || effective_style.gradient_enabled
     {
         quads.push((
             effective_z,

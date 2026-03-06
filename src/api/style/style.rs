@@ -88,22 +88,26 @@ pub struct Style {
     /// Distance from the top edge of the positioned ancestor.
     ///
     /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
-    pub inset_top: Option<f32>,
+    /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
+    pub inset_top: Dimension,
 
     /// Distance from the right edge of the positioned ancestor.
     ///
     /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
-    pub inset_right: Option<f32>,
+    /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
+    pub inset_right: Dimension,
 
     /// Distance from the bottom edge of the positioned ancestor.
     ///
     /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
-    pub inset_bottom: Option<f32>,
+    /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
+    pub inset_bottom: Dimension,
 
     /// Distance from the left edge of the positioned ancestor.
     ///
     /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
-    pub inset_left: Option<f32>,
+    /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
+    pub inset_left: Dimension,
 
     // === Visual Properties ===
 
@@ -306,10 +310,10 @@ impl Style {
             margin: [0.0; 4],
             // Position defaults
             position: Position::Relative,
-            inset_top: None,
-            inset_right: None,
-            inset_bottom: None,
-            inset_left: None,
+            inset_top: Dimension::Auto,
+            inset_right: Dimension::Auto,
+            inset_bottom: Dimension::Auto,
+            inset_left: Dimension::Auto,
             // Visual defaults
             shape: Shape::RoundedRect,
             stroke_pattern: StrokePattern::SOLID,
@@ -725,35 +729,63 @@ impl Style {
         self
     }
 
-    /// Sets the distance from the top edge (for absolute positioning).
+    /// Sets the distance from the top edge in pixels (for absolute positioning).
     #[inline]
     pub const fn top(mut self, px: f32) -> Self {
-        self.inset_top = Some(px);
+        self.inset_top = Dimension::Px(px);
         self
     }
 
-    /// Sets the distance from the right edge (for absolute positioning).
+    /// Sets the distance from the top edge as a percentage of the parent's height.
+    #[inline]
+    pub const fn top_percent(mut self, percent: f32) -> Self {
+        self.inset_top = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets the distance from the right edge in pixels (for absolute positioning).
     #[inline]
     pub const fn right(mut self, px: f32) -> Self {
-        self.inset_right = Some(px);
+        self.inset_right = Dimension::Px(px);
         self
     }
 
-    /// Sets the distance from the bottom edge (for absolute positioning).
+    /// Sets the distance from the right edge as a percentage of the parent's width.
+    #[inline]
+    pub const fn right_percent(mut self, percent: f32) -> Self {
+        self.inset_right = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets the distance from the bottom edge in pixels (for absolute positioning).
     #[inline]
     pub const fn bottom(mut self, px: f32) -> Self {
-        self.inset_bottom = Some(px);
+        self.inset_bottom = Dimension::Px(px);
         self
     }
 
-    /// Sets the distance from the left edge (for absolute positioning).
+    /// Sets the distance from the bottom edge as a percentage of the parent's height.
+    #[inline]
+    pub const fn bottom_percent(mut self, percent: f32) -> Self {
+        self.inset_bottom = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets the distance from the left edge in pixels (for absolute positioning).
     #[inline]
     pub const fn left(mut self, px: f32) -> Self {
-        self.inset_left = Some(px);
+        self.inset_left = Dimension::Px(px);
         self
     }
 
-    /// Sets all inset values at once (for absolute positioning).
+    /// Sets the distance from the left edge as a percentage of the parent's width.
+    #[inline]
+    pub const fn left_percent(mut self, percent: f32) -> Self {
+        self.inset_left = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets all inset values at once in pixels (for absolute positioning).
     ///
     /// # Arguments
     ///
@@ -763,10 +795,10 @@ impl Style {
     /// * `left` - Distance from left edge
     #[inline]
     pub const fn inset(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
-        self.inset_top = Some(top);
-        self.inset_right = Some(right);
-        self.inset_bottom = Some(bottom);
-        self.inset_left = Some(left);
+        self.inset_top = Dimension::Px(top);
+        self.inset_right = Dimension::Px(right);
+        self.inset_bottom = Dimension::Px(bottom);
+        self.inset_left = Dimension::Px(left);
         self
     }
 
