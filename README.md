@@ -1,33 +1,29 @@
 # Lumina
 
-**A pure Rust UI compositor built to last.**
+**Type-safe rendering infrastructure for Rust.**
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)
 [![Rust Version](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 
-The Rust UI ecosystem has made remarkable progress. Projects like Iced, egui, Slint, Dioxus, and others have pushed the boundaries of what's possible, each solving real problems for real users. Thanks to their work, Rust UI is more viable today than ever before.
+---
 
-But there's still a gap. The low-level rendering layer—the compositor that handles GPU acceleration, text shaping, high-refresh displays, and visual effects—often gets reimplemented from scratch by each framework. This duplicated effort means every team solves the same hard problems independently.
+GPU rendering, text shaping, layout, accessibility, visual effects — every UI framework solves these problems from scratch. Each team rebuilds the same hard infrastructure independently, and the result is that the hardest parts of UI get the least attention.
 
-**Lumina aims to be that shared foundation.**
+Lumina is the shared foundation. A compositor layer where the rendering is correct, the text is native, the accessibility works, and the visual output is deterministic — so framework authors can focus on what makes their projects unique.
 
-We're building a compositor layer that framework authors can build upon—handling the rendering infrastructure so they can focus on the declarative APIs, state management, and developer experience that make their frameworks unique.
+| Property | What it means |
+|----------|---------------|
+| **`#![deny(unsafe_code)]`** | Safe Rust public API. The compositor you build on is memory-safe by construction. |
+| **Deterministic output** | Same state produces the same pixels on Linux, macOS, Windows, and WebAssembly. No platform-specific rendering paths. |
+| **Zero-copy GPU pipeline** | UI data goes straight to the GPU — pointer cast, not serialization. 50K+ shapes at 60fps. |
+| **Accessibility built in** | AccessKit on desktop, ARIA on web. Not a checkbox — structural. |
+| **Linux-first** | Vulkan is the primary target. SteamOS, Wayland, real hardware — not an afterthought. |
 
-## Why Lumina?
+### Standing on shoulders
 
-### What We Bring to the Table
+The Rust UI ecosystem has produced remarkable work. Projects like Iced, egui, Slint, Dioxus, and Tauri have pushed the boundaries of what's possible, each solving real problems for real users. Lumina exists because of their work — and because the rendering layer they all need doesn't have to be built separately each time.
 
-| Goal | How Lumina Helps |
-|------|------------------|
-| **Visual polish** | SDF-based rendering with proper anti-aliasing, real-time blur, and layered compositing. Backdrop blur effects that match modern OS aesthetics. |
-| **Linux-first development** | Linux/Vulkan is our primary target. SteamOS, Wayland, and real hardware testing—not an afterthought. |
-| **Transparent HiDPI** | Automatic scaling. You work in logical pixels; we handle the rest. |
-| **Quality text rendering** | cosmic-text integration from System76—the same engine powering the COSMIC desktop. |
-| **Accessibility from day one** | AccessKit on desktop, ARIA on web. Built into the architecture, not added later. |
-| **Production-ready infrastructure** | Headless testing, golden image comparison, CI-verified. We ship what works. |
-| **Long-term sustainability** | Foundation-ready governance. MIT/Apache-2.0 dual license. No proprietary dependencies. |
-
-### Design Philosophy
+### Design philosophy
 
 **Lumina is infrastructure. It should disappear.**
 
@@ -521,12 +517,12 @@ Dual-licensed under MIT and Apache 2.0. Use whichever suits your project.
 
 ## The Vision
 
-The Rust ecosystem has proven that systems programming doesn't have to mean sacrificing safety or ergonomics. We believe the same can be true for UI.
+The Rust ecosystem proved that systems programming doesn't have to mean sacrificing safety or ergonomics. Lumina extends that proof to rendering.
 
-Linux users, in particular, have long deserved better. The platform that championed open source and developer freedom shouldn't have to settle for second-class UI tooling. With projects like COSMIC proving what's possible, and the broader Rust UI community pushing forward every day, the pieces are coming together.
+Linux users, in particular, have long deserved better. The platform that championed open source and developer freedom shouldn't have to settle for second-class visual tooling. With projects like COSMIC proving what's possible, and the broader Rust UI community pushing forward every day, the pieces are coming together.
 
-Lumina is our contribution to that effort—a rendering foundation built to last, designed to be shared, and focused on getting the hard parts right so others can build amazing things on top.
+Lumina is our contribution — type-safe rendering infrastructure, designed to be shared, focused on getting the hard parts right so others can build amazing things on top.
 
 ---
 
-*Built with Rust. Standing on the shoulders of giants.*
+*Type-safe rendering infrastructure. From state to pixel, the compiler has your back.*
