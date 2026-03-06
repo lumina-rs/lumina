@@ -225,9 +225,6 @@ impl App {
                     eprintln!("Layout error: {e}");
                     return;
                 }
-                renderer
-                    .interaction_state_mut()
-                    .init_animations_from_tree(&tree, Transition::SMOOTH);
                 self.view_tree = Some(tree);
             }
             Err(e) => eprintln!("Failed to create UI: {e}"),
@@ -264,11 +261,6 @@ impl ApplicationHandler for App {
         renderer
             .layout_view_tree(&mut tree, w, h)
             .expect("Failed to layout");
-
-        // Initialize animation states for views with transitions
-        renderer
-            .interaction_state_mut()
-            .init_animations_from_tree(&tree, Transition::SMOOTH);
 
         self.view_tree = Some(tree);
         self.window = Some(window);

@@ -932,7 +932,13 @@ impl<'window> Renderer<'window> {
             .compositor
             .text_renderer_mut()
             .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
-        tree.compute_layout_with_text(width, height, text_renderer)
+        tree.compute_layout_with_text(width, height, text_renderer)?;
+
+        // Auto-initialize animation state for any new interactive views
+        self.interaction_state
+            .init_animations_from_tree(tree, crate::Transition::SMOOTH);
+
+        Ok(())
     }
 
     // ========================================================================
