@@ -5,7 +5,7 @@
 //!
 //! Controls:
 //! - **Mouse drag**: Move the glass panel
-//! - **R**: Toggle Regular / Clear glass variant
+//! - **R**: Cycle Regular / Regular (Dark) / Clear glass variant
 //! - **T**: Toggle green tint on/off
 //! - **1**: Toggle blur (backdrop blur pass)
 //! - **2**: Toggle displacement (lens refraction)
@@ -39,6 +39,7 @@ const H: u32 = 800;
 #[derive(Clone, Copy, PartialEq)]
 enum GlassVariant {
     Regular,
+    RegularDark,
     Clear,
 }
 
@@ -46,7 +47,16 @@ impl GlassVariant {
     fn name(&self) -> &'static str {
         match self {
             GlassVariant::Regular => "Regular",
+            GlassVariant::RegularDark => "Regular (Dark)",
             GlassVariant::Clear => "Clear",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            GlassVariant::Regular => GlassVariant::RegularDark,
+            GlassVariant::RegularDark => GlassVariant::Clear,
+            GlassVariant::Clear => GlassVariant::Regular,
         }
     }
 }
@@ -63,6 +73,11 @@ struct App {
     dragging: bool,
     drag_offset: (f32, f32),
     mouse_pos: (f32, f32),
+
+    // FPS tracking
+    frame_count: u32,
+    fps_timer: Instant,
+    current_fps: f32,
 
     // Debug toggles
     enable_blur: bool,
@@ -90,6 +105,10 @@ impl App {
             dragging: false,
             drag_offset: (0.0, 0.0),
             mouse_pos: (0.0, 0.0),
+
+            frame_count: 0,
+            fps_timer: Instant::now(),
+            current_fps: 0.0,
 
             enable_blur: true,
             enable_displacement: true,
@@ -119,24 +138,18 @@ impl App {
     }
 
     fn build_material(&self) -> Material {
-        let is_clear = self.variant == GlassVariant::Clear;
+        let v = self.variant;
 
-        // Backdrop config — start from defaults, toggle each setting
-        let blur_radius = if self.enable_blur {
-            if is_clear { 2.0 } else { 48.0 }
-        } else {
-            0.001 // near-zero but still triggers backdrop path
+        // Per-variant values: (blur, vibrancy, brightness)
+        let (blur_r, vib, brt) = match v {
+            GlassVariant::Regular     => (48.0, 1.05,  0.02),
+            GlassVariant::RegularDark => (48.0, 1.0,  -0.30),
+            GlassVariant::Clear       => ( 4.0, 1.05,  0.02),
         };
-        let vibrancy = if self.enable_vibrancy {
-            if is_clear { 1.08 } else { 1.0 }
-        } else {
-            1.0
-        };
-        let brightness = if self.enable_brightness {
-            if is_clear { 0.05 } else { -0.30 }
-        } else {
-            0.0
-        };
+
+        let blur_radius = if self.enable_blur { blur_r } else { 0.001 };
+        let vibrancy = if self.enable_vibrancy { vib } else { 1.0 };
+        let brightness = if self.enable_brightness { brt } else { 0.0 };
 
         let mut backdrop = BackdropConfig::default()
             .blur_radius(blur_radius)
@@ -145,38 +158,45 @@ impl App {
 
         if self.enable_displacement {
             backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-            backdrop.displacement_strength = if is_clear { 0.65 } else { 0.55 };
-            backdrop.displacement_edge_strength = if is_clear { 0.40 } else { 0.35 };
-            backdrop.displacement_ior = if is_clear { 1.50 } else { 1.45 };
+            let (ds, des, ior) = match v {
+                GlassVariant::Regular | GlassVariant::RegularDark => (0.55, 0.35, 1.45),
+                GlassVariant::Clear => (0.65, 0.40, 1.50),
+            };
+            backdrop.displacement_strength = ds;
+            backdrop.displacement_edge_strength = des;
+            backdrop.displacement_ior = ior;
         }
 
         if self.enable_glass_fill {
-            backdrop.glass_fill_color = if is_clear {
-                Color::new(1.0, 1.0, 1.0, 0.02)
-            } else {
-                Color::new(0.18, 0.18, 0.20, 0.82)
+            backdrop.glass_fill_color = match v {
+                GlassVariant::Regular     => Color::new(1.0, 1.0, 1.0, 0.72),
+                GlassVariant::RegularDark => Color::new(0.18, 0.18, 0.20, 0.82),
+                GlassVariant::Clear       => Color::new(1.0, 1.0, 1.0, 0.06),
             };
         }
 
         if self.enable_tint {
-            backdrop.tint = if is_clear {
-                Color::WHITE.with_alpha(0.10)
-            } else {
-                Color::WHITE.with_alpha(0.85)
+            backdrop.tint = match v {
+                GlassVariant::Regular | GlassVariant::RegularDark => Color::WHITE.with_alpha(0.85),
+                GlassVariant::Clear => Color::WHITE.with_alpha(0.25),
             };
         }
 
         let mut mat = Material::new().backdrop_blur(backdrop);
 
         if self.enable_specular {
-            mat = mat.specular(
-                if is_clear { 0.15 } else { 0.25 },
-                if is_clear { 24.0 } else { 20.0 },
-            );
+            let (si, ss) = match v {
+                GlassVariant::Regular | GlassVariant::RegularDark => (0.25, 20.0),
+                GlassVariant::Clear => (0.15, 24.0),
+            };
+            mat = mat.specular(si, ss);
         }
 
         if self.enable_fresnel {
-            mat = mat.fresnel(if is_clear { 0.5 } else { 0.3 });
+            mat = mat.fresnel(match v {
+                GlassVariant::Regular | GlassVariant::RegularDark => 0.3,
+                GlassVariant::Clear => 0.5,
+            });
         }
 
         mat = mat
@@ -184,25 +204,29 @@ impl App {
             .dynamic_lighting(LightingMode::Cursor, 0.2);
 
         if self.enable_inset {
-            mat = mat.inset(
-                if is_clear { 0.03 } else { 0.08 },
-                if is_clear { 12.0 } else { 20.0 },
-            );
+            let (ii, is) = match v {
+                GlassVariant::Regular | GlassVariant::RegularDark => (0.08, 20.0),
+                GlassVariant::Clear => (0.06, 20.0),
+            };
+            mat = mat.inset(ii, is);
         }
 
         if self.enable_shadow {
-            mat = mat.shadow(
-                if is_clear { 24.0 } else { 20.0 },
-                Color::BLACK.with_alpha(if is_clear { 0.45 } else { 0.35 }),
-                [0.0, if is_clear { 4.0 } else { 4.0 }],
-            );
+            let (sr, sa, so) = match v {
+                GlassVariant::Regular     => (20.0, 0.25, 4.0),
+                GlassVariant::RegularDark => (20.0, 0.35, 4.0),
+                GlassVariant::Clear       => (16.0, 0.25, 3.0),
+            };
+            mat = mat.shadow(sr, Color::BLACK.with_alpha(sa), [0.0, so]);
         }
 
         if self.enable_border {
-            mat = mat.border(
-                if is_clear { 0.8 } else { 1.0 },
-                Color::WHITE.with_alpha(if is_clear { 0.20 } else { 0.12 }),
-            );
+            let (bw, ba) = match v {
+                GlassVariant::Regular     => (1.0, 0.18),
+                GlassVariant::RegularDark => (1.0, 0.12),
+                GlassVariant::Clear       => (0.8, 0.20),
+            };
+            mat = mat.border(bw, Color::WHITE.with_alpha(ba));
         }
 
         if self.tinted {
@@ -217,8 +241,16 @@ impl App {
     }
 
     fn render(&mut self) {
+        // FPS tracking
+        self.frame_count += 1;
+        let elapsed = self.fps_timer.elapsed().as_secs_f32();
+        if elapsed >= 0.5 {
+            self.current_fps = self.frame_count as f32 / elapsed;
+            self.frame_count = 0;
+            self.fps_timer = Instant::now();
+        }
+
         let material = self.build_material();
-        let is_clear = self.variant == GlassVariant::Clear;
         let glass_pos = self.glass_pos;
         let hud = format!(
             "[R]{} [T]tint={} | [1]blur={} [2]disp={} [3]fill={} [4]tint={} [5]vib={} [6]brt={} [7]spec={} [8]fres={} [9]inset={} [0]shad={} [B]bord={}",
@@ -392,10 +424,15 @@ impl App {
             .at(68.0, lorem_y + 20.0).size(14.0).color(Color::BLACK).z(0.0).queue();
 
         // Test label on glass (z=2, above glass)
-        let text_color = if is_clear { Color::BLACK } else { Color::WHITE };
+        let text_color = if self.variant == GlassVariant::RegularDark { Color::WHITE } else { Color::BLACK };
         renderer.text("Test 123")
             .at(gx + (gw - 130.0) / 2.0, gy + (gh - 26.0) / 2.0)
             .size(36.0).color(text_color).z(2.0).queue();
+
+        // FPS counter (top right)
+        let fps_text = format!("{:.0} fps", self.current_fps);
+        renderer.text(&fps_text)
+            .at(w - 70.0, 10.0).size(14.0).color(Color::from_rgb(0.4, 0.4, 0.4)).z(3.0).queue();
 
         renderer.text(&hud).at(10.0, h - 20.0).size(11.0).color(Color::from_rgb(0.3, 0.3, 0.3)).z(3.0).queue();
 
@@ -434,7 +471,7 @@ impl ApplicationHandler for App {
         self.start_time = Instant::now();
 
         println!("Glass Comparison Demo (Debug)");
-        println!("  R — Toggle Regular / Clear");
+        println!("  R — Cycle Regular / Regular (Dark) / Clear");
         println!("  T — Toggle green tint");
         println!("  1 — Toggle blur");
         println!("  2 — Toggle displacement (refraction)");
@@ -462,10 +499,7 @@ impl ApplicationHandler for App {
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => event_loop.exit(),
                     PhysicalKey::Code(KeyCode::KeyR) => {
-                        self.variant = match self.variant {
-                            GlassVariant::Regular => GlassVariant::Clear,
-                            GlassVariant::Clear => GlassVariant::Regular,
-                        };
+                        self.variant = self.variant.next();
                         println!("Variant: {}", self.variant.name());
                     }
                     PhysicalKey::Code(KeyCode::KeyT) => {

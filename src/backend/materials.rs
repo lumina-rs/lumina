@@ -1139,30 +1139,51 @@ impl Material {
     // Material Presets
     // =========================================================================
 
-    /// Apple-style liquid glass — heavy frosted, opaque-ish (`.regular` variant).
-    ///
-    /// Matches Apple's iOS 26 / macOS 26 `.regular` glass:
-    /// - Heavy blur (content unreadable through glass)
-    /// - Semi-opaque dark fill for controlled opacity
-    /// - G2-continuous squircle corners
-    /// - Subtle convex lens distortion
-    /// - Cursor-reactive specular highlights
-    /// - Thin bright edge highlight
-    ///
-    /// Best for: Floating panels, sidebars, modal overlays, volume controls
-    ///
-    /// See also: [`glass_clear()`](Self::glass_clear) for translucent glass.
+    /// Apple-style liquid glass (light mode). Alias for [`glass_regular()`](Self::glass_regular).
     pub fn liquid_glass() -> Self {
         Self::glass_regular()
     }
 
-    /// Heavy frosted glass — Apple's `.regular` variant.
+    /// Heavy frosted glass — Apple's `.regular` variant (light mode).
     ///
-    /// Opaque-ish glass where backdrop content is unreadable.
-    /// Semi-opaque dark fill provides the signature dark-tinted appearance.
+    /// White semi-opaque fill over heavily blurred backdrop. Content is
+    /// unreadable through glass but background colors bleed through subtly.
     ///
     /// Best for: Floating panels, sidebars, modal overlays, volume controls
+    ///
+    /// See also: [`glass_regular_dark()`](Self::glass_regular_dark) for dark mode.
     pub fn glass_regular() -> Self {
+        use crate::compositor::BackdropConfig;
+
+        let mut backdrop = BackdropConfig::default()
+            .blur_radius(48.0)
+            .vibrancy(1.05)
+            .brightness(0.02);
+        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
+        backdrop.displacement_strength = 0.55;
+        backdrop.displacement_edge_strength = 0.35;
+        backdrop.displacement_ior = 1.45;
+        backdrop.glass_fill_color = Color::new(1.0, 1.0, 1.0, 0.72);
+        backdrop.tint = Color::WHITE.with_alpha(0.85);
+
+        Self::new()
+            .backdrop_blur(backdrop)
+            .specular(0.25, 20.0)
+            .fresnel(0.3)
+            .light_position(0.5, -0.3)
+            .dynamic_lighting(LightingMode::Cursor, 0.2)
+            .inset(0.08, 20.0)
+            .shadow(20.0, Color::BLACK.with_alpha(0.25), [0.0, 4.0])
+            .border(1.0, Color::WHITE.with_alpha(0.18))
+    }
+
+    /// Heavy frosted glass — Apple's `.regular` variant (dark mode).
+    ///
+    /// Dark semi-opaque fill over heavily blurred backdrop.
+    /// The signature dark-tinted appearance for dark UI themes.
+    ///
+    /// Best for: Floating panels, sidebars, modal overlays in dark mode
+    pub fn glass_regular_dark() -> Self {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
