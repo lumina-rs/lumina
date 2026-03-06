@@ -131,6 +131,8 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
 }
 
 // Simple copy with tint
+// tint.a controls effect intensity (mix between raw and tinted), not output alpha.
+// This prevents sharp background content bleeding through backdrop blur composites.
 @fragment
 fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
     // Apply SDF mask for rounded corners
@@ -139,9 +141,11 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    var color = textureSample(source_texture, source_sampler, in.uv) * uniforms.tint;
-    color.a *= mask_alpha;
-    return color;
+    var color = textureSample(source_texture, source_sampler, in.uv);
+    let raw = color.rgb;
+    color = vec4(color.rgb * uniforms.tint.rgb, color.a);
+    let final_rgb = mix(raw, color.rgb, uniforms.tint.a);
+    return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
 // Alpha blend composite: source over destination
@@ -154,7 +158,9 @@ fn fs_composite(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    var color = textureSample(source_texture, source_sampler, in.uv) * uniforms.tint;
-    color.a *= mask_alpha;
-    return color;
+    var color = textureSample(source_texture, source_sampler, in.uv);
+    let raw = color.rgb;
+    color = vec4(color.rgb * uniforms.tint.rgb, color.a);
+    let final_rgb = mix(raw, color.rgb, uniforms.tint.a);
+    return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
 }
