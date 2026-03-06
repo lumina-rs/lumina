@@ -42,12 +42,26 @@ impl ViewTree {
     ///
     /// This is used internally by [`handle_window_event`](Self::handle_window_event)
     /// to provide cursor feedback after pointer events.
-    #[inline]
+    /// Checks both the main tree and overlay trees for the hovered view.
     pub fn platform_output(&self, state: &super::InteractionContext) -> PlatformOutput {
         let cursor = state
             .hovered()
-            .and_then(|key| self.find_view_by_key(key))
-            .map(|id| self.cursor_for_view(id))
+            .and_then(|key| {
+                // Check overlay trees first (front-to-back) since they render on top
+                self.overlays
+                    .iter()
+                    .rev()
+                    .find_map(|o| {
+                        o.tree
+                            .find_view_by_key(key)
+                            .map(|id| o.tree.cursor_for_view(id))
+                    })
+                    // Fall back to main tree
+                    .or_else(|| {
+                        self.find_view_by_key(key)
+                            .map(|id| self.cursor_for_view(id))
+                    })
+            })
             .unwrap_or_default();
         PlatformOutput::with_cursor(Some(cursor))
     }

@@ -1609,6 +1609,30 @@ impl ViewTree {
             layer.animation_progress = self.overlays[pos].animation_progress;
             layer.is_closing = self.overlays[pos].is_closing;
 
+            // Transfer pointer event state from old tree to new tree via key mapping.
+            // Without this, pointer_down_view is lost on rebuild and clicks never fire.
+            let old_tree = &self.overlays[pos].tree;
+            if let Some(old_id) = old_tree.pointer_down_view {
+                if let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
+                    && let Some(&new_id) = layer.tree.key_to_id.get(&key)
+                {
+                    layer.tree.pointer_down_view = Some(new_id);
+                    layer.tree.pointer_down_time = old_tree.pointer_down_time;
+                }
+            }
+            if let Some(old_id) = old_tree.captured_view {
+                if let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
+                    && let Some(&new_id) = layer.tree.key_to_id.get(&key)
+                {
+                    layer.tree.captured_view = Some(new_id);
+                }
+            }
+            // Transfer click counting state
+            layer.tree.click_count = old_tree.click_count;
+            layer.tree.last_click_time = old_tree.last_click_time;
+            layer.tree.last_click_pos = old_tree.last_click_pos;
+            layer.tree.last_click_button = old_tree.last_click_button;
+
             self.overlays[pos] = layer;
         } else {
             self.overlays.push(layer);

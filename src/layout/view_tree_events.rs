@@ -209,27 +209,13 @@ impl ViewTree {
             };
 
             if hit {
-                // Transform screen coordinates to overlay-local coordinates
-                let local_event = if let Some(transform) = self.overlays[i].tree.transform() {
-                    if let Some((local_x, local_y)) =
-                        transform.inverse_transform(event.x, event.y, &local_bounds)
-                    {
-                        PointerEvent {
-                            x: local_x,
-                            y: local_y,
-                            ..event
-                        }
-                    } else {
-                        event // Zero scale - shouldn't happen if hit was true
-                    }
-                } else {
-                    event // No transform = identity
-                };
-
-                // Overlays share the external InteractionContext
+                // Pass screen coordinates directly to the overlay tree.
+                // The overlay tree's node_at() already applies inverse_transform
+                // using the tree's RenderTransform, so we must NOT transform here
+                // to avoid double-inverse-transformation.
                 self.overlays[i]
                     .tree
-                    .handle_pointer_event(state, local_event, kind);
+                    .handle_pointer_event(state, event, kind);
                 return true;
             }
 
@@ -448,27 +434,11 @@ impl ViewTree {
             };
 
             if hit {
-                // Transform screen coordinates to overlay-local coordinates
-                let local_event = if let Some(transform) = self.overlays[i].tree.transform() {
-                    if let Some((local_x, local_y)) =
-                        transform.inverse_transform(event.x, event.y, &local_bounds)
-                    {
-                        ScrollEvent {
-                            x: local_x,
-                            y: local_y,
-                            ..event
-                        }
-                    } else {
-                        event // Zero scale - shouldn't happen if hit was true
-                    }
-                } else {
-                    event // No transform = identity
-                };
-
-                // Overlays share the external InteractionContext
+                // Pass screen coordinates directly — the overlay tree's
+                // internal hit testing already applies inverse_transform.
                 self.overlays[i]
                     .tree
-                    .handle_scroll_event(state, local_event);
+                    .handle_scroll_event(state, event);
                 return true;
             }
 
