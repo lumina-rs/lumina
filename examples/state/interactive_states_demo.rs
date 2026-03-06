@@ -220,11 +220,7 @@ impl App {
 
         let (w, h) = renderer.size();
         match create_ui(w, h) {
-            Ok(mut tree) => {
-                if let Err(e) = renderer.layout_view_tree(&mut tree, w, h) {
-                    eprintln!("Layout error: {e}");
-                    return;
-                }
+            Ok(tree) => {
                 self.view_tree = Some(tree);
             }
             Err(e) => eprintln!("Failed to create UI: {e}"),
@@ -257,11 +253,7 @@ impl ApplicationHandler for App {
         .expect("Failed to create renderer");
 
         let (w, h) = renderer.size();
-        let mut tree = create_ui(w, h).expect("Failed to create UI");
-        renderer
-            .layout_view_tree(&mut tree, w, h)
-            .expect("Failed to layout");
-
+        let tree = create_ui(w, h).expect("Failed to create UI");
         self.view_tree = Some(tree);
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -302,7 +294,7 @@ impl ApplicationHandler for App {
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                let Some(tree) = &self.view_tree else {
+                let Some(tree) = &mut self.view_tree else {
                     return;
                 };
 

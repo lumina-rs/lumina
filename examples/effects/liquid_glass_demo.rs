@@ -174,11 +174,7 @@ impl App {
     fn rebuild_background_tree(&mut self) {
         if let Some(renderer) = &mut self.renderer {
             let (w, h) = renderer.size();
-            let mut tree = create_background_view_tree(w, h);
-            // Use layout_view_tree to properly measure text
-            if let Err(e) = renderer.layout_view_tree(&mut tree, w, h) {
-                eprintln!("Layout error: {e}");
-            }
+            let tree = create_background_view_tree(w, h);
             self.background_tree = Some(tree);
         }
     }
@@ -349,7 +345,7 @@ impl App {
         // Use add_view_tree for background (includes text from ViewTree)
         // Then add glass and UI quads on top
         let result = renderer.frame(clear_color, time).map(|frame| {
-            let frame = if let Some(ref tree) = self.background_tree {
+            let frame = if let Some(ref mut tree) = self.background_tree {
                 frame.add_view_tree(tree)
             } else {
                 frame

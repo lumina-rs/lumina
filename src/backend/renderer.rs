@@ -1336,27 +1336,27 @@ impl<'r, 'window> Frame<'r, 'window> {
 
     /// Renders a ViewTree, including both quads and positioned text.
     ///
-    /// This extracts quads and text from the tree, queues the text for rendering,
-    /// and stores the quads for the render pass. Equivalent to:
-    ///
-    /// ```ignore
-    /// compositor.queue_positioned_text(&tree.generate_positioned_text());
-    /// frame.quads(&tree.generate_quads())
-    /// ```
+    /// Automatically re-layouts the tree before rendering.
+    /// For interactive UIs with hover/press/focus styles, use
+    /// [`animated_view_tree`](Self::animated_view_tree) instead.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// renderer.layout_view_tree(&mut tree, w, h)?;
     /// renderer.frame(clear, time)?
-    ///     .view_tree(&tree)
+    ///     .view_tree(&mut tree)
     ///     .present()?;
     /// ```
     ///
     /// Requires the `text` feature.
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+    pub fn view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
+        let (w, h) = self.renderer.size();
+        if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
+            eprintln!("Layout error in view_tree: {e}");
+            return self;
+        }
         debug_assert!(
             !self.used_add_view_tree,
             "Cannot mix view_tree() and add_view_tree() on the same frame. \
@@ -1381,26 +1381,29 @@ impl<'r, 'window> Frame<'r, 'window> {
 
     /// Renders a ViewTree with animated interactive styles.
     ///
-    /// Like [`view_tree`](Self::view_tree), but applies interactive style
-    /// transitions (hover, focus, pressed, selected, disabled) to elements.
-    /// Use this when your ViewTree contains interactive elements with
-    /// `hover_style()`, `focused_style()`, etc.
+    /// This is the primary method for rendering interactive UIs. It automatically:
+    /// 1. Re-layouts the tree (handles resize, text measurement)
+    /// 2. Applies interactive style transitions (hover, focus, pressed)
+    /// 3. Generates render data for the frame
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // In your render loop, after updating animations:
-    /// engine.tick_view_tree_animations(&mut view_tree);
-    ///
     /// renderer.frame(clear_color, time)?
-    ///     .animated_view_tree(&view_tree)
+    ///     .animated_view_tree(&mut view_tree)
     ///     .present()?;
     /// ```
     ///
     /// Requires the `text` feature.
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn animated_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+    pub fn animated_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
+        // Auto-layout: use renderer's current size
+        let (w, h) = self.renderer.size();
+        if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
+            eprintln!("Layout error in animated_view_tree: {e}");
+            return self;
+        }
         debug_assert!(
             !self.used_add_view_tree,
             "Cannot mix animated_view_tree() and add_view_tree() on the same frame. \
@@ -1641,8 +1644,8 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// ```ignore
     /// renderer.frame(clear, time)?
-    ///     .add_view_tree(&main_tree)
-    ///     .add_view_tree(&modal_tree)  // Renders on top based on z-index
+    ///     .add_view_tree(&mut main_tree)
+    ///     .add_view_tree(&mut modal_tree)  // Renders on top based on z-index
     ///     .present()?;
     /// ```
     ///
@@ -1653,7 +1656,12 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// Requires the `text` feature.
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn add_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+    pub fn add_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
+        let (w, h) = self.renderer.size();
+        if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
+            eprintln!("Layout error in add_view_tree: {e}");
+            return self;
+        }
         debug_assert!(
             !self.used_view_tree,
             "Cannot mix add_view_tree() and view_tree() on the same frame. \
@@ -1705,8 +1713,8 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// ```ignore
     /// renderer.frame(clear, time)?
-    ///     .add_animated_view_tree(&main_tree)
-    ///     .add_animated_view_tree(&modal_tree)
+    ///     .add_animated_view_tree(&mut main_tree)
+    ///     .add_animated_view_tree(&mut modal_tree)
     ///     .present()?;
     /// ```
     ///
@@ -1717,7 +1725,12 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// Requires the `text` feature.
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn add_animated_view_tree(mut self, tree: &crate::layout::ViewTree) -> Self {
+    pub fn add_animated_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
+        let (w, h) = self.renderer.size();
+        if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
+            eprintln!("Layout error in add_animated_view_tree: {e}");
+            return self;
+        }
         debug_assert!(
             !self.used_view_tree,
             "Cannot mix add_animated_view_tree() and view_tree() on the same frame. \

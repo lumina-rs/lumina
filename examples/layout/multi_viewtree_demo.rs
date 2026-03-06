@@ -330,7 +330,7 @@ impl App {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
-        let Some(main_tree) = &self.main_tree else {
+        let Some(main_tree) = &mut self.main_tree else {
             return;
         };
 
@@ -353,7 +353,7 @@ impl App {
                 .size(w, h)
                 .background(SCRIM);
 
-            if let Some(modal_tree) = &self.modal_tree {
+            if let Some(modal_tree) = &mut self.modal_tree {
                 // Use the new accumulating API for layered rendering
                 renderer.frame(clear, time).map(|frame| {
                     frame
