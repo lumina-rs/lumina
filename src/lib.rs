@@ -64,6 +64,8 @@ pub mod testing;
 // Accessibility re-exports (requires a11y feature)
 #[cfg(feature = "a11y")]
 pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+pub use a11y::AccessibilityBridge;
 
 // Core API re-exports (always available)
 pub use api::{

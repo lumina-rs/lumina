@@ -391,6 +391,12 @@ impl View {
         self.id
     }
 
+    /// Returns a reference to the child views.
+    #[inline]
+    pub fn child_views(&self) -> &[View] {
+        &self.children
+    }
+
     /// Sets a stable key for this view.
     ///
     /// Keys provide stable identity across tree rebuilds. Unlike [`ViewId`],

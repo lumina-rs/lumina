@@ -227,6 +227,11 @@ pub struct Renderer<'window> {
     // Window reference for automatic platform output (cursor, IME).
     // Set by `from_arc_window`; None for raw surface targets.
     window: Option<Arc<winit::window::Window>>,
+
+    // Accessibility bridge for delivering the view tree to the OS.
+    // Created automatically when using `from_arc_window` with an invisible window.
+    #[cfg(feature = "a11y")]
+    a11y_bridge: Option<crate::a11y::AccessibilityBridge>,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -391,6 +396,8 @@ impl<'window> Renderer<'window> {
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
             window: None,
+            #[cfg(feature = "a11y")]
+            a11y_bridge: None,
         })
     }
 
@@ -580,12 +587,37 @@ impl<'window> Renderer<'window> {
         tree: &mut crate::layout::ViewTree,
         event: &winit::event::WindowEvent,
     ) {
+        // Forward to accessibility adapter FIRST (per AccessKit docs)
+        #[cfg(feature = "a11y")]
+        if let (Some(bridge), Some(window)) = (&mut self.a11y_bridge, &self.window) {
+            bridge.process_event(window, event);
+        }
+
         self.handle_window_event(event);
         if let Some(output) = tree.handle_window_event(&mut self.interaction_state, event) {
             if let Some(window) = &self.window {
                 crate::platform::winit::apply(window, &output);
             }
         }
+
+        // Mark accessibility tree dirty on events that can change the tree
+        #[cfg(feature = "a11y")]
+        if let Some(bridge) = &mut self.a11y_bridge {
+            bridge.mark_dirty();
+        }
+    }
+
+    /// Drains and returns pending accessibility action requests from assistive technology.
+    ///
+    /// Call this in your event loop to handle actions like "click button" or
+    /// "focus field" requested by screen readers. Returns an empty vec when
+    /// no assistive technology is active or no actions are pending.
+    #[cfg(feature = "a11y")]
+    pub fn drain_a11y_actions(&mut self) -> Vec<accesskit::ActionRequest> {
+        self.a11y_bridge
+            .as_mut()
+            .map(|b| b.drain_actions())
+            .unwrap_or_default()
     }
 
     /// Updates the cursor position for late-latching effects.
@@ -1116,16 +1148,38 @@ impl Renderer<'static> {
     /// This is a convenience method for the common case of using winit with Arc<Window>.
     /// The scale factor is automatically extracted from the window for HiDPI support.
     ///
+    /// When the `a11y` feature is enabled and the window was created with
+    /// [`with_visible(false)`](winit::window::WindowAttributes::with_visible),
+    /// this method automatically creates an AccessKit adapter and then shows
+    /// the window. If the window is already visible, accessibility is skipped
+    /// with a log warning.
+    ///
     /// # Errors
     /// Returns an error if GPU initialization fails.
     pub async fn from_arc_window(
         window: Arc<winit::window::Window>,
         width: u32,
         height: u32,
+        event_loop: &winit::event_loop::ActiveEventLoop,
     ) -> Result<Self, RenderError> {
         let scale_factor = window.scale_factor() as f32;
         let mut renderer = Self::new(window.clone(), width, height).await?;
         renderer.set_scale_factor(scale_factor);
+
+        #[cfg(feature = "a11y")]
+        {
+            if window.is_visible() != Some(true) {
+                renderer.a11y_bridge =
+                    Some(crate::a11y::AccessibilityBridge::new(event_loop, &window));
+                window.set_visible(true);
+            } else {
+                log::warn!(
+                    "Window is already visible — AccessKit adapter not created. \
+                     Create the window with .with_visible(false) to enable accessibility."
+                );
+            }
+        }
+
         renderer.window = Some(window);
         Ok(renderer)
     }
@@ -1422,6 +1476,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Render overlays on top (use logical size to match main tree coordinates)
         let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
         self.render_overlays(tree, &mut quads, viewport_w, viewport_h, true);
+
+        // Push accessibility tree to OS
+        #[cfg(feature = "a11y")]
+        if let Some(bridge) = &mut self.renderer.a11y_bridge {
+            let focused = self.renderer.interaction_state.focused()
+                .and_then(|key| tree.find_view_by_key(key));
+            bridge.update(tree, focused);
+        }
 
         self.view_tree_quads = Some(quads);
         self

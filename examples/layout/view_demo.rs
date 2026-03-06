@@ -14,7 +14,7 @@
 //!
 //! ```ignore
 //! // Create renderer - handles ALL GPU initialization
-//! let renderer = Renderer::from_arc_window(window, width, height).await?;
+//! let renderer = Renderer::from_arc_window(window, width, height, event_loop).await?;
 //!
 //! // Build UI with text as part of the View tree
 //! let ui = View::new()
@@ -572,6 +572,7 @@ impl ApplicationHandler for App {
             window.clone(),
             size.width,
             size.height,
+            event_loop,
         ))
         .expect("Failed to create renderer");
 
@@ -586,7 +587,7 @@ impl ApplicationHandler for App {
         println!("This demo uses high-level Renderer + View API:");
         println!();
         println!("  // Renderer handles ALL GPU setup");
-        println!("  let renderer = Renderer::from_arc_window(window, w, h).await?;");
+        println!("  let renderer = Renderer::from_arc_window(window, w, h, event_loop).await?;");
         println!();
         println!("  // Text is part of the View tree");
         println!("  View::new()");

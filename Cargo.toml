@@ -255,6 +255,12 @@ panic = "abort"      # Smaller panic handling
 # === Examples ===
 # Organized by category in subdirectories
 
+# --- Accessibility ---
+[[example]]
+name = "a11y_demo"
+path = "examples/accessibility/a11y_demo.rs"
+required-features = ["a11y"]
+
 # --- Basics ---
 [[example]]
 name = "hello_lumina"

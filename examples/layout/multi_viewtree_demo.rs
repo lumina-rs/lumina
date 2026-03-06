@@ -420,7 +420,7 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
 
         let renderer = pollster::block_on(async {
-            Renderer::from_arc_window(window.clone(), size.width, size.height)
+            Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop)
                 .await
                 .expect("Failed to create renderer")
         });

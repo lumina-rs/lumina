@@ -334,7 +334,7 @@ impl ApplicationHandler for App {
 
         // Create renderer - handles all GPU setup internally
         let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height))
+            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
                 .expect("Failed to create renderer");
 
         self.window = Some(window);

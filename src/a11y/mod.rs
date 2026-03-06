@@ -51,6 +51,8 @@
 //! ```
 
 mod announcer;
+#[cfg(not(target_arch = "wasm32"))]
+mod bridge;
 mod node;
 mod tree;
 
@@ -58,6 +60,8 @@ mod tree;
 mod web;
 
 pub use announcer::TextAnnouncer;
+#[cfg(not(target_arch = "wasm32"))]
+pub use bridge::AccessibilityBridge;
 pub use node::{AccessibilityAttrs, Live, Role};
 pub use tree::{
     build_node, convert_action, convert_live, convert_role, convert_text_field_role,
