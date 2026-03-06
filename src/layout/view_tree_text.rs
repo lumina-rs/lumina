@@ -190,6 +190,7 @@ fn generate_text_recursive(
             outline: tc.outline,
             // Vibrant text is configured through compositor.text() API
             vibrant: None,
+            font_family: tc.font_family.clone(),
         });
     }
 
@@ -421,6 +422,7 @@ fn generate_clipped_text_recursive(
             shadow: tc.shadow,
             outline: tc.outline,
             vibrant: None,
+            font_family: tc.font_family.clone(),
         });
     }
 

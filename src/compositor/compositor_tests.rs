@@ -423,6 +423,7 @@ fn compositor_queue_positioned_text() {
             shadow: None,
             outline: None,
             vibrant: None,
+            font_family: None,
         },
         PositionedText {
             view_id: view2.id(),
@@ -440,6 +441,7 @@ fn compositor_queue_positioned_text() {
             shadow: None,
             outline: None,
             vibrant: None,
+            font_family: None,
         },
     ];
 
@@ -512,6 +514,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         shadow: None,
         outline: None,
         vibrant: None,
+        font_family: None,
     }];
 
     compositor.queue_positioned_text(&positioned_text);

@@ -59,6 +59,7 @@ pub struct TextBuilder<'c> {
     style: Option<TextStyle>,
     clip_bounds: Option<[f32; 4]>,
     vibrant: Option<VibrantTextConfig>,
+    font_family: Option<String>,
 }
 
 impl<'c> TextBuilder<'c> {
@@ -79,6 +80,7 @@ impl<'c> TextBuilder<'c> {
             style: None,
             clip_bounds: None,
             vibrant: None,
+            font_family: None,
         }
     }
 
@@ -468,6 +470,16 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Sets the font family name for this text.
+    ///
+    /// The name is passed to cosmic-text's fontdb for lookup. If the font is
+    /// not found, the system default font is used as a fallback.
+    #[inline]
+    pub fn font_family(mut self, family: impl Into<String>) -> Self {
+        self.font_family = Some(family.into());
+        self
+    }
+
     /// Creates a base TextStyle from current color.
     fn make_base_style(&self) -> TextStyle {
         TextStyle::new().fill(self.color.into())
@@ -499,6 +511,7 @@ impl<'c> TextBuilder<'c> {
             clip_bounds: self.clip_bounds,
             vibrant: self.vibrant,
             render_layer: RenderLayer::Background,
+            font_family: self.font_family,
         });
     }
 }

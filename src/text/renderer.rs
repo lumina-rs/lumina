@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache};
 
 /// Maximum number of cached text buffers before LRU eviction kicks in.
 const BUFFER_CACHE_MAX_ENTRIES: usize = 512;
@@ -13,7 +13,7 @@ const BUFFER_CACHE_MAX_ENTRIES: usize = 512;
 ///
 /// Uses bit representation of floats for exact equality comparison,
 /// avoiding floating-point comparison issues.
-#[derive(Clone, Eq, PartialEq, Hash)]
+#[derive(Debug, Clone, Eq, PartialEq, Hash)]
 struct BufferCacheKey {
     /// Hash of text content.
     content_hash: u64,
@@ -25,13 +25,27 @@ struct BufferCacheKey {
     max_width_bits: Option<u32>,
     /// Scale factor as bits (cache is invalidated on scale change).
     scale_bits: u32,
+    /// Hash of font family name (0 = default font).
+    font_family_hash: u64,
 }
 
 impl BufferCacheKey {
     fn new(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32) -> Self {
+        Self::with_family(content, font_size, line_height, max_width, scale, None)
+    }
+
+    fn with_family(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32, font_family: Option<&str>) -> Self {
         // Use a fast hash for the content
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         content.hash(&mut hasher);
+
+        let font_family_hash = if let Some(family) = font_family {
+            let mut fh = std::collections::hash_map::DefaultHasher::new();
+            family.hash(&mut fh);
+            fh.finish()
+        } else {
+            0
+        };
 
         Self {
             content_hash: hasher.finish(),
@@ -39,6 +53,7 @@ impl BufferCacheKey {
             line_height_bits: line_height.to_bits(),
             max_width_bits: max_width.map(|w| w.to_bits()),
             scale_bits: scale.to_bits(),
+            font_family_hash,
         }
     }
 }
@@ -272,7 +287,19 @@ impl TextRenderer {
         line_height: f32,
         max_width: Option<f32>,
     ) -> Buffer {
-        let key = BufferCacheKey::new(text, font_size, line_height, max_width, self.scale_factor);
+        self.get_or_create_buffer_with_family(text, font_size, line_height, max_width, None)
+    }
+
+    /// Internal: Get or create a cached buffer with optional font family.
+    fn get_or_create_buffer_with_family(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        font_family: Option<&str>,
+    ) -> Buffer {
+        let key = BufferCacheKey::with_family(text, font_size, line_height, max_width, self.scale_factor, font_family);
 
         // Check cache first
         if let Some(entry) = self.buffer_cache.get_mut(&key) {
@@ -292,10 +319,16 @@ impl TextRenderer {
             buffer.set_size(&mut self.font_system, Some(width * scale), None);
         }
 
+        let attrs = if let Some(family) = font_family {
+            Attrs::new().family(Family::Name(family))
+        } else {
+            Attrs::new()
+        };
+
         buffer.set_text(
             &mut self.font_system,
             text,
-            &Attrs::new(),
+            &attrs,
             Shaping::Advanced,
             None,
         );
@@ -399,6 +432,31 @@ impl TextRenderer {
     /// ```
     pub fn create_buffer(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
         self.get_or_create_buffer(text, font_size, line_height, None)
+    }
+
+    /// Creates a text buffer with a specific font family.
+    ///
+    /// If the font is not found in fontdb, cosmic-text falls back to the default font.
+    pub fn create_buffer_family(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        font_family: Option<&str>,
+    ) -> Buffer {
+        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family)
+    }
+
+    /// Creates a text buffer with a specific font family and width for wrapping.
+    pub fn create_buffer_with_width_family(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        width: f32,
+        font_family: Option<&str>,
+    ) -> Buffer {
+        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family)
     }
 
     /// Creates a text buffer with rich text (multiple styled spans).
@@ -2711,5 +2769,23 @@ mod tests {
         // Access again on same frame - still a hit
         let _ = renderer.create_buffer("Test", 16.0, 20.0);
         assert_eq!(renderer.buffer_cache_stats().hits, 1);
+    }
+
+    // =========================================================================
+    // BufferCacheKey Font Family Tests
+    // =========================================================================
+
+    #[test]
+    fn buffer_cache_key_differs_with_font_family() {
+        let key_a = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("Inter"));
+        let key_b = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("SF Pro"));
+        assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn buffer_cache_key_none_family_matches_default() {
+        let key_new = BufferCacheKey::new("Hello", 16.0, 20.0, None, 1.0);
+        let key_with_none = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None);
+        assert_eq!(key_new, key_with_none);
     }
 }

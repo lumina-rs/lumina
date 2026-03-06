@@ -346,6 +346,8 @@ pub struct PositionedText {
     pub outline: Option<TextOutline>,
     /// Optional vibrant text configuration for backdrop-adaptive rendering.
     pub vibrant: Option<VibrantTextConfig>,
+    /// Font family name for this text (None = system default).
+    pub font_family: Option<String>,
 }
 
 impl PositionedText {
@@ -711,5 +713,37 @@ mod tests {
         assert!(!RenderTransform::with_offset(1.0, 0.0).is_identity());
         assert!(!RenderTransform::new().scale(0.99).is_identity());
         assert!(!RenderTransform::new().opacity(0.99).is_identity());
+    }
+
+    // ==========================================================================
+    // PositionedText Font Family Tests
+    // ==========================================================================
+
+    #[test]
+    fn positioned_text_with_offset_preserves_font_family() {
+        let text = PositionedText {
+            view_id: ViewId(1),
+            text: "Hello".to_string(),
+            x: 10.0,
+            y: 20.0,
+            z_index: 0.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 14.0,
+            line_height: 16.8,
+            color: [1.0, 1.0, 1.0, 1.0],
+            overflow: TextOverflow::Clip,
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: Some("Inter".to_string()),
+        };
+
+        let offset = text.with_offset(50.0, 100.0);
+
+        assert_eq!(offset.x, 60.0);
+        assert_eq!(offset.y, 120.0);
+        assert_eq!(offset.font_family, Some("Inter".to_string()));
     }
 }

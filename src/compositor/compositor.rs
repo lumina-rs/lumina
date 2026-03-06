@@ -1669,17 +1669,19 @@ impl Compositor {
                             let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
                             let buffer = if let Some(max_width) = text.max_width {
-                                text_renderer.create_buffer_with_width(
+                                text_renderer.create_buffer_with_width_family(
                                     &text.content,
                                     text.font_size,
                                     text.line_height,
                                     max_width,
+                                    text.font_family.as_deref(),
                                 )
                             } else {
-                                text_renderer.create_buffer(
+                                text_renderer.create_buffer_family(
                                     &text.content,
                                     text.font_size,
                                     text.line_height,
+                                    text.font_family.as_deref(),
                                 )
                             };
 
@@ -1754,17 +1756,19 @@ impl Compositor {
                             let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
                             let buffer = if let Some(max_width) = text.max_width {
-                                text_renderer.create_buffer_with_width(
+                                text_renderer.create_buffer_with_width_family(
                                     &text.content,
                                     text.font_size,
                                     text.line_height,
                                     max_width,
+                                    text.font_family.as_deref(),
                                 )
                             } else {
-                                text_renderer.create_buffer(
+                                text_renderer.create_buffer_family(
                                     &text.content,
                                     text.font_size,
                                     text.line_height,
+                                    text.font_family.as_deref(),
                                 )
                             };
 
@@ -2798,6 +2802,7 @@ impl Compositor {
                 clip_bounds: item.clip_bounds,
                 vibrant: item.vibrant,
                 render_layer: RenderLayer::Background,
+                font_family: item.font_family.clone(),
             });
         }
     }
@@ -3295,6 +3300,7 @@ impl Compositor {
                 clip_bounds: p.clip_bounds,
                 vibrant: p.vibrant,
                 render_layer: RenderLayer::Background,
+                font_family: p.font_family.clone(),
             }
         }).collect();
 
@@ -3463,6 +3469,7 @@ impl Compositor {
                 clip_bounds,
                 vibrant: p.vibrant,
                 render_layer: RenderLayer::Background,
+                font_family: p.font_family.clone(),
             }
         }).collect();
 
@@ -3587,17 +3594,19 @@ impl Compositor {
             let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
             let buffer = if let Some(max_width) = text.max_width {
-                text_renderer.create_buffer_with_width(
+                text_renderer.create_buffer_with_width_family(
                     &text.content,
                     text.font_size,
                     text.line_height,
                     max_width,
+                    text.font_family.as_deref(),
                 )
             } else {
-                text_renderer.create_buffer(
+                text_renderer.create_buffer_family(
                     &text.content,
                     text.font_size,
                     text.line_height,
+                    text.font_family.as_deref(),
                 )
             };
 

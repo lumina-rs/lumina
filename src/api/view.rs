@@ -506,6 +506,27 @@ impl View {
         self
     }
 
+    /// Sets the font family name.
+    ///
+    /// The name is passed to cosmic-text's fontdb for lookup. If the font is
+    /// not found, the system default font is used as a fallback.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Hello")
+    ///     .font_family("Inter")
+    /// ```
+    #[inline]
+    pub fn font_family(mut self, family: impl Into<String>) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.font_family = Some(family.into());
+        self
+    }
+
     /// Sets the text color.
     ///
     /// If no text content exists, creates one with an empty string.
@@ -2396,5 +2417,21 @@ mod tests {
             .hover_style(StyleOverride::new().background(Color::RED))
             .user_data("tooltip registration");
         assert!(view.is_interactive());
+    }
+
+    // === Font Family Tests ===
+
+    #[test]
+    fn view_font_family_sets_text_content() {
+        let view = View::new().text("Hi").font_family("SF Pro");
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.font_family, Some("SF Pro".to_string()));
+    }
+
+    #[test]
+    fn view_font_family_creates_text_content_if_none() {
+        let view = View::new().font_family("Inter");
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.font_family, Some("Inter".to_string()));
     }
 }

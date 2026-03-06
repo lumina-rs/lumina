@@ -151,17 +151,19 @@ fn render_plain_text(
         let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
         let buffer = if let Some(max_width) = text.max_width {
-            text_renderer.create_buffer_with_width(
+            text_renderer.create_buffer_with_width_family(
                 &text.content,
                 text.font_size,
                 text.line_height,
                 max_width,
+                text.font_family.as_deref(),
             )
         } else {
-            text_renderer.create_buffer(
+            text_renderer.create_buffer_family(
                 &text.content,
                 text.font_size,
                 text.line_height,
+                text.font_family.as_deref(),
             )
         };
 
@@ -360,17 +362,19 @@ fn render_styled_text(
         let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
         let buffer = if let Some(max_width) = text.max_width {
-            text_renderer.create_buffer_with_width(
+            text_renderer.create_buffer_with_width_family(
                 &text.content,
                 text.font_size,
                 text.line_height,
                 max_width,
+                text.font_family.as_deref(),
             )
         } else {
-            text_renderer.create_buffer(
+            text_renderer.create_buffer_family(
                 &text.content,
                 text.font_size,
                 text.line_height,
+                text.font_family.as_deref(),
             )
         };
 
@@ -574,17 +578,19 @@ fn render_sdf_text(
         let buffer = if let Some(max_width) = text.max_width {
             // Scale max_width to match the layout size ratio
             let layout_max_width = max_width * (base_size / text.font_size);
-            text_renderer.create_buffer_with_width(
+            text_renderer.create_buffer_with_width_family(
                 &text.content,
                 base_size,
                 base_size * 1.25,
                 layout_max_width,
+                text.font_family.as_deref(),
             )
         } else {
-            text_renderer.create_buffer(
+            text_renderer.create_buffer_family(
                 &text.content,
                 base_size,
                 base_size * 1.25,
+                text.font_family.as_deref(),
             )
         };
 
@@ -749,17 +755,19 @@ fn render_vibrant_text(
         let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
         let buffer = if let Some(max_width) = text.max_width {
-            text_renderer.create_buffer_with_width(
+            text_renderer.create_buffer_with_width_family(
                 &text.content,
                 text.font_size,
                 text.line_height,
                 max_width,
+                text.font_family.as_deref(),
             )
         } else {
-            text_renderer.create_buffer(
+            text_renderer.create_buffer_family(
                 &text.content,
                 text.font_size,
                 text.line_height,
+                text.font_family.as_deref(),
             )
         };
 

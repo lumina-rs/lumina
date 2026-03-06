@@ -757,6 +757,8 @@ pub struct QueuedText {
     /// or set explicitly by `render_with_auto_backdrop` for text above the
     /// backdrop blur boundary.
     pub render_layer: RenderLayer,
+    /// Font family name (None = system default).
+    pub font_family: Option<String>,
 }
 
 /// Default buffer capacity for quad instances
@@ -1406,6 +1408,7 @@ mod tests {
                 clip_bounds: None,
                 vibrant: None,
                 render_layer: RenderLayer::Background,
+                font_family: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1447,6 +1450,7 @@ mod tests {
                 clip_bounds: None,
                 vibrant: None,
                 render_layer: RenderLayer::Background,
+                font_family: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1489,6 +1493,7 @@ mod tests {
                 clip_bounds: None,
                 vibrant: None,
                 render_layer: RenderLayer::Background,
+                font_family: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1842,6 +1847,7 @@ mod tests {
             clip_bounds: None,
             vibrant: None,
             render_layer: RenderLayer::Background,
+            font_family: None,
         };
         let item = RenderItem::Text(text.clone());
         assert_eq!(item.render_layer(), RenderLayer::Background);

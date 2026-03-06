@@ -626,6 +626,11 @@ pub struct TextContent {
     pub shadow: Option<TextShadow>,
     /// Optional outline/stroke effect.
     pub outline: Option<TextOutline>,
+    /// Font family name (e.g. "SF Pro", "Segoe UI", "Inter").
+    ///
+    /// When `None`, the system default font is used. The font name is passed
+    /// to cosmic-text's fontdb which handles fallback if the font is not found.
+    pub font_family: Option<String>,
 }
 
 impl Default for TextContent {
@@ -640,6 +645,7 @@ impl Default for TextContent {
             overflow: TextOverflow::default(),
             shadow: None,
             outline: None,
+            font_family: None,
         }
     }
 }
@@ -784,6 +790,23 @@ impl TextContent {
     #[inline]
     pub fn outline(mut self, color: Color, width: f32) -> Self {
         self.outline = Some(TextOutline::new(color, width));
+        self
+    }
+
+    /// Sets the font family name.
+    ///
+    /// The name is passed to cosmic-text's fontdb for lookup. If the font is
+    /// not found, the system default font is used as a fallback.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let content = TextContent::new("Hello")
+    ///     .font_family("Inter");
+    /// ```
+    #[inline]
+    pub fn font_family(mut self, family: impl Into<String>) -> Self {
+        self.font_family = Some(family.into());
         self
     }
 
@@ -1291,5 +1314,34 @@ mod tests {
     fn text_overflow_middle_ellipsis() {
         let overflow = TextOverflow::MiddleEllipsis;
         assert!(matches!(overflow, TextOverflow::MiddleEllipsis));
+    }
+
+    // === Font Family Tests ===
+
+    #[test]
+    fn font_family_default_is_none() {
+        let content = TextContent::default();
+        assert_eq!(content.font_family, None);
+    }
+
+    #[test]
+    fn font_family_builder() {
+        let content = TextContent::new("text").font_family("Inter");
+        assert_eq!(content.font_family, Some("Inter".to_string()));
+    }
+
+    #[test]
+    fn font_family_in_builder_chain() {
+        let content = TextContent::new("Styled")
+            .font_size(18.0)
+            .color(Color::WHITE)
+            .font_family("SF Pro")
+            .centered();
+
+        assert_eq!(content.text, "Styled");
+        assert_eq!(content.font_size, 18.0);
+        assert_eq!(content.color, Color::WHITE);
+        assert_eq!(content.font_family, Some("SF Pro".to_string()));
+        assert_eq!(content.align, TextAlign::Center);
     }
 }
