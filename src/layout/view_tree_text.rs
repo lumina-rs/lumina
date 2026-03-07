@@ -4,19 +4,47 @@
 //! extracted from view_tree.rs for maintainability. All functions take
 //! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
 
-use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{Overflow, View};
+use crate::api::text_content::{TextAlign, TextContent, TextOverflow, TextValign};
+use crate::api::{Color, Overflow, View};
 
+use super::interaction_state::InteractionContext;
 use super::types::{PositionedText, Rect};
 use super::view_tree::ViewTree;
 use super::view_tree_render;
+
+/// Resolves the effective text color for a view, applying style overrides if present.
+///
+/// When an `InteractionContext` is provided, this checks `compute_effective_style`
+/// for a `text_color` override (e.g., from `hover_style`). Falls back to the
+/// raw `TextContent::color`.
+fn resolve_text_color(
+    tree: &ViewTree,
+    view: &View,
+    tc: &TextContent,
+    state: Option<&InteractionContext>,
+) -> Color {
+    if let Some(state) = state {
+        let effective_style = tree.compute_effective_style(view, state);
+        if let Some(color) = effective_style.text_color {
+            return color;
+        }
+    }
+    tc.color
+}
 
 // ==========================================================================
 // Text Generation
 // ==========================================================================
 
 /// Generates positioned text data for all Views with text content.
-pub fn generate_positioned_text(tree: &ViewTree, apply_transform: bool) -> Vec<PositionedText> {
+///
+/// When `state` is provided, text color overrides from `hover_style`,
+/// `pressed_style`, etc. are applied via the animation system.
+pub fn generate_positioned_text(
+    tree: &ViewTree,
+    state: Option<&InteractionContext>,
+    apply_transform: bool,
+) -> Vec<PositionedText> {
     let mut text_items = Vec::new();
     if tree.has_root_node() {
         generate_text_recursive(
@@ -27,6 +55,7 @@ pub fn generate_positioned_text(tree: &ViewTree, apply_transform: bool) -> Vec<P
             0.0,
             &mut text_items,
             apply_transform,
+            state,
         );
     }
     text_items
@@ -39,6 +68,7 @@ pub fn generate_positioned_text(tree: &ViewTree, apply_transform: bool) -> Vec<P
 ///
 /// When `apply_transform` is false, the render transform is ignored,
 /// generating text at 100% scale for render-to-texture.
+#[allow(clippy::too_many_arguments)]
 fn generate_text_recursive(
     tree: &ViewTree,
     view: &View,
@@ -47,6 +77,7 @@ fn generate_text_recursive(
     parent_z: f32,
     text_items: &mut Vec<PositionedText>,
     apply_transform: bool,
+    state: Option<&InteractionContext>,
 ) {
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -162,12 +193,13 @@ fn generate_text_recursive(
             None
         };
 
-        // Apply opacity to color
+        // Resolve text color (apply style overrides from hover/pressed/etc.)
+        let resolved_color = resolve_text_color(tree, view, tc, state);
         let color = [
-            tc.color.r,
-            tc.color.g,
-            tc.color.b,
-            tc.color.a * opacity_mult,
+            resolved_color.r,
+            resolved_color.g,
+            resolved_color.b,
+            resolved_color.a * opacity_mult,
         ];
 
         // When apply_transform is false (RTT mode), scale = 1.0 and all values
@@ -205,7 +237,7 @@ fn generate_text_recursive(
 
     // Recurse with base coordinates for layout traversal
     for child in &view.children {
-        generate_text_recursive(tree, child, child_x, child_y, effective_z, text_items, apply_transform);
+        generate_text_recursive(tree, child, child_x, child_y, effective_z, text_items, apply_transform, state);
     }
 }
 
@@ -223,7 +255,14 @@ fn generate_text_recursive(
 ///
 /// * `alpha` - Interpolation factor (0.0-1.0) for scroll offset interpolation.
 ///   Must match the alpha passed to quad generation to keep text and quads in sync.
-pub fn generate_clipped_positioned_text(tree: &ViewTree, alpha: f32) -> Vec<PositionedText> {
+/// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
+///
+/// When `state` is provided, text color overrides from interactive styles are applied.
+pub fn generate_clipped_positioned_text(
+    tree: &ViewTree,
+    state: Option<&InteractionContext>,
+    alpha: f32,
+) -> Vec<PositionedText> {
     let mut text_items = Vec::new();
     if tree.has_root_node() {
         generate_clipped_text_recursive(
@@ -236,6 +275,7 @@ pub fn generate_clipped_positioned_text(tree: &ViewTree, alpha: f32) -> Vec<Posi
             &mut text_items,
             true,
             alpha,
+            state,
         );
     }
     text_items
@@ -253,6 +293,7 @@ fn generate_clipped_text_recursive(
     text_items: &mut Vec<PositionedText>,
     apply_transform: bool,
     alpha: f32,
+    state: Option<&InteractionContext>,
 ) {
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -398,12 +439,13 @@ fn generate_clipped_text_recursive(
             }
         };
 
-        // Apply opacity to color
+        // Resolve text color (apply style overrides from hover/pressed/etc.)
+        let resolved_color = resolve_text_color(tree, view, tc, state);
         let color = [
-            tc.color.r,
-            tc.color.g,
-            tc.color.b,
-            tc.color.a * opacity_mult,
+            resolved_color.r,
+            resolved_color.g,
+            resolved_color.b,
+            resolved_color.a * opacity_mult,
         ];
 
         text_items.push(PositionedText {
@@ -447,6 +489,7 @@ fn generate_clipped_text_recursive(
             text_items,
             apply_transform,
             alpha,
+            state,
         );
     }
 }

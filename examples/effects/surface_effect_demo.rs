@@ -333,7 +333,7 @@ impl App {
 
         // Generate quads and text from ViewTree
         let quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text();
+        let positioned_text = tree.generate_positioned_text(None);
 
         // Queue positioned text
         renderer

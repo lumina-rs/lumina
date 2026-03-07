@@ -860,7 +860,7 @@ impl App {
 
         // Generate quads and text from ViewTree
         let ui_quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text();
+        let positioned_text = tree.generate_positioned_text(None);
 
         // Queue positioned text
         renderer.compositor_mut().queue_positioned_text(&positioned_text);
@@ -952,7 +952,7 @@ impl App {
                     .expect("path layout failed");
 
                 let path_quads = path_tree.generate_quads();
-                let path_text = path_tree.generate_positioned_text();
+                let path_text = path_tree.generate_positioned_text(None);
 
                 // Offset the path quads to text area position
                 for quad in path_quads {
@@ -1032,7 +1032,7 @@ impl App {
             .expect("stats layout failed");
 
         let stats_quads = stats_tree.generate_quads();
-        let stats_text = stats_tree.generate_positioned_text();
+        let stats_text = stats_tree.generate_positioned_text(None);
 
         // Offset stats to bottom of text area
         for quad in stats_quads {

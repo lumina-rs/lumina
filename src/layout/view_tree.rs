@@ -823,8 +823,12 @@ impl ViewTree {
     /// * `alpha` - Interpolation factor (0.0-1.0) for scroll offset interpolation.
     ///   Must match the alpha passed to [`generate_animated_clipped_quads`] to keep
     ///   text and quads in sync.
-    pub fn generate_clipped_positioned_text(&self, alpha: f32) -> Vec<PositionedText> {
-        view_tree_text::generate_clipped_positioned_text(self, alpha)
+    pub fn generate_clipped_positioned_text(
+        &self,
+        state: Option<&super::InteractionContext>,
+        alpha: f32,
+    ) -> Vec<PositionedText> {
+        view_tree_text::generate_clipped_positioned_text(self, state, alpha)
     }
 
     // ==========================================================================
@@ -833,62 +837,44 @@ impl ViewTree {
 
     /// Generates positioned text data for all Views with text content.
     ///
-    /// Call this after [`compute_layout_with_text`](Self::compute_layout_with_text)
-    /// to get text positioning information.
-    pub fn generate_positioned_text(&self) -> Vec<PositionedText> {
-        view_tree_text::generate_positioned_text(self, true)
+    /// When `state` is provided, text color overrides from `hover_style`,
+    /// `pressed_style`, etc. are applied via the animation system.
+    pub fn generate_positioned_text(
+        &self,
+        state: Option<&super::InteractionContext>,
+    ) -> Vec<PositionedText> {
+        view_tree_text::generate_positioned_text(self, state, true)
     }
 
     /// Generates positioned text ignoring any render transform.
-    ///
-    /// Used for render-to-texture where text is rendered at 100% scale
-    /// to an offscreen texture, then the transform is applied during compositing.
-    pub fn generate_positioned_text_untransformed(&self) -> Vec<PositionedText> {
-        view_tree_text::generate_positioned_text(self, false)
+    pub fn generate_positioned_text_untransformed(
+        &self,
+        state: Option<&super::InteractionContext>,
+    ) -> Vec<PositionedText> {
+        view_tree_text::generate_positioned_text(self, state, false)
     }
 
     /// Convenience method to generate both quads and positioned text.
     pub fn generate_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
-        (self.generate_quads(), self.generate_positioned_text())
+        (self.generate_quads(), self.generate_positioned_text(None))
     }
 
     /// Generates quads and text ignoring any render transform.
-    ///
-    /// Used for render-to-texture where the ViewTree is rendered at 100% scale
-    /// to an offscreen texture, then the transform is applied during compositing.
     pub fn generate_render_data_untransformed(&self) -> (Vec<Quad>, Vec<PositionedText>) {
         (
             self.generate_quads_untransformed(),
-            self.generate_positioned_text_untransformed(),
+            self.generate_positioned_text_untransformed(None),
         )
     }
 
     /// Generates animated quads and text using external interaction state.
-    ///
-    /// This is the external-state variant of [`generate_animated_render_data`].
-    /// It uses the provided [`InteractionContext`] for animation state lookup.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// struct App {
-    ///     tree: ViewTree,
-    ///     state: InteractionContext,
-    /// }
-    ///
-    /// impl App {
-    ///     fn render(&self) -> (Vec<Quad>, Vec<PositionedText>) {
-    ///         self.tree.generate_animated_render_data(&self.state)
-    ///     }
-    /// }
-    /// ```
     pub fn generate_animated_render_data(
         &self,
         state: &super::InteractionContext,
     ) -> (Vec<Quad>, Vec<PositionedText>) {
         (
             self.generate_animated_quads(state),
-            self.generate_positioned_text(),
+            self.generate_positioned_text(Some(state)),
         )
     }
 
@@ -899,7 +885,7 @@ impl ViewTree {
     ) -> (Vec<Quad>, Vec<PositionedText>) {
         (
             self.generate_animated_quads_untransformed(state),
-            self.generate_positioned_text_untransformed(),
+            self.generate_positioned_text_untransformed(Some(state)),
         )
     }
 

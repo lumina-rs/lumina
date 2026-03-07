@@ -1573,7 +1573,10 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Queue text with clip bounds from Overflow::Hidden ancestors
         // Uses same alpha as quads to keep text/quad scroll positions in sync
-        let text = tree.generate_clipped_positioned_text(alpha);
+        let text = tree.generate_clipped_positioned_text(
+            Some(&self.renderer.interaction_state),
+            alpha,
+        );
         self.renderer.compositor.queue_positioned_text(&text);
 
         self.clipped_groups = Some(groups);

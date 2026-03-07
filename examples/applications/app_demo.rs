@@ -576,7 +576,7 @@ impl App {
         // Generate quads AND positioned text from the view tree
         // =====================================================================
         let quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text();
+        let positioned_text = tree.generate_positioned_text(None);
 
         // Build button hit areas from layout
         self.buttons.clear();

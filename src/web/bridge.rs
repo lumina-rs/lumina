@@ -1347,7 +1347,7 @@ impl WebViewTree {
     /// Each text item is: [x, y, font_size, line_height, r, g, b, a, content_length, ...content_bytes]
     #[wasm_bindgen]
     pub fn generate_positioned_text(&self) -> Vec<f32> {
-        let text_items = self.tree.generate_positioned_text();
+        let text_items = self.tree.generate_positioned_text(None);
         let mut result = Vec::new();
 
         for item in &text_items {
@@ -1373,7 +1373,7 @@ impl WebViewTree {
     /// Get the number of text items.
     #[wasm_bindgen]
     pub fn text_count(&self) -> usize {
-        self.tree.generate_positioned_text().len()
+        self.tree.generate_positioned_text(None).len()
     }
 }
 

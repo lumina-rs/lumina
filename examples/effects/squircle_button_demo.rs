@@ -601,7 +601,7 @@ impl App {
 
         // Generate quads and text from ViewTree
         let ui_quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text();
+        let positioned_text = tree.generate_positioned_text(None);
 
         // Queue positioned text
         renderer.compositor_mut().queue_positioned_text(&positioned_text);

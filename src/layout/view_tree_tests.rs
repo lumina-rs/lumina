@@ -810,7 +810,7 @@ fn view_tree_text_positioned_width_matches_content_area() {
     let mut measurer = MockMeasurer;
     tree.compute_layout_with_text(200.0, 100.0, &mut measurer).unwrap();
 
-    let text_items = tree.generate_positioned_text();
+    let text_items = tree.generate_positioned_text(None);
     let positioned = text_items.iter().find(|t| t.view_id == button_id);
     assert!(positioned.is_some(), "should have positioned text for button");
 
@@ -894,7 +894,7 @@ fn view_tree_multiple_buttons_in_row_respect_min_size() {
 
     // Check positioned text widths - the key bug was that positioned.width was
     // being clamped to content_width, which caused text to wrap unexpectedly
-    let text_items = tree.generate_positioned_text();
+    let text_items = tree.generate_positioned_text(None);
     let pos1 = text_items.iter().find(|t| t.view_id == btn1_id).unwrap();
     let pos2 = text_items.iter().find(|t| t.view_id == btn2_id).unwrap();
 
