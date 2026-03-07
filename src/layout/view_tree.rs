@@ -211,6 +211,11 @@ impl ViewTree {
     fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
         self.view_to_node.clear();
         self.key_to_id.clear();
+
+        // Auto-assign keys to interactive views that don't have one.
+        // Uses tree path for stability across rebuilds with the same structure.
+        Self::assign_auto_keys(&mut self.root, &mut String::new());
+
         let root_node = build_node_recursive(&self.root, &mut self.layout, &mut self.view_to_node)?;
         self.root_node = Some(root_node);
 
@@ -221,6 +226,29 @@ impl ViewTree {
         }
 
         Ok(())
+    }
+
+    /// Assigns path-based keys to interactive views that don't already have one.
+    ///
+    /// This ensures hover, cursor, pressed, and animation state works automatically
+    /// without requiring widget authors to manually call `.key()`. Keys are derived
+    /// from tree position (e.g., `"__0/2/1"`) so they're stable across rebuilds
+    /// as long as the tree structure doesn't change.
+    fn assign_auto_keys(view: &mut View, path: &mut String) {
+        if view.key.is_none() && view.is_interactive() {
+            view.key = Some(Cow::Owned(format!("__{}", path)));
+        }
+
+        let path_len = path.len();
+        for (i, child) in view.children.iter_mut().enumerate() {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            // Use itoa-style formatting for speed, but format! is fine for correctness
+            path.push_str(&i.to_string());
+            Self::assign_auto_keys(child, path);
+            path.truncate(path_len);
+        }
     }
 
     /// Recursively collects stable keys from a view tree.
