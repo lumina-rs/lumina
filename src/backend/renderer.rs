@@ -227,6 +227,9 @@ pub struct Renderer<'window> {
     // Managed internally by Renderer - users don't need to worry about it.
     interaction_state: InteractionContext,
 
+    // Current system color scheme (light/dark), updated on ThemeChanged events.
+    color_scheme: crate::platform::ColorScheme,
+
     // Window reference for automatic platform output (cursor, IME).
     // Set by `from_arc_window`; None for raw surface targets.
     window: Option<Arc<winit::window::Window>>,
@@ -398,6 +401,7 @@ impl<'window> Renderer<'window> {
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
+            color_scheme: crate::platform::ColorScheme::detect(),
             window: None,
             #[cfg(feature = "a11y")]
             a11y_bridge: None,
@@ -515,6 +519,15 @@ impl<'window> Renderer<'window> {
         self.scale_factor
     }
 
+    /// Returns the current system color scheme (light or dark).
+    ///
+    /// Initialized from [`ColorScheme::detect()`] at creation time and
+    /// updated automatically when `WindowEvent::ThemeChanged` is handled.
+    #[inline]
+    pub fn color_scheme(&self) -> crate::platform::ColorScheme {
+        self.color_scheme
+    }
+
     /// Sets the HiDPI scale factor.
     ///
     /// All rendering coordinates are in logical pixels. The renderer
@@ -563,6 +576,10 @@ impl<'window> Renderer<'window> {
                 // Convert physical to logical and update late-latching cursor
                 let (x, y) = self.to_logical(position.x as f32, position.y as f32);
                 self.cursor.update(x, y);
+                true
+            }
+            winit::event::WindowEvent::ThemeChanged(theme) => {
+                self.color_scheme = crate::platform::ColorScheme::from_winit(*theme);
                 true
             }
             _ => false,
