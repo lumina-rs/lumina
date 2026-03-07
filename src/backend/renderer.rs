@@ -91,6 +91,9 @@ pub enum RenderError {
     /// Compositor error
     #[error("compositor error: {0}")]
     Compositor(#[from] CompositorError),
+    /// Failed to create window
+    #[error("failed to create window: {0}")]
+    WindowCreation(#[from] winit::error::OsError),
 }
 
 /// Presentation mode for frame display.
@@ -1141,18 +1144,50 @@ impl<'window> Renderer<'window> {
     }
 }
 
-/// Creates a renderer from an Arc<Window> (convenience for common use case).
+/// Window-based renderer constructors.
 impl Renderer<'static> {
-    /// Creates a new renderer from an Arc<Window>.
+    /// Creates a renderer and window from window attributes.
     ///
-    /// This is a convenience method for the common case of using winit with Arc<Window>.
-    /// The scale factor is automatically extracted from the window for HiDPI support.
+    /// This is the recommended way to create a renderer for desktop applications.
+    /// It creates the window invisibly, initialises the GPU and accessibility
+    /// bridge, then shows the window — guaranteeing the correct initialisation
+    /// order for AccessKit / VoiceOver.
     ///
-    /// When the `a11y` feature is enabled and the window was created with
-    /// [`with_visible(false)`](winit::window::WindowAttributes::with_visible),
-    /// this method automatically creates an AccessKit adapter and then shows
-    /// the window. If the window is already visible, accessibility is skipped
-    /// with a log warning.
+    /// # Errors
+    /// Returns an error if window creation or GPU initialization fails.
+    pub async fn create_window(
+        attrs: winit::window::WindowAttributes,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+    ) -> Result<(Self, Arc<winit::window::Window>), RenderError> {
+        let window = Arc::new(
+            event_loop
+                .create_window(attrs.with_visible(false))?,
+        );
+
+        let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
+        let mut renderer = Self::new(window.clone(), size.width, size.height).await?;
+        renderer.set_scale_factor(scale_factor);
+
+        #[cfg(feature = "a11y")]
+        {
+            renderer.a11y_bridge =
+                Some(crate::a11y::AccessibilityBridge::new(event_loop, &window));
+        }
+
+        window.set_visible(true);
+        renderer.window = Some(window.clone());
+        Ok((renderer, window))
+    }
+
+    /// Creates a new renderer from an existing Arc<Window>.
+    ///
+    /// Prefer [`create_window`](Self::create_window) for new code — it handles
+    /// window creation and accessibility setup in the correct order.
+    ///
+    /// When using this method with the `a11y` feature, the window **must** be
+    /// created with `.with_visible(false)` so the AccessKit adapter can attach
+    /// before the OS queries the accessibility tree.
     ///
     /// # Errors
     /// Returns an error if GPU initialization fails.
