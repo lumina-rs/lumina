@@ -8,7 +8,8 @@
 //! - HiDPI scale factor management for coordinate conversion
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 mod damage;
 mod interpolation;

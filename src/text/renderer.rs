@@ -221,10 +221,28 @@ pub struct TextRenderer {
 }
 
 impl TextRenderer {
-    /// Creates a new text renderer with system fonts.
+    /// Creates a new text renderer with available fonts.
+    ///
+    /// On native platforms, this scans system font directories.
+    /// On WASM, this creates a font system with bundled fonts (if the
+    /// `default-fonts` feature is enabled) or an empty one otherwise.
+    /// Additional fonts can be loaded via `font_system_mut().db_mut().load_font_data()`.
     pub fn new() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let font_system = {
+            let mut db = cosmic_text::fontdb::Database::new();
+            #[cfg(feature = "default-fonts")]
+            {
+                db.load_font_data(include_bytes!("../../fonts/Inter-Regular.ttf").to_vec());
+                db.load_font_data(include_bytes!("../../fonts/Inter-Bold.ttf").to_vec());
+            }
+            FontSystem::new_with_locale_and_db("en-US".to_string(), db)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let font_system = FontSystem::new();
+
         Self {
-            font_system: FontSystem::new(),
+            font_system,
             swash_cache: SwashCache::new(),
             scale_factor: 1.0,
             buffer_cache: HashMap::new(),

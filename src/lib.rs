@@ -42,15 +42,8 @@ pub mod text;
 pub mod web;
 
 // Platform integration module
-// Available when:
-// - Linux with platform-drm feature (DRM/KMS + evdev + optional desktop)
-// - Linux with desktop feature but no platform-drm (desktop only)
-// - Non-Linux, non-WASM with desktop feature (desktop only)
-#[cfg(any(
-    all(target_os = "linux", feature = "platform-drm"),
-    all(target_os = "linux", not(feature = "platform-drm"), feature = "desktop"),
-    all(not(target_os = "linux"), not(target_arch = "wasm32"), feature = "desktop")
-))]
+// Always available: provides ColorScheme and winit helpers needed by Renderer.
+// Feature-gated sub-modules: desktop (file dialogs, tray, etc.), DRM/KMS.
 pub mod platform;
 
 // Developer tooling module (requires dev-tools feature)
@@ -186,10 +179,13 @@ pub use platform::{
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]
 pub use platform::GbmBuffer;
 
+// ColorScheme is always available (Renderer needs it on all platforms)
+pub use platform::ColorScheme;
+
 // Desktop integration re-exports (non-WASM with desktop feature)
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
-    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, ColorScheme, FileDialog,
+    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog,
     FileDialogConfig, FileFilter, MenuEntry, MenuError, MenuItemDef, MotionPreference,
     SubmenuDef, SystemPreferences, SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };

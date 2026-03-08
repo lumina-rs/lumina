@@ -3,7 +3,7 @@
 //! This module contains methods for handling winit window events,
 //! extracted from view_tree.rs for maintainability.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::api::events::{KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 use crate::api::shortcuts::Key;

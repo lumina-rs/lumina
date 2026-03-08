@@ -234,9 +234,10 @@ pub struct Renderer<'window> {
     // Set by `from_arc_window`; None for raw surface targets.
     window: Option<Arc<winit::window::Window>>,
 
-    // Accessibility bridge for delivering the view tree to the OS.
+    // Accessibility bridge for delivering the view tree to the OS (desktop only).
     // Created automatically when using `from_arc_window` with an invisible window.
-    #[cfg(feature = "a11y")]
+    // On WASM, accessibility is handled via WebAccessibilityBridge at the app level.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     a11y_bridge: Option<crate::a11y::AccessibilityBridge>,
 }
 
@@ -327,8 +328,8 @@ impl<'window> Renderer<'window> {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -403,7 +404,7 @@ impl<'window> Renderer<'window> {
             interaction_state: InteractionContext::new(),
             color_scheme: crate::platform::ColorScheme::detect(),
             window: None,
-            #[cfg(feature = "a11y")]
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             a11y_bridge: None,
         })
     }
@@ -608,7 +609,7 @@ impl<'window> Renderer<'window> {
         event: &winit::event::WindowEvent,
     ) {
         // Forward to accessibility adapter FIRST (per AccessKit docs)
-        #[cfg(feature = "a11y")]
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let (Some(bridge), Some(window)) = (&mut self.a11y_bridge, &self.window) {
             bridge.process_event(window, event);
         }
@@ -621,7 +622,7 @@ impl<'window> Renderer<'window> {
         }
 
         // Mark accessibility tree dirty on events that can change the tree
-        #[cfg(feature = "a11y")]
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some(bridge) = &mut self.a11y_bridge {
             bridge.mark_dirty();
         }
@@ -632,7 +633,7 @@ impl<'window> Renderer<'window> {
     /// Call this in your event loop to handle actions like "click button" or
     /// "focus field" requested by screen readers. Returns an empty vec when
     /// no assistive technology is active or no actions are pending.
-    #[cfg(feature = "a11y")]
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub fn drain_a11y_actions(&mut self) -> Vec<accesskit::ActionRequest> {
         self.a11y_bridge
             .as_mut()
@@ -1186,7 +1187,7 @@ impl Renderer<'static> {
         let mut renderer = Self::new(window.clone(), size.width, size.height).await?;
         renderer.set_scale_factor(scale_factor);
 
-        #[cfg(feature = "a11y")]
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         {
             renderer.a11y_bridge =
                 Some(crate::a11y::AccessibilityBridge::new(event_loop, &window));
@@ -1218,7 +1219,7 @@ impl Renderer<'static> {
         let mut renderer = Self::new(window.clone(), width, height).await?;
         renderer.set_scale_factor(scale_factor);
 
-        #[cfg(feature = "a11y")]
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         {
             if window.is_visible() != Some(true) {
                 renderer.a11y_bridge =
@@ -1529,8 +1530,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
         self.render_overlays(tree, &mut quads, viewport_w, viewport_h, true);
 
-        // Push accessibility tree to OS
-        #[cfg(feature = "a11y")]
+        // Push accessibility tree to OS (desktop AccessKit bridge)
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some(bridge) = &mut self.renderer.a11y_bridge {
             let focused = self.renderer.interaction_state.focused()
                 .and_then(|key| tree.find_view_by_key(key));

@@ -4,7 +4,7 @@
 //! capture methods for ViewTree, extracted from view_tree.rs for maintainability.
 //! The methods are implemented as an `impl ViewTree` block.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::api::events::{
     EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent,

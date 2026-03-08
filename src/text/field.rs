@@ -69,7 +69,6 @@ use crate::text::commands::{DeleteText, InsertText, ReplaceSelection};
 use crate::text::undo::UndoManager;
 use crate::text::TextSelection;
 
-#[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
 use crate::text::TextClipboard;
 #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
 use crate::{Clipboard, ClipboardError};
@@ -905,6 +904,7 @@ impl TextField {
     /// assert_eq!(attrs.role, Role::TextField);
     /// assert!(attrs.editable);
     /// ```
+    #[cfg(feature = "a11y")]
     pub fn accessibility_attrs(
         &self,
         label: impl Into<String>,
@@ -942,6 +942,7 @@ impl TextField {
     ///
     /// assert_eq!(attrs.placeholder, Some("name@example.com".to_string()));
     /// ```
+    #[cfg(feature = "a11y")]
     pub fn accessibility_attrs_with_placeholder(
         &self,
         label: impl Into<String>,
