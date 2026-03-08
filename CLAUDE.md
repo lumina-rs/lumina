@@ -151,6 +151,10 @@ Web is a first-class target. All code must work on `wasm32-unknown-unknown`. Web
 - **Keep modules <1000 lines** - Split by type, responsibility, or independence
 - **Testable math** - Pure logic in `math/` module
 
+### Verify Before Claiming
+
+**Before stating that a feature doesn't exist or is unavailable on a platform, search the codebase** (`Grep`/`Glob`) for related modules, `#[cfg]` gates, and type definitions. The codebase is the source of truth, not your assumptions about feature flags or dependency structure.
+
 ### File Operations
 
 **Always search before reading user-provided file paths.** Use `Glob` first—don't assume files are in project root.
