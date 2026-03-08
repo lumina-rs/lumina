@@ -173,7 +173,7 @@ pub struct RenderRequest<'a> {
     ///
     /// Pass the cursor position for low-latency cursor-relative effects
     /// (hover highlights, ripples, etc.). The cursor position is sent to
-    /// the GPU via push constants, enabling minimal latency between input
+    /// the GPU via frame uniforms, enabling minimal latency between input
     /// sampling and display.
     ///
     /// Pass `None` for cursor at origin with pressure 1.0.

@@ -26,7 +26,7 @@ pub(crate) use plan::{BatchRef, TextBatchRange};
 
 use crate::api::Quad;
 use crate::backend::buffers::{QuadInstance, RenderLayer};
-use crate::backend::pipelines::SdfPushConstants;
+use crate::backend::pipelines::SdfFrameUniforms;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
@@ -482,12 +482,16 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
-        // Prepare push constants for SDF pipeline (with optional cursor for late-latching)
-        let push_constants = SdfPushConstants::new(
+        // Prepare frame uniforms for SDF pipeline
+        let frame_uniforms = SdfFrameUniforms::new(
             [width as f32, height as f32],
             request.time,
             request.cursor,
         );
+        let frame_uniforms_offset = {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+        };
 
         // =========================================================================
         // Unified rendering: interleave quads and text by z-index (painter's algorithm)
@@ -641,7 +645,7 @@ impl Compositor {
             let ctx = ExecutionContext {
                 sorted_data: &render_data,
                 text_ranges,
-                push_constants,
+                frame_uniforms_offset,
                 clear_color: request.clear_color,
                 texture: request.texture,
                 damage: request.damage.copied(),
@@ -704,9 +708,9 @@ impl Compositor {
                     .texture
                     .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
                 render_pass.set_bind_group(0, tex_bind_group, &[]);
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -746,12 +750,16 @@ impl Compositor {
         let _ = self.state.feedback_config
             .ok_or(CompositorError::RenderFailed("Feedback not enabled".to_string()))?;
 
-        // Prepare push constants for SDF pipeline
-        let push_constants = SdfPushConstants::new(
+        // Prepare frame uniforms for SDF pipeline
+        let frame_uniforms = SdfFrameUniforms::new(
             [width as f32, height as f32],
             request.time,
             request.cursor,
         );
+        let frame_uniforms_offset = {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+        };
 
         // =========================================================================
         // UNIFIED EXECUTOR-BASED FEEDBACK RENDERING
@@ -904,7 +912,7 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
-            push_constants,
+            frame_uniforms_offset,
             clear_color: request.clear_color,
             texture: request.texture,
             damage: request.damage.copied(),
@@ -1030,12 +1038,16 @@ impl Compositor {
         // All quads are combined into a single SortedRenderData and filtered by
         // z-threshold using ContentSelector during plan execution.
 
-        // Prepare push constants for SDF pipeline
-        let push_constants = SdfPushConstants::new(
+        // Prepare frame uniforms for SDF pipeline
+        let frame_uniforms = SdfFrameUniforms::new(
             [width as f32, height as f32],
             time,
             request.cursor,
         );
+        let frame_uniforms_offset = {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+        };
 
         // =========================================================================
         // Combine all quads into unified SortedRenderData
@@ -1283,7 +1295,7 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
-            push_constants,
+            frame_uniforms_offset,
             clear_color: request.clear_color,
             texture: request.texture,
             damage: request.damage.copied(),
@@ -1322,12 +1334,16 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
-        // Prepare push constants for SDF pipeline
-        let push_constants = SdfPushConstants::new(
+        // Prepare frame uniforms for SDF pipeline
+        let frame_uniforms = SdfFrameUniforms::new(
             [width as f32, height as f32],
             request.time,
             request.cursor,
         );
+        let frame_uniforms_offset = {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+        };
 
         // =========================================================================
         // UNIFIED EXECUTOR-BASED SOLID BACKDROP RENDERING
@@ -1519,7 +1535,7 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
-            push_constants,
+            frame_uniforms_offset,
             clear_color: request.clear_color,
             texture: request.texture,
             damage: request.damage.copied(),

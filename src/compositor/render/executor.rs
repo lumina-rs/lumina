@@ -29,7 +29,7 @@
 
 use std::collections::HashMap;
 
-use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline, SdfPushConstants};
+use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline};
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
 use crate::compositor::state::SortedRenderData;
@@ -56,8 +56,8 @@ pub(crate) struct ExecutionContext<'a> {
     /// Pre-computed text buffer ranges for each batch.
     #[cfg(feature = "text")]
     pub text_ranges: HashMap<usize, TextBatchRange>,
-    /// Push constants for SDF pipeline.
-    pub push_constants: SdfPushConstants,
+    /// Dynamic offset for frame uniforms bind group (group 2).
+    pub frame_uniforms_offset: u32,
     /// Clear color for the frame.
     pub clear_color: wgpu::Color,
     /// Optional texture bind group for textured quads.
@@ -390,13 +390,9 @@ impl Compositor {
                     occlusion_query_set: None,
                 });
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_push_constants(
-                    wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    0,
-                    ctx.push_constants.as_bytes(),
-                );
                 render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[ctx.frame_uniforms_offset]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
                 render_pass.draw(0..6, 0..*count);
@@ -436,7 +432,7 @@ impl Compositor {
                             current_buffer,
                             *start,
                             *count,
-                            &ctx.push_constants,
+                            ctx.frame_uniforms_offset,
                             ctx.texture,
                         )?;
                     } else {
@@ -449,7 +445,7 @@ impl Compositor {
                             *start,
                             *count,
                             ctx.clear_color,
-                            &ctx.push_constants,
+                            ctx.frame_uniforms_offset,
                             is_first,
                             ctx.texture,
                             damage,
@@ -635,7 +631,7 @@ impl Compositor {
                     0,
                     count as u32,
                     ctx.clear_color,
-                    &ctx.push_constants,
+                    ctx.frame_uniforms_offset,
                     true,
                     ctx.texture,
                     None,

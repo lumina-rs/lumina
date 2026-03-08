@@ -4,7 +4,6 @@
 //! without backdrop blur effects. It handles z-sorted interleaving of quads
 //! and text using the painter's algorithm.
 
-use crate::backend::pipelines::SdfPushConstants;
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 use crate::engine::DamageRegion;
@@ -21,7 +20,7 @@ pub(super) fn render_quad_batch(
     start: u32,
     count: u32,
     clear_color: wgpu::Color,
-    push_constants: &SdfPushConstants,
+    frame_uniforms_offset: u32,
     is_first_batch: bool,
     texture: Option<&wgpu::BindGroup>,
     damage: Option<DamageRegion>,
@@ -69,9 +68,9 @@ pub(super) fn render_quad_batch(
     let tex_bind_group = texture
         .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-    render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
     render_pass.set_bind_group(0, tex_bind_group, &[]);
     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+    render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
     render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
     render_pass.draw(0..6, start..start + count);

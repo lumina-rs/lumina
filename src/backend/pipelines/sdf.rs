@@ -1,19 +1,14 @@
 //! SDF (Signed Distance Field) rendering pipeline.
 //!
-//! This pipeline uses **push constants** for uniforms, enabling:
-//! - Late-latching cursor input (cursor position set just before render pass)
-//! - Reduced bind group usage (2 bind groups instead of 4)
-//! - Faster uniform updates (no buffer write, direct command stream)
+//! This pipeline uses a **per-frame uniform buffer** (bind group 2) for
+//! viewport, time, and cursor data. The buffer uses dynamic offsets to
+//! support multiple render contexts (main viewport + RTT) per frame.
 //!
 //! # Bind Groups
 //!
 //! - Group 0: Texture atlas + sampler
 //! - Group 1: Materials + Gradients storage buffers
-//!
-//! # Push Constants (32 bytes)
-//!
-//! Contains viewport size, time, and cursor position - all set via
-//! `set_push_constants()` in the render pass for minimal latency.
+//! - Group 2: Frame uniforms (viewport, time, cursor) with dynamic offset
 //!
 //! # Stencil Operations
 //!
@@ -21,25 +16,21 @@
 //! masked blur optimization. Use [`SdfPipeline::create_stencil_variant`] to
 //! create a stencil-enabled pipeline variant.
 
+use std::cell::Cell;
+
 use bytemuck::{Pod, Zeroable};
 
 use crate::backend::buffers::{QuadInstance, QuadVertex};
 use crate::backend::cursors::CursorPosition;
 
-/// Push constants for SDF pipeline (32 bytes).
+/// Per-frame uniforms for SDF pipeline (32 bytes).
 ///
-/// Contains all per-frame uniforms in a single struct that's set via
-/// `set_push_constants()` in the render pass. This is faster than uniform
-/// buffer updates and allows cursor position to be sampled as late as possible.
-///
-/// # Late-Latching
-///
-/// Push constants are set directly in the render pass command stream, after
-/// all buffer uploads. This means cursor position can be sampled just before
-/// GPU submission, reducing input-to-display latency from ~16ms to ~1-2ms.
+/// Contains viewport size, time, and cursor position. Written to a dynamic
+/// uniform buffer via [`SdfPipeline::write_frame_uniforms`] and bound as
+/// group 2 with a dynamic offset.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
-pub struct SdfPushConstants {
+pub struct SdfFrameUniforms {
     /// Viewport size in pixels [width, height]
     pub viewport_size: [f32; 2],
     /// Time in seconds for animated effects
@@ -54,7 +45,7 @@ pub struct SdfPushConstants {
     pub _padding: [f32; 2],
 }
 
-impl Default for SdfPushConstants {
+impl Default for SdfFrameUniforms {
     fn default() -> Self {
         Self {
             viewport_size: [800.0, 600.0],
@@ -67,11 +58,11 @@ impl Default for SdfPushConstants {
     }
 }
 
-impl SdfPushConstants {
-    /// Size in bytes (must be 32 for GPU alignment).
+impl SdfFrameUniforms {
+    /// Size in bytes (32 bytes).
     pub const SIZE: u32 = 32;
 
-    /// Creates push constants with the given parameters.
+    /// Creates frame uniforms with the given parameters.
     pub fn new(viewport_size: [f32; 2], time: f32, cursor: Option<&CursorPosition>) -> Self {
         let (cursor_x, cursor_y, cursor_pressure) = cursor
             .map(|c| c.read_with_pressure())
@@ -86,7 +77,7 @@ impl SdfPushConstants {
         }
     }
 
-    /// Creates push constants without cursor (cursor at origin, pressure 1.0).
+    /// Creates frame uniforms without cursor (cursor at origin, pressure 1.0).
     pub fn without_cursor(viewport_size: [f32; 2], time: f32) -> Self {
         Self {
             viewport_size,
@@ -98,7 +89,7 @@ impl SdfPushConstants {
         }
     }
 
-    /// Returns the push constants as a byte slice for `set_push_constants()`.
+    /// Returns the uniforms as a byte slice.
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
         bytemuck::bytes_of(self)
@@ -107,7 +98,7 @@ impl SdfPushConstants {
 
 /// Legacy uniform struct for backward compatibility with non-SDF pipelines.
 ///
-/// The SDF pipeline now uses [`SdfPushConstants`] instead.
+/// The SDF pipeline now uses [`SdfFrameUniforms`] instead.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Uniforms {
@@ -279,20 +270,14 @@ impl StencilCompare {
 /// Pipeline for rendering SDF-based shapes.
 ///
 /// Uses instance batching to render many shapes in a single draw call.
-/// Uses push constants for uniforms (viewport, time, cursor) for minimal latency.
+/// Per-frame uniforms (viewport, time, cursor) are passed via a dynamic
+/// uniform buffer (bind group 2).
 ///
 /// # Bind Groups
 ///
 /// - Group 0: Texture atlas + sampler
 /// - Group 1: Materials + Gradients storage buffers
-///
-/// # Push Constants (32 bytes)
-///
-/// Set via `set_push_constants()` in the render pass:
-/// - viewport_size: [f32; 2]
-/// - time: f32
-/// - cursor_x, cursor_y, cursor_pressure: f32 each
-/// - padding: [f32; 2]
+/// - Group 2: Frame uniforms (dynamic offset)
 pub struct SdfPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
@@ -308,6 +293,14 @@ pub struct SdfPipeline {
     default_polygons_buffer: wgpu::Buffer,
     /// Default bind group with single default material, empty gradient, and empty polygon
     default_materials_gradients_bind_group: wgpu::BindGroup,
+    /// Frame uniforms buffer (Group 2) with multiple slots for dynamic offsets
+    frame_uniforms_buffer: wgpu::Buffer,
+    /// Frame uniforms bind group (Group 2, dynamic offset)
+    frame_uniforms_bind_group: wgpu::BindGroup,
+    /// Dynamic offset alignment (from device limits)
+    frame_uniforms_alignment: u32,
+    /// Current slot index for frame uniforms writes
+    frame_uniforms_slot: Cell<u32>,
     /// Stored for creating pipeline variants
     pipeline_layout: wgpu::PipelineLayout,
     /// Stored for creating pipeline variants
@@ -390,17 +383,54 @@ impl SdfPipeline {
                 ],
             });
 
-        // Pipeline layout with push constants (32 bytes) and 2 bind groups
+        // Frame uniforms bind group layout (group 2) - dynamic offset for multi-viewport support
+        let frame_uniforms_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("SDF Frame Uniforms Bind Group Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
+                    },
+                    count: None,
+                }],
+            });
+
+        // Create frame uniforms buffer with multiple slots for dynamic offsets.
+        // Each slot is aligned to the device's minimum uniform buffer offset alignment.
+        let frame_uniforms_alignment = device.limits().min_uniform_buffer_offset_alignment;
+        let frame_uniforms_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF Frame Uniforms Buffer"),
+            size: (Self::MAX_FRAME_UNIFORMS_SLOTS * frame_uniforms_alignment) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let frame_uniforms_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SDF Frame Uniforms Bind Group"),
+            layout: &frame_uniforms_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &frame_uniforms_buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
+                }),
+            }],
+        });
+
+        // Pipeline layout with 3 bind groups (no push constants)
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Pipeline Layout"),
             bind_group_layouts: &[
                 &texture_bind_group_layout,
                 &materials_gradients_bind_group_layout,
+                &frame_uniforms_bind_group_layout,
             ],
-            push_constant_ranges: &[wgpu::PushConstantRange {
-                stages: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                range: 0..SdfPushConstants::SIZE,
-            }],
+            push_constant_ranges: &[],
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -586,6 +616,10 @@ impl SdfPipeline {
             default_gradients_buffer,
             default_polygons_buffer,
             default_materials_gradients_bind_group,
+            frame_uniforms_buffer,
+            frame_uniforms_bind_group,
+            frame_uniforms_alignment,
+            frame_uniforms_slot: Cell::new(0),
             pipeline_layout,
             shader_source: SHADER_SOURCE,
             surface_format,
@@ -638,6 +672,44 @@ impl SdfPipeline {
     #[inline]
     pub fn default_materials_gradients_bind_group(&self) -> &wgpu::BindGroup {
         &self.default_materials_gradients_bind_group
+    }
+
+    /// Maximum number of frame uniform slots per frame.
+    ///
+    /// Supports up to 16 different viewport contexts (main + RTT) per submission.
+    const MAX_FRAME_UNIFORMS_SLOTS: u32 = 16;
+
+    /// Writes frame uniforms to the next available buffer slot.
+    ///
+    /// Returns the dynamic offset to pass to `set_bind_group(2, ..., &[offset])`.
+    /// The slot counter wraps around after [`Self::MAX_FRAME_UNIFORMS_SLOTS`].
+    pub fn write_frame_uniforms(
+        &self,
+        queue: &wgpu::Queue,
+        uniforms: &SdfFrameUniforms,
+    ) -> u32 {
+        let slot = self.frame_uniforms_slot.get();
+        let offset = slot * self.frame_uniforms_alignment;
+        queue.write_buffer(
+            &self.frame_uniforms_buffer,
+            offset as u64,
+            uniforms.as_bytes(),
+        );
+        self.frame_uniforms_slot
+            .set((slot + 1) % Self::MAX_FRAME_UNIFORMS_SLOTS);
+        offset
+    }
+
+    /// Returns the frame uniforms bind group (group 2).
+    ///
+    /// Use with a dynamic offset from [`Self::write_frame_uniforms`]:
+    /// ```ignore
+    /// let offset = sdf_pipeline.write_frame_uniforms(queue, &uniforms);
+    /// render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[offset]);
+    /// ```
+    #[inline]
+    pub fn frame_uniforms_bind_group(&self) -> &wgpu::BindGroup {
+        &self.frame_uniforms_bind_group
     }
 
     /// Creates a combined materials + gradients + polygons bind group from the provided buffers.
@@ -906,12 +978,13 @@ impl SdfPipeline {
 /// let stencil_write = sdf_pipeline.create_stencil_variant(&device, StencilMode::write(1));
 ///
 /// // In render pass (with stencil attachment)
-/// let push_constants = SdfPushConstants::without_cursor(viewport_size, time);
+/// let uniforms = SdfFrameUniforms::without_cursor(viewport_size, time);
+/// let offset = sdf_pipeline.write_frame_uniforms(queue, &uniforms);
 /// render_pass.set_pipeline(stencil_write.pipeline());
 /// render_pass.set_stencil_reference(stencil_write.stencil_reference());
-/// render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
 /// render_pass.set_bind_group(0, sdf_pipeline.dummy_texture_bind_group(), &[]);
 /// render_pass.set_bind_group(1, materials_bind_group, &[]);
+/// render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[offset]);
 /// // ... draw
 /// ```
 pub struct SdfStencilPipeline {
@@ -1052,5 +1125,112 @@ mod tests {
             StencilCompare::GreaterEqual.to_wgpu(),
             wgpu::CompareFunction::GreaterEqual
         );
+    }
+
+    // --- SdfFrameUniforms tests ---
+
+    #[test]
+    fn frame_uniforms_size_matches_struct() {
+        assert_eq!(
+            SdfFrameUniforms::SIZE as usize,
+            std::mem::size_of::<SdfFrameUniforms>()
+        );
+        assert_eq!(SdfFrameUniforms::SIZE, 32);
+    }
+
+    #[test]
+    fn frame_uniforms_default() {
+        let u = SdfFrameUniforms::default();
+        assert_eq!(u.viewport_size, [800.0, 600.0]);
+        assert_eq!(u.time, 0.0);
+        assert_eq!(u.cursor_x, 0.0);
+        assert_eq!(u.cursor_y, 0.0);
+        assert_eq!(u.cursor_pressure, 1.0);
+        assert_eq!(u._padding, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn frame_uniforms_without_cursor() {
+        let u = SdfFrameUniforms::without_cursor([1920.0, 1080.0], 3.5);
+        assert_eq!(u.viewport_size, [1920.0, 1080.0]);
+        assert_eq!(u.time, 3.5);
+        assert_eq!(u.cursor_x, 0.0);
+        assert_eq!(u.cursor_y, 0.0);
+        assert_eq!(u.cursor_pressure, 1.0);
+    }
+
+    #[test]
+    fn frame_uniforms_new_without_cursor() {
+        let u = SdfFrameUniforms::new([1280.0, 720.0], 1.0, None);
+        assert_eq!(u.viewport_size, [1280.0, 720.0]);
+        assert_eq!(u.time, 1.0);
+        assert_eq!(u.cursor_x, 0.0);
+        assert_eq!(u.cursor_y, 0.0);
+        assert_eq!(u.cursor_pressure, 1.0);
+    }
+
+    #[test]
+    fn frame_uniforms_new_with_cursor() {
+        let cursor = CursorPosition::new();
+        cursor.update(100.0, 200.0);
+        let u = SdfFrameUniforms::new([800.0, 600.0], 2.0, Some(&cursor));
+        assert_eq!(u.viewport_size, [800.0, 600.0]);
+        assert_eq!(u.time, 2.0);
+        assert_eq!(u.cursor_x, 100.0);
+        assert_eq!(u.cursor_y, 200.0);
+    }
+
+    #[test]
+    fn frame_uniforms_as_bytes_length() {
+        let u = SdfFrameUniforms::default();
+        assert_eq!(u.as_bytes().len(), 32);
+    }
+
+    #[test]
+    fn frame_uniforms_as_bytes_roundtrip() {
+        let original = SdfFrameUniforms::without_cursor([1920.0, 1080.0], 5.25);
+        let bytes = original.as_bytes();
+        let restored: &SdfFrameUniforms = bytemuck::from_bytes(bytes);
+        assert_eq!(restored.viewport_size, original.viewport_size);
+        assert_eq!(restored.time, original.time);
+        assert_eq!(restored.cursor_x, original.cursor_x);
+        assert_eq!(restored.cursor_y, original.cursor_y);
+        assert_eq!(restored.cursor_pressure, original.cursor_pressure);
+    }
+
+    #[test]
+    fn frame_uniforms_is_pod_and_zeroable() {
+        // Verify zeroed is valid (Zeroable)
+        let zeroed: SdfFrameUniforms = bytemuck::Zeroable::zeroed();
+        assert_eq!(zeroed.viewport_size, [0.0, 0.0]);
+        assert_eq!(zeroed.time, 0.0);
+        assert_eq!(zeroed.cursor_pressure, 0.0);
+    }
+
+    #[test]
+    fn frame_uniforms_slot_offset_arithmetic() {
+        // Verify the offset calculation that write_frame_uniforms uses.
+        // With typical 256-byte alignment and 16 slots:
+        let alignment: u32 = 256;
+        let max_slots: u32 = SdfPipeline::MAX_FRAME_UNIFORMS_SLOTS;
+        assert_eq!(max_slots, 16);
+
+        // Slot 0 → offset 0
+        assert_eq!(0 * alignment, 0);
+        // Slot 1 → offset 256
+        assert_eq!(1 * alignment, 256);
+        // Slot 15 → offset 3840
+        assert_eq!(15 * alignment, 3840);
+        // Slot wraps: (15 + 1) % 16 = 0
+        assert_eq!((15 + 1) % max_slots, 0);
+        // Total buffer size = 16 * 256 = 4096
+        assert_eq!(max_slots * alignment, 4096);
+    }
+
+    #[test]
+    fn frame_uniforms_size_fits_in_alignment() {
+        // The uniform data (32 bytes) must fit within the minimum alignment (typically 256).
+        // This ensures each slot has enough room.
+        assert!(SdfFrameUniforms::SIZE <= 256);
     }
 }

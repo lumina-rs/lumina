@@ -3,7 +3,7 @@
 // - Rounded rectangles via Signed Distance Fields
 // - 3D transforms (quaternion rotation, scale)
 // - Material system for shared visual properties
-// - Push constants for efficient uniform updates
+// - Per-frame uniform buffer for efficient updates
 
 // ============================================================================
 // Structures
@@ -138,9 +138,9 @@ struct VertexOutput {
     @location(9) @interpolate(flat) vertex_count: u32,    // Number of vertices (for polygons)
 }
 
-// Push constants - updated per draw call for late-latching input
-// 32 bytes total, containing all per-frame uniforms
-struct PushConstants {
+// Per-frame uniforms - viewport, time, and cursor data
+// 32 bytes total, bound as group 2 with dynamic offset
+struct FrameUniforms {
     viewport_size: vec2<f32>,   // Viewport dimensions in pixels
     time: f32,                   // Time in seconds for animated effects
     cursor_x: f32,               // Cursor X position in logical pixels
@@ -149,7 +149,8 @@ struct PushConstants {
     _padding: vec2<f32>,         // Padding to 32 bytes
 }
 
-var<push_constant> push_constants: PushConstants;
+@group(2) @binding(0)
+var<uniform> frame: FrameUniforms;
 
 // Texture bindings for material system (Group 0)
 // Note: Use texture_array_bind_group_layout() for TextureArray support.
@@ -303,7 +304,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Convert to NDC
     // z position is used for depth ordering (not perspective - that's deferred)
-    let ndc = (world_pos / push_constants.viewport_size) * 2.0 - 1.0;
+    let ndc = (world_pos / frame.viewport_size) * 2.0 - 1.0;
     out.clip_position = vec4<f32>(ndc.x, -ndc.y, instance.quad_pos.z, 1.0);
 
     // Pass local position (pre-transform) for SDF calculation
@@ -1014,13 +1015,13 @@ fn get_effective_light_position(
     } else if lighting_mode == LIGHTING_CURSOR {
         // Cursor-relative mode: light follows cursor
         let norm_cursor = vec2<f32>(
-            push_constants.cursor_x / push_constants.viewport_size.x,
-            push_constants.cursor_y / push_constants.viewport_size.y
+            frame.cursor_x / frame.viewport_size.x,
+            frame.cursor_y / frame.viewport_size.y
         );
         return mix(base_light_pos, norm_cursor, lighting_strength);
     } else {
         // Animated mode: subtle circular motion
-        let t = push_constants.time * 0.5;
+        let t = frame.time * 0.5;
         let offset = vec2<f32>(cos(t), sin(t)) * 0.1 * lighting_strength;
         return base_light_pos + offset;
     }
@@ -1087,7 +1088,7 @@ fn calculate_surface_effect_animation(
     speed: f32,
     intensity: f32
 ) -> vec2<f32> {
-    let time = push_constants.time * speed;
+    let time = frame.time * speed;
     let norm_pos = local_pos / size; // Normalize to [-0.5, 0.5]
 
     if mode == SURFACE_EFFECT_STATIC {
@@ -1126,7 +1127,7 @@ fn calculate_surface_effect(
         return vec4<f32>(0.0);
     }
 
-    let time = push_constants.time * speed;
+    let time = frame.time * speed;
     let norm_pos = local_pos / size + vec2<f32>(0.5); // Normalize to [0, 1]
 
     // Calculate the animation distortion (for internal use)

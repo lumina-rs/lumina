@@ -54,7 +54,7 @@ pub use material::{
 };
 pub use region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator, StaleRegionIndexError};
 pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
-pub use sdf::{SdfPipeline, SdfPushConstants, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
+pub use sdf::{SdfFrameUniforms, SdfPipeline, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
 

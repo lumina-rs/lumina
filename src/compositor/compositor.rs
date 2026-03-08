@@ -20,7 +20,7 @@ use crate::backend::buffers::SdfTextInstance;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
-    MaterialPipeline, Pipeline, PipelineSet, SdfPipeline, SdfPushConstants, StyledTextPipeline,
+    MaterialPipeline, Pipeline, PipelineSet, SdfPipeline, SdfFrameUniforms, StyledTextPipeline,
     TextPipeline, TextUniforms, VibrantTextPipeline,
 };
 #[cfg(feature = "text")]
@@ -1589,11 +1589,16 @@ impl Compositor {
             }
         }
 
-        // Prepare push constants
-        let push_constants = SdfPushConstants::without_cursor(
+        // Prepare frame uniforms
+        let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             time,
         );
+        let frame_uniforms_offset = {
+            let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+        };
 
         // =========================================================================
         // Unified rendering: interleave quads and text by z-index (painter's algorithm)
@@ -1881,7 +1886,8 @@ impl Compositor {
                             *start,
                             *count,
                             wgpu_clear_color,
-                            &push_constants,
+                            frame_uniforms_offset,
+                            [width as f32, height as f32],
                             first_batch,
                         )?;
                         first_batch = false;
@@ -2048,9 +2054,9 @@ impl Compositor {
 
             if count > 0 {
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
                 render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 render_pass.draw(0..6, 0..count as u32);
@@ -2102,7 +2108,8 @@ impl Compositor {
         start: u32,
         count: u32,
         clear_color: wgpu::Color,
-        push_constants: &SdfPushConstants,
+        frame_uniforms_offset: u32,
+        viewport_size: [f32; 2],
         is_first: bool,
     ) -> Result<(), CompositorError> {
         if count == 0 {
@@ -2133,20 +2140,20 @@ impl Compositor {
             occlusion_query_set: None,
         });
 
-        // Set viewport from push_constants - important for RTT where texture may be larger
+        // Set viewport - important for RTT where texture may be larger
         render_pass.set_viewport(
             0.0,
             0.0,
-            push_constants.viewport_size[0],
-            push_constants.viewport_size[1],
+            viewport_size[0],
+            viewport_size[1],
             0.0,
             1.0,
         );
 
         render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-        render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
         render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
         render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+        render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
         render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
         render_pass.draw(0..6, start..start + count);
@@ -2558,11 +2565,12 @@ impl Compositor {
             );
         }
 
-        // Prepare push constants
-        let push_constants = SdfPushConstants::without_cursor(
+        // Prepare frame uniforms
+        let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             time,
         );
+        let frame_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms);
 
         // Create render pass with optional clear
         let load_op = match clear_color {
@@ -2615,9 +2623,9 @@ impl Compositor {
 
             // Draw this group's instance range
             render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
             render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+            render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
             render_pass.draw(0..6, *start..*start + *count);
@@ -3247,7 +3255,7 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         tree: &crate::layout::ViewTree,
     ) -> Result<usize, CompositorError> {
-        use crate::backend::pipelines::SdfPushConstants;
+        use crate::backend::pipelines::SdfFrameUniforms;
         use crate::compositor::state::{QueuedText, SortedRenderData};
         use crate::backend::buffers::RenderLayer;
 
@@ -3330,11 +3338,15 @@ impl Compositor {
             );
         }
 
-        // Push constants for the offscreen target size
-        let push_constants = SdfPushConstants::without_cursor(
+        // Frame uniforms for the offscreen target size
+        let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             0.0, // time not used for RTT
         );
+        let frame_uniforms_offset = {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+        };
 
         // Clear color (transparent)
         let clear_color = wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
@@ -3354,7 +3366,8 @@ impl Compositor {
                         *start,
                         *count,
                         clear_color,
-                        &push_constants,
+                        frame_uniforms_offset,
+                        [width as f32, height as f32],
                         first_batch,
                     )?;
                     first_batch = false;
@@ -3411,7 +3424,7 @@ impl Compositor {
         text: &[crate::layout::PositionedText],
         bounds: crate::layout::Rect,
     ) -> Result<usize, CompositorError> {
-        use crate::backend::pipelines::SdfPushConstants;
+        use crate::backend::pipelines::SdfFrameUniforms;
         use crate::compositor::state::{QueuedText, SortedRenderData};
         use crate::backend::buffers::RenderLayer;
 
@@ -3500,11 +3513,15 @@ impl Compositor {
             );
         }
 
-        // Push constants for the offscreen target size
-        let push_constants = SdfPushConstants::without_cursor(
+        // Frame uniforms for the offscreen target size
+        let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             0.0,
         );
+        let frame_uniforms_offset = {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+        };
 
         // Render batches to offscreen target
         use crate::compositor::state::RenderBatch;
@@ -3541,13 +3558,9 @@ impl Compositor {
                     render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
 
                     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    render_pass.set_push_constants(
-                        wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        0,
-                        bytemuck::bytes_of(&push_constants),
-                    );
                     render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
                     render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     render_pass.set_vertex_buffer(1, resources.rtt_buffer.raw_buffer().slice(..));
                     render_pass.draw(0..6, *start..(*start + *count));
@@ -3858,11 +3871,12 @@ impl Compositor {
             let scale = self.state.scale_factor;
             let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
-            // Prepare push constants
-            let push_constants = SdfPushConstants::without_cursor(
+            // Prepare frame uniforms
+            let frame_uniforms = SdfFrameUniforms::without_cursor(
                 [width as f32, height as f32],
                 time,
             );
+            let frame_uniforms_offset = sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms);
 
             // Scale and upload instance data
             if needs_scaling {
@@ -3896,9 +3910,9 @@ impl Compositor {
             });
 
             render_pass.set_pipeline(sdf_pipeline.pipeline());
-            render_pass.set_push_constants(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, push_constants.as_bytes());
             render_pass.set_bind_group(0, sdf_pipeline.dummy_texture_bind_group(), &[]);
             render_pass.set_bind_group(1, sdf_pipeline.default_materials_gradients_bind_group(), &[]);
+            render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
             render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
             render_pass.draw(0..6, 0..count as u32);
