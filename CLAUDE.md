@@ -8,7 +8,7 @@ Lumina is a **compositor**, not a widget toolkit. It's the shared rendering foun
 ## Core Principles
 
 1. **Excellence Over Expedience** - When faced with "good enough" vs "correct," choose correct
-2. **Linux First** - Linux/Vulkan is primary. SteamOS/Steam Deck is a priority
+2. **Linux First, Web First-Class** - Linux/Vulkan is primary. SteamOS/Steam Deck is a priority. Web/WebGPU is a first-class target — all code must compile and run on `wasm32-unknown-unknown`
 3. **No Panics** - Return `Result` or `Option`. Panics only in tests/examples
 4. **No Unsafe Code** - `#![deny(unsafe_code)]` crate-wide
 5. **Accessibility is Non-Negotiable** - AccessKit on desktop, ARIA on web
@@ -73,9 +73,64 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 **QuadInstance:** 108 bytes. For additional per-instance data, prefer storage buffers (follow `material_id` → `MaterialBuffer` pattern).
 
-**Bind Groups:** 2 used (textures, materials+gradients), 2 free. Push constants for per-frame data (viewport, time, cursor).
+**Bind Groups:** 2 used (textures, materials+gradients), 2 free. Per-frame data (viewport, time, cursor) uses uniform buffers.
 
 **WGSL Alignment:** Never use `vec2<f32>` or `vec3<f32>` in storage buffers—alignment differs from Rust. Use individual `f32` fields instead.
+
+### WASM/WebGPU Compatibility
+
+Web is a first-class target. All code must work on `wasm32-unknown-unknown`. WebGPU's WGSL validator is stricter than native — code that runs on Vulkan/Metal may fail on WebGPU.
+
+#### WGSL Shader Rules
+
+1. **`textureSample` must be in uniform control flow.** Cannot appear inside `if`, `switch`, or any branch that depends on per-fragment data. Move samples outside branches and use the result conditionally:
+   ```wgsl
+   // WRONG: textureSample in non-uniform branch
+   if mat.texture_id > 0u { let c = textureSample(atlas, sampler, uv); }
+   // RIGHT: sample unconditionally, use result conditionally
+   let c = textureSample(atlas, sampler, uv);
+   if mat.texture_id > 0u { fill = mix(fill, c, blend); }
+   ```
+
+2. **Early returns before `textureSample` create non-uniform flow.** Replace with branchless patterns (`step()`, `select()`, `clamp()`):
+   ```wgsl
+   // WRONG: early return makes subsequent textureSample non-uniform
+   if out_of_bounds { return 0.0; }
+   let a = textureSample(...);
+   // RIGHT: branchless masking
+   let a = textureSample(...);
+   let in_bounds = step(lo, uv.x) * step(uv.x, hi);
+   return a * in_bounds;
+   ```
+
+3. **Integer vertex outputs need `@interpolate(flat)`.** Any `u32` or `i32` output from vertex shader must have this attribute:
+   ```wgsl
+   @location(1) @interpolate(flat) material_id: u32,
+   ```
+
+4. **Wrap comparisons in `vec3<bool>()` with parentheses.** WebGPU parses `<`/`>` as template delimiters:
+   ```wgsl
+   // WRONG: let b = vec3<bool>(a < x, b > y, c < z);
+   // RIGHT: let b = vec3<bool>((a < x), (b > y), (c < z));
+   ```
+
+#### Rust Code Rules
+
+1. **Time:** Use `web_time::Instant` instead of `std::time::Instant`. The `web-time` crate provides a drop-in replacement that works on both native and WASM.
+
+2. **Fonts:** `cosmic_text::FontSystem::new()` scans system font directories (empty on WASM). Use `FontSystem::new_with_locale_and_db()` with bundled fonts on `target_arch = "wasm32"`. The `default-fonts` feature bundles Inter Regular/Bold.
+
+3. **Window size:** `window.inner_size()` returns 0x0 on WASM before the canvas is laid out by the browser. Query `web_sys::window().inner_width()/inner_height()` and multiply by `device_pixel_ratio()`.
+
+4. **Renderer window:** On WASM, the window is created separately from the renderer. Call `renderer.set_window(window)` after init so cursor/IME feedback works in `dispatch_event`.
+
+5. **Event loop:** Never call `event_loop.exit()` on WASM — the browser manages the lifecycle. Guard with `#[cfg(not(target_arch = "wasm32"))]`.
+
+6. **Async GPU init:** `wgpu::Instance::request_adapter()` and `adapter.request_device()` are async on WASM. Use `wasm_bindgen_futures::spawn_local()` for initialization, then call `window.request_redraw()` when ready.
+
+7. **Feature gating:** The `a11y` feature gates AccessKit (desktop only). On WASM, the ARIA bridge in `a11y/web.rs` is gated by `#[cfg(target_arch = "wasm32")]` and needs no feature flag. WASM builds disable the `desktop` feature (file dialogs, system tray, etc.).
+
+8. **Binary size:** Always build WASM with `--release`. Debug WASM can be 15MB+; release is ~4MB.
 
 ### wgpu Execution Model
 

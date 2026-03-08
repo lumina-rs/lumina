@@ -18,6 +18,7 @@ Lumina is the shared foundation. A compositor layer where the rendering is corre
 | **Zero-copy GPU pipeline** | UI data goes straight to the GPU — pointer cast, not serialization. 50K+ shapes at 60fps. |
 | **Accessibility built in** | AccessKit on desktop, ARIA on web. Not a checkbox — structural. |
 | **Linux-first** | Vulkan is the primary target. SteamOS, Wayland, real hardware — not an afterthought. |
+| **Web first-class** | WebGPU is a first-class target. Same code, same quality, same pixels in the browser. |
 
 ### Standing on shoulders
 
@@ -165,9 +166,9 @@ Not an afterthought. Not a checkbox. Real accessibility:
 | Platform | Backend | Status |
 |----------|---------|--------|
 | **Linux/SteamOS** | Vulkan | **Primary target** |
+| **Web** | **WebGPU** | **First-class target** |
 | Windows | DX12/Vulkan | Supported |
 | macOS | Metal | Supported |
-| Web | WebGPU/WebGL2 | Supported |
 | iOS | Metal | Planned |
 | Android | Vulkan | Planned |
 | RISC-V Linux | Vulkan/GL | Experimental — [see plan](docs/RISC_V_SUPPORT.md) |
