@@ -130,8 +130,8 @@ struct VertexOutput {
     @location(2) color: vec4<f32>,
     @location(3) radii: vec4<f32>,
     @location(4) uv: vec2<f32>,
-    @location(5) material_id: u32,
-    @location(6) texture_layer: u32,
+    @location(5) @interpolate(flat) material_id: u32,
+    @location(6) @interpolate(flat) texture_layer: u32,
     // Shape rendering data
     @location(7) @interpolate(flat) shape_type: u32,      // 0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line
     @location(8) @interpolate(flat) polygon_id: u32,      // Index into polygons storage buffer
@@ -541,9 +541,9 @@ fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 12>, n: i32) -> f32 {
 
         // Winding number contribution
         let c = vec3<bool>(
-            p.y >= v[i].y,
-            p.y < v[j].y,
-            e.x * w.y > e.y * w.x
+            (p.y >= v[i].y),
+            (p.y < v[j].y),
+            (e.x * w.y > e.y * w.x)
         );
         if all(c) || all(!c) {
             s = -s;
@@ -1292,14 +1292,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var fill_color = in.color;
 
     // Apply texture if texture_id > 0 (blends over base color)
+    // Sample unconditionally to satisfy WebGPU uniform control flow requirement.
+    let tex_uv = in.uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
+    let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
     if mat.texture_id > 0u {
-        // Calculate texture UV with tiling scale
-        let tex_uv = in.uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
-        let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
-
         // Blend between vector color and texture based on texture_blend
-        // When texture_blend = 0: pure vector color
-        // When texture_blend = 1: pure texture
         fill_color = mix(fill_color, tex_color, mat.texture_blend);
     }
 

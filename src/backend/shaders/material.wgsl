@@ -847,9 +847,9 @@ fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 12>, n: i32) -> f32 {
 
         // Winding number contribution
         let c = vec3<bool>(
-            p.y >= v[i].y,
-            p.y < v[j].y,
-            e.x * w.y > e.y * w.x
+            (p.y >= v[i].y),
+            (p.y < v[j].y),
+            (e.x * w.y > e.y * w.x)
         );
         if all(c) || all(!c) {
             s = -s;

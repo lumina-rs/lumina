@@ -187,24 +187,26 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     return out;
 }
 
-// Sample glyph alpha with offset (in pixels), returning 0 if outside UV bounds
+// Sample glyph alpha with offset (in pixels), returning 0 if outside UV bounds.
+// Always samples to satisfy WebGPU's uniform control flow requirement for textureSample.
 fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
     let offset_uv = offset_px * uv_scale;
     let sample_uv = uv + offset_uv;
 
-    // Small epsilon to handle float precision at the edges
-    let epsilon = 0.0001;
-
-    // Return 0 if outside bounds (don't clamp - we want empty space outside the glyph)
-    if sample_uv.x < uv_bounds.x - epsilon || sample_uv.x > uv_bounds.z + epsilon ||
-       sample_uv.y < uv_bounds.y - epsilon || sample_uv.y > uv_bounds.w + epsilon {
-        return 0.0;
-    }
-
     // Clamp to bounds to ensure we don't sample neighbors in the atlas
     let clamped_uv = clamp(sample_uv, uv_bounds.xy, uv_bounds.zw);
 
-    return textureSample(glyph_atlas, glyph_sampler, clamped_uv).r;
+    // Always sample (WebGPU requires textureSample in uniform control flow)
+    let alpha = textureSample(glyph_atlas, glyph_sampler, clamped_uv).r;
+
+    // Mask to zero if outside bounds
+    let epsilon = 0.0001;
+    let in_bounds = step(uv_bounds.x - epsilon, sample_uv.x) *
+                    step(sample_uv.x, uv_bounds.z + epsilon) *
+                    step(uv_bounds.y - epsilon, sample_uv.y) *
+                    step(sample_uv.y, uv_bounds.w + epsilon);
+
+    return alpha * in_bounds;
 }
 
 // 16-tap outline kernel - samples at cardinal, diagonal, and intermediate angles
@@ -249,26 +251,22 @@ fn outline_alpha(uv: vec2<f32>, width: f32, uv_scale: vec2<f32>, uv_bounds: vec4
     return max(max(cardinal, diagonal), max(inter1, inter2));
 }
 
-// Shadow with optional blur (multi-sample for soft shadows)
+// Shadow with optional blur (multi-sample for soft shadows).
+// Always runs all samples to satisfy WebGPU uniform control flow for textureSample.
 fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
-    if blur < 0.5 {
-        // Hard shadow - single sample with bounds check
-        return sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
-    }
+    // Hard shadow - single sample
+    let hard = sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
 
-    // High-quality 32-tap Vogel Disk blur kernel (Golden Angle Spiral)
-    // Uses precomputed offsets to avoid expensive runtime trig/sqrt operations.
-    // This is friendly to embedded GPUs while maintaining "best-in-class" quality.
-    
+    // Soft shadow - 32-tap Vogel Disk blur kernel (Golden Angle Spiral)
     var accum: f32 = 0.0;
-    
-    // Unrolled loop over constant array is highly efficient
     for (var i = 0; i < 32; i = i + 1) {
         let tap_offset = vogel_offsets[i] * blur;
         accum += sample_alpha_bounded(uv, -offset + tap_offset, uv_scale, uv_bounds);
     }
-    
-    return accum * 0.03125; // Multiply by 1.0/32.0
+    let soft = accum * 0.03125; // 1.0/32.0
+
+    // Select hard or soft based on blur amount
+    return select(soft, hard, blur < 0.5);
 }
 
 // Alpha composite helper: A over B (both non-premultiplied)
@@ -303,16 +301,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var result = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 
     // Layer 1: Shadow (back layer)
+    // Compute unconditionally to satisfy WebGPU uniform control flow for textureSample.
+    let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
     if in.shadow_color.a > 0.0 {
-        let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
         let shadow_final_alpha = in.shadow_color.a * shadow_a;
         result = vec4<f32>(in.shadow_color.rgb, shadow_final_alpha);
     }
 
     // Layer 2: Outline (middle layer)
     // The outline should only appear OUTSIDE the fill glyph (as a ring around it)
+    // Note: outline_alpha() calls textureSample, which requires uniform control flow.
+    // Compute unconditionally and mask with outline_width to satisfy WebGPU validation.
+    let outline_a = outline_alpha(in.uv, max(in.outline_width, 0.001), in.uv_scale, in.uv_bounds);
     if in.outline_width > 0.0 {
-        let outline_a = outline_alpha(in.uv, in.outline_width, in.uv_scale, in.uv_bounds);
         // Mask: outline is visible where the dilated glyph extends beyond the fill
         let outline_ring_alpha = clamp(outline_a - fill_alpha, 0.0, 1.0);
         let outline_final_alpha = in.outline_color.a * outline_ring_alpha;

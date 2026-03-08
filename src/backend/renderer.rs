@@ -409,6 +409,15 @@ impl<'window> Renderer<'window> {
         })
     }
 
+    /// Sets the window reference for cursor/IME feedback in `dispatch_event`.
+    ///
+    /// This is set automatically by [`create_window`](Renderer::create_window) and
+    /// [`from_arc_window`](Renderer::from_arc_window). Only needed when using
+    /// [`Renderer::new`] directly (e.g., on WASM where you create the window separately).
+    pub fn set_window(&mut self, window: Arc<winit::window::Window>) {
+        self.window = Some(window);
+    }
+
     /// Resizes the rendering surface.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
