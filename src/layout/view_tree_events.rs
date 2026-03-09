@@ -272,20 +272,23 @@ impl ViewTree {
                 return true;
             }
 
+            // Handle dismiss on outside click for ALL overlays (blocking or not).
+            // This allows non-blocking overlays (e.g., menu bar dropdowns) to
+            // dismiss on outside click while still letting events reach the main tree.
+            if kind == PointerEventKind::Up {
+                let key = self.overlays[i].key.clone();
+                if let Some(resolver) = self.overlay_resolver.take() {
+                    let should_dismiss = resolver.handle_backdrop_click(self, &key);
+                    self.overlay_resolver = Some(resolver);
+                    if should_dismiss {
+                        self.remove_overlay(&key);
+                    }
+                }
+            }
+
             if blocks_pointer {
                 // Clear hover in external state
                 state.set_hovered(None::<&str>);
-
-                if kind == PointerEventKind::Up {
-                    let key = self.overlays[i].key.clone();
-                    if let Some(resolver) = self.overlay_resolver.take() {
-                        let should_dismiss = resolver.handle_backdrop_click(self, &key);
-                        self.overlay_resolver = Some(resolver);
-                        if should_dismiss {
-                            self.remove_overlay(&key);
-                        }
-                    }
-                }
                 return true;
             }
         }
