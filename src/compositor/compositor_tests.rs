@@ -424,6 +424,7 @@ fn compositor_queue_positioned_text() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
         PositionedText {
@@ -443,6 +444,7 @@ fn compositor_queue_positioned_text() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
     ];
@@ -517,6 +519,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         outline: None,
         vibrant: None,
         font_family: None,
+        letter_spacing: 0.0,
         render_layer: Default::default(),
     }];
 

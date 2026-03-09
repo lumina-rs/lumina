@@ -167,12 +167,13 @@ fn render_plain_text(
             )
         };
 
-        let instances = text_renderer.prepare_buffer(
+        let instances = text_renderer.prepare_buffer_spaced(
             &buffer,
             glyph_atlas,
             queue,
             text.position,
             text.color.into(),
+            text.letter_spacing,
         );
 
         // Apply z_index to each glyph instance (normalized later before GPU upload)
@@ -356,7 +357,8 @@ fn render_styled_text(
 
     for &text in text_items {
         let instance_start = state.scaled_styled_text_buffer.len() as u32;
-        let style = text.style.expect("styled text must have style");
+        let mut style = text.style.expect("styled text must have style");
+        style.letter_spacing = text.letter_spacing;
 
         let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
         let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
@@ -771,12 +773,13 @@ fn render_vibrant_text(
             )
         };
 
-        let text_instances = text_renderer.prepare_buffer(
+        let text_instances = text_renderer.prepare_buffer_spaced(
             &buffer,
             glyph_atlas,
             queue,
             text.position,
             text.color.into(),
+            text.letter_spacing,
         );
 
         // Apply z_index and scaling to each glyph instance

@@ -65,7 +65,7 @@ fn isolation_text_only_no_quads() {
             color: [1.0, 1.0, 1.0, 1.0], // white
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -76,7 +76,7 @@ fn isolation_text_only_no_quads() {
             color: [1.0, 1.0, 0.0, 1.0], // yellow
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -87,7 +87,7 @@ fn isolation_text_only_no_quads() {
             color: [0.0, 1.0, 1.0, 1.0], // cyan
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
     ];
 
@@ -128,7 +128,7 @@ fn isolation_text_with_one_quad() {
             color: [1.0, 1.0, 1.0, 1.0], // white
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -139,7 +139,7 @@ fn isolation_text_with_one_quad() {
             color: [1.0, 1.0, 0.0, 1.0], // yellow
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -150,7 +150,7 @@ fn isolation_text_with_one_quad() {
             color: [0.0, 1.0, 1.0, 1.0], // cyan
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
     ];
 
@@ -200,7 +200,7 @@ fn isolation_text_with_three_quads() {
             color: [1.0, 1.0, 1.0, 1.0], // white
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -211,7 +211,7 @@ fn isolation_text_with_three_quads() {
             color: [1.0, 1.0, 0.0, 1.0], // yellow
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -222,7 +222,7 @@ fn isolation_text_with_three_quads() {
             color: [0.0, 1.0, 1.0, 1.0], // cyan
             overflow: TextOverflow::Clip,
             clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, render_layer: Default::default(),
+            font_family: None, letter_spacing: 0.0, render_layer: Default::default(),
         },
     ];
 
@@ -290,6 +290,7 @@ fn golden_text_occluded_by_quad() {
         outline: None,
         vibrant: None,
         font_family: None,
+            letter_spacing: 0.0,
         render_layer: Default::default(),
     }];
 
@@ -360,6 +361,7 @@ fn golden_text_above_quad() {
         outline: None,
         vibrant: None,
         font_family: None,
+            letter_spacing: 0.0,
         render_layer: Default::default(),
     }];
 
@@ -436,6 +438,7 @@ fn golden_modal_text_layering() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
         // Modal title - should be fully visible above scrim
@@ -456,6 +459,7 @@ fn golden_modal_text_layering() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
         // Modal body text
@@ -476,6 +480,7 @@ fn golden_modal_text_layering() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
     ];
@@ -560,6 +565,7 @@ fn golden_text_same_z_as_quad() {
         outline: None,
         vibrant: None,
         font_family: None,
+            letter_spacing: 0.0,
         render_layer: Default::default(),
     }];
 
@@ -626,6 +632,7 @@ fn golden_complex_z_interleaving() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
         // z=100 - positioned at (20, 200) which is OUTSIDE all quads
@@ -647,6 +654,7 @@ fn golden_complex_z_interleaving() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
         // z=300 - above everything, positioned in blue quad area to test z
@@ -667,6 +675,7 @@ fn golden_complex_z_interleaving() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
     ];
@@ -760,6 +769,9 @@ fn golden_vibrant_text_interleaved_with_quads() {
         shadow: None,
         outline: None,
         vibrant: Some(VibrantTextConfig::default()),
+        font_family: None,
+        letter_spacing: 0.0,
+        render_layer: Default::default(),
     }];
 
     let quads = vec![
@@ -834,6 +846,9 @@ fn golden_vibrant_text_modal_layering() {
             shadow: None,
             outline: None,
             vibrant: Some(VibrantTextConfig::default()),
+            font_family: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
         },
         // Modal title at z=1000 - should be fully visible
         PositionedText {
@@ -852,6 +867,9 @@ fn golden_vibrant_text_modal_layering() {
             shadow: None,
             outline: None,
             vibrant: None, // Regular text for modal title
+            font_family: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
         },
     ];
 

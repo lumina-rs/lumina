@@ -1692,8 +1692,9 @@ impl Compositor {
 
                             let z = text.z_index;
 
-                            if let Some(style) = text.style {
+                            if let Some(mut style) = text.style {
                                 // Styled text - uses different buffer and pipeline
+                                style.letter_spacing = text.letter_spacing;
                                 let instances = text_renderer.prepare_buffer_styled(
                                     &buffer,
                                     glyph_atlas,
@@ -1716,12 +1717,13 @@ impl Compositor {
                                 }
                             } else {
                                 // Plain text
-                                let instances = text_renderer.prepare_buffer(
+                                let instances = text_renderer.prepare_buffer_spaced(
                                     &buffer,
                                     glyph_atlas,
                                     &queue,
                                     text.position,
                                     text.color.into(),
+                                    text.letter_spacing,
                                 );
 
                                 if (scale - 1.0).abs() >= 0.001 {
@@ -1777,12 +1779,13 @@ impl Compositor {
                                 )
                             };
 
-                            let instances = text_renderer.prepare_buffer(
+                            let instances = text_renderer.prepare_buffer_spaced(
                                 &buffer,
                                 glyph_atlas,
                                 &queue,
                                 text.position,
                                 text.color.into(),
+                                text.letter_spacing,
                             );
 
                             let z = text.z_index;
@@ -2810,6 +2813,7 @@ impl Compositor {
                 vibrant: item.vibrant,
                 render_layer: item.render_layer,
                 font_family: item.font_family.clone(),
+                letter_spacing: item.letter_spacing,
             });
         }
     }
@@ -3290,6 +3294,7 @@ impl Compositor {
                     outline_color: p.outline.as_ref().map(|o| o.color.into()).unwrap_or_default(),
                     outline_width: p.outline.as_ref().map(|o| o.width).unwrap_or_default(),
                     transform: TextTransform::default(),
+                    letter_spacing: p.letter_spacing,
                 })
             } else {
                 None
@@ -3308,6 +3313,7 @@ impl Compositor {
                 vibrant: p.vibrant,
                 render_layer: RenderLayer::Background,
                 font_family: p.font_family.clone(),
+                letter_spacing: p.letter_spacing,
             }
         }).collect();
 
@@ -3462,6 +3468,7 @@ impl Compositor {
                     outline_color: p.outline.as_ref().map(|o| o.color.into()).unwrap_or_default(),
                     outline_width: p.outline.as_ref().map(|o| o.width).unwrap_or_default(),
                     transform: TextTransform::default(),
+                    letter_spacing: p.letter_spacing,
                 })
             } else {
                 None
@@ -3482,6 +3489,7 @@ impl Compositor {
                 vibrant: p.vibrant,
                 render_layer: RenderLayer::Background,
                 font_family: p.font_family.clone(),
+                letter_spacing: p.letter_spacing,
             }
         }).collect();
 
@@ -3622,12 +3630,13 @@ impl Compositor {
                 )
             };
 
-            let instances = text_renderer.prepare_buffer(
+            let instances = text_renderer.prepare_buffer_spaced(
                 &buffer,
                 glyph_atlas,
                 queue,
                 text.position,
                 text.color.into(),
+                text.letter_spacing,
             );
 
             // Set z_index on instances (normalized to [0,1] range to avoid GPU clipping)

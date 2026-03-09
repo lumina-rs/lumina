@@ -703,11 +703,29 @@ impl TextRenderer {
         position: [f32; 2],
         color: [f32; 4],
     ) -> Vec<TextInstance> {
+        self.prepare_buffer_spaced(buffer, atlas, queue, position, color, 0.0)
+    }
+
+    /// Prepares text for rendering with letter spacing applied.
+    ///
+    /// Like [`prepare_buffer`](Self::prepare_buffer) but with an additional
+    /// `letter_spacing` parameter that offsets each glyph's x position by
+    /// `glyph_index * letter_spacing` (in logical pixels).
+    pub fn prepare_buffer_spaced(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+        letter_spacing: f32,
+    ) -> Vec<TextInstance> {
         let mut instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
 
         for run in buffer.layout_runs() {
+            let mut glyph_index: usize = 0;
             for glyph in run.glyphs.iter() {
                 // Get physical glyph with subpixel positioning
                 let physical_glyph = glyph.physical((0., 0.), 1.0);
@@ -762,7 +780,8 @@ impl TextRenderer {
 
                 // Convert to logical coordinates for output
                 // position is already in logical coords, glyph offsets need conversion
-                let glyph_x = position[0] + phys_glyph_x * inv_scale;
+                let spacing_offset = glyph_index as f32 * letter_spacing;
+                let glyph_x = position[0] + phys_glyph_x * inv_scale + spacing_offset;
                 let glyph_y = position[1] + phys_glyph_y * inv_scale;
 
                 // Glyph size also converted to logical for consistent scaling
@@ -775,6 +794,7 @@ impl TextRenderer {
                     [uv.u0, uv.v0, uv.u1, uv.v1],
                     color,
                 ));
+                glyph_index += 1;
             }
         }
 
@@ -971,8 +991,10 @@ impl TextRenderer {
         let line_height = buffer.metrics().line_height * inv_scale;
         let transform = style.transform;
         let (scale_x, scale_y) = transform.scale;
+        let letter_spacing = style.letter_spacing;
 
         for run in buffer.layout_runs() {
+            let mut glyph_index: usize = 0;
             for glyph in run.glyphs.iter() {
                 let physical_glyph = glyph.physical((0., 0.), 1.0);
                 let cache_key = physical_glyph.cache_key;
@@ -1011,11 +1033,12 @@ impl TextRenderer {
                     }
                 };
 
-                // Calculate positions with scale applied
+                // Calculate positions with scale and letter spacing applied
                 let offset_x = (physical_glyph.x as f32 + placement.left as f32) * inv_scale;
                 let offset_y = (run.line_y + physical_glyph.y as f32 - placement.top as f32) * inv_scale;
+                let spacing_offset = glyph_index as f32 * letter_spacing;
 
-                let glyph_x = position[0] + offset_x * scale_x;
+                let glyph_x = position[0] + offset_x * scale_x + spacing_offset;
                 let glyph_y = position[1] + offset_y * scale_y;
                 let glyph_w = width as f32 * inv_scale * scale_x;
                 let glyph_h = height as f32 * inv_scale * scale_y;
@@ -1069,6 +1092,7 @@ impl TextRenderer {
                 // Set the original glyph UV bounds for sampling bounds checking
                 instance.glyph_uv_bounds = [uv.u0, uv.v0, uv.u1, uv.v1];
                 instances.push(instance);
+                glyph_index += 1;
             }
         }
 

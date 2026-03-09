@@ -348,6 +348,8 @@ pub struct PositionedText {
     pub vibrant: Option<VibrantTextConfig>,
     /// Font family name for this text (None = system default).
     pub font_family: Option<String>,
+    /// Letter spacing (tracking) in logical pixels.
+    pub letter_spacing: f32,
     /// Render layer for compositing order.
     pub render_layer: crate::backend::buffers::RenderLayer,
 }
@@ -740,6 +742,7 @@ mod tests {
             outline: None,
             vibrant: None,
             font_family: Some("Inter".to_string()),
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         };
 

@@ -162,6 +162,8 @@ pub struct SpanStyle {
     pub style: Option<FontStyle>,
     /// Override font family name.
     pub font_family: Option<String>,
+    /// Override letter spacing in logical pixels.
+    pub letter_spacing: Option<f32>,
     /// Underline decoration.
     pub underline: bool,
     /// Strikethrough decoration.
@@ -221,6 +223,13 @@ impl SpanStyle {
         self
     }
 
+    /// Sets the letter spacing.
+    #[inline]
+    pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = Some(spacing);
+        self
+    }
+
     /// Enables underline decoration.
     #[inline]
     pub fn underline(mut self) -> Self {
@@ -242,6 +251,7 @@ impl SpanStyle {
             || self.weight.is_some()
             || self.style.is_some()
             || self.font_family.is_some()
+            || self.letter_spacing.is_some()
             || self.underline
             || self.strikethrough
     }
@@ -631,6 +641,11 @@ pub struct TextContent {
     /// When `None`, the system default font is used. The font name is passed
     /// to cosmic-text's fontdb which handles fallback if the font is not found.
     pub font_family: Option<String>,
+    /// Letter spacing (tracking) in logical pixels.
+    ///
+    /// Positive values increase spacing between characters,
+    /// negative values tighten spacing. Default is `0.0`.
+    pub letter_spacing: f32,
 }
 
 impl Default for TextContent {
@@ -646,6 +661,7 @@ impl Default for TextContent {
             shadow: None,
             outline: None,
             font_family: None,
+            letter_spacing: 0.0,
         }
     }
 }
@@ -807,6 +823,15 @@ impl TextContent {
     #[inline]
     pub fn font_family(mut self, family: impl Into<String>) -> Self {
         self.font_family = Some(family.into());
+        self
+    }
+
+    /// Sets the letter spacing (tracking) in logical pixels.
+    ///
+    /// Positive values spread characters apart, negative values tighten them.
+    #[inline]
+    pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = spacing;
         self
     }
 
@@ -1343,5 +1368,46 @@ mod tests {
         assert_eq!(content.color, Color::WHITE);
         assert_eq!(content.font_family, Some("SF Pro".to_string()));
         assert_eq!(content.align, TextAlign::Center);
+    }
+
+    // === Letter Spacing Tests ===
+
+    #[test]
+    fn text_content_letter_spacing_default() {
+        let tc = TextContent::new("Hello");
+        assert_eq!(tc.letter_spacing, 0.0);
+    }
+
+    #[test]
+    fn text_content_letter_spacing_builder() {
+        let tc = TextContent::new("Test").letter_spacing(2.0);
+        assert!((tc.letter_spacing - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_content_negative_letter_spacing() {
+        let tc = TextContent::new("TIGHT").letter_spacing(-0.5);
+        assert!(tc.letter_spacing < 0.0);
+        assert!((tc.letter_spacing - (-0.5)).abs() < 0.001);
+    }
+
+    #[test]
+    fn span_style_letter_spacing_default() {
+        let span = SpanStyle::default();
+        assert_eq!(span.letter_spacing, None);
+    }
+
+    #[test]
+    fn span_style_letter_spacing_override() {
+        let span = SpanStyle::default().letter_spacing(1.5);
+        assert_eq!(span.letter_spacing, Some(1.5));
+    }
+
+    #[test]
+    fn letter_spacing_has_overrides() {
+        let mut span = SpanStyle::default();
+        assert!(!span.has_overrides());
+        span.letter_spacing = Some(1.0);
+        assert!(span.has_overrides());
     }
 }

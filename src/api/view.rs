@@ -542,6 +542,26 @@ impl View {
         self
     }
 
+    /// Sets the letter spacing (tracking) in logical pixels.
+    ///
+    /// Positive values spread characters apart, negative values tighten them.
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("HEADING")
+    ///     .font_size(24.0)
+    ///     .letter_spacing(1.5)  // Loose tracking for headings
+    /// ```
+    #[inline]
+    pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.letter_spacing = spacing;
+        self
+    }
+
     /// Sets the text color.
     ///
     /// If no text content exists, creates one with an empty string.
@@ -2471,5 +2491,28 @@ mod tests {
         let view = View::new().font_family("Inter");
         let tc = view.text_content().expect("should have text content");
         assert_eq!(tc.font_family, Some("Inter".to_string()));
+    }
+
+    // === Letter Spacing Tests ===
+
+    #[test]
+    fn view_letter_spacing_builder() {
+        let view = View::new().text("Test").letter_spacing(2.0);
+        let tc = view.text_content().expect("should have text content");
+        assert!((tc.letter_spacing - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn view_negative_letter_spacing() {
+        let view = View::new().text("TIGHT").letter_spacing(-0.5);
+        let tc = view.text_content().expect("should have text content");
+        assert!(tc.letter_spacing < 0.0);
+    }
+
+    #[test]
+    fn view_letter_spacing_creates_text_content_if_none() {
+        let view = View::new().letter_spacing(1.5);
+        let tc = view.text_content().expect("should have text content");
+        assert!((tc.letter_spacing - 1.5).abs() < 0.001);
     }
 }

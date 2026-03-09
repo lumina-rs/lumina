@@ -60,6 +60,7 @@ pub struct TextBuilder<'c> {
     clip_bounds: Option<[f32; 4]>,
     vibrant: Option<VibrantTextConfig>,
     font_family: Option<String>,
+    letter_spacing: f32,
     render_layer: RenderLayer,
 }
 
@@ -82,6 +83,7 @@ impl<'c> TextBuilder<'c> {
             clip_bounds: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: RenderLayer::Background,
         }
     }
@@ -482,6 +484,16 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Sets the letter spacing (tracking) in logical pixels.
+    ///
+    /// Positive values spread characters apart, negative values tighten them.
+    #[inline]
+    #[must_use]
+    pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = spacing;
+        self
+    }
+
     /// Sets the render layer for this text.
     ///
     /// Controls when this text is rendered relative to other content:
@@ -527,6 +539,7 @@ impl<'c> TextBuilder<'c> {
             vibrant: self.vibrant,
             render_layer: self.render_layer,
             font_family: self.font_family,
+            letter_spacing: self.letter_spacing,
         });
     }
 }

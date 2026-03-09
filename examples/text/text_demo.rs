@@ -183,6 +183,42 @@ impl App {
             .color(Color::new(0.85, 0.85, 0.9, 1.0))
             .queue();
 
+        // Letter spacing comparison
+        compositor
+            .text("TIGHT TRACKING")
+            .at(80.0, 440.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.9, 0.7, 0.5, 1.0))
+            .letter_spacing(-1.0)
+            .queue();
+
+        compositor
+            .text("Default tracking")
+            .at(80.0, 475.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.7, 0.8, 0.9, 1.0))
+            .queue();
+
+        compositor
+            .text("L O O S E   T R A C K I N G")
+            .at(80.0, 510.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.6, 0.9, 0.7, 1.0))
+            .letter_spacing(3.0)
+            .queue();
+
+        compositor
+            .text("Extra wide spacing for dramatic effect")
+            .at(80.0, 545.0)
+            .size(16.0)
+            .max_width(text_width)
+            .color(Color::new(0.8, 0.8, 0.6, 0.7))
+            .letter_spacing(6.0)
+            .queue();
+
         // Animated text
         let animated_hue = (time * 0.5).sin() * 0.5 + 0.5;
         let animated_color = hsv_to_rgb(animated_hue, 0.7, 1.0);

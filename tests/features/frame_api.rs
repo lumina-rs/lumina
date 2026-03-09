@@ -55,6 +55,7 @@ fn positioned_text_construction() {
         outline: None,
         vibrant: None,
         font_family: None,
+        letter_spacing: 0.0,
         render_layer: Default::default(),
     };
 
@@ -84,6 +85,7 @@ fn positioned_text_with_offset() {
         outline: None,
         vibrant: None,
         font_family: None,
+        letter_spacing: 0.0,
         render_layer: Default::default(),
     };
 
@@ -128,6 +130,7 @@ fn golden_positioned_text_only() {
         outline: None,
         vibrant: None,
         font_family: None,
+        letter_spacing: 0.0,
         render_layer: Default::default(),
     }];
 
@@ -205,6 +208,7 @@ fn golden_quads_with_positioned_text() {
         outline: None,
         vibrant: None,
         font_family: None,
+        letter_spacing: 0.0,
         render_layer: Default::default(),
     }];
 
@@ -267,6 +271,7 @@ fn golden_positioned_text_z_ordering() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
         // Foreground label (should be on top)
@@ -287,6 +292,7 @@ fn golden_positioned_text_z_ordering() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
     ];
@@ -351,6 +357,7 @@ fn golden_positioned_text_styled() {
             outline: None,
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
         // Text with outline
@@ -371,6 +378,7 @@ fn golden_positioned_text_styled() {
             outline: Some(TextOutline::new(Color::from_rgba(0.0, 0.0, 0.0, 1.0), 2.0)),
             vibrant: None,
             font_family: None,
+            letter_spacing: 0.0,
             render_layer: Default::default(),
         },
     ];

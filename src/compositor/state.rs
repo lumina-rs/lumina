@@ -759,6 +759,8 @@ pub struct QueuedText {
     pub render_layer: RenderLayer,
     /// Font family name (None = system default).
     pub font_family: Option<String>,
+    /// Letter spacing (tracking) in logical pixels.
+    pub letter_spacing: f32,
 }
 
 /// Default buffer capacity for quad instances
@@ -1409,6 +1411,7 @@ mod tests {
                 vibrant: None,
                 render_layer: RenderLayer::Background,
                 font_family: None,
+                letter_spacing: 0.0,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1451,6 +1454,7 @@ mod tests {
                 vibrant: None,
                 render_layer: RenderLayer::Background,
                 font_family: None,
+                letter_spacing: 0.0,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1494,6 +1498,7 @@ mod tests {
                 vibrant: None,
                 render_layer: RenderLayer::Background,
                 font_family: None,
+                letter_spacing: 0.0,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1848,6 +1853,7 @@ mod tests {
             vibrant: None,
             render_layer: RenderLayer::Background,
             font_family: None,
+            letter_spacing: 0.0,
         };
         let item = RenderItem::Text(text.clone());
         assert_eq!(item.render_layer(), RenderLayer::Background);

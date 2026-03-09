@@ -905,6 +905,7 @@ fn positioned_text(content: &str, x: f32, y: f32, font_size: f32, color: Color) 
         outline: None,
         vibrant: None,
         font_family: None,
+        letter_spacing: 0.0,
         render_layer: RenderLayer::Overlay,
     }
 }

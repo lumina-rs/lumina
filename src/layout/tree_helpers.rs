@@ -109,11 +109,14 @@ pub fn build_node_with_text_recursive(
     Ok(node)
 }
 
+/// Text measurement info tuple: (ViewId, text, font_size, line_height, max_width, letter_spacing).
+pub type TextMeasureInfo = (ViewId, String, f32, f32, Option<f32>, f32);
+
 /// Collects text measurement info from the view tree.
 ///
-/// Returns a vector of (ViewId, text, font_size, line_height, max_width) tuples
+/// Returns a vector of [`TextMeasureInfo`] tuples
 /// for all views with non-empty text content.
-pub fn collect_text_info_recursive(view: &View) -> Vec<(ViewId, String, f32, f32, Option<f32>)> {
+pub fn collect_text_info_recursive(view: &View) -> Vec<TextMeasureInfo> {
     let mut result = Vec::new();
 
     if let Some(tc) = &view.text_content
@@ -125,7 +128,7 @@ pub fn collect_text_info_recursive(view: &View) -> Vec<(ViewId, String, f32, f32
             _ => None, // Single line for Clip/Ellipsis
         };
 
-        result.push((view.id(), tc.text.clone(), tc.font_size, tc.line_height, max_width));
+        result.push((view.id(), tc.text.clone(), tc.font_size, tc.line_height, max_width, tc.letter_spacing));
     }
 
     // Recurse into children

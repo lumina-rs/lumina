@@ -150,6 +150,25 @@ impl App {
             .rotation(-0.1)
             .queue();
 
+        // Letter spacing examples
+        renderer
+            .text("TIGHT HEADING")
+            .at(80.0, 340.0)
+            .size(22.0)
+            .color(Color::from_rgba(0.9, 0.75, 0.5, 1.0))
+            .outline([0.0, 0.0, 0.0, 0.6], 1.0)
+            .letter_spacing(-1.0)
+            .queue();
+
+        renderer
+            .text("WIDE HEADING")
+            .at(80.0, 380.0)
+            .size(22.0)
+            .color(Color::from_rgba(0.5, 0.85, 0.9, 1.0))
+            .outline([0.0, 0.0, 0.0, 0.6], 1.0)
+            .letter_spacing(4.0)
+            .queue();
+
         // Animated text with cycling hue
         let hue = (time * 0.3).sin() * 0.5 + 0.5;
         let (r, g, b) = hsv_to_rgb(hue, 0.8, 1.0);

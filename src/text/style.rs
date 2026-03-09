@@ -36,6 +36,8 @@ pub struct TextStyle {
     pub shadow_blur: f32,
     /// Transform (skew, rotation, scale)
     pub transform: TextTransform,
+    /// Letter spacing (tracking) in logical pixels.
+    pub letter_spacing: f32,
 }
 
 impl Default for TextStyle {
@@ -55,6 +57,7 @@ impl TextStyle {
             shadow_offset: [0.0, 0.0],
             shadow_blur: 0.0,
             transform: TextTransform::new(),
+            letter_spacing: 0.0,
         }
     }
 
@@ -117,6 +120,13 @@ impl TextStyle {
     #[inline]
     pub const fn italic(mut self, skew: f32) -> Self {
         self.transform.skew = skew;
+        self
+    }
+
+    /// Sets the letter spacing (tracking) in logical pixels.
+    #[inline]
+    pub const fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = spacing;
         self
     }
 

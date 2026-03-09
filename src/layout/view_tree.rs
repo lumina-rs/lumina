@@ -463,9 +463,12 @@ impl ViewTree {
         // Collect text measurement info for non-wrapping text, then measure
         // Wrapping text will be measured during layout with available width
         let text_info = collect_text_info_recursive(&self.root);
-        for (view_id, text, font_size, line_height, max_width) in text_info {
+        for (view_id, text, font_size, line_height, max_width, letter_spacing) in text_info {
             let (w, h) = text_measurer.measure_text(&text, font_size, line_height, max_width);
-            self.text_measurements.insert(view_id, (w, h));
+            // Adjust width for letter spacing: each inter-character gap adds letter_spacing
+            let char_count = text.chars().count();
+            let spacing_extra = char_count.saturating_sub(1) as f32 * letter_spacing;
+            self.text_measurements.insert(view_id, (w + spacing_extra, h));
         }
 
         // Rebuild layout tree with text measurements applied as min_size

@@ -223,6 +223,7 @@ fn generate_text_recursive(
             // Vibrant text is configured through compositor.text() API
             vibrant: None,
             font_family: tc.font_family.clone(),
+            letter_spacing: tc.letter_spacing,
             render_layer: Default::default(),
         });
     }
@@ -466,6 +467,7 @@ fn generate_clipped_text_recursive(
             outline: tc.outline,
             vibrant: None,
             font_family: tc.font_family.clone(),
+            letter_spacing: tc.letter_spacing,
             render_layer: Default::default(),
         });
     }

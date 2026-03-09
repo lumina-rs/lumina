@@ -47,7 +47,8 @@ pub(super) fn accumulate_text_instances(
 
     let z = text.z_index;
 
-    if let Some(style) = text.style {
+    if let Some(mut style) = text.style {
+        style.letter_spacing = text.letter_spacing;
         let instances =
             text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, text.position, style);
         if (scale - 1.0).abs() >= 0.001 {
@@ -67,12 +68,13 @@ pub(super) fn accumulate_text_instances(
                 }));
         }
     } else {
-        let instances = text_renderer.prepare_buffer(
+        let instances = text_renderer.prepare_buffer_spaced(
             &buffer,
             glyph_atlas,
             queue,
             text.position,
             text.color.into(),
+            text.letter_spacing,
         );
         if (scale - 1.0).abs() >= 0.001 {
             state.scaled_text_buffer.extend(instances.iter().map(|i| {
@@ -127,12 +129,13 @@ pub(super) fn accumulate_vibrant_text_instances(
         text_renderer.create_buffer_family(&text.content, text.font_size, text.line_height, text.font_family.as_deref())
     };
 
-    let instances = text_renderer.prepare_buffer(
+    let instances = text_renderer.prepare_buffer_spaced(
         &buffer,
         glyph_atlas,
         queue,
         text.position,
         text.color.into(),
+        text.letter_spacing,
     );
 
     let z = text.z_index;
