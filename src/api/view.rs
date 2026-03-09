@@ -293,7 +293,7 @@ pub struct View {
 
 /// Unique identifier for a view in the view graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ViewId(pub(crate) u64);
+pub struct ViewId(pub u64);
 
 impl View {
     /// Creates a new empty view.
