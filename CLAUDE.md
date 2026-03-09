@@ -242,18 +242,23 @@ UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Update baselines
 
 **Golden tests are mandatory for visual features.** A feature without golden tests is incomplete. Visually inspect generated PNGs—don't trust that "it runs."
 
-### Performance Targets
+### Performance Design
 
-| Metric | Target |
-|--------|--------|
-| Quad throughput (60Hz) | 50,000+ |
-| Frame render time | <4ms (60Hz), <2ms (120Hz) |
-| Input-to-pixel latency | <8ms |
-| Memory per element | <200 bytes |
-| Draw calls (shapes) | 1 |
-| Full-screen blur (1080p) | <2ms |
+**Architecture over benchmarks.** Specific numbers vary by hardware — what matters is the structural decisions that make Lumina fast:
 
-Run `cargo run --release --example benchmark` to verify.
+| Property | How |
+|----------|-----|
+| Single draw call for all shapes | Instanced SDF unit quad — no per-shape draw overhead |
+| Zero-copy GPU uploads | `bytemuck` POD structs written directly to GPU buffers |
+| < 200 bytes per element | `QuadInstance` is 108 bytes; storage buffers for extras |
+| Single render pass | State changes (scissor, bind groups) instead of multiple passes |
+| Damage tracking | Only re-render regions that changed |
+
+**Design budgets** (what we architect for, not what we promise on your GPU):
+- Frame render time: < 4ms at 60Hz, < 2ms at 120Hz
+- Input-to-pixel latency: < 8ms
+
+Run `cargo run --release --example benchmark` to measure on your hardware.
 
 ## Key Dependencies
 
