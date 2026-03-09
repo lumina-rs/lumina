@@ -1258,8 +1258,59 @@ impl ViewTree {
     }
 
     // ==========================================================================
-    // Label Inference for Inspector
+    // Type Name and Label Inference for Inspector
     // ==========================================================================
+
+    /// Gets the structural widget type name for a view.
+    ///
+    /// Returns the type derived from the accessibility role (e.g., "Button",
+    /// "TextField") regardless of any user-provided labels. Falls back to
+    /// "View" for generic containers or when accessibility is disabled.
+    #[cfg(feature = "a11y")]
+    pub fn get_type_name(&self, view_id: ViewId) -> String {
+        let Some(view) = self.find_view_recursive(&self.root, view_id) else {
+            return "View".to_string();
+        };
+
+        match view.a11y.role {
+            crate::a11y::Role::GenericContainer => "View",
+            crate::a11y::Role::Button => "Button",
+            crate::a11y::Role::Label => "Label",
+            crate::a11y::Role::TextField => "TextField",
+            crate::a11y::Role::Checkbox => "Checkbox",
+            crate::a11y::Role::RadioButton => "RadioButton",
+            crate::a11y::Role::List => "List",
+            crate::a11y::Role::ListItem => "ListItem",
+            crate::a11y::Role::Image => "Image",
+            crate::a11y::Role::Link => "Link",
+            crate::a11y::Role::Heading { level } => {
+                return format!("Heading(h{})", level);
+            }
+            crate::a11y::Role::StaticText => "StaticText",
+            crate::a11y::Role::Group => "Group",
+            crate::a11y::Role::Main => "Main",
+            crate::a11y::Role::Navigation => "Navigation",
+            crate::a11y::Role::Search => "Search",
+            crate::a11y::Role::Slider => "Slider",
+            crate::a11y::Role::ProgressBar => "ProgressBar",
+            crate::a11y::Role::Tab => "Tab",
+            crate::a11y::Role::TabPanel => "TabPanel",
+            crate::a11y::Role::Menu => "Menu",
+            crate::a11y::Role::MenuItem => "MenuItem",
+            crate::a11y::Role::Dialog => "Dialog",
+            crate::a11y::Role::Alert => "Alert",
+            crate::a11y::Role::Toolbar => "Toolbar",
+            crate::a11y::Role::Tree => "Tree",
+            crate::a11y::Role::TreeItem => "TreeItem",
+        }
+        .to_string()
+    }
+
+    /// Gets the structural widget type name for a view (without accessibility).
+    #[cfg(not(feature = "a11y"))]
+    pub fn get_type_name(&self, _view_id: ViewId) -> String {
+        "View".to_string()
+    }
 
     /// Gets the display label for a view.
     #[cfg(feature = "a11y")]

@@ -51,6 +51,10 @@ use crate::layout::ViewTree;
 pub struct WidgetSnapshot {
     /// Unique identifier for this widget (matches `ViewId.0`).
     pub id: u64,
+    /// Widget type name derived from the accessibility role (e.g., "Button",
+    /// "TextField", "View"). Always reflects the structural widget type,
+    /// independent of any user-provided labels.
+    pub type_name: String,
     /// Human-readable type/role label (e.g., "Button", "View(42)").
     pub display_label: String,
     /// Content bounds: `[x, y, width, height]`.
@@ -117,6 +121,8 @@ pub enum InspectorCommand {
         /// Widget ID to select.
         id: u64,
     },
+    /// Clear the current highlight/selection.
+    ClearSelection,
     /// Set a property on a widget (live editing).
     SetProperty {
         /// Widget ID.
@@ -182,8 +188,11 @@ impl ViewTree {
             .map(|child| self.snapshot_view(child))
             .collect();
 
+        let type_name = self.get_type_name(view_id);
+
         WidgetSnapshot {
             id,
+            type_name,
             display_label,
             bounds,
             padding,
@@ -242,6 +251,7 @@ mod tests {
         assert_eq!(snapshot.bounds[2], 200.0); // width
         assert_eq!(snapshot.bounds[3], 200.0); // height
         assert!(!snapshot.display_label.is_empty());
+        assert!(!snapshot.type_name.is_empty());
     }
 
     #[test]
@@ -338,6 +348,7 @@ mod tests {
         let tree = create_test_tree();
         let snapshot = tree.snapshot();
         let json = serde_json::to_string(&snapshot).unwrap();
+        assert!(json.contains("type_name"));
         assert!(json.contains("display_label"));
         assert!(json.contains("bounds"));
         assert!(json.contains("children"));
@@ -351,6 +362,7 @@ mod tests {
         let deserialized: WidgetSnapshot = serde_json::from_str(&json).unwrap();
 
         assert_eq!(snapshot.id, deserialized.id);
+        assert_eq!(snapshot.type_name, deserialized.type_name);
         assert_eq!(snapshot.bounds, deserialized.bounds);
         assert_eq!(snapshot.padding, deserialized.padding);
         assert_eq!(snapshot.margin, deserialized.margin);
@@ -386,6 +398,7 @@ mod tests {
         let commands = vec![
             InspectorCommand::Highlight { id: 1 },
             InspectorCommand::Select { id: 2 },
+            InspectorCommand::ClearSelection,
             InspectorCommand::SetProperty {
                 id: 3,
                 key: "width".to_string(),
