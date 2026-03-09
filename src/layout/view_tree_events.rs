@@ -288,6 +288,13 @@ impl ViewTree {
             && let Some(key) = view.get_key()
         {
             state.set_pressed(key.to_owned(), true);
+
+            // Propagate pressed to delegate keys (for compound widgets like sliders)
+            if let Some(interactive) = &view.interactive {
+                for delegate_key in &interactive.pressed_delegates {
+                    state.set_pressed(delegate_key.clone(), true);
+                }
+            }
         }
 
         // Set focus by key
@@ -318,6 +325,13 @@ impl ViewTree {
             && let Some(key) = view.get_key()
         {
             state.set_pressed(key.to_owned(), false);
+
+            // Clear delegate keys too
+            if let Some(interactive) = &view.interactive {
+                for delegate_key in &interactive.pressed_delegates {
+                    state.set_pressed(delegate_key.clone(), false);
+                }
+            }
         }
 
         if self.pointer_down_view == Some(view_id) {
