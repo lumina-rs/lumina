@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use crate::api::Color;
-use crate::backend::buffers::{QuadInstance, RenderLayer};
+use crate::backend::buffers::QuadInstance;
 #[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
 #[cfg(feature = "text")]
@@ -2770,7 +2770,6 @@ impl Compositor {
     #[cfg(feature = "text")]
     pub fn queue_positioned_text(&mut self, text_items: &[PositionedText]) {
         use crate::compositor::state::QueuedText;
-        use crate::backend::buffers::RenderLayer;
         use crate::text::TextStyle;
 
         for item in text_items {
@@ -2809,7 +2808,7 @@ impl Compositor {
                 style,
                 clip_bounds: item.clip_bounds,
                 vibrant: item.vibrant,
-                render_layer: RenderLayer::Background,
+                render_layer: item.render_layer,
                 font_family: item.font_family.clone(),
             });
         }
@@ -3790,137 +3789,6 @@ impl Compositor {
     }
 }
 
-
-// === Inspector Integration (dev-tools feature) ===
-
-#[cfg(feature = "dev-tools")]
-impl Compositor {
-    /// Renders the inspector overlay in a single call.
-    ///
-    /// This is a convenience method that combines all inspector rendering:
-    /// 1. Element bounds/padding/margin visualization
-    /// 2. Badge indicator (top-left)
-    /// 3. Help panel background (bottom-left)
-    ///
-    /// For text rendering (badge text, help text), you'll need to call your
-    /// text renderer separately using `inspector.badge_text()` and
-    /// `inspector.help_text()`.
-    ///
-    /// # Arguments
-    /// * `encoder` - Command encoder for recording GPU commands
-    /// * `queue` - WGPU queue
-    /// * `output_view` - The render target
-    /// * `sdf_pipeline` - The SDF pipeline for rendering shapes
-    /// * `instance_buffer` - Buffer containing quad instances
-    /// * `view_tree` - The ViewTree for hit-testing and bounds
-    /// * `inspector` - The inspector instance
-    /// * `time` - Current time for animated effects
-    ///
-    /// # Returns
-    /// The number of quads rendered, or an error.
-    ///
-    /// # Example
-    /// ```ignore
-    /// // After rendering your main scene:
-    /// if inspector.is_enabled() {
-    ///     compositor.render_inspector_overlay(
-    ///         &mut encoder, &queue, &view, &sdf_pipeline,
-    ///         &instance_buffer, &view_tree, &inspector, time,
-    ///     )?;
-    ///
-    ///     // Optionally render inspector text
-    ///     // (badge_text, help_text - requires text renderer)
-    /// }
-    /// ```
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_inspector_overlay(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        output_view: &wgpu::TextureView,
-        sdf_pipeline: &SdfPipeline,
-        instance_buffer: &wgpu::Buffer,
-        view_tree: &crate::layout::ViewTree,
-        inspector: &crate::tools::Inspector,
-        time: f32,
-    ) -> Result<usize, CompositorError> {
-        if !inspector.is_enabled() {
-            return Ok(0);
-        }
-
-        let (_, viewport_height) = self.logical_size();
-        let mut quads = Vec::new();
-
-        // Add element visualization (bounds, padding, margin)
-        quads.extend(inspector.render(view_tree));
-
-        // Add badge
-        if let Some(badge) = inspector.render_badge(10.0, 10.0) {
-            quads.push(badge);
-        }
-
-        // Add help panel
-        let (hx, hy, hw, hh) = inspector.help_panel_bounds(viewport_height);
-        if let Some(panel) = inspector.render_help_panel(hx, hy, hw, hh) {
-            quads.push(panel);
-        }
-
-        let count = quads.len();
-        if count > 0 {
-            let (width, height) = self.state.physical_size;
-            let scale = self.state.scale_factor;
-            let needs_scaling = (scale - 1.0).abs() >= 0.001;
-
-            // Prepare frame uniforms
-            let frame_uniforms = SdfFrameUniforms::without_cursor(
-                [width as f32, height as f32],
-                time,
-            );
-            let frame_uniforms_offset = sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms);
-
-            // Scale and upload instance data
-            if needs_scaling {
-                self.state.scaled_quad_buffer.clear();
-                self.state.scaled_quad_buffer
-                    .extend(quads.iter().map(|i| i.scaled(scale)));
-                queue.write_buffer(
-                    instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_quad_buffer),
-                );
-            } else {
-                queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&quads));
-            }
-
-            // Render pass (blend on top, don't clear)
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Inspector Overlay Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: output_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-
-            render_pass.set_pipeline(sdf_pipeline.pipeline());
-            render_pass.set_bind_group(0, sdf_pipeline.dummy_texture_bind_group(), &[]);
-            render_pass.set_bind_group(1, sdf_pipeline.default_materials_gradients_bind_group(), &[]);
-            render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
-            render_pass.set_vertex_buffer(0, sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-            render_pass.draw(0..6, 0..count as u32);
-        }
-
-        Ok(count)
-    }
-}
 
 #[cfg(test)]
 #[path = "compositor_tests.rs"]

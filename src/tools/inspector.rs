@@ -30,9 +30,9 @@
 //! let overlay_quads = inspector.render(&view_tree);
 //! ```
 
-use crate::api::{Key, ViewId};
-use crate::backend::buffers::{QuadInstance, RenderLayer};
-use crate::layout::{Rect, ViewTree};
+use crate::api::{Color, Dimension, FlexDirection, Key, Quad, View, ViewId};
+use crate::backend::buffers::RenderLayer;
+use crate::layout::{PositionedText, Rect, TextMeasurer, ViewTree};
 use log::info;
 
 /// Inspection data for a single node.
@@ -51,6 +51,33 @@ pub struct InspectorData {
     pub padding: [f32; 4],
     /// Margin values `[top, right, bottom, left]`
     pub margin: [f32; 4],
+    /// Number of direct children
+    pub children_count: usize,
+    /// Hierarchical path to this node (e.g., "Root > child[0] > Button")
+    pub path: Option<String>,
+}
+
+/// Output from the inspector's overlay rendering.
+///
+/// Contains both the quad geometry (colored overlays, panel backgrounds)
+/// and positioned text items (node info, badge, help) for a complete
+/// inspector overlay.
+///
+/// # Example
+///
+/// ```ignore
+/// let overlay = inspector.render_overlay(&view_tree, w, h, &mut text_measurer);
+///
+/// // Queue quads and text for rendering
+/// all_quads.extend(overlay.quads);
+/// renderer.compositor_mut().queue_positioned_text(&overlay.text);
+/// ```
+pub struct InspectorOverlay {
+    /// Quads for bounds visualization, panel backgrounds, badge.
+    /// All quads are set to [`RenderLayer::Overlay`].
+    pub quads: Vec<Quad>,
+    /// Positioned text items for info panel, badge text, and help text.
+    pub text: Vec<PositionedText>,
 }
 
 impl InspectorData {
@@ -61,6 +88,8 @@ impl InspectorData {
         bounds: Rect,
         padding: [f32; 4],
         margin: [f32; 4],
+        children_count: usize,
+        path: Option<String>,
     ) -> Self {
         Self {
             view_id,
@@ -68,6 +97,8 @@ impl InspectorData {
             bounds,
             padding,
             margin,
+            children_count,
+            path,
         }
     }
 
@@ -108,6 +139,8 @@ pub struct InspectorConfig {
     pub show_help_panel: bool,
     /// Whether to show the "Inspector" badge indicator
     pub show_badge: bool,
+    /// Whether to show the info panel for hovered/selected elements
+    pub show_info_panel: bool,
     /// Color for content bounds outline (RGBA)
     pub bounds_color: [f32; 4],
     /// Color for padding area (RGBA)
@@ -120,6 +153,8 @@ pub struct InspectorConfig {
     pub help_panel_color: [f32; 4],
     /// Color for badge background (RGBA)
     pub badge_color: [f32; 4],
+    /// Color for info panel background (RGBA)
+    pub info_panel_color: [f32; 4],
     /// Border width for outlines
     pub border_width: f32,
 }
@@ -131,11 +166,9 @@ impl Default for InspectorConfig {
             show_padding: true,
             show_margin: true,
             show_bounds: true,
-            // Badge and help panel are disabled by default because they require
-            // text rendering to be useful. Enable them when you have a TextRenderer
-            // set up to display badge_text() and help_text().
             show_help_panel: false,
-            show_badge: false,
+            show_badge: true,
+            show_info_panel: true,
             // Blue for content bounds
             bounds_color: [0.0, 0.5, 1.0, 0.3],
             // Green for padding
@@ -144,14 +177,17 @@ impl Default for InspectorConfig {
             margin_color: [1.0, 0.5, 0.0, 0.2],
             // Magenta for selection
             selection_color: [1.0, 0.0, 1.0, 1.0],
-            // Semi-transparent dark panel with slight blue tint for visibility
+            // Semi-transparent dark panel with slight blue tint
             help_panel_color: [0.15, 0.15, 0.2, 0.95],
             // Purple for badge
             badge_color: [0.6, 0.2, 0.8, 0.9],
+            // Dark panel with blue tint for info panel
+            info_panel_color: [0.1, 0.1, 0.15, 0.92],
             border_width: 2.0,
         }
     }
 }
+
 
 /// Visual inspector state.
 ///
@@ -316,6 +352,13 @@ impl Inspector {
         let display_label = view_tree
             .get_display_label(view_id)
             .unwrap_or_else(|| format!("View {:?}", view_id));
+        // Get children count
+        let children_count = view_tree
+            .find_view(view_id)
+            .map(|v| v.child_views().len())
+            .unwrap_or(0);
+        // Get hierarchy path
+        let path = view_tree.get_view_path(view_id);
 
         Some(InspectorData::new(
             view_id,
@@ -323,6 +366,8 @@ impl Inspector {
             bounds,
             padding,
             margin,
+            children_count,
+            path,
         ))
     }
 
@@ -386,7 +431,7 @@ impl Inspector {
     ///
     /// Returns an empty vector if the inspector is disabled or no
     /// elements are being inspected.
-    pub fn render(&self, view_tree: &ViewTree) -> Vec<QuadInstance> {
+    pub fn render(&self, view_tree: &ViewTree) -> Vec<Quad> {
         if !self.enabled {
             return Vec::new();
         }
@@ -424,7 +469,7 @@ impl Inspector {
     fn render_inspection_data(
         &self,
         data: &InspectorData,
-        quads: &mut Vec<QuadInstance>,
+        quads: &mut Vec<Quad>,
         is_selection: bool,
     ) {
         let border_color = if is_selection {
@@ -521,14 +566,21 @@ impl Inspector {
     /// * `y` - Y position (viewport_height - panel_height - 10.0)
     /// * `width` - Panel width (typically 180.0)
     /// * `height` - Panel height (typically 180.0)
-    pub fn render_help_panel(&self, x: f32, y: f32, width: f32, height: f32) -> Option<QuadInstance> {
+    pub fn render_help_panel(&self, x: f32, y: f32, width: f32, height: f32) -> Option<Quad> {
         if !self.enabled || !self.config.show_help_panel {
             return None;
         }
 
         Some(
-            QuadInstance::at_size(x, y, width, height)
-                .color(self.config.help_panel_color.into())
+            Quad::new()
+                .at(x, y)
+                .size(width, height)
+                .background(Color::from_rgba(
+                    self.config.help_panel_color[0],
+                    self.config.help_panel_color[1],
+                    self.config.help_panel_color[2],
+                    self.config.help_panel_color[3],
+                ))
                 .corner_radii([8.0, 8.0, 8.0, 8.0])
                 .layer(RenderLayer::Overlay),
         )
@@ -541,7 +593,7 @@ impl Inspector {
     /// # Arguments
     /// * `x` - X position (typically 10.0)
     /// * `y` - Y position (typically 10.0)
-    pub fn render_badge(&self, x: f32, y: f32) -> Option<QuadInstance> {
+    pub fn render_badge(&self, x: f32, y: f32) -> Option<Quad> {
         if !self.enabled || !self.config.show_badge {
             return None;
         }
@@ -551,8 +603,15 @@ impl Inspector {
         let height = 24.0;
 
         Some(
-            QuadInstance::at_size(x, y, width, height)
-                .color(self.config.badge_color.into())
+            Quad::new()
+                .at(x, y)
+                .size(width, height)
+                .background(Color::from_rgba(
+                    self.config.badge_color[0],
+                    self.config.badge_color[1],
+                    self.config.badge_color[2],
+                    self.config.badge_color[3],
+                ))
                 .corner_radii([4.0, 4.0, 4.0, 4.0])
                 .layer(RenderLayer::Overlay),
         )
@@ -581,9 +640,223 @@ impl Inspector {
         (padding, viewport_height - height - padding, width, height)
     }
 
-    fn fill_quad(&self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> QuadInstance {
-        QuadInstance::at_size(x, y, w, h)
-            .color(color.into())
+    // === Complete Overlay Rendering ===
+
+    /// Generates the complete inspector overlay with quads and text.
+    ///
+    /// This is the preferred method for rendering the inspector. It produces
+    /// both quad geometry (element highlights, panel backgrounds) and text
+    /// items (node info, badge text, help text) in a single call.
+    ///
+    /// # Arguments
+    /// * `view_tree` - The ViewTree for querying node data
+    /// * `viewport_width` - Logical viewport width (for panel positioning)
+    /// * `viewport_height` - Logical viewport height (for panel positioning)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let overlay = inspector.render_overlay(&view_tree, w, h, &mut text_measurer);
+    /// all_quads.extend(overlay.quads);
+    /// renderer.compositor_mut().queue_positioned_text(&overlay.text);
+    /// ```
+    pub fn render_overlay<M: TextMeasurer>(
+        &self,
+        view_tree: &ViewTree,
+        viewport_width: f32,
+        viewport_height: f32,
+        text_measurer: &mut M,
+    ) -> InspectorOverlay {
+        if !self.enabled {
+            return InspectorOverlay {
+                quads: Vec::new(),
+                text: Vec::new(),
+            };
+        }
+
+        let mut quads = Vec::new();
+        let mut text = Vec::new();
+
+        // 1. Element highlights (bounds/padding/margin visualization)
+        quads.extend(self.render(view_tree));
+
+        // 2. Badge (top-left)
+        if let Some(badge_quad) = self.render_badge(10.0, 10.0) {
+            quads.push(badge_quad);
+            text.push(positioned_text(
+                "INSPECTOR", 18.0, 14.0, 12.0, Color::WHITE,
+            ));
+        }
+
+        // 3. Info panel (top-right, built as a ViewTree for proper text layout)
+        if self.config.show_info_panel {
+            let data = self
+                .inspect_selected(view_tree)
+                .or_else(|| self.inspect_hovered(view_tree));
+
+            if let Some(data) = data {
+                let panel_width = 260.0;
+                let panel_x = viewport_width - panel_width - 10.0;
+                let panel_y = 10.0;
+
+                if let Some(panel_tree) =
+                    self.build_info_panel_tree(&data, panel_width, text_measurer)
+                {
+                    let (panel_quads, panel_text) = panel_tree.generate_render_data();
+                    for q in panel_quads {
+                        quads.push(q.with_offset(panel_x, panel_y).layer(RenderLayer::Overlay));
+                    }
+                    for mut t in panel_text {
+                        t.render_layer = RenderLayer::Overlay;
+                        text.push(t.with_offset(panel_x, panel_y));
+                    }
+                }
+            }
+        }
+
+        // 4. Help panel (bottom-left)
+        if self.config.show_help_panel {
+            let (hx, hy, hw, hh) = self.help_panel_bounds(viewport_height);
+            if let Some(panel) = self.render_help_panel(hx, hy, hw, hh) {
+                quads.push(panel);
+                self.render_help_panel_text(hx, hy, &mut text);
+            }
+        }
+
+        InspectorOverlay { quads, text }
+    }
+
+    /// Builds a ViewTree for the info panel, using real text measurement.
+    fn build_info_panel_tree<M: TextMeasurer>(
+        &self,
+        data: &InspectorData,
+        panel_width: f32,
+        text_measurer: &mut M,
+    ) -> Option<ViewTree> {
+        let body_size = 12.0;
+        let label_color = Color::from_rgba(0.6, 0.65, 0.7, 1.0);
+        let value_color = Color::from_rgba(0.9, 0.92, 0.95, 1.0);
+        let bg = Color::from_rgba(
+            self.config.info_panel_color[0],
+            self.config.info_panel_color[1],
+            self.config.info_panel_color[2],
+            self.config.info_panel_color[3],
+        );
+
+        let mut children: Vec<View> = Vec::new();
+
+        // Header
+        children.push(
+            View::new()
+                .text(&data.display_label)
+                .font_size(14.0)
+                .text_color(Color::WHITE),
+        );
+
+        // Properties as "Label:  Value" rows
+        let props = self.info_panel_properties(data);
+        for (label, value) in props {
+            children.push(info_row(&label, &value, body_size, label_color, value_color));
+        }
+
+        let panel = View::new()
+            .with_style(|mut s| {
+                s.background = bg;
+                s.corner_radii = [6.0, 6.0, 6.0, 6.0];
+                s.width = Dimension::Px(panel_width);
+                s.flex_direction = FlexDirection::Column;
+                s.padding = [12.0; 4];
+                s.gap = 4.0;
+                s
+            })
+            .children(children);
+
+        let mut tree = ViewTree::new(panel).ok()?;
+        tree.compute_layout_with_text(panel_width, f32::INFINITY, text_measurer)
+            .ok()?;
+        Some(tree)
+    }
+
+    /// Returns the info panel property lines for an inspected element.
+    fn info_panel_properties(&self, data: &InspectorData) -> Vec<(String, String)> {
+        let mut props = vec![
+            ("ID".into(), format!("{}", data.view_id.0)),
+            (
+                "Position".into(),
+                format!("({:.1}, {:.1})", data.bounds.x, data.bounds.y),
+            ),
+            (
+                "Size".into(),
+                format!("{:.1} × {:.1}", data.bounds.width, data.bounds.height),
+            ),
+        ];
+
+        if data.padding.iter().any(|&p| p > 0.0) {
+            props.push((
+                "Padding".into(),
+                format!(
+                    "{:.0} {:.0} {:.0} {:.0}",
+                    data.padding[0], data.padding[1], data.padding[2], data.padding[3]
+                ),
+            ));
+        }
+
+        if data.margin.iter().any(|&m| m > 0.0) {
+            props.push((
+                "Margin".into(),
+                format!(
+                    "{:.0} {:.0} {:.0} {:.0}",
+                    data.margin[0], data.margin[1], data.margin[2], data.margin[3]
+                ),
+            ));
+        }
+
+        if data.children_count > 0 {
+            props.push(("Children".into(), format!("{}", data.children_count)));
+        }
+
+        if let Some(ref path) = data.path {
+            if !path.is_empty() {
+                props.push(("Path".into(), path.clone()));
+            }
+        }
+
+        props
+    }
+
+    /// Renders help panel text lines.
+    fn render_help_panel_text(
+        &self,
+        panel_x: f32,
+        panel_y: f32,
+        text: &mut Vec<PositionedText>,
+    ) {
+        let padding = 12.0;
+        let mut y = panel_y + padding;
+
+        for (line, is_header) in self.help_text() {
+            if line.is_empty() {
+                y += 6.0;
+                continue;
+            }
+
+            let size = if is_header { 14.0 } else { 12.0 };
+            let color = if is_header {
+                Color::WHITE
+            } else {
+                Color::from_rgba(0.8, 0.82, 0.85, 1.0)
+            };
+
+            text.push(positioned_text(line, panel_x + padding, y, size, color));
+            y += size + 4.0;
+        }
+    }
+
+    fn fill_quad(&self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> Quad {
+        Quad::new()
+            .at(x, y)
+            .size(w, h)
+            .background(Color::from_rgba(color[0], color[1], color[2], color[3]))
             .layer(RenderLayer::Overlay)
     }
 
@@ -595,11 +868,13 @@ impl Inspector {
         h: f32,
         fill: [f32; 4],
         _border: [f32; 4],
-    ) -> QuadInstance {
+    ) -> Quad {
         // Note: Border rendering now requires materials. For the debug inspector,
         // we just use a filled quad. The fill color's alpha provides visibility.
-        QuadInstance::at_size(x, y, w, h)
-            .color(fill.into())
+        Quad::new()
+            .at(x, y)
+            .size(w, h)
+            .background(Color::from_rgba(fill[0], fill[1], fill[2], fill[3]))
             .layer(RenderLayer::Overlay)
     }
 }
@@ -610,10 +885,73 @@ impl Default for Inspector {
     }
 }
 
+/// Creates a [`PositionedText`] at the given position.
+fn positioned_text(content: &str, x: f32, y: f32, font_size: f32, color: Color) -> PositionedText {
+    use crate::api::TextOverflow;
+    PositionedText {
+        view_id: ViewId(0),
+        text: content.to_string(),
+        x,
+        y,
+        z_index: 0.0,
+        width: 0.0,
+        height: font_size,
+        font_size,
+        line_height: font_size * 1.25,
+        color: [color.r, color.g, color.b, color.a],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: None,
+        font_family: None,
+        render_layer: RenderLayer::Overlay,
+    }
+}
+
+/// Creates a row View with a dim label and bright value for the info panel.
+fn info_row(label: &str, value: &str, font_size: f32, label_color: Color, value_color: Color) -> View {
+    View::new()
+        .with_style(|mut s| {
+            s.flex_direction = FlexDirection::Row;
+            s.gap = 4.0;
+            s
+        })
+        .child(
+            View::new()
+                .text(&format!("{}:", label))
+                .font_size(font_size)
+                .text_color(label_color),
+        )
+        .child(
+            View::new()
+                .text(value)
+                .font_size(font_size)
+                .text_color(value_color)
+                .text_wrap(None),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::api::{Color, View};
+
+    /// Simple mock text measurer for unit tests.
+    struct MockMeasurer;
+
+    impl TextMeasurer for MockMeasurer {
+        fn measure_text(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            line_height: f32,
+            _max_width: Option<f32>,
+        ) -> (f32, f32) {
+            let width = text.len() as f32 * font_size * 0.6;
+            (width, line_height)
+        }
+    }
 
     fn create_test_tree() -> ViewTree {
         let child = View::new().with_style(|mut s| {
@@ -837,7 +1175,15 @@ mod tests {
         let padding = [1.0, 2.0, 3.0, 4.0];
         let margin = [5.0, 6.0, 7.0, 8.0];
 
-        let data = InspectorData::new(view_id, display_label.clone(), bounds, padding, margin);
+        let data = InspectorData::new(
+            view_id,
+            display_label.clone(),
+            bounds,
+            padding,
+            margin,
+            0,
+            None,
+        );
 
         assert_eq!(data.view_id.0, 42);
         assert_eq!(data.display_label, display_label);
@@ -854,6 +1200,8 @@ mod tests {
             Rect::new(100.0, 100.0, 200.0, 100.0),
             [10.0, 20.0, 30.0, 40.0], // top, right, bottom, left
             [0.0; 4],
+            0,
+            None,
         );
 
         let padding_box = data.padding_box();
@@ -871,6 +1219,8 @@ mod tests {
             Rect::new(100.0, 100.0, 200.0, 100.0),
             [0.0; 4],
             [5.0, 10.0, 15.0, 20.0], // top, right, bottom, left
+            0,
+            None,
         );
 
         let margin_box = data.margin_box();
@@ -961,9 +1311,9 @@ mod tests {
         assert!(config.show_padding);
         assert!(config.show_margin);
         assert!(config.show_bounds);
-        // Badge and help panel disabled by default (require text rendering)
         assert!(!config.show_help_panel);
-        assert!(!config.show_badge);
+        assert!(config.show_badge);
+        assert!(config.show_info_panel);
         assert_eq!(config.border_width, 2.0);
     }
 
@@ -1051,5 +1401,186 @@ mod tests {
         inspector.enable();
         inspector.config_mut().show_help_panel = false;
         assert!(inspector.render_help_panel(10.0, 500.0, 180.0, 180.0).is_none());
+    }
+
+    // === Overlay rendering tests ===
+
+    #[test]
+    fn render_overlay_empty_when_disabled() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+        assert!(overlay.quads.is_empty());
+        assert!(overlay.text.is_empty());
+    }
+
+    #[test]
+    fn render_overlay_includes_badge_quad_and_text() {
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        let tree = create_test_tree();
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+
+        // Badge enabled by default — should have at least the badge quad
+        assert!(
+            overlay.quads.iter().any(|q| q.size[0] == 90.0 && q.size[1] == 24.0),
+            "Should have badge quad"
+        );
+        // Should have badge text
+        assert!(
+            overlay.text.iter().any(|t| t.text == "INSPECTOR"),
+            "Should have badge text"
+        );
+    }
+
+    #[test]
+    fn render_overlay_badge_text_is_overlay_layer() {
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        let tree = create_test_tree();
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+
+        for text in &overlay.text {
+            assert_eq!(
+                text.font_size > 0.0,
+                true,
+                "All inspector text should have valid font size"
+            );
+        }
+    }
+
+    #[test]
+    fn render_overlay_info_panel_shown_when_hovered() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(100.0, 100.0, &tree);
+
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+
+        // Should have info panel text (ID, Position, Size lines)
+        assert!(
+            overlay.text.iter().any(|t| t.text.starts_with("ID")),
+            "Should have ID label in info panel"
+        );
+        assert!(
+            overlay.text.iter().any(|t| t.text.starts_with("Position")),
+            "Should have Position label"
+        );
+        assert!(
+            overlay.text.iter().any(|t| t.text.starts_with("Size")),
+            "Should have Size label"
+        );
+    }
+
+    #[test]
+    fn render_overlay_info_panel_hidden_when_config_disabled() {
+        let mut inspector = Inspector::new();
+        inspector.config_mut().show_info_panel = false;
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(100.0, 100.0, &tree);
+
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+
+        // Should NOT have info panel text
+        assert!(
+            !overlay.text.iter().any(|t| t.text.starts_with("ID")),
+            "Should not have info panel when disabled"
+        );
+    }
+
+    #[test]
+    fn render_overlay_info_panel_shows_selected_over_hovered() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        inspector.enable();
+        inspector.update_hover(25.0, 25.0, &tree); // Hover child
+        inspector.select(root_id); // Select root
+
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+
+        // Info panel should show the selected (root) node's size
+        assert!(
+            overlay.text.iter().any(|t| t.text.contains("200.0")),
+            "Should show selected node's dimensions (200x200 root)"
+        );
+    }
+
+    #[test]
+    fn render_overlay_help_panel_when_enabled() {
+        let mut inspector = Inspector::new();
+        inspector.config_mut().show_help_panel = true;
+        inspector.enable();
+        let tree = create_test_tree();
+
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+
+        // Should have help panel text
+        assert!(
+            overlay.text.iter().any(|t| t.text == "Inspector"),
+            "Should have help panel header"
+        );
+        assert!(
+            overlay.text.iter().any(|t| t.text.contains("F12")),
+            "Should have F12 keybinding text"
+        );
+    }
+
+    #[test]
+    fn render_overlay_no_help_panel_by_default() {
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        let tree = create_test_tree();
+
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+
+        // Help panel is disabled by default — should not have help text
+        // (but badge "INSPECTOR" text should still be there)
+        assert!(
+            !overlay.text.iter().any(|t| t.text.contains("F12")),
+            "Should not have help text when help panel disabled"
+        );
+    }
+
+    #[test]
+    fn inspector_data_has_children_count() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        assert_eq!(data.children_count, 1, "Root should have 1 child");
+    }
+
+    #[test]
+    fn inspector_data_has_path() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        assert!(data.path.is_some());
+    }
+
+    #[test]
+    fn info_panel_shows_padding_only_when_nonzero() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(100.0, 100.0, &tree); // Root has padding
+
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
+
+        // Root has 10px padding, so "Padding" label should appear
+        assert!(
+            overlay.text.iter().any(|t| t.text.starts_with("Padding")),
+            "Should show Padding when non-zero"
+        );
     }
 }

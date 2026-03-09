@@ -60,6 +60,7 @@ pub struct TextBuilder<'c> {
     clip_bounds: Option<[f32; 4]>,
     vibrant: Option<VibrantTextConfig>,
     font_family: Option<String>,
+    render_layer: RenderLayer,
 }
 
 impl<'c> TextBuilder<'c> {
@@ -81,6 +82,7 @@ impl<'c> TextBuilder<'c> {
             clip_bounds: None,
             vibrant: None,
             font_family: None,
+            render_layer: RenderLayer::Background,
         }
     }
 
@@ -480,6 +482,19 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Sets the render layer for this text.
+    ///
+    /// Controls when this text is rendered relative to other content:
+    /// - [`RenderLayer::Background`] — before backdrop blur (default)
+    /// - [`RenderLayer::Foreground`] — after backdrop blur
+    /// - [`RenderLayer::Overlay`] — always on top (inspector, tooltips)
+    #[inline]
+    #[must_use]
+    pub fn layer(mut self, layer: RenderLayer) -> Self {
+        self.render_layer = layer;
+        self
+    }
+
     /// Creates a base TextStyle from current color.
     fn make_base_style(&self) -> TextStyle {
         TextStyle::new().fill(self.color.into())
@@ -510,7 +525,7 @@ impl<'c> TextBuilder<'c> {
             style: self.style,
             clip_bounds: self.clip_bounds,
             vibrant: self.vibrant,
-            render_layer: RenderLayer::Background,
+            render_layer: self.render_layer,
             font_family: self.font_family,
         });
     }
@@ -805,5 +820,41 @@ mod tests {
         assert!((style.transform.rotation - 0.1).abs() < 0.001);
         assert_eq!(style.transform.scale, (1.2, 1.2));
         assert_eq!(style.transform.origin, (5.0, 10.0));
+    }
+
+    #[test]
+    fn text_builder_layer_defaults_to_background() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Default layer").queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.render_layer, RenderLayer::Background);
+    }
+
+    #[test]
+    fn text_builder_layer_sets_render_layer() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Overlay text")
+            .layer(RenderLayer::Overlay)
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.render_layer, RenderLayer::Overlay);
+    }
+
+    #[test]
+    fn text_builder_layer_foreground() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Foreground")
+            .layer(RenderLayer::Foreground)
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.render_layer, RenderLayer::Foreground);
     }
 }

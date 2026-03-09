@@ -111,6 +111,7 @@ fn generate_quads_recursive(
                 position: [x, y, effective_z],
                 size: [width, height],
                 style: quad_style,
+                render_layer: Default::default(),
             },
         ));
     }
@@ -165,6 +166,7 @@ fn generate_outline_quad(
                 style: Style::new()
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
+                render_layer: Default::default(),
             },
         ));
     }
@@ -257,6 +259,7 @@ fn generate_clipped_quads_recursive(
             position: [x, y, effective_z],
             size: [width, height],
             style: quad_style,
+            render_layer: Default::default(),
         };
 
         quads.push((effective_z, current_clip, quad));
@@ -321,6 +324,7 @@ fn generate_animated_outline_quad(
                 style: Style::new()
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
+                render_layer: Default::default(),
             },
         ));
     }
@@ -448,6 +452,7 @@ fn generate_animated_quads_recursive(
                 position: [x, y, effective_z],
                 size: [width, height],
                 style: effective_style,
+                render_layer: Default::default(),
             },
         ));
     }
@@ -599,6 +604,7 @@ fn generate_animated_clipped_quads_recursive(
                 style: Style::new()
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
+                render_layer: Default::default(),
             },
         ));
     }
@@ -619,6 +625,7 @@ fn generate_animated_clipped_quads_recursive(
                 position: [x, y, effective_z],
                 size: [width, height],
                 style: effective_style,
+                render_layer: Default::default(),
             },
         ));
     }

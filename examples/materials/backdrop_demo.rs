@@ -212,8 +212,8 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
     let status_indicator = View::new()
         .with_style(|mut s| {
             s.position = Position::Absolute;
-            s.inset_top = Some(20.0);
-            s.inset_right = Some(20.0);
+            s.inset_top = Dimension::Px(20.0);
+            s.inset_right = Dimension::Px(20.0);
             s.width = Dimension::Px(100.0);
             s.height = Dimension::Px(40.0);
             s.background = Color::from_rgba(0.2, 0.8, 0.4, 0.9);
@@ -439,21 +439,19 @@ impl ApplicationHandler for BackdropApp {
                     .map(|tree| tree.generate_quads())
                     .unwrap_or_default();
 
-                // Add inspector overlay if enabled
+                // Add inspector overlay (quads + text) if enabled
                 #[cfg(feature = "dev-tools")]
                 let foreground = {
                     let mut fg = foreground;
                     if let Some(view_tree) = &self.view_tree {
-                        if self.inspector.is_enabled() {
-                            fg.extend(self.inspector.render(view_tree));
-                            if let Some(badge) = self.inspector.render_badge(10.0, 10.0) {
-                                fg.push(badge);
-                            }
-                            let (hx, hy, hw, hh) = self.inspector.help_panel_bounds(height);
-                            if let Some(panel) = self.inspector.render_help_panel(hx, hy, hw, hh) {
-                                fg.push(panel);
-                            }
-                        }
+                        let text_measurer = renderer.compositor_mut().text_renderer_mut().unwrap();
+                        let overlay =
+                            self.inspector
+                                .render_overlay(view_tree, width, height, text_measurer);
+                        fg.extend(overlay.quads);
+                        renderer
+                            .compositor_mut()
+                            .queue_positioned_text(&overlay.text);
                     }
                     fg
                 };

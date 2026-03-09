@@ -424,6 +424,7 @@ fn compositor_queue_positioned_text() {
             outline: None,
             vibrant: None,
             font_family: None,
+            render_layer: Default::default(),
         },
         PositionedText {
             view_id: view2.id(),
@@ -442,6 +443,7 @@ fn compositor_queue_positioned_text() {
             outline: None,
             vibrant: None,
             font_family: None,
+            render_layer: Default::default(),
         },
     ];
 
@@ -515,6 +517,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         outline: None,
         vibrant: None,
         font_family: None,
+        render_layer: Default::default(),
     }];
 
     compositor.queue_positioned_text(&positioned_text);

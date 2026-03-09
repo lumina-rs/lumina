@@ -54,6 +54,8 @@ fn positioned_text_construction() {
         shadow: None,
         outline: None,
         vibrant: None,
+        font_family: None,
+        render_layer: Default::default(),
     };
 
     assert_eq!(text.text, "Hello");
@@ -81,6 +83,8 @@ fn positioned_text_with_offset() {
         shadow: None,
         outline: None,
         vibrant: None,
+        font_family: None,
+        render_layer: Default::default(),
     };
 
     let offset_text = text.with_offset(25.0, 15.0);
@@ -123,6 +127,8 @@ fn golden_positioned_text_only() {
         shadow: None,
         outline: None,
         vibrant: None,
+        font_family: None,
+        render_layer: Default::default(),
     }];
 
     // Queue text (this is what Frame.positioned_text does)
@@ -198,6 +204,8 @@ fn golden_quads_with_positioned_text() {
         shadow: None,
         outline: None,
         vibrant: None,
+        font_family: None,
+        render_layer: Default::default(),
     }];
 
     // Queue text first (this is what Frame.add_render_data does)
@@ -258,6 +266,8 @@ fn golden_positioned_text_z_ordering() {
             shadow: None,
             outline: None,
             vibrant: None,
+            font_family: None,
+            render_layer: Default::default(),
         },
         // Foreground label (should be on top)
         PositionedText {
@@ -276,6 +286,8 @@ fn golden_positioned_text_z_ordering() {
             shadow: None,
             outline: None,
             vibrant: None,
+            font_family: None,
+            render_layer: Default::default(),
         },
     ];
 
@@ -338,6 +350,8 @@ fn golden_positioned_text_styled() {
             )),
             outline: None,
             vibrant: None,
+            font_family: None,
+            render_layer: Default::default(),
         },
         // Text with outline
         PositionedText {
@@ -356,6 +370,8 @@ fn golden_positioned_text_styled() {
             shadow: None,
             outline: Some(TextOutline::new(Color::from_rgba(0.0, 0.0, 0.0, 1.0), 2.0)),
             vibrant: None,
+            font_family: None,
+            render_layer: Default::default(),
         },
     ];
 

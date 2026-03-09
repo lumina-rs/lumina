@@ -101,13 +101,15 @@
 
 mod hot_reload;
 mod inspector;
+mod inspector_protocol;
 mod physics_recorder;
 mod style_cache;
 mod style_format;
 mod timeline_overlay;
 
 pub use hot_reload::{HotReloadError, HotReloader};
-pub use inspector::{Inspector, InspectorConfig, InspectorData};
+pub use inspector::{Inspector, InspectorConfig, InspectorData, InspectorOverlay};
+pub use inspector_protocol::{InspectorCommand, InspectorEvent, WidgetSnapshot};
 pub use physics_recorder::{
     PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo, SpringSnapshot,
     MAX_SPRINGS,

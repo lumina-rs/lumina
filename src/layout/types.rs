@@ -348,6 +348,8 @@ pub struct PositionedText {
     pub vibrant: Option<VibrantTextConfig>,
     /// Font family name for this text (None = system default).
     pub font_family: Option<String>,
+    /// Render layer for compositing order.
+    pub render_layer: crate::backend::buffers::RenderLayer,
 }
 
 impl PositionedText {
@@ -738,6 +740,7 @@ mod tests {
             outline: None,
             vibrant: None,
             font_family: Some("Inter".to_string()),
+            render_layer: Default::default(),
         };
 
         let offset = text.with_offset(50.0, 100.0);

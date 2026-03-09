@@ -67,6 +67,14 @@ pub struct Quad {
 
     /// Visual styling (background, border, shadow, effects, etc.).
     pub style: Style,
+
+    /// Render layer for compositing order.
+    ///
+    /// Controls when this quad renders relative to backdrop blur passes:
+    /// - [`RenderLayer::Background`] — before backdrop blur (default)
+    /// - [`RenderLayer::Foreground`] — after backdrop blur
+    /// - [`RenderLayer::Overlay`] — always on top (inspector, tooltips, dropdowns)
+    pub render_layer: crate::backend::buffers::RenderLayer,
 }
 
 impl Default for Quad {
@@ -84,6 +92,7 @@ impl Quad {
             position: [0.0, 0.0, 0.0],
             size: [100.0, 100.0],
             style: Style::new(),
+            render_layer: crate::backend::buffers::RenderLayer::Background,
         }
     }
 
@@ -135,6 +144,18 @@ impl Quad {
     #[inline]
     pub fn z(mut self, z: f32) -> Self {
         self.position[2] = z;
+        self
+    }
+
+    /// Sets the render layer for compositing order.
+    ///
+    /// Controls when this quad renders relative to backdrop blur passes:
+    /// - [`RenderLayer::Background`] — before backdrop blur (default)
+    /// - [`RenderLayer::Foreground`] — after backdrop blur
+    /// - [`RenderLayer::Overlay`] — always on top (inspector, tooltips, dropdowns)
+    #[inline]
+    pub fn layer(mut self, layer: crate::backend::buffers::RenderLayer) -> Self {
+        self.render_layer = layer;
         self
     }
 
@@ -605,6 +626,7 @@ impl Quad {
             texture_layer: self.style.texture_layer,
             polygon_id,
         }
+        .layer(self.render_layer)
     }
 }
 
@@ -659,6 +681,7 @@ impl Quad {
             texture_layer: self.style.texture_layer,
             polygon_id: 0,
         }
+        .layer(self.render_layer)
     }
 }
 
