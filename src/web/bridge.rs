@@ -170,7 +170,7 @@ impl LuminaApp {
             context.queue_arc(),
             width,
             height,
-            context.surface_format(),
+            context.render_format(),
             scale_factor,
         )
         .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
@@ -647,7 +647,10 @@ impl LuminaApp {
 
         let view = surface_texture
             .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+            .create_view(&wgpu::TextureViewDescriptor {
+                format: Some(self.context.render_format()),
+                ..Default::default()
+            });
 
         // Create command encoder
         let mut encoder = self

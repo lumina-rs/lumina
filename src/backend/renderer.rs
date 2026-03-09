@@ -209,6 +209,8 @@ pub struct Renderer<'window> {
     surface: wgpu::Surface<'window>,
     surface_config: wgpu::SurfaceConfiguration,
     surface_caps: wgpu::SurfaceCapabilities,
+    /// Format used for render pass views (always sRGB for correct gamma).
+    render_format: wgpu::TextureFormat,
 
     // Delegate all rendering to Compositor
     compositor: Compositor,
@@ -349,6 +351,12 @@ impl<'window> Renderer<'window> {
             .copied()
             .unwrap_or(surface_caps.formats[0]);
 
+        // Ensure we always render to an sRGB view for correct gamma.
+        // On native, the surface format is typically already sRGB (e.g. Bgra8UnormSrgb).
+        // On web, WebGPU only offers non-sRGB formats (e.g. Bgra8Unorm),
+        // so we add the sRGB variant as a view format and render to that.
+        let render_format = surface_format.add_srgb_suffix();
+
         // Select the best available present mode
         let actual_present_mode = presentation_mode.select_best(&surface_caps);
 
@@ -359,7 +367,11 @@ impl<'window> Renderer<'window> {
             height,
             present_mode: actual_present_mode,
             alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
+            view_formats: if render_format != surface_format {
+                vec![render_format]
+            } else {
+                vec![]
+            },
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
@@ -379,7 +391,7 @@ impl<'window> Renderer<'window> {
             builder = builder.with_feedback();
         }
 
-        let mut compositor = builder.build(device.clone(), queue.clone(), surface_format)?;
+        let mut compositor = builder.build(device.clone(), queue.clone(), render_format)?;
 
         // Enable automatic occlusion culling by default
         // This automatically skips rendering quads that are fully hidden behind opaque quads
@@ -396,6 +408,7 @@ impl<'window> Renderer<'window> {
             surface,
             surface_config,
             surface_caps,
+            render_format,
             compositor,
             textures,
             presentation_mode,
@@ -894,7 +907,10 @@ impl<'window> Renderer<'window> {
         let output = self.surface.get_current_texture()?;
         let view = output
             .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+            .create_view(&wgpu::TextureViewDescriptor {
+                format: Some(self.render_format),
+                ..Default::default()
+            });
 
         Ok(Frame {
             renderer: self,

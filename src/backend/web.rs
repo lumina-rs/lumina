@@ -28,6 +28,8 @@ pub struct WebContext {
     queue: Arc<wgpu::Queue>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
+    /// Format used for render pass views (always sRGB for correct gamma).
+    render_format: wgpu::TextureFormat,
 }
 
 impl WebContext {
@@ -114,6 +116,9 @@ impl WebContext {
             .copied()
             .unwrap_or(surface_caps.formats[0]);
 
+        // Ensure sRGB rendering for correct gamma (WebGPU often only offers non-sRGB surfaces)
+        let render_format = surface_format.add_srgb_suffix();
+
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
@@ -121,7 +126,11 @@ impl WebContext {
             height: height.max(1),
             present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
+            view_formats: if render_format != surface_format {
+                vec![render_format]
+            } else {
+                vec![]
+            },
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
@@ -132,6 +141,7 @@ impl WebContext {
             queue: Arc::new(queue),
             surface,
             surface_config,
+            render_format,
         })
     }
 
@@ -165,9 +175,17 @@ impl WebContext {
         &self.surface
     }
 
-    /// Get the surface format.
+    /// Get the surface format (the actual swap chain format).
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_config.format
+    }
+
+    /// Get the render format (sRGB variant used for render pass views).
+    ///
+    /// Use this when creating compositors and render pipelines to ensure
+    /// correct gamma on all platforms.
+    pub fn render_format(&self) -> wgpu::TextureFormat {
+        self.render_format
     }
 
     /// Get canvas dimensions in physical pixels.
