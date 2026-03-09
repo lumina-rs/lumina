@@ -163,6 +163,53 @@ impl ViewTree {
         Some(handler(event))
     }
 
+    fn call_focus_handler<'a, F>(
+        &'a self,
+        view_id: ViewId,
+        get_handler: F,
+    ) -> Option<EventResult>
+    where
+        F: Fn(
+            &'a crate::api::EventHandlers,
+        ) -> Option<&'a Box<dyn Fn() -> EventResult + 'static>>,
+    {
+        let view = self.find_view_recursive(&self.root, view_id)?;
+        let handlers = view.handlers.as_ref()?;
+        let handler = get_handler(handlers)?;
+        Some(handler())
+    }
+
+    /// Update focus, firing `on_blur` on the old view and `on_focus` on the new.
+    fn change_focus(
+        &self,
+        state: &mut super::InteractionContext,
+        new_key: Option<std::borrow::Cow<'static, str>>,
+    ) {
+        let old_key = state.focused().map(|k| k.to_owned());
+        let new_key_str = new_key.as_deref();
+
+        // Skip if focus didn't actually change
+        if old_key.as_deref() == new_key_str {
+            return;
+        }
+
+        // Fire on_blur for the previously focused view
+        if let Some(ref old) = old_key
+            && let Some(old_id) = self.find_view_by_key(old)
+        {
+            let _ = self.call_focus_handler(old_id, |h| h.on_blur.as_ref());
+        }
+
+        // Fire on_focus for the newly focused view
+        if let Some(ref new) = new_key_str
+            && let Some(new_id) = self.find_view_by_key(new)
+        {
+            let _ = self.call_focus_handler(new_id, |h| h.on_focus.as_ref());
+        }
+
+        state.set_focused(new_key);
+    }
+
     // ==========================================================================
     // Event Handling
     // ==========================================================================
@@ -297,11 +344,11 @@ impl ViewTree {
             }
         }
 
-        // Set focus by key
+        // Set focus by key (fires on_blur/on_focus callbacks)
         if let Some(view) = self.find_view_recursive(&self.root, view_id)
             && let Some(key) = view.get_key()
         {
-            state.set_focused(Some(key.to_owned()));
+            self.change_focus(state, Some(key.to_owned().into()));
         }
         state.set_focus_visible(false);
 
@@ -508,11 +555,11 @@ impl ViewTree {
         {
             state.set_focus_visible(true);
             if let Some(next_id) = self.focus_next(state, modifiers.shift) {
-                // Update external state with new focus
+                // Update external state with new focus (fires on_blur/on_focus)
                 if let Some(view) = self.find_view_recursive(&self.root, next_id)
                     && let Some(key) = view.get_key()
                 {
-                    state.set_focused(Some(key.to_owned()));
+                    self.change_focus(state, Some(key.to_owned().into()));
                 }
                 return true;
             }
@@ -540,10 +587,11 @@ impl ViewTree {
                 && let Some(next_id) = self.navigate_in_group_from(focused_id, dir)
             {
                 state.set_focus_visible(true);
+                // Update focus (fires on_blur/on_focus callbacks)
                 if let Some(view) = self.find_view_recursive(&self.root, next_id)
                     && let Some(key) = view.get_key()
                 {
-                    state.set_focused(Some(key.to_owned()));
+                    self.change_focus(state, Some(key.to_owned().into()));
                 }
                 return true;
             }
