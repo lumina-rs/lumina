@@ -1016,6 +1016,12 @@ impl<'window> Renderer<'window> {
         self.interaction_state
             .init_animations_from_tree(tree, crate::Transition::SMOOTH);
 
+        // Also initialize for overlay trees (dropdowns, modals, tooltips)
+        for overlay in tree.overlays() {
+            self.interaction_state
+                .init_animations_from_tree(&overlay.tree, crate::Transition::SMOOTH);
+        }
+
         Ok(())
     }
 
