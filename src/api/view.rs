@@ -576,7 +576,7 @@ impl View {
     #[inline]
     pub fn text_color(mut self, color: Color) -> Self {
         let tc = self.text_content.get_or_insert_with(TextContent::default);
-        tc.color = color;
+        tc.color = Some(color);
         self
     }
 
@@ -1654,7 +1654,7 @@ mod tests {
         let red = Color::from_rgb(1.0, 0.0, 0.0);
         let view = View::new().text("Test").text_color(red);
         let tc = view.text_content().expect("should have text content");
-        assert_eq!(tc.color, red);
+        assert_eq!(tc.color, Some(red));
     }
 
     #[test]
@@ -2191,7 +2191,7 @@ mod tests {
         let tc = view.text_content().expect("should have text content");
         assert_eq!(tc.text, "Styled Button");
         assert!((tc.font_size - 22.0).abs() < 0.001);
-        assert_eq!(tc.color, Color::WHITE);
+        assert_eq!(tc.color, Some(Color::WHITE));
         assert_eq!(tc.align, TextAlign::Center);
         assert!(tc.shadow.is_some());
         assert!(tc.outline.is_some());

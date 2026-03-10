@@ -12,24 +12,59 @@ use super::types::{PositionedText, Rect};
 use super::view_tree::ViewTree;
 use super::view_tree_render;
 
-/// Resolves the effective text color for a view, applying style overrides if present.
+/// Resolves the effective text color for a view with inheritance.
 ///
-/// When an `InteractionContext` is provided, this checks `compute_effective_style`
-/// for a `text_color` override (e.g., from `hover_style`). Falls back to the
-/// raw `TextContent::color`.
+/// Priority order:
+/// 1. Style override from hover/pressed/focused state (`hover_style().text_color()`)
+/// 2. Explicit `TextContent::color` set via `View::text_color()`
+/// 3. Inherited color from nearest ancestor (threaded through recursion)
+/// 4. `Color::BLACK` as final fallback
 fn resolve_text_color(
     tree: &ViewTree,
     view: &View,
     tc: &TextContent,
     state: Option<&InteractionContext>,
+    inherited: Option<Color>,
 ) -> Color {
+    // 1. Style override (hover/pressed/focused)
     if let Some(state) = state {
         let effective_style = tree.compute_effective_style(view, state);
         if let Some(color) = effective_style.text_color {
             return color;
         }
     }
-    tc.color
+    // 2. Explicit color on this view's TextContent
+    if let Some(color) = tc.color {
+        return color;
+    }
+    // 3. Inherited from ancestor, or 4. BLACK fallback
+    inherited.unwrap_or(Color::BLACK)
+}
+
+/// Resolves the text color that this view contributes to its descendants.
+///
+/// A view provides an inherited text color if it has a `text_color` on its
+/// `Style` (including hover/pressed overrides). Views without text content
+/// can still set `Style::text_color()` to provide color to descendants.
+fn resolve_inherited_text_color(
+    tree: &ViewTree,
+    view: &View,
+    state: Option<&InteractionContext>,
+    parent_inherited: Option<Color>,
+) -> Option<Color> {
+    // Check style override first (hover_style, pressed_style, etc.)
+    if let Some(state) = state {
+        let effective_style = tree.compute_effective_style(view, state);
+        if effective_style.text_color.is_some() {
+            return effective_style.text_color;
+        }
+    }
+    // Check static Style::text_color
+    if view.style.text_color.is_some() {
+        return view.style.text_color;
+    }
+    // Pass through parent's inherited color
+    parent_inherited
 }
 
 // ==========================================================================
@@ -53,6 +88,7 @@ pub fn generate_positioned_text(
             0.0,
             0.0,
             0.0,
+            None,
             &mut text_items,
             apply_transform,
             state,
@@ -65,6 +101,8 @@ pub fn generate_positioned_text(
 ///
 /// The `parent_z` parameter accumulates z-indices from ancestor views,
 /// ensuring text from high-z containers renders above lower layers.
+/// `inherited_text_color` propagates the nearest ancestor's text color
+/// to descendants that don't set an explicit color.
 ///
 /// When `apply_transform` is false, the render transform is ignored,
 /// generating text at 100% scale for render-to-texture.
@@ -75,6 +113,7 @@ fn generate_text_recursive(
     parent_x: f32,
     parent_y: f32,
     parent_z: f32,
+    inherited_text_color: Option<Color>,
     text_items: &mut Vec<PositionedText>,
     apply_transform: bool,
     state: Option<&InteractionContext>,
@@ -193,8 +232,8 @@ fn generate_text_recursive(
             None
         };
 
-        // Resolve text color (apply style overrides from hover/pressed/etc.)
-        let resolved_color = resolve_text_color(tree, view, tc, state);
+        // Resolve text color with inheritance from ancestors
+        let resolved_color = resolve_text_color(tree, view, tc, state, inherited_text_color);
         let color = [
             resolved_color.r,
             resolved_color.g,
@@ -228,6 +267,9 @@ fn generate_text_recursive(
         });
     }
 
+    // Compute inherited text color for children
+    let child_inherited = resolve_inherited_text_color(tree, view, state, inherited_text_color);
+
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
     // Non-animated: use current offset directly
     let (child_x, child_y) =
@@ -239,7 +281,7 @@ fn generate_text_recursive(
 
     // Recurse with base coordinates for layout traversal
     for child in &view.children {
-        generate_text_recursive(tree, child, child_x, child_y, effective_z, text_items, apply_transform, state);
+        generate_text_recursive(tree, child, child_x, child_y, effective_z, child_inherited, text_items, apply_transform, state);
     }
 }
 
@@ -274,6 +316,7 @@ pub fn generate_clipped_positioned_text(
             0.0,
             0.0,
             None,
+            None,
             &mut text_items,
             true,
             alpha,
@@ -283,7 +326,7 @@ pub fn generate_clipped_positioned_text(
     text_items
 }
 
-/// Recursively generates positioned text with inherited clip bounds.
+/// Recursively generates positioned text with inherited clip bounds and text color.
 #[allow(clippy::too_many_arguments)]
 fn generate_clipped_text_recursive(
     tree: &ViewTree,
@@ -292,6 +335,7 @@ fn generate_clipped_text_recursive(
     parent_y: f32,
     parent_z: f32,
     inherited_clip: Option<[f32; 4]>,
+    inherited_text_color: Option<Color>,
     text_items: &mut Vec<PositionedText>,
     apply_transform: bool,
     alpha: f32,
@@ -441,8 +485,8 @@ fn generate_clipped_text_recursive(
             }
         };
 
-        // Resolve text color (apply style overrides from hover/pressed/etc.)
-        let resolved_color = resolve_text_color(tree, view, tc, state);
+        // Resolve text color with inheritance from ancestors
+        let resolved_color = resolve_text_color(tree, view, tc, state, inherited_text_color);
         let color = [
             resolved_color.r,
             resolved_color.g,
@@ -472,6 +516,9 @@ fn generate_clipped_text_recursive(
         });
     }
 
+    // Compute inherited text color for children
+    let child_inherited = resolve_inherited_text_color(tree, view, state, inherited_text_color);
+
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
     // Interpolate to match quad rendering and prevent text/quad desync
     let (child_x, child_y) =
@@ -481,7 +528,7 @@ fn generate_clipped_text_recursive(
             (base_x, base_y)
         };
 
-    // Recurse with updated clip bounds
+    // Recurse with updated clip bounds and inherited text color
     for child in &view.children {
         generate_clipped_text_recursive(
             tree,
@@ -490,6 +537,7 @@ fn generate_clipped_text_recursive(
             child_y,
             effective_z,
             child_clip,
+            child_inherited,
             text_items,
             apply_transform,
             alpha,

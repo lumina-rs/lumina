@@ -624,8 +624,11 @@ pub struct TextContent {
     pub font_size: f32,
     /// Line height in logical pixels.
     pub line_height: f32,
-    /// Text color.
-    pub color: Color,
+    /// Text color. When `None`, inherits from the nearest ancestor with a
+    /// `text_color` set (via [`Style::text_color`] or [`View::text_color`]),
+    /// including hover/pressed style overrides. Falls back to [`Color::BLACK`]
+    /// if no ancestor provides a color.
+    pub color: Option<Color>,
     /// Horizontal alignment within the View.
     pub align: TextAlign,
     /// Vertical alignment within the View.
@@ -654,7 +657,7 @@ impl Default for TextContent {
             text: String::new(),
             font_size: DEFAULT_FONT_SIZE,
             line_height: DEFAULT_FONT_SIZE * DEFAULT_LINE_HEIGHT_RATIO,
-            color: Color::BLACK,
+            color: None,
             align: TextAlign::default(),
             valign: TextValign::default(),
             overflow: TextOverflow::default(),
@@ -706,9 +709,13 @@ impl TextContent {
     }
 
     /// Sets the text color.
+    ///
+    /// When set, this color takes priority over inherited text color from
+    /// ancestors. When not set (default), the color is inherited from the
+    /// nearest ancestor with a `text_color`.
     #[inline]
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -866,7 +873,7 @@ mod tests {
         assert!(content.text.is_empty());
         assert_eq!(content.font_size, DEFAULT_FONT_SIZE);
         assert_eq!(content.line_height, DEFAULT_FONT_SIZE * DEFAULT_LINE_HEIGHT_RATIO);
-        assert_eq!(content.color, Color::BLACK);
+        assert_eq!(content.color, None);
         assert_eq!(content.align, TextAlign::Start);
         assert_eq!(content.valign, TextValign::Center);
         assert_eq!(content.overflow, TextOverflow::Clip);
@@ -906,7 +913,7 @@ mod tests {
 
         assert_eq!(content.text, "Hello");
         assert_eq!(content.font_size, 16.0);
-        assert_eq!(content.color, Color::WHITE);
+        assert_eq!(content.color, Some(Color::WHITE));
         assert_eq!(content.align, TextAlign::Center);
         assert_eq!(content.valign, TextValign::Top);
         assert_eq!(content.overflow, TextOverflow::Ellipsis);
@@ -1075,7 +1082,7 @@ mod tests {
 
         assert_eq!(content.text, "Styled Text");
         assert_eq!(content.font_size, 24.0);
-        assert_eq!(content.color, Color::WHITE);
+        assert_eq!(content.color, Some(Color::WHITE));
         assert_eq!(content.align, TextAlign::Center);
         assert!(content.shadow.is_some());
         assert!(content.outline.is_some());
@@ -1365,7 +1372,7 @@ mod tests {
 
         assert_eq!(content.text, "Styled");
         assert_eq!(content.font_size, 18.0);
-        assert_eq!(content.color, Color::WHITE);
+        assert_eq!(content.color, Some(Color::WHITE));
         assert_eq!(content.font_family, Some("SF Pro".to_string()));
         assert_eq!(content.align, TextAlign::Center);
     }
