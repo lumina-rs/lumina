@@ -65,10 +65,10 @@ pub use a11y::AccessibilityBridge;
 pub use api::{
     batch, effect, memo, AlignItems, BlendMode, Color, Computed, CursorStyle, Dimension,
     DisplayConfig, DragDropHandler, DragState, Effect, EventHandlers, EventResult, FlexDirection,
-    InteractionState, InteractiveStyles, JustifyContent, Key, KeyEvent, Modifier, Modifiers,
-    Overflow, PointerEvent, PointerEventKind, PointerType, Position, Rotation3D, ScrollEvent,
-    Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId, Transition,
-    View, ViewId,
+    ImageFit, ImageFitTransform, InteractionState, InteractiveStyles, JustifyContent, Key, KeyEvent, Modifier,
+    Modifiers, Overflow, PointerEvent, PointerEventKind, PointerType, Position, Rotation3D,
+    ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId,
+    Transition, View, ViewId,
     // Quad (direct GPU rendering with fluent API)
     Quad,
     // Shape primitives
@@ -94,6 +94,8 @@ pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 
 // Backend re-exports - core types
 pub use backend::{Frame, HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError, TextureInfo, TextureManager, TextureOptions};
+#[cfg(feature = "svg")]
+pub use backend::rasterize_svg_to_straight_alpha;
 // Backend re-exports - advanced texture types
 pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagingBuffer};
 // Backend re-exports - material system

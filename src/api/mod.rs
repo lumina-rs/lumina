@@ -50,8 +50,8 @@ pub use text_decoration::TextDecoration;
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
 pub use style::{
-    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, Style,
-    StyleOverride, TextureId,
+    AlignItems, BlendMode, Dimension, FlexDirection, ImageFit, ImageFitTransform, JustifyContent,
+    Overflow, Position, Style, StyleOverride, TextureId,
 };
 pub use transition::Transition;
 pub use text_content::{

@@ -373,6 +373,50 @@ impl View {
         self
     }
 
+    /// Displays an image texture as the primary content of this view.
+    ///
+    /// Sets the texture to full blend (1.0) so the image is the only content.
+    /// Use `.image_fit()` to control aspect ratio behavior.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let icon = textures.load_svg(&device, &queue, layout,
+    ///     include_bytes!("icon.svg"), 24, 24, 2.0, Some("Icon"))?;
+    ///
+    /// View::new()
+    ///     .image(icon)
+    ///     .width(24.0)
+    ///     .height(24.0)
+    /// ```
+    #[inline]
+    pub fn image(mut self, texture: TextureId) -> Self {
+        self.style.texture = texture;
+        self.style.texture_mix = 1.0;
+        self
+    }
+
+    /// Sets how an image texture maps to this view's layout box.
+    ///
+    /// Only relevant when a texture is applied (via `.image()` or `.grunge_texture()`).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::ImageFit;
+    ///
+    /// View::new()
+    ///     .image(photo_texture)
+    ///     .image_fit(ImageFit::Contain)
+    ///     .width(200.0)
+    ///     .height(150.0)
+    /// ```
+    #[inline]
+    pub fn image_fit(mut self, fit: crate::api::ImageFit) -> Self {
+        self.style.image_fit = fit;
+        self
+    }
+
     /// Sets SDF distortion for wobbly edges.
     #[inline]
     pub fn distortion(mut self, strength: f32) -> Self {

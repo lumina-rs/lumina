@@ -84,6 +84,8 @@ pub use textures::{
     CompressedFormat, StreamingTexture, TextureArray, TextureError, TextureInfo, TextureManager,
     TextureOptions, TextureStagingBuffer,
 };
+#[cfg(feature = "svg")]
+pub use textures::rasterize_svg_to_straight_alpha;
 pub use materials::{DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial, SurfaceEffect};
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use gradients::{

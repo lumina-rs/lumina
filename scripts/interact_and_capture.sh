@@ -56,6 +56,7 @@ DRIVER_BIN="$SCRIPT_DIR/.build/input_driver"
 DELAY=2
 OUTDIR="/tmp/lumina_interact"
 TITLEBAR=28
+FEATURES=""
 LAST_X=0
 LAST_Y=0
 WIN_X=0
@@ -222,6 +223,7 @@ while [ $i -lt $NUM_ARGS ]; do
         --delay)    DELAY="${ARGS[$((i+1))]}"; i=$((i+2)) ;;
         --outdir)   OUTDIR="${ARGS[$((i+1))]}"; i=$((i+2)) ;;
         --titlebar) TITLEBAR="${ARGS[$((i+1))]}"; i=$((i+2)) ;;
+        --features) FEATURES="${ARGS[$((i+1))]}"; i=$((i+2)) ;;
         *)          i=$((i+1)) ;;
     esac
 done
@@ -230,13 +232,19 @@ done
 ensure_driver
 mkdir -p "$OUTDIR"
 
+# Build feature flags
+FEATURE_ARGS=()
+if [ -n "$FEATURES" ]; then
+    FEATURE_ARGS=(--features "$FEATURES")
+fi
+
 # Build
-echo "Building example: $EXAMPLE..." >&2
-cargo build --release --example "$EXAMPLE" 2>&1 | tail -1 >&2
+echo "Building example: $EXAMPLE${FEATURES:+ (features: $FEATURES)}..." >&2
+cargo build --release --example "$EXAMPLE" "${FEATURE_ARGS[@]}" 2>&1 | tail -1 >&2
 
 # Launch
 echo "Launching: $EXAMPLE" >&2
-cargo run --release --example "$EXAMPLE" &>/dev/null &
+cargo run --release --example "$EXAMPLE" "${FEATURE_ARGS[@]}" &>/dev/null &
 PID=$!
 
 # Wait for window
