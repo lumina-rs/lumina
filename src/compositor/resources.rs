@@ -245,9 +245,10 @@ use crate::backend::materials::MaterialCache;
 use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
-    MaterialPipeline, Pipeline, SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
+    MaterialPipeline, Pipeline, SdfPipeline, SdfStencilPipeline, StyledTextPipeline,
+    TextPipeline, VibrantTextPipeline,
 };
-use crate::backend::render_targets::RenderTargetManager;
+use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
 use crate::compositor::region_blur_pool::RegionBlurPool;
 
 #[cfg(feature = "text")]
@@ -475,6 +476,20 @@ pub struct CompositorResources {
     /// consolidated to stay within wgpu's default max_bind_groups limit of 4.
     /// Use `rebuild_materials_gradients_bind_group()` after syncing to update.
     pub materials_gradients_bind_group: wgpu::BindGroup,
+
+    /// Stencil-write variant of the SDF pipeline for clip shape rendering.
+    /// Lazily created when `clip_shape` is first used.
+    pub sdf_stencil_write: Option<SdfStencilPipeline>,
+
+    /// Stencil-test variant of the SDF pipeline for rendering clipped content.
+    /// Lazily created when `clip_shape` is first used.
+    pub sdf_stencil_test: Option<SdfStencilPipeline>,
+
+    /// Stencil buffer for clip shape rendering, sized to exact physical pixels.
+    ///
+    /// Separate from `render_targets.depth_stencil` because that uses bucket-rounded
+    /// dimensions, which can differ from the surface texture's actual size.
+    pub clip_stencil_buffer: Option<DepthStencilBuffer>,
 
     /// Gaussian blur pipeline
     pub blur_pipeline: Option<BlurPipeline>,

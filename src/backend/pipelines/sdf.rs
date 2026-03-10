@@ -851,6 +851,16 @@ impl SdfPipeline {
             source: wgpu::ShaderSource::Wgsl(self.shader_source.into()),
         });
 
+        // Stencil write uses a dedicated fragment entry point that discards
+        // fragments outside the SDF shape, and disables color writes since
+        // only the stencil buffer update matters.
+        let is_write = matches!(mode, StencilMode::Write { .. });
+        let (fragment_entry, color_writes) = if is_write {
+            ("fs_stencil_write", wgpu::ColorWrites::empty())
+        } else {
+            ("fs_main", wgpu::ColorWrites::ALL)
+        };
+
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("SDF Pipeline (Stencil Variant)"),
             layout: Some(&self.pipeline_layout),
@@ -862,11 +872,11 @@ impl SdfPipeline {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fragment_entry),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: self.surface_format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: color_writes,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             }),

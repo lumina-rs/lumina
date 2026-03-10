@@ -305,6 +305,39 @@ pub struct Style {
     pub outline_color: Color,
     /// Gap between element border and outline.
     pub outline_offset: f32,
+
+    // === Clip Properties ===
+
+    /// Clip shape for children of this view.
+    ///
+    /// When set, children are clipped to this shape using stencil-based rendering.
+    /// This enables non-rectangular clipping such as circular avatars, polygon masks,
+    /// and other shape-based content clipping.
+    ///
+    /// Unlike `overflow: Overflow::Hidden` which clips to axis-aligned rectangles,
+    /// `clip_shape` clips to arbitrary SDF shapes (ellipses, polygons, rounded rects
+    /// with per-corner radii, etc.).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Circular clip for an avatar container
+    /// Style::new()
+    ///     .size(96.0, 96.0)
+    ///     .clip_shape(Shape::Ellipse)
+    ///
+    /// // Rounded rectangle clip
+    /// Style::new()
+    ///     .size(200.0, 150.0)
+    ///     .clip_shape(Shape::RoundedRect)
+    ///     .corner_radius(16.0)
+    ///
+    /// // Hexagonal clip
+    /// Style::new()
+    ///     .size(100.0, 100.0)
+    ///     .clip_shape(Shape::hexagon())
+    /// ```
+    pub clip_shape: Option<Shape>,
 }
 
 impl Style {
@@ -387,6 +420,8 @@ impl Style {
             outline_width: 0.0,
             outline_color: Color::TRANSPARENT,
             outline_offset: 0.0,
+            // Clip defaults
+            clip_shape: None,
         }
     }
 
@@ -1077,6 +1112,30 @@ impl Style {
     #[inline]
     pub const fn overflow(mut self, overflow: Overflow) -> Self {
         self.overflow = overflow;
+        self
+    }
+
+    /// Sets a clip shape for children of this view.
+    ///
+    /// Children are clipped to the specified shape using GPU stencil operations.
+    /// The clip shape uses the view's bounds and corner radii.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Circular avatar container
+    /// Style::new()
+    ///     .size(96.0, 96.0)
+    ///     .clip_shape(Shape::Ellipse)
+    ///
+    /// // Hexagonal clip mask
+    /// Style::new()
+    ///     .size(100.0, 100.0)
+    ///     .clip_shape(Shape::hexagon())
+    /// ```
+    #[inline]
+    pub fn clip_shape(mut self, shape: Shape) -> Self {
+        self.clip_shape = Some(shape);
         self
     }
 

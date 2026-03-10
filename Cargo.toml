@@ -457,6 +457,10 @@ path = "examples/effects/per_edge_border_demo.rs"
 name = "squircle_button_demo"
 path = "examples/effects/squircle_button_demo.rs"
 
+[[example]]
+name = "clip_shape_demo"
+path = "examples/effects/clip_shape_demo.rs"
+
 # === Feature-gated tests ===
 
 [[test]]

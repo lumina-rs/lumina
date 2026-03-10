@@ -54,7 +54,7 @@ pub use interaction_state::InteractionContext;
 pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
-pub use types::{ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
+pub use types::{ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
 pub use view_tree::ViewTree;
 
 #[cfg(test)]
@@ -343,6 +343,151 @@ mod tests {
         let clipped = groups.iter().find(|g| g.clip_rect.is_some()).unwrap();
         assert_eq!(clipped.quads.len(), 1);
         assert_eq!(clipped.clip_rect, Some([0.0, 0.0, 100.0, 100.0]));
+    }
+
+    // ==========================================================================
+    // Clip Shape Tests
+    // ==========================================================================
+
+    #[test]
+    fn clip_shape_none_by_default() {
+        let view = View::new();
+        assert!(view.style.clip_shape.is_none());
+    }
+
+    #[test]
+    fn clip_shape_builder_on_style() {
+        use crate::api::Shape;
+        let style = crate::api::Style::new().clip_shape(Shape::Ellipse);
+        assert_eq!(style.clip_shape, Some(Shape::Ellipse));
+    }
+
+    #[test]
+    fn clip_shape_builder_on_view() {
+        use crate::api::Shape;
+        let view = View::new().clip_shape(Shape::Ellipse);
+        assert_eq!(view.style.clip_shape, Some(Shape::Ellipse));
+    }
+
+    #[test]
+    fn generate_clipped_quads_with_clip_shape() {
+        use crate::api::Shape;
+
+        let child = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = 50.0.into();
+            s.height = 50.0.into();
+            s
+        });
+
+        let parent = View::new()
+            .clip_shape(Shape::Ellipse)
+            .with_style(|mut s| {
+                s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            })
+            .children([child]);
+
+        let mut tree = ViewTree::new(parent).expect("failed to create view tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let groups = tree.generate_clipped_quads();
+
+        // Parent quad is unclipped (clip_shape only applies to children)
+        let unclipped = groups.iter().filter(|g| g.clip_shapes.is_empty()).collect::<Vec<_>>();
+        assert_eq!(unclipped.len(), 1);
+        assert_eq!(unclipped[0].quads.len(), 1); // parent
+
+        // Child quad has a clip shape
+        let clipped = groups.iter().filter(|g| !g.clip_shapes.is_empty()).collect::<Vec<_>>();
+        assert_eq!(clipped.len(), 1);
+        assert_eq!(clipped[0].quads.len(), 1); // child
+        assert_eq!(clipped[0].clip_shapes.len(), 1);
+        assert_eq!(clipped[0].clip_shapes[0].shape, Shape::Ellipse);
+        assert_eq!(clipped[0].clip_shapes[0].depth, 1);
+    }
+
+    #[test]
+    fn generate_clipped_quads_nested_clip_shapes() {
+        use crate::api::Shape;
+
+        let grandchild = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s.width = 25.0.into();
+            s.height = 25.0.into();
+            s
+        });
+
+        let child = View::new()
+            .clip_shape(Shape::RoundedRect)
+            .with_style(|mut s| {
+                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s.width = 50.0.into();
+                s.height = 50.0.into();
+                s.corner_radii = [8.0; 4];
+                s
+            })
+            .children([grandchild]);
+
+        let parent = View::new()
+            .clip_shape(Shape::Ellipse)
+            .with_style(|mut s| {
+                s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            })
+            .children([child]);
+
+        let mut tree = ViewTree::new(parent).expect("failed to create view tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let groups = tree.generate_clipped_quads();
+
+        // Find the grandchild group (should have 2 nested clip shapes)
+        let deeply_clipped = groups.iter().filter(|g| g.clip_shapes.len() == 2).collect::<Vec<_>>();
+        assert_eq!(deeply_clipped.len(), 1);
+        assert_eq!(deeply_clipped[0].clip_shapes[0].shape, Shape::Ellipse);
+        assert_eq!(deeply_clipped[0].clip_shapes[0].depth, 1);
+        assert_eq!(deeply_clipped[0].clip_shapes[1].shape, Shape::RoundedRect);
+        assert_eq!(deeply_clipped[0].clip_shapes[1].depth, 2);
+        assert_eq!(deeply_clipped[0].clip_shapes[1].corner_radii, [8.0; 4]);
+    }
+
+    #[test]
+    fn clip_shape_combined_with_overflow_hidden() {
+        use crate::api::Shape;
+
+        let child = View::new().with_style(|mut s| {
+            s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+            s.width = 50.0.into();
+            s.height = 50.0.into();
+            s
+        });
+
+        let parent = View::new()
+            .clip_shape(Shape::Ellipse)
+            .with_style(|mut s| {
+                s.background = Color::from_rgba(0.0, 0.0, 1.0, 1.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.overflow = Overflow::Hidden;
+                s
+            })
+            .children([child]);
+
+        let mut tree = ViewTree::new(parent).expect("failed to create view tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let groups = tree.generate_clipped_quads();
+
+        // Child should have both clip_rect (from overflow) AND clip_shape
+        let child_group = groups.iter().find(|g| !g.clip_shapes.is_empty()).unwrap();
+        assert!(child_group.clip_rect.is_some());
+        assert_eq!(child_group.clip_shapes.len(), 1);
+        assert_eq!(child_group.clip_shapes[0].shape, Shape::Ellipse);
     }
 
     // ==========================================================================

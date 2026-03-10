@@ -1630,3 +1630,45 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     return result;
 }
+
+// =============================================================================
+// Stencil write fragment shader
+// =============================================================================
+// Minimal fragment shader for stencil write passes. Computes the SDF and
+// discards fragments outside the shape so the stencil is only written where
+// the shape's pixels actually are. Color output is irrelevant (color writes
+// should be disabled on the pipeline), but we return white for debugging.
+
+@fragment
+fn fs_stencil_write(in: VertexOutput) -> @location(0) vec4<f32> {
+    let mat = materials[in.material_id];
+
+    var skewed_pos = in.local_pos;
+    if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
+        skewed_pos = vec2<f32>(
+            in.local_pos.x - mat.skew_x * in.local_pos.y,
+            in.local_pos.y - mat.skew_y * in.local_pos.x
+        );
+    }
+
+    let half_size = in.size * 0.5;
+    let max_radius = min(half_size.x, half_size.y);
+    let radii = min(in.radii, vec4<f32>(max_radius));
+
+    let dist = calculate_shape_sdf(
+        skewed_pos,
+        half_size,
+        radii,
+        in.shape_type,
+        in.polygon_id,
+        in.vertex_count,
+        mat.corner_smoothing
+    );
+
+    // Discard fragments outside the shape (positive SDF = outside)
+    if dist > 0.0 {
+        discard;
+    }
+
+    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+}

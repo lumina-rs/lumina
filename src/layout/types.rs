@@ -9,18 +9,43 @@
 use taffy::NodeId;
 
 use crate::api::text_content::{TextOutline, TextOverflow, TextShadow};
-use crate::api::{Quad, ViewId};
+use crate::api::{Quad, Shape, ViewId};
 use crate::compositor::VibrantTextConfig;
 
-/// A group of quads that share the same clip rect.
+/// A positioned clip shape for stencil-based clipping.
+///
+/// Contains all the information needed to render a clip mask to the stencil buffer:
+/// the shape primitive, its position/size in logical pixels, and corner radii.
+#[derive(Debug, Clone)]
+pub struct ClipRegion {
+    /// The shape to clip to.
+    pub shape: Shape,
+    /// Position and size in logical pixels [x, y, width, height].
+    pub bounds: [f32; 4],
+    /// Corner radii for RoundedRect clips [top-left, top-right, bottom-right, bottom-left].
+    pub corner_radii: [f32; 4],
+    /// Stencil nesting depth (1-based). Used for nested clip regions.
+    pub depth: u8,
+}
+
+/// A group of quads that share the same clip region.
 ///
 /// Used by [`ViewTree::generate_clipped_quads`](super::ViewTree::generate_clipped_quads)
-/// to enable scissor clipping for views with `overflow: Overflow::Hidden`.
+/// to enable clipping for views with `Overflow::Hidden` or `clip_shape`.
+///
+/// Clipping modes:
+/// - `clip_rect` only: axis-aligned scissor rect (fast, GPU hardware)
+/// - `clip_shapes` non-empty: stencil-based shape clipping (supports arbitrary shapes)
+/// - Both: stencil clipping within the scissor rect bounds
 #[derive(Debug, Clone, Default)]
 pub struct ClippedQuadGroup {
     /// Optional clip rect in logical pixels [x, y, width, height].
     /// `None` means no clipping (full viewport).
     pub clip_rect: Option<[f32; 4]>,
+    /// Stack of clip shapes for stencil-based clipping.
+    /// Empty means no shape clipping (rect-only or no clipping).
+    /// Multiple entries represent nested clips (inner clips are later in the vec).
+    pub clip_shapes: Vec<ClipRegion>,
     /// Quads that should be rendered with this clip rect.
     pub quads: Vec<Quad>,
 }
@@ -478,7 +503,41 @@ mod tests {
     fn clipped_quad_group_default() {
         let group = ClippedQuadGroup::default();
         assert!(group.clip_rect.is_none());
+        assert!(group.clip_shapes.is_empty());
         assert!(group.quads.is_empty());
+    }
+
+    #[test]
+    fn clip_region_stores_shape_and_bounds() {
+        use crate::api::Shape;
+        let region = ClipRegion {
+            shape: Shape::Ellipse,
+            bounds: [10.0, 20.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            depth: 1,
+        };
+        assert_eq!(region.shape, Shape::Ellipse);
+        assert_eq!(region.bounds, [10.0, 20.0, 100.0, 100.0]);
+        assert_eq!(region.depth, 1);
+    }
+
+    #[test]
+    fn clip_region_nested_depth() {
+        use crate::api::Shape;
+        let outer = ClipRegion {
+            shape: Shape::Ellipse,
+            bounds: [0.0, 0.0, 200.0, 200.0],
+            corner_radii: [0.0; 4],
+            depth: 1,
+        };
+        let inner = ClipRegion {
+            shape: Shape::RoundedRect,
+            bounds: [50.0, 50.0, 100.0, 100.0],
+            corner_radii: [8.0; 4],
+            depth: 2,
+        };
+        assert!(inner.depth > outer.depth);
+        assert_eq!(inner.corner_radii, [8.0; 4]);
     }
 
     #[test]

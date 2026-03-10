@@ -7,7 +7,7 @@
 use crate::api::{Overflow, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
-use super::types::{ClippedQuadGroup, Rect};
+use super::types::{ClipRegion, ClippedQuadGroup, Rect};
 use super::view_tree::ViewTree;
 
 // ==========================================================================
@@ -184,26 +184,27 @@ fn generate_outline_quad(
 
 /// Generates Quads grouped by clip rect for scissor clipping.
 pub fn generate_clipped_quads(tree: &ViewTree) -> Vec<ClippedQuadGroup> {
-    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
+    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Quad)> = Vec::new();
 
     if tree.has_root_node() {
-        generate_clipped_quads_recursive(tree, tree.root(), 0.0, 0.0, 0.0, None, &mut quads_with_z);
+        generate_clipped_quads_recursive(tree, tree.root(), 0.0, 0.0, 0.0, None, &[], &mut quads_with_z);
     }
 
     // Sort by z_index (stable sort maintains tree order for equal z values)
     quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Group by clip_rect (maintaining z-sorted order within each group)
+    // Group by clip_rect + clip_shapes (maintaining z-sorted order within each group)
     let mut groups: Vec<ClippedQuadGroup> = Vec::new();
-    for (_, clip_rect, quad) in quads_with_z {
-        add_quad_to_group(&mut groups, clip_rect, quad);
+    for (_, clip_rect, clip_shapes, quad) in quads_with_z {
+        add_quad_to_group(&mut groups, clip_rect, clip_shapes, quad);
     }
 
-    // Merge groups with the same clip_rect
+    // Merge groups with the same clip state
     merge_clip_groups(groups)
 }
 
-/// Recursively generates quads with clip rect tracking.
+/// Recursively generates quads with clip rect and clip shape tracking.
+#[allow(clippy::too_many_arguments)]
 fn generate_clipped_quads_recursive(
     tree: &ViewTree,
     view: &View,
@@ -211,7 +212,8 @@ fn generate_clipped_quads_recursive(
     parent_y: f32,
     parent_z: f32,
     current_clip: Option<[f32; 4]>,
-    quads: &mut Vec<(f32, Option<[f32; 4]>, Quad)>,
+    current_clip_shapes: &[ClipRegion],
+    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Quad)>,
 ) {
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -268,13 +270,13 @@ fn generate_clipped_quads_recursive(
             render_layer: Default::default(),
         };
 
-        quads.push((effective_z, current_clip, quad));
+        quads.push((effective_z, current_clip, current_clip_shapes.to_vec(), quad));
     }
 
     // Generate per-edge border quads for non-uniform borders
     for quad in per_edge_border_quads(style, x, y, width, height, effective_z, opacity_mult) {
         let z = effective_z + 0.0005;
-        quads.push((z, current_clip, quad));
+        quads.push((z, current_clip, current_clip_shapes.to_vec(), quad));
     }
 
     // Determine clip rect for children (in transformed space)
@@ -285,6 +287,23 @@ fn generate_clipped_quads_recursive(
         current_clip
     };
 
+    // Build clip shape stack for children
+    let child_clip_shapes: Vec<ClipRegion>;
+    let child_clip_shapes_ref = if let Some(ref clip_shape) = style.clip_shape {
+        let depth = (current_clip_shapes.len() as u8) + 1;
+        let mut shapes = current_clip_shapes.to_vec();
+        shapes.push(ClipRegion {
+            shape: clip_shape.clone(),
+            bounds: [x, y, width, height],
+            corner_radii: style.corner_radii,
+            depth,
+        });
+        child_clip_shapes = shapes;
+        child_clip_shapes.as_slice()
+    } else {
+        current_clip_shapes
+    };
+
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
     let (child_x, child_y) = tree
         .get_scroll_offset_current(view.id())
@@ -293,7 +312,7 @@ fn generate_clipped_quads_recursive(
 
     // Recurse into children with accumulated z and potentially new clip rect
     for child in &view.children {
-        generate_clipped_quads_recursive(tree, child, child_x, child_y, effective_z, child_clip, quads);
+        generate_clipped_quads_recursive(tree, child, child_x, child_y, effective_z, child_clip, child_clip_shapes_ref, quads);
     }
 }
 
@@ -508,7 +527,7 @@ pub fn generate_animated_clipped_quads(
     state: &InteractionContext,
     alpha: f32,
 ) -> Vec<ClippedQuadGroup> {
-    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Quad)> = Vec::new();
+    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Quad)> = Vec::new();
 
     if tree.has_root_node() {
         generate_animated_clipped_quads_recursive(
@@ -519,6 +538,7 @@ pub fn generate_animated_clipped_quads(
             0.0,
             0.0,
             None,
+            &[],
             &mut quads_with_z,
             true,
             alpha,
@@ -528,13 +548,13 @@ pub fn generate_animated_clipped_quads(
     // Sort by z_index (stable sort maintains tree order for equal z values)
     quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Group by clip_rect (maintaining z-sorted order within each group)
+    // Group by clip state (maintaining z-sorted order within each group)
     let mut groups: Vec<ClippedQuadGroup> = Vec::new();
-    for (_, clip_rect, quad) in quads_with_z {
-        add_quad_to_group(&mut groups, clip_rect, quad);
+    for (_, clip_rect, clip_shapes, quad) in quads_with_z {
+        add_quad_to_group(&mut groups, clip_rect, clip_shapes, quad);
     }
 
-    // Merge groups with the same clip_rect
+    // Merge groups with the same clip state
     merge_clip_groups(groups)
 }
 
@@ -548,7 +568,8 @@ fn generate_animated_clipped_quads_recursive(
     parent_y: f32,
     parent_z: f32,
     current_clip: Option<[f32; 4]>,
-    quads: &mut Vec<(f32, Option<[f32; 4]>, Quad)>,
+    current_clip_shapes: &[ClipRegion],
+    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Quad)>,
     apply_transform: bool,
     alpha: f32,
 ) {
@@ -622,6 +643,7 @@ fn generate_animated_clipped_quads_recursive(
         quads.push((
             outline_z,
             current_clip,
+            current_clip_shapes.to_vec(),
             Quad {
                 position: [x - total_offset, y - total_offset, outline_z],
                 size: [width + total_offset * 2.0, height + total_offset * 2.0],
@@ -652,6 +674,7 @@ fn generate_animated_clipped_quads_recursive(
         quads.push((
             effective_z,
             current_clip,
+            current_clip_shapes.to_vec(),
             Quad {
                 position: [x, y, effective_z],
                 size: [width, height],
@@ -662,7 +685,7 @@ fn generate_animated_clipped_quads_recursive(
 
         for quad in edge_quads {
             let z = effective_z + 0.0005;
-            quads.push((z, current_clip, quad));
+            quads.push((z, current_clip, current_clip_shapes.to_vec(), quad));
         }
     }
 
@@ -672,6 +695,23 @@ fn generate_animated_clipped_quads_recursive(
         Some(intersect_clip_rects(current_clip, view_bounds))
     } else {
         current_clip
+    };
+
+    // Build clip shape stack for children
+    let child_clip_shapes: Vec<ClipRegion>;
+    let child_clip_shapes_ref = if let Some(ref clip_shape) = view.style.clip_shape {
+        let depth = (current_clip_shapes.len() as u8) + 1;
+        let mut shapes = current_clip_shapes.to_vec();
+        shapes.push(ClipRegion {
+            shape: clip_shape.clone(),
+            bounds: [x, y, width, height],
+            corner_radii: view.style.corner_radii,
+            depth,
+        });
+        child_clip_shapes = shapes;
+        child_clip_shapes.as_slice()
+    } else {
+        current_clip_shapes
     };
 
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
@@ -691,6 +731,7 @@ fn generate_animated_clipped_quads_recursive(
             child_y,
             effective_z,
             child_clip,
+            child_clip_shapes_ref,
             quads,
             apply_transform,
             alpha,
@@ -702,14 +743,15 @@ fn generate_animated_clipped_quads_recursive(
 // Utility Functions
 // ==========================================================================
 
-/// Adds a quad to the appropriate group based on clip rect.
+/// Adds a quad to the appropriate group based on clip rect and clip shapes.
 pub(crate) fn add_quad_to_group(
     groups: &mut Vec<ClippedQuadGroup>,
     clip_rect: Option<[f32; 4]>,
+    clip_shapes: Vec<ClipRegion>,
     quad: Quad,
 ) {
     for group in groups.iter_mut() {
-        if group.clip_rect == clip_rect {
+        if group.clip_rect == clip_rect && clip_shapes_match(&group.clip_shapes, &clip_shapes) {
             group.quads.push(quad);
             return;
         }
@@ -717,8 +759,22 @@ pub(crate) fn add_quad_to_group(
 
     groups.push(ClippedQuadGroup {
         clip_rect,
+        clip_shapes,
         quads: vec![quad],
     });
+}
+
+/// Returns true if two clip shape stacks are equivalent (same shapes at same positions).
+fn clip_shapes_match(a: &[ClipRegion], b: &[ClipRegion]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).all(|(ra, rb)| {
+        ra.depth == rb.depth
+            && ra.bounds == rb.bounds
+            && ra.corner_radii == rb.corner_radii
+            && std::mem::discriminant(&ra.shape) == std::mem::discriminant(&rb.shape)
+    })
 }
 
 /// Intersects two clip rects, returning the overlapping region.
@@ -741,14 +797,16 @@ pub(crate) fn intersect_clip_rects(current: Option<[f32; 4]>, new_bounds: [f32; 
     }
 }
 
-/// Merges groups with identical clip rects for rendering efficiency.
+/// Merges groups with identical clip state for rendering efficiency.
 pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQuadGroup> {
     let mut merged: Vec<ClippedQuadGroup> = Vec::new();
 
     for group in groups.into_iter() {
         let mut found_idx = None;
         for (idx, existing) in merged.iter().enumerate() {
-            if existing.clip_rect == group.clip_rect {
+            if existing.clip_rect == group.clip_rect
+                && clip_shapes_match(&existing.clip_shapes, &group.clip_shapes)
+            {
                 found_idx = Some(idx);
                 break;
             }
