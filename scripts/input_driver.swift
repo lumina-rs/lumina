@@ -26,7 +26,12 @@ func getPoint() -> CGPoint {
     return CGPoint(x: x, y: y)
 }
 
-func post(_ type: CGEventType, at point: CGPoint) {
+func warpAndPost(_ type: CGEventType, at point: CGPoint) {
+    // Warp the visible cursor first — CGEvent alone doesn't move it
+    CGWarpMouseCursorPosition(point)
+    // Re-associate mouse and cursor so future deltas work correctly
+    CGAssociateMouseAndMouseCursorPosition(1)
+
     guard let event = CGEvent(mouseEventSource: nil, mouseType: type,
                               mouseCursorPosition: point, mouseButton: .left) else {
         fputs("Failed to create CGEvent (check Accessibility permissions)\n", stderr)
@@ -37,18 +42,18 @@ func post(_ type: CGEventType, at point: CGPoint) {
 
 switch args[1] {
 case "move":
-    post(.mouseMoved, at: getPoint())
+    warpAndPost(.mouseMoved, at: getPoint())
 case "click":
     let p = getPoint()
-    post(.leftMouseDown, at: p)
+    warpAndPost(.leftMouseDown, at: p)
     usleep(50_000)
-    post(.leftMouseUp, at: p)
+    warpAndPost(.leftMouseUp, at: p)
 case "press":
-    post(.leftMouseDown, at: getPoint())
+    warpAndPost(.leftMouseDown, at: getPoint())
 case "release":
-    post(.leftMouseUp, at: getPoint())
+    warpAndPost(.leftMouseUp, at: getPoint())
 case "drag":
-    post(.leftMouseDragged, at: getPoint())
+    warpAndPost(.leftMouseDragged, at: getPoint())
 case "scroll":
     guard args.count >= 4, let dy = Int32(args[2]), let dx = Int32(args[3]) else {
         fputs("Expected: DY DX scroll values\n", stderr)
