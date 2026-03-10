@@ -1,4 +1,4 @@
-//! Shape primitives demo - showcasing triangles, ellipses, hexagons, stars, callouts, lines, and polylines.
+//! Shape primitives demo - showcasing triangles, ellipses, hexagons, stars, callouts, lines, polylines, and arcs.
 //!
 //! This example demonstrates Lumina's SDF shape rendering capabilities beyond rounded rectangles:
 //!
@@ -9,6 +9,7 @@
 //! - **Callouts**: Tooltips, speech bubbles
 //! - **Lines**: Separators, connectors
 //! - **Polylines**: Multi-segment connectors, flowchart paths
+//! - **Arcs**: Progress rings, pie slices, gauges, spinners
 //!
 //! All shapes support the same effects as rectangles: shadows, borders, rotation, skew.
 //!
@@ -46,6 +47,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let row_3_y = 340.0;
     let row_4_y = 480.0;
     let row_5_y = 620.0;
+    let row_6_y = 760.0;
 
     // =========================================================================
     // Row 1: Basic shapes - RoundedRect, Ellipse, Triangle, Hexagon, Star
@@ -439,6 +441,127 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         );
     }
 
+    // =========================================================================
+    // Row 6: Arc shapes (progress rings, spinners, pie slices, gauges)
+    // =========================================================================
+
+    {
+        use std::f32::consts::TAU;
+
+        // Animated progress ring (fills over time)
+        let progress = (time * 0.3).fract();
+        quads.push(
+            Quad::new()
+                .at(30.0, row_6_y)
+                .size(100.0, 100.0)
+                .with_style(
+                    Style::new()
+                        .shape(Shape::progress_ring(progress))
+                        .background(Color::new(0.3, 0.7, 0.95, 1.0))
+                        .shadow(6.0, Color::new(0.0, 0.3, 0.6, 0.3), [2.0, 3.0]),
+                ),
+        );
+
+        // Animated spinner (rotating arc with gap)
+        let spin_start = time * 3.0;
+        quads.push(
+            Quad::new()
+                .at(160.0, row_6_y)
+                .size(100.0, 100.0)
+                .with_style(
+                    Style::new()
+                        .shape(Shape::arc(spin_start, TAU * 0.7, 0.8, 1.0))
+                        .background(Color::new(0.9, 0.5, 0.3, 1.0)),
+                ),
+        );
+
+        // Pie chart (three slices)
+        let slices = [
+            (0.0, TAU * 0.4, Color::new(0.4, 0.8, 0.5, 1.0)),
+            (TAU * 0.4, TAU * 0.35, Color::new(0.5, 0.6, 0.95, 1.0)),
+            (TAU * 0.75, TAU * 0.25, Color::new(0.95, 0.7, 0.3, 1.0)),
+        ];
+        for (start, sweep, color) in slices {
+            quads.push(
+                Quad::new()
+                    .at(290.0, row_6_y)
+                    .size(100.0, 100.0)
+                    .with_style(
+                        Style::new()
+                            .shape(Shape::pie_slice(start, sweep))
+                            .background(color),
+                    ),
+            );
+        }
+
+        // Donut chart (three segments with hole)
+        let donut_slices = [
+            (0.0, TAU * 0.5, Color::new(0.8, 0.4, 0.7, 1.0)),
+            (TAU * 0.5, TAU * 0.3, Color::new(0.4, 0.8, 0.8, 1.0)),
+            (TAU * 0.8, TAU * 0.2, Color::new(0.95, 0.85, 0.3, 1.0)),
+        ];
+        for (start, sweep, color) in donut_slices {
+            quads.push(
+                Quad::new()
+                    .at(420.0, row_6_y)
+                    .size(100.0, 100.0)
+                    .with_style(
+                        Style::new()
+                            .shape(Shape::arc(start, sweep, 0.55, 1.0))
+                            .background(color),
+                    ),
+            );
+        }
+
+        // Gauge/dial (270° arc)
+        let gauge_value = (time * 0.5).sin() * 0.5 + 0.5; // 0-1 oscillating
+        quads.push(
+            Quad::new()
+                .at(550.0, row_6_y)
+                .size(100.0, 100.0)
+                .with_style(
+                    Style::new()
+                        .shape(Shape::arc(
+                            -TAU * 3.0 / 8.0,
+                            TAU * 3.0 / 4.0,
+                            0.75,
+                            1.0,
+                        ))
+                        .background(Color::new(0.3, 0.3, 0.35, 1.0)),
+                ),
+        );
+        // Gauge fill
+        quads.push(
+            Quad::new()
+                .at(550.0, row_6_y)
+                .z(0.001)
+                .size(100.0, 100.0)
+                .with_style(
+                    Style::new()
+                        .shape(Shape::arc(
+                            -TAU * 3.0 / 8.0,
+                            TAU * 3.0 / 4.0 * gauge_value,
+                            0.75,
+                            1.0,
+                        ))
+                        .background(Color::new(0.3, 0.9, 0.5, 1.0)),
+                ),
+        );
+
+        // Semicircle
+        quads.push(
+            Quad::new()
+                .at(680.0, row_6_y)
+                .size(100.0, 100.0)
+                .with_style(
+                    Style::new()
+                        .shape(Shape::semicircle(TriangleDirection::Down))
+                        .background(Color::new(0.7, 0.5, 0.9, 1.0))
+                        .shadow(6.0, Color::new(0.2, 0.1, 0.3, 0.3), [2.0, 3.0]),
+                ),
+        );
+    }
+
     quads
 }
 
@@ -469,7 +592,7 @@ impl ApplicationHandler for App {
                 .create_window(
                     WindowAttributes::default()
                         .with_title("Lumina - Shape Primitives")
-                        .with_inner_size(winit::dpi::LogicalSize::new(800, 750)),
+                        .with_inner_size(winit::dpi::LogicalSize::new(800, 900)),
                 )
                 .unwrap(),
         );
@@ -495,6 +618,7 @@ impl ApplicationHandler for App {
         println!("Row 3: Callouts (tooltip shapes) with pointers on each edge");
         println!("Row 4: Lines (solid, dashed, dotted), Chevron, Arrow");
         println!("Row 5: Polylines (step, zigzag, L-shape, U-shape, S-curve)");
+        println!("Row 6: Arcs (progress ring, spinner, pie chart, donut, gauge, semicircle)");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {

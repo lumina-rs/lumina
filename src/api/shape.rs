@@ -482,6 +482,51 @@ pub enum Shape {
         /// Number of active vertices (3-12).
         count: u8,
     },
+
+    /// Arc (annular sector) for progress rings, spinners, gauges, pie slices.
+    ///
+    /// An arc is defined by a start angle, sweep angle, and inner/outer radii.
+    /// The arc is centered in the element bounds and scaled to fit.
+    ///
+    /// ## Coordinate System
+    ///
+    /// - Angles are in **radians**, measured clockwise from the top (12 o'clock).
+    /// - A sweep of `TAU` (2π) produces a full ring/circle.
+    /// - `inner_radius = 0.0` produces a pie/wedge shape.
+    /// - `inner_radius > 0.0` produces an annular (donut) sector.
+    ///
+    /// ## Radius Convention
+    ///
+    /// Radii are normalized to `[0.0, 1.0]` where `1.0` means the arc touches
+    /// the element boundary (half the minimum dimension). `outer_radius` is
+    /// clamped to be >= `inner_radius`.
+    ///
+    /// ## Examples
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Shape};
+    /// use std::f32::consts::TAU;
+    ///
+    /// // 75% progress ring
+    /// Style::new()
+    ///     .shape(Shape::arc(0.0, 0.75 * TAU, 0.8, 1.0))
+    ///     .size(64.0, 64.0);
+    ///
+    /// // Pie slice (no hole)
+    /// Style::new()
+    ///     .shape(Shape::arc(0.0, TAU / 4.0, 0.0, 1.0))
+    ///     .size(100.0, 100.0);
+    /// ```
+    Arc {
+        /// Start angle in radians, clockwise from top (12 o'clock).
+        start_angle: f32,
+        /// Sweep angle in radians (positive = clockwise). Clamped to [0, TAU].
+        sweep_angle: f32,
+        /// Inner radius as fraction of half the minimum dimension (0.0 = solid).
+        inner_radius: f32,
+        /// Outer radius as fraction of half the minimum dimension (1.0 = full).
+        outer_radius: f32,
+    },
 }
 
 impl Shape {
@@ -616,6 +661,117 @@ impl Shape {
             // For non-line shapes, thickness has no effect - return unchanged
             other => other,
         }
+    }
+
+    // ========================================================================
+    // Arc Constructors
+    // ========================================================================
+
+    /// Arc (annular sector) with explicit parameters.
+    ///
+    /// # Arguments
+    ///
+    /// * `start_angle` - Start angle in radians, clockwise from top (12 o'clock)
+    /// * `sweep_angle` - Sweep angle in radians (clamped to [0, TAU])
+    /// * `inner_radius` - Inner radius as fraction of half-min-dimension (0.0 = solid)
+    /// * `outer_radius` - Outer radius as fraction of half-min-dimension (1.0 = full)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use std::f32::consts::TAU;
+    ///
+    /// // 75% progress ring
+    /// Style::new()
+    ///     .shape(Shape::arc(0.0, 0.75 * TAU, 0.8, 1.0))
+    ///     .size(64.0, 64.0);
+    /// ```
+    #[inline]
+    pub fn arc(start_angle: f32, sweep_angle: f32, inner_radius: f32, outer_radius: f32) -> Self {
+        let sweep_clamped = sweep_angle.clamp(0.0, TAU);
+        let inner_clamped = inner_radius.clamp(0.0, 1.0);
+        let outer_clamped = outer_radius.clamp(inner_clamped, 1.0);
+        Self::Arc {
+            start_angle,
+            sweep_angle: sweep_clamped,
+            inner_radius: inner_clamped,
+            outer_radius: outer_clamped,
+        }
+    }
+
+    /// Progress ring showing a fraction of a full circle.
+    ///
+    /// The arc starts at the top (12 o'clock) and sweeps clockwise.
+    /// Ring thickness is 20% of the radius by default.
+    ///
+    /// # Arguments
+    ///
+    /// * `progress` - Progress value from 0.0 to 1.0
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // 60% loading indicator
+    /// Style::new()
+    ///     .shape(Shape::progress_ring(0.6))
+    ///     .size(48.0, 48.0);
+    /// ```
+    #[inline]
+    pub fn progress_ring(progress: f32) -> Self {
+        let p = progress.clamp(0.0, 1.0);
+        Self::arc(0.0, p * TAU, 0.75, 1.0)
+    }
+
+    /// Semicircle facing the given direction.
+    ///
+    /// # Arguments
+    ///
+    /// * `direction` - Which way the flat edge faces
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Half-circle with flat edge at bottom
+    /// Style::new()
+    ///     .shape(Shape::semicircle(TriangleDirection::Down))
+    ///     .size(100.0, 50.0);
+    /// ```
+    #[inline]
+    pub fn semicircle(direction: TriangleDirection) -> Self {
+        use std::f32::consts::PI;
+        let start = match direction {
+            // Flat edge at bottom → arc covers the top half
+            TriangleDirection::Down => 0.0 - FRAC_PI_2,
+            // Flat edge at top → arc covers the bottom half
+            TriangleDirection::Up => FRAC_PI_2,
+            // Flat edge at right → arc covers the left half
+            TriangleDirection::Right => PI,
+            // Flat edge at left → arc covers the right half
+            TriangleDirection::Left => 0.0,
+        };
+        Self::arc(start, PI, 0.0, 1.0)
+    }
+
+    /// Pie slice (wedge) — a solid sector with no hole.
+    ///
+    /// # Arguments
+    ///
+    /// * `start_angle` - Start angle in radians, clockwise from top
+    /// * `sweep_angle` - Sweep angle in radians
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use std::f32::consts::TAU;
+    ///
+    /// // Quarter pie slice starting from the top
+    /// Style::new()
+    ///     .shape(Shape::pie_slice(0.0, TAU / 4.0))
+    ///     .size(100.0, 100.0);
+    /// ```
+    #[inline]
+    pub fn pie_slice(start_angle: f32, sweep_angle: f32) -> Self {
+        Self::arc(start_angle, sweep_angle, 0.0, 1.0)
     }
 
     // ========================================================================
@@ -1397,14 +1553,14 @@ impl Shape {
     pub const fn vertex_count(&self) -> usize {
         match self {
             Self::Polygon { count, .. } => *count as usize,
-            Self::RoundedRect | Self::Ellipse | Self::Line { .. } => 0,
+            Self::RoundedRect | Self::Ellipse | Self::Line { .. } | Self::Arc { .. } => 0,
         }
     }
 
     /// Returns true if this shape requires polygon data in the GPU buffer.
     #[inline]
     pub const fn needs_polygon_buffer(&self) -> bool {
-        matches!(self, Self::Polygon { .. } | Self::Line { .. })
+        matches!(self, Self::Polygon { .. } | Self::Line { .. } | Self::Arc { .. })
     }
 
     /// Returns the shape type ID for shader dispatch.
@@ -1413,6 +1569,7 @@ impl Shape {
     /// - 1: Ellipse
     /// - 2: Polygon
     /// - 3: Line
+    /// - 4: Arc
     #[inline]
     pub const fn shape_type_id(&self) -> u8 {
         match self {
@@ -1420,6 +1577,7 @@ impl Shape {
             Self::Ellipse => 1,
             Self::Polygon { .. } => 2,
             Self::Line { .. } => 3,
+            Self::Arc { .. } => 4,
         }
     }
 
@@ -1831,6 +1989,7 @@ mod tests {
         assert!(!Shape::Ellipse.needs_polygon_buffer());
         assert!(Shape::line_horizontal().needs_polygon_buffer());
         assert!(Shape::triangle(TriangleDirection::Up).needs_polygon_buffer());
+        assert!(Shape::arc(0.0, 1.0, 0.5, 1.0).needs_polygon_buffer());
     }
 
     #[test]
@@ -1842,5 +2001,154 @@ mod tests {
             2
         );
         assert_eq!(Shape::line_horizontal().shape_type_id(), 3);
+        assert_eq!(Shape::arc(0.0, 1.0, 0.5, 1.0).shape_type_id(), 4);
+    }
+
+    // ========================================================================
+    // Arc Tests
+    // ========================================================================
+
+    #[test]
+    fn test_arc_basic() {
+        let arc = Shape::arc(0.0, TAU * 0.75, 0.8, 1.0);
+        if let Shape::Arc {
+            start_angle,
+            sweep_angle,
+            inner_radius,
+            outer_radius,
+        } = arc
+        {
+            assert!((start_angle - 0.0).abs() < 0.001);
+            assert!((sweep_angle - TAU * 0.75).abs() < 0.001);
+            assert!((inner_radius - 0.8).abs() < 0.001);
+            assert!((outer_radius - 1.0).abs() < 0.001);
+        } else {
+            panic!("Expected Arc variant");
+        }
+    }
+
+    #[test]
+    fn test_arc_clamping() {
+        // Sweep clamped to [0, TAU]
+        let arc = Shape::arc(0.0, TAU + 1.0, 0.5, 1.0);
+        if let Shape::Arc { sweep_angle, .. } = arc {
+            assert!((sweep_angle - TAU).abs() < 0.001);
+        }
+
+        // Negative sweep clamped to 0
+        let arc = Shape::arc(0.0, -1.0, 0.5, 1.0);
+        if let Shape::Arc { sweep_angle, .. } = arc {
+            assert!((sweep_angle - 0.0).abs() < 0.001);
+        }
+
+        // Inner radius clamped to [0, 1]
+        let arc = Shape::arc(0.0, 1.0, -0.5, 1.0);
+        if let Shape::Arc { inner_radius, .. } = arc {
+            assert!((inner_radius - 0.0).abs() < 0.001);
+        }
+
+        // Outer radius clamped to >= inner
+        let arc = Shape::arc(0.0, 1.0, 0.8, 0.5);
+        if let Shape::Arc {
+            inner_radius,
+            outer_radius,
+            ..
+        } = arc
+        {
+            assert!((inner_radius - 0.8).abs() < 0.001);
+            assert!((outer_radius - 0.8).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn test_arc_shape_properties() {
+        let arc = Shape::arc(0.0, 1.0, 0.5, 1.0);
+        assert_eq!(arc.shape_type_id(), 4);
+        assert_eq!(arc.vertex_count(), 0);
+        assert!(arc.needs_polygon_buffer());
+    }
+
+    #[test]
+    fn test_progress_ring() {
+        let ring = Shape::progress_ring(0.75);
+        if let Shape::Arc {
+            start_angle,
+            sweep_angle,
+            inner_radius,
+            outer_radius,
+        } = ring
+        {
+            assert!((start_angle - 0.0).abs() < 0.001);
+            assert!((sweep_angle - TAU * 0.75).abs() < 0.001);
+            assert!((inner_radius - 0.75).abs() < 0.001);
+            assert!((outer_radius - 1.0).abs() < 0.001);
+        } else {
+            panic!("Expected Arc variant");
+        }
+    }
+
+    #[test]
+    fn test_progress_ring_clamping() {
+        let ring = Shape::progress_ring(1.5);
+        if let Shape::Arc { sweep_angle, .. } = ring {
+            assert!((sweep_angle - TAU).abs() < 0.001);
+        }
+
+        let ring = Shape::progress_ring(-0.5);
+        if let Shape::Arc { sweep_angle, .. } = ring {
+            assert!((sweep_angle - 0.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn test_semicircle() {
+        use std::f32::consts::PI;
+
+        let down = Shape::semicircle(TriangleDirection::Down);
+        if let Shape::Arc {
+            sweep_angle,
+            inner_radius,
+            outer_radius,
+            ..
+        } = down
+        {
+            assert!((sweep_angle - PI).abs() < 0.001);
+            assert!((inner_radius - 0.0).abs() < 0.001);
+            assert!((outer_radius - 1.0).abs() < 0.001);
+        } else {
+            panic!("Expected Arc variant");
+        }
+
+        // All directions should produce PI-sweep arcs
+        for dir in [
+            TriangleDirection::Up,
+            TriangleDirection::Down,
+            TriangleDirection::Left,
+            TriangleDirection::Right,
+        ] {
+            let semi = Shape::semicircle(dir);
+            if let Shape::Arc { sweep_angle, .. } = semi {
+                assert!((sweep_angle - PI).abs() < 0.001, "direction {dir:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_pie_slice() {
+        let pie = Shape::pie_slice(0.5, 1.0);
+        if let Shape::Arc {
+            start_angle,
+            sweep_angle,
+            inner_radius,
+            outer_radius,
+        } = pie
+        {
+            assert!((start_angle - 0.5).abs() < 0.001);
+            assert!((sweep_angle - 1.0).abs() < 0.001);
+            assert!((inner_radius - 0.0).abs() < 0.001);
+            assert!((outer_radius - 1.0).abs() < 0.001);
+        } else {
+            panic!("Expected Arc variant");
+        }
     }
 }

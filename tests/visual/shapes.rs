@@ -6,6 +6,7 @@
 //! - Hexagons, octagons, stars
 //! - Lines (horizontal, vertical, diagonal)
 //! - Callouts (tooltip shapes)
+//! - Arcs (progress rings, pie slices, semicircles)
 
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
@@ -605,6 +606,119 @@ fn golden_shape_mixed() {
                 a: 1.0,
             },
         )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test rendering arc shapes (progress rings, pie slices, semicircles)
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shape_arcs() {
+    use std::f32::consts::TAU;
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(600, 400))
+        .expect("Failed to create harness");
+
+    let arcs = [
+        // 75% progress ring (thick ring, 3/4 sweep)
+        (
+            Shape::progress_ring(0.75),
+            50.0,
+            30.0,
+            100.0,
+            100.0,
+            Color::from_rgb(0.3, 0.7, 0.9),
+        ),
+        // Full ring (complete circle with hole)
+        (
+            Shape::arc(0.0, TAU, 0.8, 1.0),
+            180.0,
+            30.0,
+            100.0,
+            100.0,
+            Color::from_rgb(0.9, 0.5, 0.3),
+        ),
+        // Pie slice (quarter, no hole)
+        (
+            Shape::pie_slice(0.0, TAU / 4.0),
+            310.0,
+            30.0,
+            100.0,
+            100.0,
+            Color::from_rgb(0.5, 0.8, 0.4),
+        ),
+        // Semicircle (flat edge at bottom)
+        (
+            Shape::semicircle(TriangleDirection::Down),
+            440.0,
+            30.0,
+            100.0,
+            100.0,
+            Color::from_rgb(0.8, 0.4, 0.7),
+        ),
+        // Thin gauge arc (270° sweep, thin ring)
+        (
+            Shape::arc(-TAU * 3.0 / 8.0, TAU * 3.0 / 4.0, 0.85, 1.0),
+            50.0,
+            170.0,
+            100.0,
+            100.0,
+            Color::from_rgb(0.6, 0.6, 0.9),
+        ),
+        // Half ring (donut half)
+        (
+            Shape::arc(0.0, std::f32::consts::PI, 0.6, 1.0),
+            180.0,
+            170.0,
+            100.0,
+            100.0,
+            Color::from_rgb(0.9, 0.8, 0.3),
+        ),
+        // Small sweep (30° wedge)
+        (
+            Shape::arc(0.0, TAU / 12.0, 0.0, 1.0),
+            310.0,
+            170.0,
+            100.0,
+            100.0,
+            Color::from_rgb(0.4, 0.9, 0.7),
+        ),
+        // Nearly full ring with small gap
+        (
+            Shape::arc(0.0, TAU * 0.9, 0.7, 1.0),
+            440.0,
+            170.0,
+            100.0,
+            100.0,
+            Color::from_rgb(0.9, 0.4, 0.4),
+        ),
+    ];
+
+    let mut quads = Vec::new();
+    for (shape, x, y, w, h, color) in arcs.iter() {
+        let polygon_id = harness
+            .compositor_mut()
+            .polygons_mut()
+            .expect("No polygon buffer")
+            .add_shape(shape);
+
+        quads.push(
+            QuadInstance::new()
+                .at(*x, *y)
+                .size(*w, *h)
+                .color(*color)
+                .with_shape_type(4) // Arc
+                .with_polygon(polygon_id),
+        );
+    }
+
+    let result = harness
+        .render_and_compare("shapes/arcs", &quads, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(

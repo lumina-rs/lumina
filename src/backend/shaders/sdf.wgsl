@@ -251,6 +251,7 @@ const SHAPE_ROUNDED_RECT: u32 = 0u;
 const SHAPE_ELLIPSE: u32 = 1u;
 const SHAPE_POLYGON: u32 = 2u;
 const SHAPE_LINE: u32 = 3u;
+const SHAPE_ARC: u32 = 4u;
 
 // Line cap style constants (matches Rust CapStyle enum)
 const CAP_ROUND: i32 = 0;
@@ -450,6 +451,110 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ba = b - a;
     let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
     return length(pa - ba * h);
+}
+
+// Signed distance for a thick arc (annular sector).
+// p: point relative to element center
+// start_angle: start angle in radians, clockwise from top (12 o'clock)
+// sweep_angle: sweep angle in radians (0 to TAU)
+// inner_r: inner radius in pixels
+// outer_r: outer radius in pixels
+//
+// Based on Inigo Quilez's arc SDF. The arc is an annular sector:
+// radially between inner_r and outer_r, angularly between
+// start_angle and start_angle + sweep_angle.
+fn sd_arc(
+    p: vec2<f32>,
+    start_angle: f32,
+    sweep_angle: f32,
+    inner_r: f32,
+    outer_r: f32,
+) -> f32 {
+    let PI = 3.14159265359;
+    let TAU = 6.28318530718;
+
+    // Handle full circle: just compute annular ring distance
+    if sweep_angle >= TAU - 0.001 {
+        let dist_from_center = length(p);
+        let mid_r = (inner_r + outer_r) * 0.5;
+        let half_thickness = (outer_r - inner_r) * 0.5;
+        return abs(dist_from_center - mid_r) - half_thickness;
+    }
+
+    // Convert from "clockwise from top" to standard math angle.
+    // "Clockwise from top" means: top=0, right=PI/2, bottom=PI, left=3PI/2
+    // Standard math: right=0, counter-clockwise positive
+    // Conversion: math_angle = PI/2 - clockwise_from_top
+    // But since we're rotating the point, we rotate by -start_angle
+    // in the clockwise-from-top system.
+
+    // Compute the mid-angle of the arc (in clockwise-from-top space)
+    let mid_angle = start_angle + sweep_angle * 0.5;
+    let half_sweep = sweep_angle * 0.5;
+
+    // Rotate point so the arc is symmetric about the Y+ axis (top)
+    // In our system, "clockwise from top" rotation:
+    // To rotate a point by angle θ clockwise-from-top,
+    // we use: x' = x*cos(θ) + y*sin(θ), y' = -x*sin(θ) + y*cos(θ)
+    // But we want to rotate the point so the mid-angle aligns with "up" (negative Y)
+    let ca = cos(mid_angle);
+    let sa = sin(mid_angle);
+    // Rotate point so arc center aligns with -Y axis (top)
+    // In screen coords: x goes right, y goes down
+    // "clockwise from top" angle θ: direction = (sin(θ), -cos(θ))
+    // We want to rotate the coordinate system so the mid-angle direction
+    // maps to (0, -1). This is a rotation by -mid_angle in screen space.
+    var q = vec2<f32>(
+         p.x * ca + p.y * sa,
+        -p.x * sa + p.y * ca
+    );
+    // Now the arc's center direction is along -Y (top).
+    // Mirror to work in upper half (arc is symmetric about -Y)
+    q.x = abs(q.x);
+
+    // Now q.x >= 0 and the arc spans half_sweep on each side of the -Y axis.
+    // The arc endpoint direction (in rotated space) is at angle half_sweep from -Y.
+    let sc = sin(half_sweep);
+    let cc = cos(half_sweep);
+    // Direction vector pointing to the arc endpoint (from center)
+    let arc_dir = vec2<f32>(sc, -cc);
+
+    let dist_from_center = length(q);
+    let mid_r = (inner_r + outer_r) * 0.5;
+    let half_thickness = (outer_r - inner_r) * 0.5;
+
+    // Check if point is within the angular span of the arc
+    // Point's angle from -Y axis: atan2(q.x, -q.y)
+    // Arc spans from 0 to half_sweep from -Y axis (since we mirrored)
+    // Point is within arc if its angle <= half_sweep
+    // Equivalently: q projected onto perpendicular of arc_dir is on the inside
+
+    // Cross product: q.x * (-cc) - (-q.y) * sc = -q.x*cc - q.y*sc
+    // If this is <= 0, point is within the angular span
+    let cross_val = q.x * (-cc) + q.y * sc;
+
+    if cross_val <= 0.0 {
+        // Within angular span: distance is purely radial
+        return abs(dist_from_center - mid_r) - half_thickness;
+    } else {
+        // Outside angular span: distance to the nearest arc endpoint
+        // The endpoint (in rotated, mirrored space) is at arc_dir * radius
+        // for both inner and outer radii
+        let p_outer = arc_dir * outer_r;
+        let p_inner = arc_dir * inner_r;
+        let d_outer = length(q - p_outer);
+        let d_inner = length(q - p_inner);
+        // Distance to the endpoint edge (a line segment from inner to outer at the cap)
+        // Project onto the cap line segment
+        let cap_dir = p_outer - p_inner;
+        let cap_len_sq = dot(cap_dir, cap_dir);
+        var d_cap = 1e10;
+        if cap_len_sq > 0.001 {
+            let t = clamp(dot(q - p_inner, cap_dir) / cap_len_sq, 0.0, 1.0);
+            d_cap = length(q - (p_inner + cap_dir * t));
+        }
+        return d_cap;
+    }
 }
 
 // Signed distance for a line with configurable cap style
@@ -699,6 +804,18 @@ fn calculate_shape_sdf(
             let scale = min(size.x, size.y);
             let r = get_polygon_radii(polygon_id, scale);
             return sd_polygon_rounded(p, v, r, i32(vertex_count));
+        }
+        case 4u: { // Arc
+            let poly = polygons[polygon_id];
+            let start_angle = poly.verts_01.x;
+            let sweep_angle = poly.verts_01.y;
+            let inner_frac = poly.verts_01.z;
+            let outer_frac = poly.verts_01.w;
+            // Scale radii to pixel space (fraction of half the min dimension)
+            let half_min = min(half_size.x, half_size.y);
+            let inner_r = inner_frac * half_min;
+            let outer_r = outer_frac * half_min;
+            return sd_arc(p, start_angle, sweep_angle, inner_r, outer_r);
         }
         default: {
             return sd_rounded_box_smooth(p, half_size, rect_radii, corner_smoothing);

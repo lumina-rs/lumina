@@ -46,7 +46,7 @@ pub enum PolygonError {
 /// GPU-side polygon data for SDF rendering.
 ///
 /// Stores vertex positions and per-vertex corner radii for arbitrary polygons.
-/// Also used to store line segment data (endpoints, cap style, dash pattern, thickness).
+/// Also used to store line segment data and arc parameters.
 ///
 /// # Layout (144 bytes)
 ///
@@ -61,6 +61,11 @@ pub enum PolygonError {
 /// - `verts_01`: `[start.x, start.y, end.x, end.y]` - endpoints
 /// - `verts_23`: `[cap_style, dash, gap, offset]` - stroke parameters
 /// - `verts_45`: `[thickness, 0, 0, 0]` - line thickness in logical pixels
+///
+/// ## Arc Shape Layout
+///
+/// For arcs, the data is reinterpreted:
+/// - `verts_01`: `[start_angle, sweep_angle, inner_radius, outer_radius]`
 ///
 /// # WGSL Alignment
 ///
@@ -125,6 +130,23 @@ impl PolygonData {
     pub fn from_shape(shape: &Shape) -> Option<Self> {
         match shape {
             Shape::RoundedRect | Shape::Ellipse => None,
+
+            Shape::Arc {
+                start_angle,
+                sweep_angle,
+                inner_radius,
+                outer_radius,
+            } => Some(Self {
+                verts_01: [*start_angle, *sweep_angle, *inner_radius, *outer_radius],
+                verts_23: [0.0; 4],
+                verts_45: [0.0; 4],
+                verts_67: [0.0; 4],
+                verts_89: [0.0; 4],
+                verts_ab: [0.0; 4],
+                radii_0: [0.0; 4],
+                radii_1: [0.0; 4],
+                radii_2: [0.0; 4],
+            }),
 
             Shape::Line {
                 start,
@@ -527,5 +549,33 @@ mod tests {
         let data = PolygonData::DEFAULT.with_stroke_pattern(&StrokePattern::dotted(3.0));
         assert!((data.verts_23[1] - 3.0).abs() < 0.001);
         assert!((data.verts_23[2] - 3.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_from_shape_arc() {
+        let shape = Shape::arc(0.5, 3.0, 0.75, 1.0);
+        let data = PolygonData::from_shape(&shape).unwrap();
+
+        assert!((data.verts_01[0] - 0.5).abs() < 0.001); // start_angle
+        assert!((data.verts_01[1] - 3.0).abs() < 0.001); // sweep_angle
+        assert!((data.verts_01[2] - 0.75).abs() < 0.001); // inner_radius
+        assert!((data.verts_01[3] - 1.0).abs() < 0.001); // outer_radius
+
+        // Remaining fields should be zero
+        assert_eq!(data.verts_23, [0.0; 4]);
+        assert_eq!(data.verts_45, [0.0; 4]);
+        assert_eq!(data.radii_0, [0.0; 4]);
+    }
+
+    #[test]
+    fn test_from_shape_arc_progress_ring() {
+        use std::f32::consts::TAU;
+        let shape = Shape::progress_ring(0.6);
+        let data = PolygonData::from_shape(&shape).unwrap();
+
+        assert!((data.verts_01[0] - 0.0).abs() < 0.001); // start at top
+        assert!((data.verts_01[1] - TAU * 0.6).abs() < 0.001); // 60% sweep
+        assert!((data.verts_01[2] - 0.75).abs() < 0.001); // inner
+        assert!((data.verts_01[3] - 1.0).abs() < 0.001); // outer
     }
 }
