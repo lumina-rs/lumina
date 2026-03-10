@@ -2527,6 +2527,32 @@ impl Compositor {
             converted_groups.push((group.clip_rect, instances));
         }
 
+        // Sync materials, gradients, and polygons to GPU (registered during convert_quads)
+        {
+            let device = self.state.stored_device.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
+            if let Some(resources) = self.resources.as_mut() {
+                let mat_sync = resources.materials.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let grad_sync = resources.gradients.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let poly_sync = resources.polygons.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if mat_sync.needs_bind_group_rebuild()
+                    || grad_sync.needs_bind_group_rebuild()
+                    || poly_sync.needs_bind_group_rebuild()
+                {
+                    resources.materials_gradients_bind_group =
+                        resources.sdf_pipeline.create_materials_gradients_bind_group(
+                            device,
+                            resources.materials.gpu_buffer(),
+                            resources.gradients.gpu_buffer(),
+                            resources.polygons.gpu_buffer(),
+                        );
+                }
+            }
+        }
+
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
 
