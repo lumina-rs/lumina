@@ -587,7 +587,7 @@ fn view_tree_generate_quads_with_outline() {
     assert_eq!(main_quad.size[1], 100.0);
 
     // Outline should be larger than main element (expanded by offset + width/2)
-    let default_offset = 2.0; // Style::new() defaults outline_offset to 2.0
+    let default_offset = 0.0; // Style::new() defaults outline_offset to 0.0
     let width = 2.0;
     let expansion = default_offset + width / 2.0;
     assert_eq!(
@@ -603,8 +603,10 @@ fn view_tree_generate_quads_with_outline() {
 
     // Outline quad should have border but transparent background
     assert_eq!(outline_quad.style.background.a, 0.0);
-    assert!(outline_quad.style.border_width > 0.0);
-    assert_eq!(outline_quad.style.border_color, Color::BLUE);
+    assert!(outline_quad.style.has_visible_border());
+    let (bw, bc) = outline_quad.style.uniform_border().expect("outline should have uniform border");
+    assert!(bw > 0.0);
+    assert_eq!(bc, Color::BLUE);
 }
 
 #[test]
@@ -720,7 +722,7 @@ fn view_tree_outline_only_view() {
     assert_eq!(quads.len(), 1, "outline-only view should generate 1 quad");
 
     // Should be the outline quad
-    assert!(quads[0].style.border_width > 0.0);
+    assert!(quads[0].style.has_visible_border());
     assert_eq!(quads[0].style.background.a, 0.0);
 }
 

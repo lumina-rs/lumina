@@ -377,10 +377,24 @@ impl StyleDef {
             style.corner_radii = r;
         }
         if let Some(bw) = self.border_width {
-            style.border_width = bw;
-        }
-        if let Some(bc) = &self.border_color {
-            style.border_color = resolve_color(bc, palette);
+            let color = self.border_color
+                .as_ref()
+                .map(|bc| resolve_color(bc, palette))
+                .unwrap_or(Color::TRANSPARENT);
+            style = style.border(bw, color);
+        } else if let Some(bc) = &self.border_color {
+            // Color without width: update color on existing borders
+            let color = resolve_color(bc, palette);
+            for edge in [
+                &mut style.border_top,
+                &mut style.border_right,
+                &mut style.border_bottom,
+                &mut style.border_left,
+            ] {
+                if let Some((_, c)) = edge {
+                    *c = color;
+                }
+            }
         }
         if let Some(ss) = self.shadow_softness {
             style.shadow_softness = ss;
@@ -1019,7 +1033,8 @@ mod tests {
         };
         let style = def.to_style(&palette);
 
-        assert!((style.border_width - 2.0).abs() < 0.01);
-        assert!((style.border_color.r - 1.0).abs() < 0.01);
+        let (bw, bc) = style.uniform_border().expect("should have uniform border");
+        assert!((bw - 2.0).abs() < 0.01);
+        assert!((bc.r - 1.0).abs() < 0.01);
     }
 }

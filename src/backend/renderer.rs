@@ -1738,7 +1738,16 @@ impl<'r, 'window> Frame<'r, 'window> {
 
                 // Apply opacity to colors
                 quad.style.background.a *= opacity;
-                quad.style.border_color.a *= opacity;
+                for edge in [
+                    &mut quad.style.border_top,
+                    &mut quad.style.border_right,
+                    &mut quad.style.border_bottom,
+                    &mut quad.style.border_left,
+                ] {
+                    if let Some((_, c)) = edge {
+                        c.a *= opacity;
+                    }
+                }
 
                 // Apply z-offset
                 quad.position[2] += z_offset;

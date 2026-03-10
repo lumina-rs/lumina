@@ -235,7 +235,7 @@ impl Quad {
         self
     }
 
-    /// Adds a border/stroke.
+    /// Adds a uniform border/stroke on all edges.
     ///
     /// # Arguments
     /// * `width` - Border thickness in pixels
@@ -243,6 +243,34 @@ impl Quad {
     #[inline]
     pub fn border(mut self, width: f32, color: Color) -> Self {
         self.style = self.style.border(width, color);
+        self
+    }
+
+    /// Adds a border on only the top edge.
+    #[inline]
+    pub fn border_top(mut self, width: f32, color: Color) -> Self {
+        self.style = self.style.border_top(width, color);
+        self
+    }
+
+    /// Adds a border on only the right edge.
+    #[inline]
+    pub fn border_right(mut self, width: f32, color: Color) -> Self {
+        self.style = self.style.border_right(width, color);
+        self
+    }
+
+    /// Adds a border on only the bottom edge.
+    #[inline]
+    pub fn border_bottom(mut self, width: f32, color: Color) -> Self {
+        self.style = self.style.border_bottom(width, color);
+        self
+    }
+
+    /// Adds a border on only the left edge.
+    #[inline]
+    pub fn border_left(mut self, width: f32, color: Color) -> Self {
+        self.style = self.style.border_left(width, color);
         self
     }
 
@@ -425,7 +453,7 @@ impl Quad {
     #[inline]
     pub fn has_effects(&self) -> bool {
         self.style.shadow_softness > 0.0
-            || self.style.border_width > 0.0
+            || self.style.uniform_border().map_or(false, |(w, _)| w > 0.0)
             || self.style.skew_x != 0.0
             || self.style.distortion != 0.0
             || self.style.gradient_enabled
@@ -471,9 +499,11 @@ impl Quad {
             );
         }
 
-        // Add border if enabled
-        if self.style.border_width > 0.0 {
-            mat = mat.border(self.style.border_width, self.style.border_color);
+        // Add border if uniform (per-edge borders are rendered as separate quads)
+        if let Some((width, color)) = self.style.uniform_border() {
+            if width > 0.0 {
+                mat = mat.border(width, color);
+            }
         }
 
         // Add skew if non-zero
@@ -628,6 +658,58 @@ impl Quad {
         }
         .layer(self.render_layer)
     }
+
+    /// Converts this Quad to one or more QuadInstances for GPU rendering.
+    ///
+    /// Unlike [`to_instance`], this method also generates additional quads for
+    /// per-edge borders. Use this when the quad may have non-uniform borders
+    /// (set via `border_top()`, `border_bottom()`, etc.).
+    ///
+    /// Returns a `Vec` containing the main quad instance plus any per-edge
+    /// border instances.
+    pub fn to_instances(
+        &self,
+        compositor: &mut crate::compositor::Compositor,
+    ) -> Vec<crate::backend::buffers::QuadInstance> {
+        let mut result = vec![self.to_instance(compositor)];
+
+        // Generate per-edge border quads for non-uniform borders
+        if self.style.uniform_border().is_none() && self.style.has_visible_border() {
+            let border_z = self.position[2] + 0.0005;
+            let edges = [
+                self.style.border_top,
+                self.style.border_right,
+                self.style.border_bottom,
+                self.style.border_left,
+            ];
+            let x = self.position[0];
+            let y = self.position[1];
+            let w = self.size[0];
+            let h = self.size[1];
+
+            for (i, edge) in edges.iter().enumerate() {
+                if let Some((bw, bc)) = edge {
+                    if *bw > 0.0 && bc.a > 0.0 {
+                        let (ex, ey, ew, eh) = match i {
+                            0 => (x, y, w, *bw),                // top
+                            1 => (x + w - *bw, y, *bw, h),      // right
+                            2 => (x, y + h - *bw, w, *bw),      // bottom
+                            3 => (x, y, *bw, h),                 // left
+                            _ => unreachable!(),
+                        };
+                        let edge_quad = Quad::new()
+                            .at(ex, ey)
+                            .z(border_z)
+                            .size(ew, eh)
+                            .color(*bc);
+                        result.push(edge_quad.to_instance(compositor));
+                    }
+                }
+            }
+        }
+
+        result
+    }
 }
 
 // =========================================================================
@@ -709,7 +791,7 @@ mod tests {
         assert_eq!(quad.size, [300.0, 150.0]);
         assert_eq!(quad.style.corner_radii, [12.0; 4]);
         assert!(quad.style.shadow_softness > 0.0);
-        assert!(quad.style.border_width > 0.0);
+        assert!(quad.style.has_visible_border());
         assert!(quad.has_effects());
     }
 

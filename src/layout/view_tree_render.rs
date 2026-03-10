@@ -94,12 +94,12 @@ fn generate_quads_recursive(
     generate_outline_quad(style, x, y, width, height, effective_z, opacity_mult, scale, quads);
 
     // Only generate a quad if the view has visible content
-    let has_visible_border = style.border_width > 0.0 && style.border_color.a > 0.0;
+    let has_visible_border = style.has_visible_border();
     if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
         let mut quad_style = style.clone();
-        // Apply opacity transform
+        // Apply opacity transform to per-edge border colors
         quad_style.background.a *= opacity_mult;
-        quad_style.border_color.a *= opacity_mult;
+        apply_opacity_to_borders(&mut quad_style, opacity_mult);
         // Scale corner radii
         for radius in &mut quad_style.corner_radii {
             *radius *= scale;
@@ -114,6 +114,12 @@ fn generate_quads_recursive(
                 render_layer: Default::default(),
             },
         ));
+    }
+
+    // Generate per-edge border quads for non-uniform borders
+    for quad in per_edge_border_quads(style, x, y, width, height, effective_z, opacity_mult) {
+        let z = effective_z + 0.0005;
+        quads.push((z, quad));
     }
 
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
@@ -242,12 +248,12 @@ fn generate_clipped_quads_recursive(
     let effective_z = parent_z + style.z_index;
 
     // Generate quad for this view if it has visible content
-    let has_visible_border = style.border_width > 0.0 && style.border_color.a > 0.0;
+    let has_visible_border = style.has_visible_border();
     if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
         let mut quad_style = style.clone();
         // Apply opacity transform
         quad_style.background.a *= opacity_mult;
-        quad_style.border_color.a *= opacity_mult;
+        apply_opacity_to_borders(&mut quad_style, opacity_mult);
         // Scale corner radii
         if let Some(transform) = tree.render_transform() {
             for radius in &mut quad_style.corner_radii {
@@ -263,6 +269,12 @@ fn generate_clipped_quads_recursive(
         };
 
         quads.push((effective_z, current_clip, quad));
+    }
+
+    // Generate per-edge border quads for non-uniform borders
+    for quad in per_edge_border_quads(style, x, y, width, height, effective_z, opacity_mult) {
+        let z = effective_z + 0.0005;
+        quads.push((z, current_clip, quad));
     }
 
     // Determine clip rect for children (in transformed space)
@@ -416,7 +428,7 @@ fn generate_animated_quads_recursive(
 
     // Apply render transform to style
     effective_style.background.a *= opacity_mult;
-    effective_style.border_color.a *= opacity_mult;
+    apply_opacity_to_borders(&mut effective_style, opacity_mult);
     for radius in &mut effective_style.corner_radii {
         *radius *= scale;
     }
@@ -438,14 +450,17 @@ fn generate_animated_quads_recursive(
     );
 
     // Only generate a quad if the view has visible content
-    let has_visible_border =
-        effective_style.border_width > 0.0 && effective_style.border_color.a > 0.0;
+    let has_visible_border = effective_style.has_visible_border();
     if effective_style.background.a > 0.0
         || has_visible_border
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
         || effective_style.gradient_enabled
     {
+        // Generate per-edge border quads before consuming effective_style
+        let edge_quads =
+            per_edge_border_quads(&effective_style, x, y, width, height, effective_z, opacity_mult);
+
         quads.push((
             effective_z,
             Quad {
@@ -455,6 +470,11 @@ fn generate_animated_quads_recursive(
                 render_layer: Default::default(),
             },
         ));
+
+        for quad in edge_quads {
+            let z = effective_z + 0.0005;
+            quads.push((z, quad));
+        }
     }
 
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
@@ -569,7 +589,7 @@ fn generate_animated_clipped_quads_recursive(
 
     // Apply render transform to style
     effective_style.background.a *= opacity_mult;
-    effective_style.border_color.a *= opacity_mult;
+    apply_opacity_to_borders(&mut effective_style, opacity_mult);
     for radius in &mut effective_style.corner_radii {
         *radius *= scale;
     }
@@ -610,14 +630,17 @@ fn generate_animated_clipped_quads_recursive(
     }
 
     // Only generate a quad if the view has visible content
-    let has_visible_border =
-        effective_style.border_width > 0.0 && effective_style.border_color.a > 0.0;
+    let has_visible_border = effective_style.has_visible_border();
     if effective_style.background.a > 0.0
         || has_visible_border
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
         || effective_style.gradient_enabled
     {
+        // Generate per-edge border quads before consuming effective_style
+        let edge_quads =
+            per_edge_border_quads(&effective_style, x, y, width, height, effective_z, opacity_mult);
+
         quads.push((
             effective_z,
             current_clip,
@@ -628,6 +651,11 @@ fn generate_animated_clipped_quads_recursive(
                 render_layer: Default::default(),
             },
         ));
+
+        for quad in edge_quads {
+            let z = effective_z + 0.0005;
+            quads.push((z, current_clip, quad));
+        }
     }
 
     // Determine clip rect for children (in transformed space)
@@ -725,4 +753,74 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
     }
 
     merged
+}
+
+// ==========================================================================
+// Per-Edge Border Helpers
+// ==========================================================================
+
+/// Applies opacity multiplier to all per-edge border colors on a style.
+fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
+    for edge in [
+        &mut style.border_top,
+        &mut style.border_right,
+        &mut style.border_bottom,
+        &mut style.border_left,
+    ] {
+        if let Some((_, c)) = edge {
+            c.a *= opacity_mult;
+        }
+    }
+}
+
+/// Generates colored rectangle quads for per-edge borders.
+///
+/// Returns an empty vec when borders are uniform (handled by the SDF material
+/// path) or when no borders are set.
+#[allow(clippy::too_many_arguments)]
+fn per_edge_border_quads(
+    style: &Style,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    effective_z: f32,
+    opacity_mult: f32,
+) -> Vec<Quad> {
+    // Uniform borders are rendered by the SDF shader via the material system
+    if style.uniform_border().is_some() || !style.has_visible_border() {
+        return Vec::new();
+    }
+
+    let border_z = effective_z + 0.0005;
+    let edges = [
+        style.border_top,
+        style.border_right,
+        style.border_bottom,
+        style.border_left,
+    ];
+
+    let mut quads = Vec::new();
+    for (i, edge) in edges.iter().enumerate() {
+        if let Some((bw, bc)) = edge {
+            if *bw > 0.0 && bc.a > 0.0 {
+                let (ex, ey, ew, eh) = match i {
+                    0 => (x, y, width, *bw),                    // top
+                    1 => (x + width - *bw, y, *bw, height),     // right
+                    2 => (x, y + height - *bw, width, *bw),     // bottom
+                    3 => (x, y, *bw, height),                    // left
+                    _ => unreachable!(),
+                };
+                let mut c = *bc;
+                c.a *= opacity_mult;
+                quads.push(Quad {
+                    position: [ex, ey, border_z],
+                    size: [ew, eh],
+                    style: Style::new().background(c),
+                    render_layer: Default::default(),
+                });
+            }
+        }
+    }
+    quads
 }

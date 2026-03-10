@@ -433,6 +433,10 @@ name = "glass_comparison"
 path = "examples/effects/glass_comparison.rs"
 
 [[example]]
+name = "per_edge_border_demo"
+path = "examples/effects/per_edge_border_demo.rs"
+
+[[example]]
 name = "squircle_button_demo"
 path = "examples/effects/squircle_button_demo.rs"
 

@@ -468,8 +468,44 @@ fn style_corner_radii_individual() {
 #[test]
 fn style_border() {
     let style = Style::new().border(2.0, Color::BLACK);
-    assert_eq!(style.border_width, 2.0);
-    assert_eq!(style.border_color, Color::BLACK);
+    assert_eq!(style.uniform_border(), Some((2.0, Color::BLACK)));
+    assert!(style.has_visible_border());
+}
+
+#[test]
+fn style_border_per_edge() {
+    let style = Style::new().border_bottom(1.0, Color::BLACK);
+    assert_eq!(style.border_bottom, Some((1.0, Color::BLACK)));
+    assert_eq!(style.border_top, None);
+    assert_eq!(style.border_right, None);
+    assert_eq!(style.border_left, None);
+    assert!(style.has_visible_border());
+    assert!(style.uniform_border().is_none());
+}
+
+#[test]
+fn style_border_top_only() {
+    let style = Style::new().border_top(2.0, Color::RED);
+    assert_eq!(style.border_top, Some((2.0, Color::RED)));
+    assert!(style.has_visible_border());
+    assert!(style.uniform_border().is_none());
+}
+
+#[test]
+fn style_border_uniform_from_per_edge() {
+    let style = Style::new()
+        .border_top(1.0, Color::BLACK)
+        .border_right(1.0, Color::BLACK)
+        .border_bottom(1.0, Color::BLACK)
+        .border_left(1.0, Color::BLACK);
+    assert_eq!(style.uniform_border(), Some((1.0, Color::BLACK)));
+}
+
+#[test]
+fn style_border_no_border() {
+    let style = Style::new();
+    assert!(!style.has_visible_border());
+    assert!(style.uniform_border().is_none());
 }
 
 #[test]

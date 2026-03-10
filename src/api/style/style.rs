@@ -128,10 +128,14 @@ pub struct Style {
     pub background: Color,
     /// Corner radii [top-left, top-right, bottom-right, bottom-left]
     pub corner_radii: [f32; 4],
-    /// Border width in pixels
-    pub border_width: f32,
-    /// Border color
-    pub border_color: Color,
+    /// Per-edge border: top edge `(width, color)`.
+    pub border_top: Option<(f32, Color)>,
+    /// Per-edge border: right edge `(width, color)`.
+    pub border_right: Option<(f32, Color)>,
+    /// Per-edge border: bottom edge `(width, color)`.
+    pub border_bottom: Option<(f32, Color)>,
+    /// Per-edge border: left edge `(width, color)`.
+    pub border_left: Option<(f32, Color)>,
     /// Shadow softness (blur radius)
     pub shadow_softness: f32,
     /// Shadow color
@@ -319,8 +323,10 @@ impl Style {
             stroke_pattern: StrokePattern::SOLID,
             background: Color::TRANSPARENT,
             corner_radii: [0.0; 4],
-            border_width: 0.0,
-            border_color: Color::TRANSPARENT,
+            border_top: None,
+            border_right: None,
+            border_bottom: None,
+            border_left: None,
             shadow_softness: 0.0,
             shadow_color: Color::TRANSPARENT,
             shadow_offset: [0.0, 0.0],
@@ -898,12 +904,72 @@ impl Style {
         self
     }
 
-    /// Sets the border.
+    /// Sets a uniform border on all four edges.
     #[inline]
     pub const fn border(mut self, width: f32, color: Color) -> Self {
-        self.border_width = width;
-        self.border_color = color;
+        let edge = Some((width, color));
+        self.border_top = edge;
+        self.border_right = edge;
+        self.border_bottom = edge;
+        self.border_left = edge;
         self
+    }
+
+    /// Sets a border on only the top edge.
+    #[inline]
+    pub const fn border_top(mut self, width: f32, color: Color) -> Self {
+        self.border_top = Some((width, color));
+        self
+    }
+
+    /// Sets a border on only the right edge.
+    #[inline]
+    pub const fn border_right(mut self, width: f32, color: Color) -> Self {
+        self.border_right = Some((width, color));
+        self
+    }
+
+    /// Sets a border on only the bottom edge.
+    #[inline]
+    pub const fn border_bottom(mut self, width: f32, color: Color) -> Self {
+        self.border_bottom = Some((width, color));
+        self
+    }
+
+    /// Sets a border on only the left edge.
+    #[inline]
+    pub const fn border_left(mut self, width: f32, color: Color) -> Self {
+        self.border_left = Some((width, color));
+        self
+    }
+
+    /// Returns true if any edge has a visible border.
+    #[inline]
+    pub fn has_visible_border(&self) -> bool {
+        Self::edge_visible(self.border_top)
+            || Self::edge_visible(self.border_right)
+            || Self::edge_visible(self.border_bottom)
+            || Self::edge_visible(self.border_left)
+    }
+
+    /// Returns the uniform border `(width, color)` if all four edges are
+    /// identical, for use with the efficient SDF rendering path.
+    #[inline]
+    pub fn uniform_border(&self) -> Option<(f32, Color)> {
+        let t = self.border_top?;
+        if self.border_right == Some(t)
+            && self.border_bottom == Some(t)
+            && self.border_left == Some(t)
+        {
+            Some(t)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn edge_visible(edge: Option<(f32, Color)>) -> bool {
+        matches!(edge, Some((w, c)) if w > 0.0 && c.a > 0.0)
     }
 
     /// Sets the drop shadow.
@@ -1595,10 +1661,26 @@ impl Style {
             result.background = result.background.lerp(bg, t);
         }
         if let Some(bw) = override_style.border_width {
-            result.border_width = lerp_f32(result.border_width, bw, t);
+            for edge in [
+                &mut result.border_top,
+                &mut result.border_right,
+                &mut result.border_bottom,
+                &mut result.border_left,
+            ] {
+                let (w, c) = edge.unwrap_or((0.0, Color::TRANSPARENT));
+                *edge = Some((lerp_f32(w, bw, t), c));
+            }
         }
         if let Some(bc) = override_style.border_color {
-            result.border_color = result.border_color.lerp(bc, t);
+            for edge in [
+                &mut result.border_top,
+                &mut result.border_right,
+                &mut result.border_bottom,
+                &mut result.border_left,
+            ] {
+                let (w, c) = edge.unwrap_or((0.0, Color::TRANSPARENT));
+                *edge = Some((w, c.lerp(bc, t)));
+            }
         }
         if let Some(ss) = override_style.shadow_softness {
             result.shadow_softness = lerp_f32(result.shadow_softness, ss, t);
