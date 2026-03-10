@@ -763,6 +763,8 @@ pub struct QueuedText {
     pub letter_spacing: f32,
     /// Font weight as numeric value (100-900). None = default (400/Normal).
     pub font_weight: Option<u16>,
+    /// Font style (Normal, Italic, Oblique). None = default (Normal).
+    pub font_style: Option<crate::api::FontStyle>,
 }
 
 /// Default buffer capacity for quad instances
@@ -1415,6 +1417,7 @@ mod tests {
                 font_family: None,
                 letter_spacing: 0.0,
                 font_weight: None,
+                font_style: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1459,6 +1462,7 @@ mod tests {
                 font_family: None,
                 letter_spacing: 0.0,
                 font_weight: None,
+                font_style: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1504,6 +1508,7 @@ mod tests {
                 font_family: None,
                 letter_spacing: 0.0,
                 font_weight: None,
+                font_style: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1860,6 +1865,7 @@ mod tests {
             font_family: None,
             letter_spacing: 0.0,
             font_weight: None,
+            font_style: None,
         };
         let item = RenderItem::Text(text.clone());
         assert_eq!(item.render_layer(), RenderLayer::Background);

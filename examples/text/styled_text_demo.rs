@@ -4,7 +4,7 @@
 //! high-level Renderer API:
 //! - Text outlines/strokes
 //! - Drop shadows (hard and blurred)
-//! - Italic transforms
+//! - True italic (font typeface) vs faux italic (geometric skew)
 //! - Rotation transforms
 //! - Linear gradients on backgrounds
 //! - SDF text (resolution-independent, sharp at any scale) via `.scalable()`
@@ -150,10 +150,43 @@ impl App {
             .rotation(-0.1)
             .queue();
 
+        // True italic vs geometric skew comparison
+        renderer
+            .text("True Italic via font typeface")
+            .at(80.0, 340.0)
+            .size(20.0)
+            .color(Color::from_rgba(0.7, 0.95, 0.8, 1.0))
+            .font_style(lumina::FontStyle::Italic)
+            .queue();
+
+        renderer
+            .text("Faux Italic via geometric skew")
+            .at(80.0, 370.0)
+            .size(20.0)
+            .color(Color::from_rgba(0.95, 0.8, 0.7, 1.0))
+            .italic(-0.2)
+            .queue();
+
+        renderer
+            .text("Normal upright for comparison")
+            .at(80.0, 400.0)
+            .size(20.0)
+            .color(Color::from_rgba(0.7, 0.8, 0.9, 1.0))
+            .queue();
+
+        renderer
+            .text("Bold + True Italic")
+            .at(80.0, 430.0)
+            .size(20.0)
+            .color(Color::from_rgba(0.8, 0.85, 1.0, 1.0))
+            .font_weight(700)
+            .font_style(lumina::FontStyle::Italic)
+            .queue();
+
         // Letter spacing examples
         renderer
             .text("TIGHT HEADING")
-            .at(80.0, 340.0)
+            .at(80.0, 480.0)
             .size(22.0)
             .color(Color::from_rgba(0.9, 0.75, 0.5, 1.0))
             .outline([0.0, 0.0, 0.0, 0.6], 1.0)
@@ -162,7 +195,7 @@ impl App {
 
         renderer
             .text("WIDE HEADING")
-            .at(80.0, 380.0)
+            .at(80.0, 520.0)
             .size(22.0)
             .color(Color::from_rgba(0.5, 0.85, 0.9, 1.0))
             .outline([0.0, 0.0, 0.0, 0.6], 1.0)
@@ -175,7 +208,7 @@ impl App {
 
         renderer
             .text("Animated Style")
-            .at(80.0, 360.0)
+            .at(80.0, 570.0)
             .size(28.0)
             .color(Color::new(r, g, b, 1.0))
             .outline([0.0, 0.0, 0.0, 0.9], 1.5)

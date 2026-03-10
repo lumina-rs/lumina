@@ -62,6 +62,7 @@ pub struct TextBuilder<'c> {
     font_family: Option<String>,
     letter_spacing: f32,
     font_weight: Option<u16>,
+    font_style: Option<crate::api::FontStyle>,
     render_layer: RenderLayer,
 }
 
@@ -86,6 +87,7 @@ impl<'c> TextBuilder<'c> {
             font_family: None,
             letter_spacing: 0.0,
             font_weight: None,
+            font_style: None,
             render_layer: RenderLayer::Background,
         }
     }
@@ -506,6 +508,17 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Sets the font style (Normal, Italic, Oblique).
+    ///
+    /// When set to Italic, cosmic-text resolves the actual italic typeface
+    /// from the font family, providing true italic letterforms.
+    #[inline]
+    #[must_use]
+    pub fn font_style(mut self, style: crate::api::FontStyle) -> Self {
+        self.font_style = Some(style);
+        self
+    }
+
     /// Sets the render layer for this text.
     ///
     /// Controls when this text is rendered relative to other content:
@@ -553,6 +566,7 @@ impl<'c> TextBuilder<'c> {
             font_family: self.font_family,
             letter_spacing: self.letter_spacing,
             font_weight: self.font_weight,
+            font_style: self.font_style,
         });
     }
 }
@@ -882,5 +896,43 @@ mod tests {
 
         let queued = &compositor.state.queued_text[0];
         assert_eq!(queued.render_layer, RenderLayer::Foreground);
+    }
+
+    #[test]
+    fn text_builder_font_style_italic() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Italic")
+            .font_style(crate::api::FontStyle::Italic)
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.font_style, Some(crate::api::FontStyle::Italic));
+    }
+
+    #[test]
+    fn text_builder_font_style_none_by_default() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor.text("Normal").queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.font_style, None);
+    }
+
+    #[test]
+    fn text_builder_font_style_with_weight() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+
+        compositor
+            .text("Bold Italic")
+            .font_weight(700)
+            .font_style(crate::api::FontStyle::Italic)
+            .queue();
+
+        let queued = &compositor.state.queued_text[0];
+        assert_eq!(queued.font_weight, Some(700));
+        assert_eq!(queued.font_style, Some(crate::api::FontStyle::Italic));
     }
 }

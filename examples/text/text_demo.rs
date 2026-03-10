@@ -273,6 +273,43 @@ impl App {
             .font_weight(900)
             .queue();
 
+        // Font style comparison
+        compositor
+            .text("Normal style")
+            .at(80.0, 790.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.85, 0.95, 0.9, 1.0))
+            .queue();
+
+        compositor
+            .text("Italic style — true italic typeface")
+            .at(80.0, 820.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.85, 0.95, 0.9, 1.0))
+            .font_style(lumina::FontStyle::Italic)
+            .queue();
+
+        compositor
+            .text("Oblique style — slanted variant")
+            .at(80.0, 850.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.85, 0.95, 0.9, 1.0))
+            .font_style(lumina::FontStyle::Oblique)
+            .queue();
+
+        compositor
+            .text("Bold + Italic combined")
+            .at(80.0, 880.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.85, 0.95, 0.9, 1.0))
+            .font_weight(700)
+            .font_style(lumina::FontStyle::Italic)
+            .queue();
+
         // Animated text
         let animated_hue = (time * 0.5).sin() * 0.5 + 0.5;
         let animated_color = hsv_to_rgb(animated_hue, 0.7, 1.0);
@@ -353,7 +390,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let window_attrs = WindowAttributes::default()
             .with_title("Lumina Text Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(900, 900));
+            .with_inner_size(winit::dpi::LogicalSize::new(900, 1050));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();

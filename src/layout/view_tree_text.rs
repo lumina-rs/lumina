@@ -264,6 +264,7 @@ fn generate_text_recursive(
             font_family: tc.font_family.clone(),
             letter_spacing: tc.letter_spacing,
             font_weight: tc.weight.map(|w| w.to_value()),
+            font_style: tc.style,
             render_layer: Default::default(),
         });
     }
@@ -514,6 +515,7 @@ fn generate_clipped_text_recursive(
             font_family: tc.font_family.clone(),
             letter_spacing: tc.letter_spacing,
             font_weight: tc.weight.map(|w| w.to_value()),
+            font_style: tc.style,
             render_layer: Default::default(),
         });
     }

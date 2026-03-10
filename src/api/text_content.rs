@@ -655,6 +655,13 @@ pub struct TextContent {
     /// Requires the font to have the requested weight variant available;
     /// cosmic-text falls back to the closest available weight.
     pub weight: Option<FontWeight>,
+    /// Font style (None = Normal/upright).
+    ///
+    /// When set to `Italic`, cosmic-text resolves the actual italic typeface
+    /// from the font family (with designer-crafted italic letterforms).
+    /// When set to `Oblique`, it uses an oblique/slanted variant.
+    /// Falls back to the closest available style.
+    pub style: Option<FontStyle>,
 }
 
 impl Default for TextContent {
@@ -672,6 +679,7 @@ impl Default for TextContent {
             font_family: None,
             letter_spacing: 0.0,
             weight: None,
+            style: None,
         }
     }
 }
@@ -1442,5 +1450,49 @@ mod tests {
         assert!(!span.has_overrides());
         span.letter_spacing = Some(1.0);
         assert!(span.has_overrides());
+    }
+
+    // =========================================================================
+    // Font Style Tests
+    // =========================================================================
+
+    #[test]
+    fn text_content_default_style_is_none() {
+        let tc = TextContent::default();
+        assert_eq!(tc.style, None);
+    }
+
+    #[test]
+    fn text_content_style_can_be_set() {
+        let mut tc = TextContent::new("Hello");
+        tc.style = Some(FontStyle::Italic);
+        assert_eq!(tc.style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn font_style_enum_equality() {
+        assert_eq!(FontStyle::Normal, FontStyle::Normal);
+        assert_eq!(FontStyle::Italic, FontStyle::Italic);
+        assert_eq!(FontStyle::Oblique, FontStyle::Oblique);
+        assert_ne!(FontStyle::Normal, FontStyle::Italic);
+        assert_ne!(FontStyle::Italic, FontStyle::Oblique);
+    }
+
+    #[test]
+    fn font_style_default_is_normal() {
+        assert_eq!(FontStyle::default(), FontStyle::Normal);
+    }
+
+    #[test]
+    fn span_style_italic_shorthand() {
+        let span = SpanStyle::new().italic();
+        assert_eq!(span.style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn span_style_bold_italic() {
+        let span = SpanStyle::new().bold().italic();
+        assert_eq!(span.weight, Some(FontWeight::Bold));
+        assert_eq!(span.style, Some(FontStyle::Italic));
     }
 }

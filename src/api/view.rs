@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
 use crate::api::ime::ImeEvent;
-use crate::api::text_content::{FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
+use crate::api::text_content::{FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::transition::Transition;
 use crate::api::style::StyleOverride;
 use crate::api::{Color, Style, TextureId};
@@ -617,6 +617,47 @@ impl View {
     pub fn text_bold(mut self) -> Self {
         let tc = self.text_content.get_or_insert_with(TextContent::default);
         tc.weight = Some(FontWeight::Bold);
+        self
+    }
+
+    /// Sets the font style for this view's text content.
+    ///
+    /// Uses cosmic-text to resolve the actual italic/oblique typeface from
+    /// the font family, providing true italic letterforms (not geometric skew).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Emphasized text")
+    ///     .text_style(FontStyle::Italic)
+    /// ```
+    #[inline]
+    pub fn text_style(mut self, style: FontStyle) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.style = Some(style);
+        self
+    }
+
+    /// Sets the font style to italic.
+    ///
+    /// Shorthand for `.text_style(FontStyle::Italic)`.
+    /// Resolves the actual italic typeface from the font family via cosmic-text,
+    /// providing true italic letterforms (e.g., different 'a', 'g' shapes).
+    ///
+    /// For geometric skew (faux italic), use the `TextTransform::italic()` API instead.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Italic text")
+    ///     .text_italic()
+    /// ```
+    #[inline]
+    pub fn text_italic(mut self) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.style = Some(FontStyle::Italic);
         self
     }
 
@@ -2599,5 +2640,49 @@ mod tests {
 
         assert!(view.style.ripple_color.is_some());
         assert!(view.style.reveal_color.is_some());
+    }
+
+    // =========================================================================
+    // Font Style Tests
+    // =========================================================================
+
+    #[test]
+    fn view_text_style_sets_font_style() {
+        let view = View::new().text("Italic text").text_style(FontStyle::Italic);
+        let tc = view.text_content.as_ref().unwrap();
+        assert_eq!(tc.style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn view_text_style_oblique() {
+        let view = View::new().text("Oblique").text_style(FontStyle::Oblique);
+        let tc = view.text_content.as_ref().unwrap();
+        assert_eq!(tc.style, Some(FontStyle::Oblique));
+    }
+
+    #[test]
+    fn view_text_italic_shorthand() {
+        let view = View::new().text("Italic").text_italic();
+        let tc = view.text_content.as_ref().unwrap();
+        assert_eq!(tc.style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn view_text_italic_creates_text_content() {
+        // text_italic should create TextContent if none exists
+        let view = View::new().text_italic();
+        let tc = view.text_content.as_ref().unwrap();
+        assert_eq!(tc.style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn view_text_bold_and_italic_chainable() {
+        let view = View::new()
+            .text("Bold Italic")
+            .text_bold()
+            .text_italic();
+        let tc = view.text_content.as_ref().unwrap();
+        assert_eq!(tc.weight, Some(FontWeight::Bold));
+        assert_eq!(tc.style, Some(FontStyle::Italic));
     }
 }
