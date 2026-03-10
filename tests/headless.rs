@@ -146,6 +146,61 @@ fn render_multiple_quads() {
     save_png("tests/golden/multiple_quads_actual.png", &pixels, 400, 300);
 }
 
+/// Test animation frame dump produces sequentially named PNGs
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn save_animation_frames() {
+    let config = HeadlessConfig::new(200, 200).force_software(true);
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    let output_dir = std::env::temp_dir().join("lumina_test_anim");
+
+    let paths = ctx
+        .save_animation(
+            &output_dir,
+            "bounce",
+            10,
+            30.0,
+            wgpu::Color::WHITE,
+            |_frame, time| {
+                let y = 50.0 + (time * 5.0).sin().abs() * 100.0;
+                vec![QuadInstance {
+                    position: [75.0, y, 0.0],
+                    size: [50.0, 50.0],
+                    color: Color::from_rgb(0.2, 0.6, 1.0),
+                    radii: [8.0, 8.0, 8.0, 8.0],
+                    ..QuadInstance::new()
+                }]
+            },
+        )
+        .expect("Failed to save animation");
+
+    // Verify correct number of frames
+    assert_eq!(paths.len(), 10);
+
+    // Verify files exist and have the right names
+    for (i, path) in paths.iter().enumerate() {
+        assert!(path.exists(), "Frame {} should exist at {:?}", i, path);
+        assert_eq!(
+            path.file_name().unwrap().to_str().unwrap(),
+            format!("bounce_{i:03}.png")
+        );
+    }
+
+    // Verify frames are different (animation should move the quad)
+    let first_frame = image::open(&paths[0]).unwrap().to_rgba8();
+    let last_frame = image::open(&paths[9]).unwrap().to_rgba8();
+    assert_ne!(
+        first_frame.as_raw(),
+        last_frame.as_raw(),
+        "First and last frames should differ (animation)"
+    );
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&output_dir);
+}
+
 /// Test font system can be queried for debug info
 #[cfg(feature = "text-sdf")]
 #[test]

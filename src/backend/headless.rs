@@ -25,6 +25,8 @@
 //! ctx.save_png("output.png")?;
 //! ```
 
+use std::path::{Path, PathBuf};
+
 use crate::backend::buffers::QuadInstance;
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
@@ -346,6 +348,157 @@ impl HeadlessContext {
         let pixels = self.read_pixels();
         image::save_buffer(path, &pixels, self.width, self.height, image::ColorType::Rgba8)
             .map_err(|e| HeadlessError::ImageError(e.to_string()))
+    }
+
+    /// Renders an animation sequence and saves each frame as a PNG.
+    ///
+    /// Calls `frame_fn` for each frame with `(frame_index, elapsed_seconds)`,
+    /// renders the returned instances, and saves to `{output_dir}/{name}_{frame:03}.png`.
+    ///
+    /// # Arguments
+    /// * `output_dir` - Directory to save frames in (created if it doesn't exist)
+    /// * `name` - Base name for frame files
+    /// * `frame_count` - Number of frames to render
+    /// * `fps` - Frames per second (determines time step between frames)
+    /// * `clear_color` - Background clear color
+    /// * `frame_fn` - Returns quad instances for each frame: `(frame_index, elapsed_seconds)`
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// ctx.save_animation(
+    ///     "/tmp/spring_anim",
+    ///     "spring",
+    ///     60,
+    ///     30.0,
+    ///     wgpu::Color::WHITE,
+    ///     |frame, time| {
+    ///         let x = 100.0 + spring_position(time) * 200.0;
+    ///         vec![Quad::new().at(x, 100.0).size(50.0, 50.0).color(Color::RED)
+    ///             .to_raw_instance()]
+    ///     },
+    /// )?;
+    /// ```
+    pub fn save_animation<F>(
+        &mut self,
+        output_dir: impl AsRef<Path>,
+        name: &str,
+        frame_count: usize,
+        fps: f32,
+        clear_color: wgpu::Color,
+        mut frame_fn: F,
+    ) -> Result<Vec<PathBuf>, HeadlessError>
+    where
+        F: FnMut(usize, f32) -> Vec<QuadInstance>,
+    {
+        let dir = output_dir.as_ref();
+        std::fs::create_dir_all(dir)?;
+
+        let dt = 1.0 / fps;
+        let mut paths = Vec::with_capacity(frame_count);
+
+        for frame in 0..frame_count {
+            let time = frame as f32 * dt;
+            let instances = frame_fn(frame, time);
+
+            self.render_at_time(&instances, clear_color, time);
+
+            let path = dir.join(format!("{name}_{frame:03}.png"));
+            image::save_buffer(
+                &path,
+                &self.read_pixels(),
+                self.width,
+                self.height,
+                image::ColorType::Rgba8,
+            )
+            .map_err(|e| HeadlessError::ImageError(e.to_string()))?;
+
+            paths.push(path);
+        }
+
+        Ok(paths)
+    }
+
+    /// Renders a ViewTree animation sequence, advancing interaction state each frame.
+    ///
+    /// Each frame advances the internal `InteractionContext` by `1/fps` seconds,
+    /// which ticks spring animations, hover transitions, etc. The ViewTree is rendered
+    /// using the Frame API path for full fidelity.
+    ///
+    /// # Arguments
+    /// * `output_dir` - Directory to save frames in (created if it doesn't exist)
+    /// * `name` - Base name for frame files
+    /// * `tree` - The ViewTree to render (should have animations in progress)
+    /// * `frame_count` - Number of frames to render
+    /// * `fps` - Frames per second (determines animation time step)
+    /// * `clear_color` - Background clear color
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Set up a hover state to trigger spring animation
+    /// ctx.interaction_state_mut().set_hovered(some_node_id);
+    ///
+    /// // Dump 60 frames at 30fps (2 seconds of animation)
+    /// let frames = ctx.save_view_tree_animation(
+    ///     "/tmp/hover_anim",
+    ///     "hover",
+    ///     &tree,
+    ///     60,
+    ///     30.0,
+    ///     wgpu::Color::WHITE,
+    /// )?;
+    /// ```
+    #[cfg(feature = "text")]
+    pub fn save_view_tree_animation(
+        &mut self,
+        output_dir: impl AsRef<Path>,
+        name: &str,
+        tree: &ViewTree,
+        frame_count: usize,
+        fps: f32,
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<PathBuf>, HeadlessError> {
+        let dir = output_dir.as_ref();
+        std::fs::create_dir_all(dir)?;
+
+        let dt = 1.0 / fps;
+        let mut paths = Vec::with_capacity(frame_count);
+
+        for frame in 0..frame_count {
+            // Advance animation state
+            self.interaction_state.update_animations(dt);
+
+            // Render using the Frame API path for full fidelity
+            let pixels = self.render_frame_api_path(&[tree], &[], clear_color);
+
+            let path = dir.join(format!("{name}_{frame:03}.png"));
+            image::save_buffer(
+                &path,
+                &pixels,
+                self.width,
+                self.height,
+                image::ColorType::Rgba8,
+            )
+            .map_err(|e| HeadlessError::ImageError(e.to_string()))?;
+
+            paths.push(path);
+        }
+
+        Ok(paths)
+    }
+
+    /// Returns a mutable reference to the interaction state.
+    ///
+    /// Use this to set hover/press/focus states before calling
+    /// [`save_view_tree_animation`](Self::save_view_tree_animation).
+    pub fn interaction_state_mut(&mut self) -> &mut InteractionContext {
+        &mut self.interaction_state
+    }
+
+    /// Returns a reference to the interaction state.
+    pub fn interaction_state(&self) -> &InteractionContext {
+        &self.interaction_state
     }
 
     /// Returns a reference to the device.

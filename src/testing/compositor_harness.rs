@@ -23,7 +23,7 @@
 //! assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
 //! ```
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::backend::buffers::QuadInstance;
 use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
@@ -522,6 +522,107 @@ impl CompositorTestHarness {
     {
         let pixels = self.render_feedback_frames(frame_count, quads_per_frame, clear_color)?;
         self.compare_golden(name, &pixels)
+    }
+}
+
+impl CompositorTestHarness {
+    /// Renders an animation sequence and saves each frame as a PNG.
+    ///
+    /// Calls `frame_fn` for each frame with `(frame_index, elapsed_seconds)`,
+    /// renders the returned instances, and saves to `{output_dir}/{name}_{frame:03}.png`.
+    ///
+    /// # Arguments
+    /// * `output_dir` - Directory to save frames in (created if it doesn't exist)
+    /// * `name` - Base name for frame files
+    /// * `frame_count` - Number of frames to render
+    /// * `fps` - Frames per second (determines time step between frames)
+    /// * `clear_color` - Background clear color
+    /// * `frame_fn` - Returns quad instances for each frame: `(frame_index, elapsed_seconds)`
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// harness.dump_animation_frames(
+    ///     "/tmp/anim_debug",
+    ///     "bounce",
+    ///     60,
+    ///     30.0,
+    ///     wgpu::Color::WHITE,
+    ///     |frame, time| {
+    ///         let y = 100.0 + (time * 3.0).sin().abs() * 200.0;
+    ///         vec![QuadInstance { /* ... */ }]
+    ///     },
+    /// )?;
+    /// ```
+    pub fn dump_animation_frames<F>(
+        &mut self,
+        output_dir: impl AsRef<Path>,
+        name: &str,
+        frame_count: usize,
+        fps: f32,
+        clear_color: wgpu::Color,
+        mut frame_fn: F,
+    ) -> Result<Vec<PathBuf>, CompositorHarnessError>
+    where
+        F: FnMut(usize, f32) -> Vec<QuadInstance>,
+    {
+        let dir = output_dir.as_ref();
+        std::fs::create_dir_all(dir).map_err(GoldenTestError::from)?;
+
+        let dt = 1.0 / fps;
+        let mut paths = Vec::with_capacity(frame_count);
+
+        for frame in 0..frame_count {
+            let time = frame as f32 * dt;
+            let instances = frame_fn(frame, time);
+
+            self.render_simple(&instances, clear_color)?;
+
+            let path = dir.join(format!("{name}_{frame:03}.png"));
+            self.save_png(path.to_str().unwrap_or("frame.png"), &self.read_pixels())?;
+
+            paths.push(path);
+        }
+
+        Ok(paths)
+    }
+
+    /// Renders an animation using high-level Quads and saves each frame as a PNG.
+    ///
+    /// Like [`dump_animation_frames`](Self::dump_animation_frames) but works with
+    /// [`Quad`](crate::api::Quad) instead of `QuadInstance`, handling material
+    /// registration automatically.
+    pub fn dump_quad_animation<F>(
+        &mut self,
+        output_dir: impl AsRef<Path>,
+        name: &str,
+        frame_count: usize,
+        fps: f32,
+        clear_color: wgpu::Color,
+        mut frame_fn: F,
+    ) -> Result<Vec<PathBuf>, CompositorHarnessError>
+    where
+        F: FnMut(usize, f32) -> Vec<crate::api::Quad>,
+    {
+        let dir = output_dir.as_ref();
+        std::fs::create_dir_all(dir).map_err(GoldenTestError::from)?;
+
+        let dt = 1.0 / fps;
+        let mut paths = Vec::with_capacity(frame_count);
+
+        for frame in 0..frame_count {
+            let time = frame as f32 * dt;
+            let quads = frame_fn(frame, time);
+
+            let pixels = self.render_quads(&quads, clear_color)?;
+
+            let path = dir.join(format!("{name}_{frame:03}.png"));
+            self.save_png(path.to_str().unwrap_or("frame.png"), &pixels)?;
+
+            paths.push(path);
+        }
+
+        Ok(paths)
     }
 }
 
