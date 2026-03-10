@@ -181,7 +181,7 @@ send_key() {
 do_capture() {
     local name="$1"
     local path="${OUTDIR}/${name}.png"
-    screencapture -R "${WIN_X},${WIN_Y},${WIN_W},${WIN_H}" -x "$path"
+    screencapture -C -R "${WIN_X},${WIN_Y},${WIN_W},${WIN_H}" -x "$path"
     echo "  Captured: $path" >&2
 }
 

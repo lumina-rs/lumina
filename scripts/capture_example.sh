@@ -71,7 +71,7 @@ BOUNDS=$(osascript -e '
 
 if [ -n "$BOUNDS" ]; then
     echo "Capturing window at $BOUNDS..." >&2
-    screencapture -R "$BOUNDS" -x "$OUTPUT" && CAPTURED=true
+    screencapture -C -R "$BOUNDS" -x "$OUTPUT" && CAPTURED=true
 fi
 
 # Method 2: Fallback to full screen capture
