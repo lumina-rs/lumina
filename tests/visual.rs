@@ -77,3 +77,6 @@ mod backdrop_text;
 
 #[path = "visual/glass_comparison.rs"]
 mod glass_comparison;
+
+#[path = "visual/animations.rs"]
+mod animations;
