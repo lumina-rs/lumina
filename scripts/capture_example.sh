@@ -4,17 +4,19 @@
 # Used by Claude Code to visually verify rendering of windowed examples.
 #
 # Usage:
-#   ./scripts/capture_example.sh <example_name> [delay_secs] [output_path]
+#   ./scripts/capture_example.sh <example_name> [delay_secs] [output_path] [features]
 #
 # Arguments:
 #   example_name  - Name of the cargo example (e.g., hello_lumina, ripple_demo)
 #   delay_secs    - Seconds to wait before capture (default: 2)
 #   output_path   - Where to save the PNG (default: /tmp/lumina_<example>.png)
+#   features      - Cargo features to enable (default: none, e.g., "svg" or "svg,blur")
 #
 # Examples:
 #   ./scripts/capture_example.sh hello_lumina
 #   ./scripts/capture_example.sh ripple_demo 3
 #   ./scripts/capture_example.sh glass_comparison 4 /tmp/glass.png
+#   ./scripts/capture_example.sh svg_demo 4 /tmp/svg.png svg
 #
 # The script:
 #   1. Builds the example in release mode
@@ -26,17 +28,24 @@
 
 set -euo pipefail
 
-EXAMPLE="${1:?Usage: capture_example.sh <example_name> [delay_secs] [output_path]}"
+EXAMPLE="${1:?Usage: capture_example.sh <example_name> [delay_secs] [output_path] [features]}"
 DELAY="${2:-2}"
 OUTPUT="${3:-/tmp/lumina_${EXAMPLE}.png}"
+FEATURES="${4:-}"
+
+# Build feature flags
+FEATURE_ARGS=()
+if [ -n "$FEATURES" ]; then
+    FEATURE_ARGS=(--features "$FEATURES")
+fi
 
 # --- Build ---
-echo "Building example: $EXAMPLE..." >&2
-cargo build --release --example "$EXAMPLE" 2>&1 | tail -1 >&2
+echo "Building example: $EXAMPLE${FEATURES:+ (features: $FEATURES)}..." >&2
+cargo build --release --example "$EXAMPLE" "${FEATURE_ARGS[@]}" 2>&1 | tail -1 >&2
 
 # --- Launch ---
 echo "Running example..." >&2
-cargo run --release --example "$EXAMPLE" &>/dev/null &
+cargo run --release --example "$EXAMPLE" "${FEATURE_ARGS[@]}" &>/dev/null &
 PID=$!
 
 # Ensure cleanup on exit (kill the example process)

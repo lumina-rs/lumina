@@ -13,7 +13,8 @@ mod style;
 mod style_override;
 
 pub use enums::{
-    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, TextureId,
+    AlignItems, BlendMode, Dimension, FlexDirection, ImageFit, ImageFitTransform, JustifyContent,
+    Overflow, Position, TextureId,
 };
 pub use style::Style;
 pub use style_override::StyleOverride;

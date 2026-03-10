@@ -876,6 +876,45 @@ impl<'window> Renderer<'window> {
         ))
     }
 
+    /// Loads an SVG and rasterizes it to a texture at the specified size.
+    ///
+    /// Convenience wrapper around [`TextureManager::load_svg`] that provides
+    /// device, queue, and layout automatically.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let icon = renderer.load_svg_texture(
+    ///     include_bytes!("assets/icon.svg"),
+    ///     24, 24, 2.0,
+    ///     Some("Settings Icon"),
+    /// )?;
+    /// ```
+    #[cfg(feature = "svg")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_svg_texture(
+        &mut self,
+        svg_data: &[u8],
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+        label: Option<&str>,
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(self.textures.load_svg(
+            &self.device,
+            &self.queue,
+            layout,
+            svg_data,
+            width,
+            height,
+            scale_factor,
+            label,
+        ))
+    }
+
     /// Begins a new frame for rendering.
     ///
     /// Returns a [`Frame`] builder that collects draw commands. Call `.present()`

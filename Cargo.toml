@@ -62,6 +62,10 @@ web-time = "1.1"
 # Image loading for textures (PNG only by default)
 image = { version = "0.25.9", default-features = false, features = ["png"] }
 
+# SVG rasterization (optional, behind `svg` feature flag)
+# Pure Rust — works on native and WASM. Adds ~2-3MB to WASM binary.
+resvg = { version = "0.47.0", optional = true, default-features = false }
+
 # Developer tooling dependencies (feature-gated)
 # Serialization for theme/style files
 serde = { version = "1.0", features = ["derive"], optional = true }
@@ -162,6 +166,10 @@ default-fonts = []
 # Backdrop blur effects (compute-heavy, optional for performance)
 blur = []
 
+# SVG loading and rasterization via resvg
+# Enables TextureManager::load_svg() for rendering SVG files to textures
+svg = ["dep:resvg"]
+
 # Platform backend trait for external platform integrations (e.g., Redox/Orbital)
 # Exposes PlatformBackend trait that external crates can implement
 platform-trait = []
@@ -226,7 +234,7 @@ embedded = ["platform-drm", "text"]
 # Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
 embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "a11y", "text", "blur", "dev-tools", "platform-full", "text-sdf"]
+full = ["desktop", "a11y", "text", "blur", "dev-tools", "platform-full", "text-sdf", "svg"]
 
 # Performance-optimized release profile
 [profile.release]
@@ -285,6 +293,11 @@ path = "examples/shapes/shapes_demo.rs"
 [[example]]
 name = "texture_demo"
 path = "examples/shapes/texture_demo.rs"
+
+[[example]]
+name = "svg_demo"
+path = "examples/shapes/svg_demo.rs"
+required-features = ["svg"]
 
 # --- Text ---
 [[example]]

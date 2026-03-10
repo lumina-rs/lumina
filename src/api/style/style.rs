@@ -7,7 +7,7 @@ use crate::api::Color;
 use crate::backend::materials::Material;
 
 use super::enums::{
-    AlignItems, Dimension, FlexDirection, JustifyContent, Overflow, Position, TextureId,
+    AlignItems, Dimension, FlexDirection, ImageFit, JustifyContent, Overflow, Position, TextureId,
 };
 use super::style_override::{lerp_array, lerp_f32, StyleOverride};
 
@@ -259,6 +259,11 @@ pub struct Style {
     ///
     /// This field is ignored when using regular textures (non-array).
     pub texture_layer: u32,
+    /// Controls how an image texture maps to the view's layout box.
+    ///
+    /// Only relevant when `texture_mix > 0.0` and `image_fit` is not the default.
+    /// See [`ImageFit`] for details.
+    pub image_fit: ImageFit,
 
     // === Distortion Properties ===
 
@@ -369,6 +374,7 @@ impl Style {
             texture_mix: 0.0,
             texture_scale: [1.0, 1.0],
             texture_layer: 0,
+            image_fit: ImageFit::Cover,
             // Distortion default
             distortion: 0.0,
             // Interaction defaults
@@ -1476,6 +1482,15 @@ impl Style {
     #[inline]
     pub const fn texture_tile(mut self, scale: f32) -> Self {
         self.texture_scale = [scale, scale];
+        self
+    }
+
+    /// Sets how an image texture maps to the view's layout box.
+    ///
+    /// See [`ImageFit`] for available modes (Cover, Contain, Fill, ScaleDown).
+    #[inline]
+    pub const fn image_fit(mut self, fit: ImageFit) -> Self {
+        self.image_fit = fit;
         self
     }
 

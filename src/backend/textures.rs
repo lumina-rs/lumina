@@ -490,6 +490,97 @@ impl TextureManager {
         self.load_rgba(device, queue, bind_group_layout, width, height, &pixels, label)
     }
 
+    /// Loads an SVG and rasterizes it to a texture at the specified size.
+    ///
+    /// The SVG is parsed with `usvg` and rasterized with `resvg` at
+    /// `width × height` logical pixels scaled by `scale_factor`. This produces
+    /// a pixel-perfect texture at the rendered size.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `queue` - The WGPU queue for texture uploads
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `svg_data` - Raw SVG file content (UTF-8 XML)
+    /// * `width` - Desired width in logical pixels
+    /// * `height` - Desired height in logical pixels
+    /// * `scale_factor` - DPI scale (1.0 for 96dpi, 2.0 for retina)
+    /// * `label` - Optional debug label for the texture
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the SVG data is invalid or cannot be parsed.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let icon = textures.load_svg(
+    ///     &device, &queue, layout,
+    ///     include_bytes!("assets/icon.svg"),
+    ///     24, 24, 2.0, // 24×24 logical → 48×48 physical
+    ///     Some("Settings Icon"),
+    /// )?;
+    /// ```
+    #[cfg(feature = "svg")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_svg(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        svg_data: &[u8],
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+        label: Option<&str>,
+    ) -> Result<TextureId, TextureError> {
+        let pixels = rasterize_svg_to_straight_alpha(svg_data, width, height, scale_factor)?;
+        let physical_w = (width as f32 * scale_factor).ceil() as u32;
+        let physical_h = (height as f32 * scale_factor).ceil() as u32;
+
+        Ok(self.load_rgba(
+            device,
+            queue,
+            bind_group_layout,
+            physical_w,
+            physical_h,
+            &pixels,
+            label,
+        ))
+    }
+
+    /// Re-rasterizes an SVG at a new size or scale factor.
+    ///
+    /// Use this when the DPI changes (e.g., window moved to a different monitor)
+    /// or when the icon needs to be displayed at a different size. The existing
+    /// texture is removed and a new one is created.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the SVG data is invalid, or
+    /// [`TextureError::InvalidId`] if the old texture ID doesn't exist.
+    #[cfg(feature = "svg")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerasterize_svg(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        old_id: TextureId,
+        svg_data: &[u8],
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+        label: Option<&str>,
+    ) -> Result<TextureId, TextureError> {
+        // Verify old ID exists before removing
+        if !self.textures.contains_key(&old_id.0) {
+            return Err(TextureError::InvalidId(old_id));
+        }
+        self.remove(old_id)?;
+        self.load_svg(device, queue, bind_group_layout, svg_data, width, height, scale_factor, label)
+    }
+
     /// Gets the bind group for a texture.
     ///
     /// Returns `None` if the texture ID is invalid or is `TextureId::NONE`.
@@ -881,6 +972,77 @@ fn generate_mipmaps(
             },
         );
     }
+}
+
+// =============================================================================
+// SVG RASTERIZATION
+// =============================================================================
+
+/// Rasterizes SVG data to RGBA pixels at the given logical size and scale factor.
+///
+/// This is a pure function with no GPU dependencies — it can be used standalone
+/// for testing or batch processing.
+///
+/// # Returns
+///
+/// RGBA pixel data with dimensions `(width * scale_factor) × (height * scale_factor)`.
+#[cfg(feature = "svg")]
+fn rasterize_svg(
+    svg_data: &[u8],
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+) -> Result<Vec<u8>, TextureError> {
+    use resvg::usvg;
+
+    let tree = usvg::Tree::from_data(svg_data, &usvg::Options::default())
+        .map_err(|e| TextureError::Decode(format!("SVG parse error: {e}")))?;
+
+    let physical_w = (width as f32 * scale_factor).ceil() as u32;
+    let physical_h = (height as f32 * scale_factor).ceil() as u32;
+
+    if physical_w == 0 || physical_h == 0 {
+        return Err(TextureError::Decode("SVG rasterize size is zero".into()));
+    }
+
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(physical_w, physical_h)
+        .ok_or_else(|| TextureError::Decode("Failed to create pixmap".into()))?;
+
+    let svg_size = tree.size();
+    let scale_x = physical_w as f32 / svg_size.width();
+    let scale_y = physical_h as f32 / svg_size.height();
+    let transform = resvg::tiny_skia::Transform::from_scale(scale_x, scale_y);
+
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    Ok(pixmap.data().to_vec())
+}
+
+/// Rasterizes SVG data to premultiplied RGBA pixels, then converts to straight alpha.
+///
+/// `resvg` outputs premultiplied alpha. GPU textures with `Rgba8UnormSrgb` expect
+/// straight alpha, so we un-premultiply here.
+#[cfg(feature = "svg")]
+pub fn rasterize_svg_to_straight_alpha(
+    svg_data: &[u8],
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+) -> Result<Vec<u8>, TextureError> {
+    let mut pixels = rasterize_svg(svg_data, width, height, scale_factor)?;
+
+    // resvg outputs premultiplied RGBA. Un-premultiply for GPU texture upload.
+    for chunk in pixels.chunks_exact_mut(4) {
+        let a = chunk[3];
+        if a > 0 && a < 255 {
+            let a_f = a as f32 / 255.0;
+            chunk[0] = (chunk[0] as f32 / a_f).min(255.0) as u8;
+            chunk[1] = (chunk[1] as f32 / a_f).min(255.0) as u8;
+            chunk[2] = (chunk[2] as f32 / a_f).min(255.0) as u8;
+        }
+    }
+
+    Ok(pixels)
 }
 
 // =============================================================================
@@ -1882,5 +2044,96 @@ mod tests {
     fn compressed_format_debug() {
         assert_eq!(format!("{:?}", CompressedFormat::Bc7), "Bc7");
         assert_eq!(format!("{:?}", CompressedFormat::Astc4x4), "Astc4x4");
+    }
+
+    // ==================== SVG Rasterization Tests ====================
+
+    #[cfg(feature = "svg")]
+    mod svg_tests {
+        use super::*;
+
+        /// Minimal valid SVG: a 100×100 red circle.
+        const CIRCLE_SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"50\" fill=\"red\"/></svg>";
+
+        /// Minimal valid SVG: a 200×100 blue rectangle.
+        const RECT_SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 100\"><rect width=\"200\" height=\"100\" fill=\"blue\"/></svg>";
+
+        #[test]
+        fn rasterize_svg_basic() {
+            let pixels = rasterize_svg(CIRCLE_SVG, 48, 48, 1.0).unwrap();
+            // 48×48 at 1x = 48×48 pixels = 9216 bytes
+            assert_eq!(pixels.len(), 48 * 48 * 4);
+        }
+
+        #[test]
+        fn rasterize_svg_retina_scale() {
+            let pixels = rasterize_svg(CIRCLE_SVG, 24, 24, 2.0).unwrap();
+            // 24×24 at 2x = 48×48 pixels = 9216 bytes
+            assert_eq!(pixels.len(), 48 * 48 * 4);
+        }
+
+        #[test]
+        fn rasterize_svg_fractional_scale() {
+            let pixels = rasterize_svg(CIRCLE_SVG, 24, 24, 1.5).unwrap();
+            // 24×24 at 1.5x = ceil(36)×ceil(36) = 36×36
+            assert_eq!(pixels.len(), 36 * 36 * 4);
+        }
+
+        #[test]
+        fn rasterize_svg_non_square() {
+            let pixels = rasterize_svg(RECT_SVG, 200, 100, 1.0).unwrap();
+            assert_eq!(pixels.len(), 200 * 100 * 4);
+        }
+
+        #[test]
+        fn rasterize_svg_invalid_data() {
+            let result = rasterize_svg(b"not valid svg", 48, 48, 1.0);
+            assert!(result.is_err());
+            let err = result.unwrap_err();
+            assert!(matches!(err, TextureError::Decode(_)));
+        }
+
+        #[test]
+        fn rasterize_svg_zero_size() {
+            let result = rasterize_svg(CIRCLE_SVG, 0, 48, 1.0);
+            assert!(result.is_err());
+        }
+
+        #[test]
+        fn rasterize_svg_has_opaque_pixels() {
+            let pixels = rasterize_svg(CIRCLE_SVG, 100, 100, 1.0).unwrap();
+            // Center pixel of a red circle should be opaque (alpha > 0)
+            let center_idx = (50 * 100 + 50) * 4;
+            let alpha = pixels[center_idx + 3];
+            assert!(alpha > 0, "Center pixel of circle should be opaque");
+        }
+
+        #[test]
+        fn rasterize_svg_corner_transparent() {
+            let pixels = rasterize_svg(CIRCLE_SVG, 100, 100, 1.0).unwrap();
+            // Top-left corner (0,0) of a circle should be transparent
+            let alpha = pixels[3]; // first pixel's alpha
+            assert_eq!(alpha, 0, "Corner of circle should be transparent");
+        }
+
+        #[test]
+        fn rasterize_svg_to_straight_alpha_basic() {
+            let pixels = rasterize_svg_to_straight_alpha(CIRCLE_SVG, 48, 48, 1.0).unwrap();
+            assert_eq!(pixels.len(), 48 * 48 * 4);
+        }
+
+        #[test]
+        fn rasterize_svg_to_straight_alpha_unpremultiplies() {
+            // Create SVG with semi-transparent fill
+            let semi_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"red\" fill-opacity=\"0.5\"/></svg>";
+            let pixels = rasterize_svg_to_straight_alpha(semi_svg, 10, 10, 1.0).unwrap();
+            // Center pixel: after un-premultiply, red channel should be near 255
+            let center = (5 * 10 + 5) * 4;
+            let r = pixels[center];
+            let a = pixels[center + 3];
+            assert!(a > 0 && a < 255, "Should have semi-transparent alpha, got {a}");
+            // After un-premultiply, red should be closer to 255 than the premultiplied value
+            assert!(r > 200, "Un-premultiplied red should be near 255, got {r}");
+        }
     }
 }
