@@ -649,6 +649,12 @@ pub struct TextContent {
     /// Positive values increase spacing between characters,
     /// negative values tighten spacing. Default is `0.0`.
     pub letter_spacing: f32,
+    /// Font weight (None = Normal/400).
+    ///
+    /// When set, overrides the default font weight for this text content.
+    /// Requires the font to have the requested weight variant available;
+    /// cosmic-text falls back to the closest available weight.
+    pub weight: Option<FontWeight>,
 }
 
 impl Default for TextContent {
@@ -665,6 +671,7 @@ impl Default for TextContent {
             outline: None,
             font_family: None,
             letter_spacing: 0.0,
+            weight: None,
         }
     }
 }
@@ -839,6 +846,25 @@ impl TextContent {
     #[inline]
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
         self.letter_spacing = spacing;
+        self
+    }
+
+    /// Sets the font weight.
+    ///
+    /// The font must have the requested weight variant available. If not,
+    /// cosmic-text falls back to the closest available weight.
+    #[inline]
+    pub fn weight(mut self, weight: FontWeight) -> Self {
+        self.weight = Some(weight);
+        self
+    }
+
+    /// Sets the font weight to bold (700).
+    ///
+    /// Shorthand for `.weight(FontWeight::Bold)`.
+    #[inline]
+    pub fn bold(mut self) -> Self {
+        self.weight = Some(FontWeight::Bold);
         self
     }
 

@@ -1674,19 +1674,21 @@ impl Compositor {
                             let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
                             let buffer = if let Some(max_width) = text.max_width {
-                                text_renderer.create_buffer_with_width_family(
+                                text_renderer.create_buffer_with_width_family_weight(
                                     &text.content,
                                     text.font_size,
                                     text.line_height,
                                     max_width,
                                     text.font_family.as_deref(),
+                                    text.font_weight,
                                 )
                             } else {
-                                text_renderer.create_buffer_family(
+                                text_renderer.create_buffer_family_weight(
                                     &text.content,
                                     text.font_size,
                                     text.line_height,
                                     text.font_family.as_deref(),
+                                    text.font_weight,
                                 )
                             };
 
@@ -1763,19 +1765,21 @@ impl Compositor {
                             let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
                             let buffer = if let Some(max_width) = text.max_width {
-                                text_renderer.create_buffer_with_width_family(
+                                text_renderer.create_buffer_with_width_family_weight(
                                     &text.content,
                                     text.font_size,
                                     text.line_height,
                                     max_width,
                                     text.font_family.as_deref(),
+                                    text.font_weight,
                                 )
                             } else {
-                                text_renderer.create_buffer_family(
+                                text_renderer.create_buffer_family_weight(
                                     &text.content,
                                     text.font_size,
                                     text.line_height,
                                     text.font_family.as_deref(),
+                                    text.font_weight,
                                 )
                             };
 
@@ -2814,6 +2818,7 @@ impl Compositor {
                 render_layer: item.render_layer,
                 font_family: item.font_family.clone(),
                 letter_spacing: item.letter_spacing,
+                font_weight: item.font_weight,
             });
         }
     }
@@ -3314,6 +3319,7 @@ impl Compositor {
                 render_layer: RenderLayer::Background,
                 font_family: p.font_family.clone(),
                 letter_spacing: p.letter_spacing,
+                font_weight: p.font_weight,
             }
         }).collect();
 
@@ -3490,6 +3496,7 @@ impl Compositor {
                 render_layer: RenderLayer::Background,
                 font_family: p.font_family.clone(),
                 letter_spacing: p.letter_spacing,
+                font_weight: p.font_weight,
             }
         }).collect();
 
@@ -3614,19 +3621,21 @@ impl Compositor {
             let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
 
             let buffer = if let Some(max_width) = text.max_width {
-                text_renderer.create_buffer_with_width_family(
+                text_renderer.create_buffer_with_width_family_weight(
                     &text.content,
                     text.font_size,
                     text.line_height,
                     max_width,
                     text.font_family.as_deref(),
+                    text.font_weight,
                 )
             } else {
-                text_renderer.create_buffer_family(
+                text_renderer.create_buffer_family_weight(
                     &text.content,
                     text.font_size,
                     text.line_height,
                     text.font_family.as_deref(),
+                    text.font_weight,
                 )
             };
 

@@ -219,6 +219,60 @@ impl App {
             .letter_spacing(6.0)
             .queue();
 
+        // Font weight comparison
+        compositor
+            .text("Thin weight (100)")
+            .at(80.0, 590.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .font_weight(100)
+            .queue();
+
+        compositor
+            .text("Light weight (300)")
+            .at(80.0, 620.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .font_weight(300)
+            .queue();
+
+        compositor
+            .text("Normal weight (400)")
+            .at(80.0, 650.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .queue();
+
+        compositor
+            .text("SemiBold weight (600)")
+            .at(80.0, 680.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .font_weight(600)
+            .queue();
+
+        compositor
+            .text("Bold weight (700)")
+            .at(80.0, 710.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .font_weight(700)
+            .queue();
+
+        compositor
+            .text("Black weight (900)")
+            .at(80.0, 740.0)
+            .size(20.0)
+            .max_width(text_width)
+            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .font_weight(900)
+            .queue();
+
         // Animated text
         let animated_hue = (time * 0.5).sin() * 0.5 + 0.5;
         let animated_color = hsv_to_rgb(animated_hue, 0.7, 1.0);
@@ -299,7 +353,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let window_attrs = WindowAttributes::default()
             .with_title("Lumina Text Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(900, 700));
+            .with_inner_size(winit::dpi::LogicalSize::new(900, 900));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();

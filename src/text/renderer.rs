@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
 
 /// Maximum number of cached text buffers before LRU eviction kicks in.
 const BUFFER_CACHE_MAX_ENTRIES: usize = 512;
@@ -27,14 +27,16 @@ struct BufferCacheKey {
     scale_bits: u32,
     /// Hash of font family name (0 = default font).
     font_family_hash: u64,
+    /// Font weight (0 = default/Normal).
+    font_weight: u16,
 }
 
 impl BufferCacheKey {
     fn new(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32) -> Self {
-        Self::with_family(content, font_size, line_height, max_width, scale, None)
+        Self::with_family(content, font_size, line_height, max_width, scale, None, None)
     }
 
-    fn with_family(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32, font_family: Option<&str>) -> Self {
+    fn with_family(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32, font_family: Option<&str>, font_weight: Option<u16>) -> Self {
         // Use a fast hash for the content
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         content.hash(&mut hasher);
@@ -54,6 +56,7 @@ impl BufferCacheKey {
             max_width_bits: max_width.map(|w| w.to_bits()),
             scale_bits: scale.to_bits(),
             font_family_hash,
+            font_weight: font_weight.unwrap_or(0),
         }
     }
 }
@@ -305,10 +308,10 @@ impl TextRenderer {
         line_height: f32,
         max_width: Option<f32>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, max_width, None)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, max_width, None, None)
     }
 
-    /// Internal: Get or create a cached buffer with optional font family.
+    /// Internal: Get or create a cached buffer with optional font family and weight.
     fn get_or_create_buffer_with_family(
         &mut self,
         text: &str,
@@ -316,8 +319,9 @@ impl TextRenderer {
         line_height: f32,
         max_width: Option<f32>,
         font_family: Option<&str>,
+        font_weight: Option<u16>,
     ) -> Buffer {
-        let key = BufferCacheKey::with_family(text, font_size, line_height, max_width, self.scale_factor, font_family);
+        let key = BufferCacheKey::with_family(text, font_size, line_height, max_width, self.scale_factor, font_family, font_weight);
 
         // Check cache first
         if let Some(entry) = self.buffer_cache.get_mut(&key) {
@@ -337,11 +341,15 @@ impl TextRenderer {
             buffer.set_size(&mut self.font_system, Some(width * scale), None);
         }
 
-        let attrs = if let Some(family) = font_family {
+        let mut attrs = if let Some(family) = font_family {
             Attrs::new().family(Family::Name(family))
         } else {
             Attrs::new()
         };
+
+        if let Some(w) = font_weight {
+            attrs = attrs.weight(Weight(w));
+        }
 
         buffer.set_text(
             &mut self.font_system,
@@ -462,7 +470,22 @@ impl TextRenderer {
         line_height: f32,
         font_family: Option<&str>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family, None)
+    }
+
+    /// Creates a text buffer with a specific font family and weight.
+    ///
+    /// Font weight is specified as a numeric value (100-900). If `None`, the
+    /// default weight (400/Normal) is used.
+    pub fn create_buffer_family_weight(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        font_family: Option<&str>,
+        font_weight: Option<u16>,
+    ) -> Buffer {
+        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family, font_weight)
     }
 
     /// Creates a text buffer with a specific font family and width for wrapping.
@@ -474,7 +497,20 @@ impl TextRenderer {
         width: f32,
         font_family: Option<&str>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, None)
+    }
+
+    /// Creates a text buffer with a specific font family, weight, and width for wrapping.
+    pub fn create_buffer_with_width_family_weight(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        width: f32,
+        font_family: Option<&str>,
+        font_weight: Option<u16>,
+    ) -> Buffer {
+        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, font_weight)
     }
 
     /// Creates a text buffer with rich text (multiple styled spans).
@@ -2819,15 +2855,22 @@ mod tests {
 
     #[test]
     fn buffer_cache_key_differs_with_font_family() {
-        let key_a = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("Inter"));
-        let key_b = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("SF Pro"));
+        let key_a = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("Inter"), None);
+        let key_b = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("SF Pro"), None);
         assert_ne!(key_a, key_b);
     }
 
     #[test]
     fn buffer_cache_key_none_family_matches_default() {
         let key_new = BufferCacheKey::new("Hello", 16.0, 20.0, None, 1.0);
-        let key_with_none = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None);
+        let key_with_none = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None);
         assert_eq!(key_new, key_with_none);
+    }
+
+    #[test]
+    fn buffer_cache_key_differs_with_font_weight() {
+        let key_normal = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None);
+        let key_bold = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, Some(700));
+        assert_ne!(key_normal, key_bold);
     }
 }

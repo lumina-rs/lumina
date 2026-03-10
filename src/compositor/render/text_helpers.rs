@@ -34,15 +34,16 @@ pub(super) fn accumulate_text_instances(
         .ok_or(CompositorError::TextNotEnabled)?;
 
     let buffer = if let Some(max_width) = text.max_width {
-        text_renderer.create_buffer_with_width_family(
+        text_renderer.create_buffer_with_width_family_weight(
             &text.content,
             text.font_size,
             text.line_height,
             max_width,
             text.font_family.as_deref(),
+            text.font_weight,
         )
     } else {
-        text_renderer.create_buffer_family(&text.content, text.font_size, text.line_height, text.font_family.as_deref())
+        text_renderer.create_buffer_family_weight(&text.content, text.font_size, text.line_height, text.font_family.as_deref(), text.font_weight)
     };
 
     let z = text.z_index;
@@ -118,15 +119,16 @@ pub(super) fn accumulate_vibrant_text_instances(
         .ok_or(CompositorError::TextNotEnabled)?;
 
     let buffer = if let Some(max_width) = text.max_width {
-        text_renderer.create_buffer_with_width_family(
+        text_renderer.create_buffer_with_width_family_weight(
             &text.content,
             text.font_size,
             text.line_height,
             max_width,
             text.font_family.as_deref(),
+            text.font_weight,
         )
     } else {
-        text_renderer.create_buffer_family(&text.content, text.font_size, text.line_height, text.font_family.as_deref())
+        text_renderer.create_buffer_family_weight(&text.content, text.font_size, text.line_height, text.font_family.as_deref(), text.font_weight)
     };
 
     let instances = text_renderer.prepare_buffer_spaced(

@@ -61,6 +61,7 @@ pub struct TextBuilder<'c> {
     vibrant: Option<VibrantTextConfig>,
     font_family: Option<String>,
     letter_spacing: f32,
+    font_weight: Option<u16>,
     render_layer: RenderLayer,
 }
 
@@ -84,6 +85,7 @@ impl<'c> TextBuilder<'c> {
             vibrant: None,
             font_family: None,
             letter_spacing: 0.0,
+            font_weight: None,
             render_layer: RenderLayer::Background,
         }
     }
@@ -494,6 +496,16 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Sets the font weight as a numeric value (100-900).
+    ///
+    /// Common values: 100 (Thin), 400 (Normal), 700 (Bold), 900 (Black).
+    #[inline]
+    #[must_use]
+    pub fn font_weight(mut self, weight: u16) -> Self {
+        self.font_weight = Some(weight);
+        self
+    }
+
     /// Sets the render layer for this text.
     ///
     /// Controls when this text is rendered relative to other content:
@@ -540,6 +552,7 @@ impl<'c> TextBuilder<'c> {
             render_layer: self.render_layer,
             font_family: self.font_family,
             letter_spacing: self.letter_spacing,
+            font_weight: self.font_weight,
         });
     }
 }

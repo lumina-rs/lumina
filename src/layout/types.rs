@@ -350,6 +350,8 @@ pub struct PositionedText {
     pub font_family: Option<String>,
     /// Letter spacing (tracking) in logical pixels.
     pub letter_spacing: f32,
+    /// Font weight as numeric value (100-900). None = default (400/Normal).
+    pub font_weight: Option<u16>,
     /// Render layer for compositing order.
     pub render_layer: crate::backend::buffers::RenderLayer,
 }
@@ -743,6 +745,7 @@ mod tests {
             vibrant: None,
             font_family: Some("Inter".to_string()),
             letter_spacing: 0.0,
+            font_weight: None,
             render_layer: Default::default(),
         };
 

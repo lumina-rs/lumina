@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
 use crate::api::ime::ImeEvent;
-use crate::api::text_content::{TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
+use crate::api::text_content::{FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::transition::Transition;
 use crate::api::style::StyleOverride;
 use crate::api::{Color, Style, TextureId};
@@ -559,6 +559,43 @@ impl View {
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
         let tc = self.text_content.get_or_insert_with(TextContent::default);
         tc.letter_spacing = spacing;
+        self
+    }
+
+    /// Sets the font weight for this view's text content.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Bold heading")
+    ///     .text_weight(FontWeight::Bold)
+    /// ```
+    #[inline]
+    pub fn text_weight(mut self, weight: FontWeight) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.weight = Some(weight);
+        self
+    }
+
+    /// Sets the font weight to bold (700).
+    ///
+    /// Shorthand for `.text_weight(FontWeight::Bold)`.
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Important")
+    ///     .text_bold()
+    /// ```
+    #[inline]
+    pub fn text_bold(mut self) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.weight = Some(FontWeight::Bold);
         self
     }
 
