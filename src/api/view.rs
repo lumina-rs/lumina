@@ -10,7 +10,7 @@ use crate::api::ime::ImeEvent;
 use crate::api::text_content::{FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::transition::Transition;
 use crate::api::style::StyleOverride;
-use crate::api::{Color, Style, TextureId};
+use crate::api::{Color, Shape, Style, TextureId};
 
 /// Interaction states for views.
 ///
@@ -377,6 +377,23 @@ impl View {
     #[inline]
     pub fn distortion(mut self, strength: f32) -> Self {
         self.style.distortion = strength;
+        self
+    }
+
+    /// Clips children to the specified shape using GPU stencil operations.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Circular avatar with clipped image
+    /// View::new()
+    ///     .clip_shape(Shape::Ellipse)
+    ///     .size(96.0, 96.0)
+    ///     .child(avatar_image)
+    /// ```
+    #[inline]
+    pub fn clip_shape(mut self, shape: Shape) -> Self {
+        self.style.clip_shape = Some(shape);
         self
     }
 

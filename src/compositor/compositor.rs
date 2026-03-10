@@ -441,6 +441,9 @@ impl Compositor {
                 gradients,
                 polygons,
                 materials_gradients_bind_group,
+                sdf_stencil_write: None,
+                sdf_stencil_test: None,
+                clip_stencil_buffer: None,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -563,6 +566,9 @@ impl Compositor {
                 gradients,
                 polygons,
                 materials_gradients_bind_group,
+                sdf_stencil_write: None,
+                sdf_stencil_test: None,
+                clip_stencil_buffer: None,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -832,6 +838,9 @@ impl Compositor {
             gradients,
             polygons,
             materials_gradients_bind_group,
+            sdf_stencil_write: None,
+            sdf_stencil_test: None,
+                clip_stencil_buffer: None,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -1079,6 +1088,9 @@ impl Compositor {
             gradients,
             polygons,
             materials_gradients_bind_group,
+            sdf_stencil_write: None,
+            sdf_stencil_test: None,
+                clip_stencil_buffer: None,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
@@ -2490,10 +2502,11 @@ impl Compositor {
         Ok(())
     }
 
-    /// Renders clipped quad groups with scissor rect support.
+    /// Renders clipped quad groups with scissor rect and stencil shape support.
     ///
-    /// Each [`ClippedQuadGroup`](crate::ClippedQuadGroup) is rendered with its own scissor rect,
-    /// enabling overflow clipping for views with `Overflow::Hidden`.
+    /// Each [`ClippedQuadGroup`](crate::ClippedQuadGroup) is rendered with its clip state:
+    /// - Groups with only `clip_rect` use hardware scissor (fast path)
+    /// - Groups with `clip_shapes` use stencil buffer clipping (arbitrary shapes)
     ///
     /// # Arguments
     ///
@@ -2515,16 +2528,47 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f32,
     ) -> Result<(), CompositorError> {
+        use crate::api::{Quad, Style};
+        use crate::backend::pipelines::StencilMode;
+        use crate::backend::render_targets::DepthStencilMode;
+
         // Clear materials before converting quads (materials are recreated each frame)
         if let Some(resources) = self.resources.as_mut() {
             resources.materials.clear();
         }
 
+        // Check if any group uses shape clipping
+        let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
+
         // Pre-convert all Quads to QuadInstances (registers materials)
-        let mut converted_groups = Vec::with_capacity(groups.len());
+        let mut converted_groups: Vec<(
+            Option<[f32; 4]>,
+            Vec<crate::layout::ClipRegion>,
+            Vec<crate::backend::buffers::QuadInstance>,
+        )> = Vec::with_capacity(groups.len());
         for group in groups {
             let instances = self.convert_quads(&group.quads);
-            converted_groups.push((group.clip_rect, instances));
+            converted_groups.push((group.clip_rect, group.clip_shapes.clone(), instances));
+        }
+
+        // Build clip shape quads and convert them too (so materials/polygons are registered)
+        let mut clip_shape_instances: Vec<crate::backend::buffers::QuadInstance> = Vec::new();
+        if needs_stencil {
+            for group in groups {
+                for region in &group.clip_shapes {
+                    let clip_quad = Quad {
+                        position: [region.bounds[0], region.bounds[1], 0.5],
+                        size: [region.bounds[2], region.bounds[3]],
+                        style: Style::new()
+                            .background(Color::WHITE)
+                            .corner_radii(region.corner_radii)
+                            .shape(region.shape),
+                        render_layer: Default::default(),
+                    };
+                    let insts = self.convert_quads(&[clip_quad]);
+                    clip_shape_instances.extend(insts);
+                }
+            }
         }
 
         // Sync materials, gradients, and polygons to GPU (registered during convert_quads)
@@ -2550,6 +2594,42 @@ impl Compositor {
                             resources.polygons.gpu_buffer(),
                         );
                 }
+
+                // Lazily create stencil pipeline variants
+                if needs_stencil {
+                    if resources.sdf_stencil_write.is_none() {
+                        resources.sdf_stencil_write = Some(
+                            resources.sdf_pipeline.create_stencil_variant(device, StencilMode::write(1)),
+                        );
+                    }
+                    if resources.sdf_stencil_test.is_none() {
+                        resources.sdf_stencil_test = Some(
+                            resources.sdf_pipeline.create_stencil_variant(
+                                device,
+                                StencilMode::test_equal(1),
+                            ),
+                        );
+                    }
+
+                    // Ensure stencil buffer exists at exact physical size
+                    // (can't use render_targets.ensure_depth_stencil which uses bucket-rounded dimensions)
+                    let (phys_w, phys_h) = self.state.physical_size;
+                    let needs_recreate = match &resources.clip_stencil_buffer {
+                        Some(ds) => ds.width != phys_w || ds.height != phys_h,
+                        None => true,
+                    };
+                    if needs_recreate {
+                        resources.clip_stencil_buffer = Some(
+                            crate::backend::render_targets::DepthStencilBuffer::new(
+                                device,
+                                phys_w,
+                                phys_h,
+                                DepthStencilMode::StencilOnly,
+                                Some("Clip Shape Stencil Buffer"),
+                            ).expect("StencilOnly mode is always valid"),
+                        );
+                    }
+                }
             }
         }
 
@@ -2563,25 +2643,57 @@ impl Compositor {
         // Compute global max_z across all groups for consistent normalization
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, instances)| instances.iter().map(|q| q.position[2]))
+            .flat_map(|(_, _, instances)| instances.iter().map(|q| q.position[2]))
             .fold(1.0_f32, |acc, z| acc.max(z));
 
         // =========================================================================
         // Pre-accumulate ALL instances before any render passes
         // =========================================================================
-        // Buffer writes are immediate but render passes are deferred. Without this
-        // pre-accumulation, each group would overwrite the previous group's data.
         self.state.scaled_quad_buffer.clear();
-        let mut group_ranges: Vec<(Option<[f32; 4]>, u32, u32)> = Vec::with_capacity(converted_groups.len());
 
-        for (clip_rect, instances) in &converted_groups {
+        // Track group ranges: (clip_rect, clip_shapes_indices, start, count)
+        // clip_shapes_indices = range into clip_shape_buffer for this group's stencil shapes
+        struct GroupRange {
+            clip_rect: Option<[f32; 4]>,
+            has_stencil: bool,
+            stencil_start: u32,
+            stencil_count: u32,
+            content_start: u32,
+            content_count: u32,
+        }
+        let mut group_ranges: Vec<GroupRange> = Vec::with_capacity(converted_groups.len());
+
+        // First, accumulate clip shape instances (stencil write quads)
+        let mut clip_shape_offset = 0usize;
+        for (clip_rect, clip_shapes, instances) in &converted_groups {
             if instances.is_empty() {
                 continue;
             }
-            let start = self.state.scaled_quad_buffer.len() as u32;
+
+            let stencil_start = self.state.scaled_quad_buffer.len() as u32;
+            let stencil_count;
+            let has_stencil = !clip_shapes.is_empty();
+
+            if has_stencil {
+                // Add clip shape instances for stencil write
+                for _ in clip_shapes {
+                    if clip_shape_offset < clip_shape_instances.len() {
+                        let q = &clip_shape_instances[clip_shape_offset];
+                        let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
+                        scaled.position[2] = 0.5;
+                        self.state.scaled_quad_buffer.push(scaled);
+                        clip_shape_offset += 1;
+                    }
+                }
+                stencil_count = self.state.scaled_quad_buffer.len() as u32 - stencil_start;
+            } else {
+                stencil_count = 0;
+            }
+
+            // Add content instances
+            let content_start = self.state.scaled_quad_buffer.len() as u32;
             self.state.scaled_quad_buffer.extend(instances.iter().map(|q| {
                 let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
-                // Normalize z to [0, 1] range to avoid GPU clipping
                 scaled.position[2] = if max_z > 0.0 {
                     (q.position[2] / max_z) * 0.999 + 0.0005
                 } else {
@@ -2589,8 +2701,16 @@ impl Compositor {
                 };
                 scaled
             }));
-            let count = self.state.scaled_quad_buffer.len() as u32 - start;
-            group_ranges.push((*clip_rect, start, count));
+            let content_count = self.state.scaled_quad_buffer.len() as u32 - content_start;
+
+            group_ranges.push(GroupRange {
+                clip_rect: *clip_rect,
+                has_stencil,
+                stencil_start,
+                stencil_count,
+                content_start,
+                content_count,
+            });
         }
 
         // Single upload of all instance data
@@ -2620,59 +2740,153 @@ impl Compositor {
             None => wgpu::LoadOp::Load,
         };
 
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Clipped Overlay Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
+        // =========================================================================
+        // Render groups without stencil first (fast path)
+        // =========================================================================
+        let has_non_stencil = group_ranges.iter().any(|g| !g.has_stencil);
+        if has_non_stencil {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Clipped Overlay Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: load_op,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
 
-        // Render each group with its scissor rect using pre-computed instance ranges
-        for (clip_rect, start, count) in &group_ranges {
-            // Set scissor rect if clipping is enabled
-            if let Some([x, y, w, h]) = clip_rect {
-                // Convert from logical to physical pixels
-                let px = (x * scale) as u32;
-                let py = (y * scale) as u32;
-                let pw = (w * scale).ceil() as u32;
-                let ph = (h * scale).ceil() as u32;
-
-                // Clamp to viewport bounds
-                if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                    render_pass.set_scissor_rect(cx, cy, cw, ch);
-                } else {
-                    // Scissor rect fully outside viewport, skip this draw
+            for gr in &group_ranges {
+                if gr.has_stencil {
                     continue;
                 }
-            } else {
-                // Reset to full viewport
-                render_pass.set_scissor_rect(0, 0, width, height);
-            }
 
-            // Draw this group's instance range
-            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
-            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-            render_pass.draw(0..6, *start..*start + *count);
+                // Set scissor rect if clipping is enabled
+                if let Some([x, y, w, h]) = gr.clip_rect {
+                    let px = (x * scale) as u32;
+                    let py = (y * scale) as u32;
+                    let pw = (w * scale).ceil() as u32;
+                    let ph = (h * scale).ceil() as u32;
+
+                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                        render_pass.set_scissor_rect(cx, cy, cw, ch);
+                    } else {
+                        continue;
+                    }
+                } else {
+                    render_pass.set_scissor_rect(0, 0, width, height);
+                }
+
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                render_pass.draw(0..6, gr.content_start..gr.content_start + gr.content_count);
+            }
+            drop(render_pass);
         }
 
-        // Drop render_pass before using encoder again
-        drop(render_pass);
+        // =========================================================================
+        // Render groups with stencil clipping
+        // =========================================================================
+        if needs_stencil {
+            let stencil_write = resources.sdf_stencil_write.as_ref()
+                .ok_or_else(|| CompositorError::RenderFailed("stencil write pipeline not initialized".into()))?;
+            let stencil_test = resources.sdf_stencil_test.as_ref()
+                .ok_or_else(|| CompositorError::RenderFailed("stencil test pipeline not initialized".into()))?;
+            let ds = resources.clip_stencil_buffer.as_ref()
+                .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?;
+
+            for gr in &group_ranges {
+                if !gr.has_stencil || gr.stencil_count == 0 {
+                    continue;
+                }
+
+                // Pass 1: Clear stencil and write clip shapes
+                {
+                    let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Stencil Write Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                // Don't clear color — we want to preserve what's been rendered
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+
+                    stencil_pass.set_pipeline(stencil_write.pipeline());
+                    stencil_pass.set_stencil_reference(stencil_write.stencil_reference());
+                    stencil_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                    stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    stencil_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                    stencil_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+                    // Draw all clip shapes for this group
+                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
+                }
+
+                // Pass 2: Render content with stencil test
+                {
+                    let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Stencil Test Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+
+                    // Apply scissor rect if present
+                    if let Some([x, y, w, h]) = gr.clip_rect {
+                        let px = (x * scale) as u32;
+                        let py = (y * scale) as u32;
+                        let pw = (w * scale).ceil() as u32;
+                        let ph = (h * scale).ceil() as u32;
+
+                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                            content_pass.set_scissor_rect(cx, cy, cw, ch);
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        content_pass.set_scissor_rect(0, 0, width, height);
+                    }
+
+                    content_pass.set_pipeline(stencil_test.pipeline());
+                    content_pass.set_stencil_reference(stencil_test.stencil_reference());
+                    content_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                    content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    content_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                    content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                    content_pass.draw(0..6, gr.content_start..gr.content_start + gr.content_count);
+                }
+            }
+        }
 
         // Render queued text (high-level text API)
-        // Clone Arcs to avoid borrow conflict with self
         let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
         let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
         self.render_queued_text(&device, &queue, encoder, target)?;
