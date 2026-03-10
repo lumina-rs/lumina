@@ -911,3 +911,40 @@ fn style_apply_override_interactive_button() {
     assert_eq!(result_1.translation, [0.0, -2.0]);
     assert_eq!(result_1.text_color, Some(Color::WHITE));
 }
+
+// === Ripple / Reveal Builder Tests ===
+
+#[test]
+fn ripple_builder_sets_color() {
+    let color = Color::WHITE.with_alpha(0.12);
+    let style = Style::new().ripple(color);
+    assert_eq!(style.ripple_color, Some(color));
+}
+
+#[test]
+fn reveal_highlight_builder_sets_color() {
+    let color = Color::WHITE.with_alpha(0.08);
+    let style = Style::new().reveal_highlight(color);
+    assert_eq!(style.reveal_color, Some(color));
+}
+
+#[test]
+fn ripple_and_reveal_composable_with_other_styles() {
+    let style = Style::new()
+        .background(Color::BLUE)
+        .corner_radius(8.0)
+        .ripple(Color::WHITE.with_alpha(0.12))
+        .reveal_highlight(Color::WHITE.with_alpha(0.08))
+        .padding(16.0);
+
+    assert!(style.ripple_color.is_some());
+    assert!(style.reveal_color.is_some());
+    assert_eq!(style.corner_radii, [8.0; 4]);
+}
+
+#[test]
+fn ripple_default_is_none() {
+    let style = Style::new();
+    assert!(style.ripple_color.is_none());
+    assert!(style.reveal_color.is_none());
+}

@@ -403,6 +403,37 @@ pub struct QuadMaterial {
     /// the existing `backdrop_tint` which controls effect intensity.
     /// Alpha controls blend strength. Default [0,0,0,0] = no tint overlay.
     pub backdrop_glass_tint_color: [f32; 4],
+
+    // === Interaction Ripple (Material Design ink splash) ===
+
+    /// Number of active ripples (0–3). 0 = disabled.
+    pub ripple_count: u32,
+    /// Padding for GPU alignment.
+    pub _pad_ripple_count: [f32; 3],
+
+    /// Shared ripple overlay color [r, g, b, a].
+    /// Typically `text_color.with_alpha(0.12)`.
+    pub ripple_color: [f32; 4],
+
+    /// Ripple 0: [origin_x, origin_y, progress, opacity].
+    /// Origin is in normalized view coordinates (0–1).
+    /// Progress is 0.0 (just started) to 1.0 (fully expanded).
+    /// Opacity is 0.0 (invisible) to 1.0 (fully visible).
+    pub ripple_0: [f32; 4],
+    /// Ripple 1: [origin_x, origin_y, progress, opacity].
+    pub ripple_1: [f32; 4],
+    /// Ripple 2: [origin_x, origin_y, progress, opacity].
+    pub ripple_2: [f32; 4],
+
+    // === Reveal Highlight (Windows Fluent cursor-tracking light) ===
+
+    /// Reveal highlight: [position_x, position_y, opacity, radius].
+    /// Position is in normalized view coordinates (0–1).
+    /// Opacity controls fade in/out. Radius is in normalized coordinates.
+    /// Disabled when opacity == 0.0.
+    pub reveal: [f32; 4],
+    /// Reveal highlight color [r, g, b, a].
+    pub reveal_color: [f32; 4],
 }
 
 impl Default for QuadMaterial {
@@ -430,13 +461,14 @@ impl Default for QuadMaterial {
 
 /// Expected size of QuadMaterial in WGSL (in bytes).
 /// This value is computed by counting the struct fields in sdf.wgsl.
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 368;
+/// 368 (base) + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal) = 480
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 480;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
     assert!(
         std::mem::size_of::<QuadMaterial>() == QUAD_MATERIAL_WGSL_SIZE,
-        "QuadMaterial size mismatch: Rust struct does not match WGSL layout (expected 368 bytes)"
+        "QuadMaterial size mismatch: Rust struct does not match WGSL layout (expected 480 bytes)"
     );
 
     // Verify 16-byte alignment for GPU storage buffer compatibility
@@ -516,6 +548,18 @@ impl QuadMaterial {
         displacement_edge_strength: 0.0,
         backdrop_glass_fill_color: [0.0; 4],
         backdrop_glass_tint_color: [0.0; 4],
+
+        // Ripple disabled by default
+        ripple_count: 0,
+        _pad_ripple_count: [0.0; 3],
+        ripple_color: [0.0; 4],
+        ripple_0: [0.0; 4],
+        ripple_1: [0.0; 4],
+        ripple_2: [0.0; 4],
+
+        // Reveal disabled by default
+        reveal: [0.0; 4],
+        reveal_color: [0.0; 4],
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -534,6 +578,8 @@ impl QuadMaterial {
             && self.inset_intensity == 0.0
             && self.corner_smoothing == 0.0
             && self.displacement_shape == 0
+            && self.ripple_count == 0
+            && self.reveal[2] == 0.0 // reveal opacity
     }
 
     /// Computes a hash of the material's content for deduplication.
@@ -607,6 +653,29 @@ impl QuadMaterial {
             c.to_bits().hash(&mut hasher);
         }
         for c in &self.backdrop_glass_tint_color {
+            c.to_bits().hash(&mut hasher);
+        }
+
+        // Ripple
+        self.ripple_count.hash(&mut hasher);
+        for c in &self.ripple_color {
+            c.to_bits().hash(&mut hasher);
+        }
+        for v in &self.ripple_0 {
+            v.to_bits().hash(&mut hasher);
+        }
+        for v in &self.ripple_1 {
+            v.to_bits().hash(&mut hasher);
+        }
+        for v in &self.ripple_2 {
+            v.to_bits().hash(&mut hasher);
+        }
+
+        // Reveal
+        for v in &self.reveal {
+            v.to_bits().hash(&mut hasher);
+        }
+        for c in &self.reveal_color {
             c.to_bits().hash(&mut hasher);
         }
 
@@ -1132,6 +1201,60 @@ impl Material {
                 shape
             );
         }
+        self
+    }
+
+    // =========================================================================
+    // Interaction Ripple & Reveal
+    // =========================================================================
+
+    /// Sets interaction ripple data from active ripple instances.
+    ///
+    /// This is called internally during quad generation — not typically
+    /// used directly. Use `View::ripple(color)` to enable ripples on a view.
+    ///
+    /// # Arguments
+    /// * `ripples` - Slice of active ripple instances (max 3)
+    /// * `color` - Shared ripple overlay color
+    pub fn interaction_ripples(
+        mut self,
+        ripples: &[crate::ripple::RippleInstance],
+        color: Color,
+    ) -> Self {
+        let count = ripples.len().min(crate::ripple::MAX_RIPPLES_PER_VIEW);
+        self.inner.ripple_count = count as u32;
+        self.inner.ripple_color = color.into();
+
+        if count > 0 {
+            let r = &ripples[0];
+            self.inner.ripple_0 = [r.origin[0], r.origin[1], r.progress, r.opacity()];
+        }
+        if count > 1 {
+            let r = &ripples[1];
+            self.inner.ripple_1 = [r.origin[0], r.origin[1], r.progress, r.opacity()];
+        }
+        if count > 2 {
+            let r = &ripples[2];
+            self.inner.ripple_2 = [r.origin[0], r.origin[1], r.progress, r.opacity()];
+        }
+        self
+    }
+
+    /// Sets reveal highlight data from active reveal state.
+    ///
+    /// This is called internally during quad generation — not typically
+    /// used directly. Use `View::reveal_highlight(color)` to enable reveal on a view.
+    ///
+    /// # Arguments
+    /// * `reveal` - Active reveal state
+    pub fn interaction_reveal(mut self, reveal: &crate::ripple::RevealState) -> Self {
+        self.inner.reveal = [
+            reveal.position[0],
+            reveal.position[1],
+            reveal.opacity,
+            0.35, // Fixed radius in normalized coordinates
+        ];
+        self.inner.reveal_color = reveal.color.into();
         self
     }
 
@@ -1865,8 +1988,8 @@ mod tests {
             0,
             "QuadMaterial size {size} is not 16-byte aligned"
         );
-        // With optical effects + corner smoothing + displacement + glass fill/tint: 336 + 32 = 368 bytes
-        assert_eq!(size, 368, "QuadMaterial size changed unexpectedly");
+        // 368 (base) + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal) = 480
+        assert_eq!(size, 480, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -1980,8 +2103,30 @@ mod tests {
         // Row 22: glass tint color (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, backdrop_glass_tint_color), 352);
 
-        // Final size check (23 rows × 16 bytes = 368 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 368);
+        // Row 23: ripple_count + _pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_count), 368);
+        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 372);
+
+        // Row 24: ripple_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_color), 384);
+
+        // Row 25: ripple_0 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_0), 400);
+
+        // Row 26: ripple_1 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_1), 416);
+
+        // Row 27: ripple_2 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_2), 432);
+
+        // Row 28: reveal (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, reveal), 448);
+
+        // Row 29: reveal_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, reveal_color), 464);
+
+        // Final size check (30 rows × 16 bytes = 480 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 480);
     }
 
     #[test]
@@ -2285,5 +2430,131 @@ mod tests {
         assert_eq!(mat.specular_intensity, 0.3);
         assert_eq!(mat.fresnel_intensity, 0.4);
         assert_eq!(mat.border_width, 1.0);
+    }
+
+    #[test]
+    fn test_material_builder_interaction_ripples() {
+        use crate::ripple::RippleInstance;
+
+        let color = Color::WHITE.with_alpha(0.12);
+        let ripples = vec![
+            RippleInstance::new([0.3, 0.4], color),
+            RippleInstance::new([0.7, 0.8], color),
+        ];
+
+        let mat = Material::new()
+            .interaction_ripples(&ripples, color)
+            .build();
+
+        assert_eq!(mat.ripple_count, 2);
+        assert_eq!(mat.ripple_0[0], 0.3); // origin_x
+        assert_eq!(mat.ripple_0[1], 0.4); // origin_y
+        assert_eq!(mat.ripple_0[2], 0.0); // progress (new ripple)
+        assert_eq!(mat.ripple_0[3], 1.0); // opacity (new ripple, no fade)
+
+        assert_eq!(mat.ripple_1[0], 0.7);
+        assert_eq!(mat.ripple_1[1], 0.8);
+
+        // ripple_2 should be zeroed (only 2 ripples)
+        assert_eq!(mat.ripple_2, [0.0, 0.0, 0.0, 0.0]);
+
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_builder_interaction_ripples_max() {
+        use crate::ripple::RippleInstance;
+
+        let color = Color::WHITE.with_alpha(0.12);
+        let ripples = vec![
+            RippleInstance::new([0.1, 0.2], color),
+            RippleInstance::new([0.3, 0.4], color),
+            RippleInstance::new([0.5, 0.6], color),
+        ];
+
+        let mat = Material::new()
+            .interaction_ripples(&ripples, color)
+            .build();
+
+        assert_eq!(mat.ripple_count, 3);
+        assert_eq!(mat.ripple_0[0], 0.1);
+        assert_eq!(mat.ripple_1[0], 0.3);
+        assert_eq!(mat.ripple_2[0], 0.5);
+    }
+
+    #[test]
+    fn test_material_builder_interaction_ripples_empty() {
+        let color = Color::WHITE.with_alpha(0.12);
+        let ripples: Vec<crate::ripple::RippleInstance> = vec![];
+
+        let mat = Material::new()
+            .interaction_ripples(&ripples, color)
+            .build();
+
+        assert_eq!(mat.ripple_count, 0);
+        assert!(mat.is_empty()); // No other effects, so should be empty
+    }
+
+    #[test]
+    fn test_material_builder_interaction_reveal() {
+        use crate::ripple::RevealState;
+
+        let color = Color::WHITE.with_alpha(0.08);
+        let mut reveal = RevealState::new(color);
+        reveal.position = [0.4, 0.6];
+        reveal.opacity = 0.75;
+
+        let mat = Material::new()
+            .interaction_reveal(&reveal)
+            .build();
+
+        assert_eq!(mat.reveal[0], 0.4); // position_x
+        assert_eq!(mat.reveal[1], 0.6); // position_y
+        assert_eq!(mat.reveal[2], 0.75); // opacity
+        assert_eq!(mat.reveal[3], 0.35); // fixed radius
+
+        let expected_color: [f32; 4] = color.into();
+        assert_eq!(mat.reveal_color, expected_color);
+        assert!(!mat.is_empty());
+    }
+
+    #[test]
+    fn test_material_ripple_and_reveal_composable() {
+        use crate::ripple::{RippleInstance, RevealState};
+
+        let ripple_color = Color::WHITE.with_alpha(0.12);
+        let reveal_color = Color::WHITE.with_alpha(0.08);
+
+        let ripples = vec![RippleInstance::new([0.5, 0.5], ripple_color)];
+        let mut reveal = RevealState::new(reveal_color);
+        reveal.opacity = 0.5;
+
+        let mat = Material::new()
+            .border(1.0, RED)
+            .shadow(8.0, Color::BLACK.with_alpha(0.3), [0.0, 4.0])
+            .interaction_ripples(&ripples, ripple_color)
+            .interaction_reveal(&reveal)
+            .build();
+
+        // All effects should coexist
+        assert_eq!(mat.border_width, 1.0);
+        assert_eq!(mat.shadow_softness, 8.0);
+        assert_eq!(mat.ripple_count, 1);
+        assert_eq!(mat.reveal[2], 0.5);
+    }
+
+    #[test]
+    fn test_material_ripple_content_hash_differs() {
+        use crate::ripple::RippleInstance;
+
+        let color = Color::WHITE.with_alpha(0.12);
+
+        let ripples_a = vec![RippleInstance::new([0.3, 0.3], color)];
+        let ripples_b = vec![RippleInstance::new([0.7, 0.7], color)];
+
+        let mat_a = Material::new().interaction_ripples(&ripples_a, color).build();
+        let mat_b = Material::new().interaction_ripples(&ripples_b, color).build();
+
+        assert_ne!(mat_a.content_hash(), mat_b.content_hash());
     }
 }

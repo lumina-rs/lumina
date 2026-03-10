@@ -449,6 +449,9 @@ fn generate_animated_quads_recursive(
         quads,
     );
 
+    // Inject ripple/reveal data into the material if active
+    let has_interaction_effects = inject_interaction_effects(&mut effective_style, view, state);
+
     // Only generate a quad if the view has visible content
     let has_visible_border = effective_style.has_visible_border();
     if effective_style.background.a > 0.0
@@ -456,6 +459,7 @@ fn generate_animated_quads_recursive(
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
         || effective_style.gradient_enabled
+        || has_interaction_effects
     {
         // Generate per-edge border quads before consuming effective_style
         let edge_quads =
@@ -629,6 +633,9 @@ fn generate_animated_clipped_quads_recursive(
         ));
     }
 
+    // Inject ripple/reveal data into the material if active
+    let has_interaction_effects = inject_interaction_effects(&mut effective_style, view, state);
+
     // Only generate a quad if the view has visible content
     let has_visible_border = effective_style.has_visible_border();
     if effective_style.background.a > 0.0
@@ -636,6 +643,7 @@ fn generate_animated_clipped_quads_recursive(
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
         || effective_style.gradient_enabled
+        || has_interaction_effects
     {
         // Generate per-edge border quads before consuming effective_style
         let edge_quads =
@@ -823,4 +831,225 @@ fn per_edge_border_quads(
         }
     }
     quads
+}
+
+// ==========================================================================
+// Interaction Effect Injection (Ripple & Reveal)
+// ==========================================================================
+
+/// Injects ripple and reveal highlight data into a view's style material.
+///
+/// When a view has active ripples or reveal highlights, this creates or extends
+/// the inline material to include the interaction effect data. Returns `true`
+/// if any interaction effects were injected.
+fn inject_interaction_effects(
+    style: &mut Style,
+    view: &crate::api::View,
+    state: &InteractionContext,
+) -> bool {
+    let key = match view.get_key() {
+        Some(k) => k,
+        None => return false,
+    };
+
+    let has_ripples = style.ripple_color.is_some() && state.has_ripples(key);
+    let has_reveal = style.reveal_color.is_some()
+        && state.get_reveal(key).is_some_and(|r| r.opacity > 0.001);
+
+    if !has_ripples && !has_reveal {
+        return false;
+    }
+
+    // Start with existing inline material, or build from style effects.
+    // We must include all style effects because inline_material takes priority
+    // over auto-generated materials in Quad::to_instance().
+    let mut mat = if let Some(ref existing) = style.inline_material {
+        existing.clone()
+    } else {
+        let mut m = crate::Material::new();
+        // Mirror style effects so they aren't lost (same logic as Quad::to_material)
+        if style.shadow_softness > 0.0 {
+            m = m.shadow(style.shadow_softness, style.shadow_color, style.shadow_offset);
+        }
+        if let Some((width, color)) = style.uniform_border() {
+            if width > 0.0 {
+                m = m.border(width, color);
+            }
+        }
+        if style.skew_x != 0.0 {
+            m = m.skew(style.skew_x, 0.0);
+        }
+        if style.distortion != 0.0 {
+            m = m.distortion(style.distortion);
+        }
+        if style.gradient_enabled {
+            if style.advanced_gradient_id > 0 {
+                m = m.advanced_gradient(style.advanced_gradient_id);
+            } else {
+                m = m.gradient(style.gradient_start, style.gradient_end, style.gradient_angle.to_degrees());
+            }
+        }
+        if style.texture_mix > 0.0 && style.texture.0 > 0 {
+            m = m.texture_scaled(style.texture, style.texture_mix, style.texture_scale);
+        }
+        if style.backdrop {
+            m = m.backdrop_blur(crate::compositor::BackdropConfig::default().blur_radius(style.backdrop_blur));
+        }
+        m
+    };
+
+    // Inject ripple data
+    if has_ripples {
+        if let Some(vr) = state.get_ripples(key) {
+            let color = style.ripple_color.unwrap_or(crate::api::Color::TRANSPARENT);
+            mat = mat.interaction_ripples(&vr.ripples, color);
+        }
+    }
+
+    // Inject reveal data
+    if has_reveal {
+        if let Some(reveal) = state.get_reveal(key) {
+            mat = mat.interaction_reveal(reveal);
+        }
+    }
+
+    style.inline_material = Some(mat);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Color, Style, View};
+    use crate::layout::InteractionContext;
+
+    #[test]
+    fn inject_returns_false_without_key() {
+        let mut style = Style::new().ripple(Color::WHITE.with_alpha(0.12));
+        let view = View::new(); // No key set
+        let state = InteractionContext::new();
+
+        assert!(!inject_interaction_effects(&mut style, &view, &state));
+        assert!(style.inline_material.is_none());
+    }
+
+    #[test]
+    fn inject_returns_false_without_active_effects() {
+        let mut style = Style::new().ripple(Color::WHITE.with_alpha(0.12));
+        let view = View::new().key("btn");
+        let state = InteractionContext::new(); // No ripples added
+
+        assert!(!inject_interaction_effects(&mut style, &view, &state));
+        assert!(style.inline_material.is_none());
+    }
+
+    #[test]
+    fn inject_ripple_sets_inline_material() {
+        let color = Color::WHITE.with_alpha(0.12);
+        let mut style = Style::new().ripple(color);
+        let view = View::new().key("btn");
+        let mut state = InteractionContext::new();
+        state.add_ripple("btn", [0.5, 0.5], color);
+
+        assert!(inject_interaction_effects(&mut style, &view, &state));
+        assert!(style.inline_material.is_some());
+
+        let mat = style.inline_material.unwrap().build();
+        assert_eq!(mat.ripple_count, 1);
+        assert_eq!(mat.ripple_0[0], 0.5);
+        assert_eq!(mat.ripple_0[1], 0.5);
+    }
+
+    #[test]
+    fn inject_reveal_sets_inline_material() {
+        let color = Color::WHITE.with_alpha(0.08);
+        let mut style = Style::new().reveal_highlight(color);
+        let view = View::new().key("card");
+        let mut state = InteractionContext::new();
+        let reveal = state.get_or_create_reveal("card", color);
+        reveal.active = true;
+        reveal.opacity = 0.5;
+        reveal.position = [0.3, 0.7];
+
+        assert!(inject_interaction_effects(&mut style, &view, &state));
+        assert!(style.inline_material.is_some());
+
+        let mat = style.inline_material.unwrap().build();
+        assert_eq!(mat.reveal[0], 0.3);
+        assert_eq!(mat.reveal[1], 0.7);
+        assert_eq!(mat.reveal[2], 0.5);
+    }
+
+    #[test]
+    fn inject_preserves_existing_shadow() {
+        let color = Color::WHITE.with_alpha(0.12);
+        let mut style = Style::new()
+            .ripple(color)
+            .shadow(10.0, Color::BLACK.with_alpha(0.5), [0.0, 4.0]);
+        let view = View::new().key("btn");
+        let mut state = InteractionContext::new();
+        state.add_ripple("btn", [0.5, 0.5], color);
+
+        inject_interaction_effects(&mut style, &view, &state);
+        let mat = style.inline_material.unwrap().build();
+
+        // Both ripple and shadow should be present
+        assert_eq!(mat.ripple_count, 1);
+        assert_eq!(mat.shadow_softness, 10.0);
+    }
+
+    #[test]
+    fn inject_preserves_existing_inline_material() {
+        let color = Color::WHITE.with_alpha(0.12);
+        let existing_material = crate::Material::new().border(2.0, Color::RED);
+        let mut style = Style::new()
+            .ripple(color)
+            .with_material(existing_material);
+        let view = View::new().key("btn");
+        let mut state = InteractionContext::new();
+        state.add_ripple("btn", [0.5, 0.5], color);
+
+        inject_interaction_effects(&mut style, &view, &state);
+        let mat = style.inline_material.unwrap().build();
+
+        // Should have both the original border AND the ripple
+        assert_eq!(mat.border_width, 2.0);
+        assert_eq!(mat.ripple_count, 1);
+    }
+
+    #[test]
+    fn inject_both_ripple_and_reveal() {
+        let ripple_color = Color::WHITE.with_alpha(0.12);
+        let reveal_color = Color::WHITE.with_alpha(0.08);
+        let mut style = Style::new()
+            .ripple(ripple_color)
+            .reveal_highlight(reveal_color);
+        let view = View::new().key("btn");
+        let mut state = InteractionContext::new();
+
+        state.add_ripple("btn", [0.3, 0.4], ripple_color);
+        let reveal = state.get_or_create_reveal("btn", reveal_color);
+        reveal.active = true;
+        reveal.opacity = 0.6;
+        reveal.position = [0.7, 0.8];
+
+        assert!(inject_interaction_effects(&mut style, &view, &state));
+        let mat = style.inline_material.unwrap().build();
+
+        assert_eq!(mat.ripple_count, 1);
+        assert_eq!(mat.reveal[2], 0.6); // opacity
+    }
+
+    #[test]
+    fn inject_ignores_low_opacity_reveal() {
+        let color = Color::WHITE.with_alpha(0.08);
+        let mut style = Style::new().reveal_highlight(color);
+        let view = View::new().key("card");
+        let mut state = InteractionContext::new();
+        let reveal = state.get_or_create_reveal("card", color);
+        reveal.opacity = 0.0005; // Below threshold of 0.001
+
+        assert!(!inject_interaction_effects(&mut style, &view, &state));
+        assert!(style.inline_material.is_none());
+    }
 }

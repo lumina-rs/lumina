@@ -103,6 +103,18 @@ struct QuadMaterial {
     // Glass fill & tint (Liquid Glass presets)
     backdrop_glass_fill_color: vec4<f32>,  // blended over blur before processing
     backdrop_glass_tint_color: vec4<f32>,  // overlay after all processing
+
+    // Interaction ripple (Material Design ink splash)
+    ripple_count: u32,                     // 0-3, 0 = disabled
+    _pad_ripple_count_a: f32, _pad_ripple_count_b: f32, _pad_ripple_count_c: f32,
+    ripple_color: vec4<f32>,               // shared ripple overlay color
+    ripple_0: vec4<f32>,                   // [origin_x, origin_y, progress, opacity]
+    ripple_1: vec4<f32>,                   // [origin_x, origin_y, progress, opacity]
+    ripple_2: vec4<f32>,                   // [origin_x, origin_y, progress, opacity]
+
+    // Reveal highlight (Windows Fluent cursor-tracking light)
+    reveal: vec4<f32>,                     // [position_x, position_y, opacity, radius]
+    reveal_color: vec4<f32>,               // reveal overlay color
 }
 
 struct InstanceInput {
@@ -1079,6 +1091,33 @@ const SURFACE_EFFECT_SHIMMER: u32 = 1u;
 const SURFACE_EFFECT_PULSE: u32 = 2u;
 const SURFACE_EFFECT_RIPPLE: u32 = 3u;
 
+// Compute a single interaction ripple's contribution at the given UV.
+// ripple_data: [origin_x, origin_y, progress, opacity]
+// Returns the ripple alpha at this pixel (0.0–1.0).
+fn compute_ripple(uv: vec2<f32>, ripple_data: vec4<f32>) -> f32 {
+    let origin = vec2<f32>(ripple_data.x, ripple_data.y);
+    let progress = ripple_data.z;
+    let opacity = ripple_data.w;
+
+    // Maximum radius = distance from origin to farthest corner
+    let d00 = distance(origin, vec2<f32>(0.0, 0.0));
+    let d10 = distance(origin, vec2<f32>(1.0, 0.0));
+    let d01 = distance(origin, vec2<f32>(0.0, 1.0));
+    let d11 = distance(origin, vec2<f32>(1.0, 1.0));
+    let max_radius = max(max(d00, d10), max(d01, d11));
+
+    // Current radius based on progress (ease-out curve)
+    let eased_progress = 1.0 - (1.0 - progress) * (1.0 - progress);
+    let radius = eased_progress * max_radius;
+
+    // Soft edge at the ripple boundary
+    let dist = distance(uv, origin);
+    let feather = 0.04;
+    let edge = smoothstep(radius + feather, radius - feather, dist);
+
+    return edge * opacity;
+}
+
 // Calculate animated surface effect distortion based on mode
 // Returns a distortion offset used for the color overlay pattern
 fn calculate_surface_effect_animation(
@@ -1425,6 +1464,51 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // Apply surface effect overlay, masked by shape
         let effect_masked = vec4<f32>(effect_overlay.rgb, effect_overlay.a * shape_alpha);
         result = blend_over(result, effect_masked);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Interaction Ripple (Material Design ink splash)
+    // -------------------------------------------------------------------------
+    if mat.ripple_count > 0u {
+        // UV coordinates in normalized view space (0-1)
+        // local_pos ranges from -size/2 to +size/2, so divide and add 0.5
+        let ripple_uv = skewed_pos / in.size + vec2<f32>(0.5);
+
+        // Composite each active ripple
+        var ripple_alpha = 0.0;
+        if mat.ripple_count >= 1u {
+            ripple_alpha += compute_ripple(ripple_uv, mat.ripple_0);
+        }
+        if mat.ripple_count >= 2u {
+            ripple_alpha += compute_ripple(ripple_uv, mat.ripple_1);
+        }
+        if mat.ripple_count >= 3u {
+            ripple_alpha += compute_ripple(ripple_uv, mat.ripple_2);
+        }
+
+        // Apply ripple color overlay, masked by shape
+        ripple_alpha = clamp(ripple_alpha, 0.0, 1.0) * shape_alpha;
+        let ripple_overlay = vec4<f32>(mat.ripple_color.rgb, mat.ripple_color.a * ripple_alpha);
+        result = blend_over(result, ripple_overlay);
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Reveal Highlight (Windows Fluent cursor-tracking light)
+    // -------------------------------------------------------------------------
+    if mat.reveal.z > 0.001 {
+        // UV coordinates in normalized view space (0-1)
+        // local_pos ranges from -size/2 to +size/2, so divide and add 0.5
+        let reveal_uv = skewed_pos / in.size + vec2<f32>(0.5);
+        let reveal_pos = vec2<f32>(mat.reveal.x, mat.reveal.y);
+        let reveal_opacity = mat.reveal.z;
+        let reveal_radius = mat.reveal.w;
+
+        let reveal_dist = distance(reveal_uv, reveal_pos);
+        let reveal_falloff = 1.0 - smoothstep(0.0, reveal_radius, reveal_dist);
+        let reveal_a = reveal_falloff * reveal_opacity * shape_alpha;
+
+        let reveal_overlay = vec4<f32>(mat.reveal_color.rgb, mat.reveal_color.a * reveal_a);
+        result = blend_over(result, reveal_overlay);
     }
 
     return result;

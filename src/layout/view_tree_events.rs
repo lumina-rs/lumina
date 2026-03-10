@@ -339,6 +339,17 @@ impl ViewTree {
         {
             state.set_pressed(key.to_owned(), true);
 
+            // Create ripple if the view has ripple enabled
+            if let Some(ripple_color) = view.style.ripple_color {
+                if let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
+                    let origin = [
+                        ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
+                        ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
+                    ];
+                    state.add_ripple(key.to_owned(), origin, ripple_color);
+                }
+            }
+
             // Propagate pressed to delegate keys (for compound widgets like sliders)
             if let Some(interactive) = &view.interactive {
                 for delegate_key in &interactive.pressed_delegates {
@@ -375,6 +386,11 @@ impl ViewTree {
             && let Some(key) = view.get_key()
         {
             state.set_pressed(key.to_owned(), false);
+
+            // Release ripples (triggers fade phase)
+            if view.style.ripple_color.is_some() {
+                state.release_ripples(key);
+            }
 
             // Clear delegate keys too
             if let Some(interactive) = &view.interactive {
@@ -436,6 +452,21 @@ impl ViewTree {
     ) -> bool {
         self.update_hover(state, event.x, event.y, &event);
 
+        // Update reveal highlight for views with reveal enabled
+        if let Some(view) = self.find_view_recursive(&self.root, view_id)
+            && let Some(reveal_color) = view.style.reveal_color
+            && let Some(key) = view.get_key()
+        {
+            if let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
+                let reveal = state.get_or_create_reveal(key.to_owned(), reveal_color);
+                reveal.position = [
+                    ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
+                    ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
+                ];
+                reveal.active = true;
+            }
+        }
+
         if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event) {
             return self.handle_result(result, view_id);
         }
@@ -452,13 +483,18 @@ impl ViewTree {
         let new_key = self.interactive_key_at(x, y);
 
         // Check if hover changed by comparing keys
-        let old_key = state.hovered();
-        if new_key != old_key {
+        let old_key = state.hovered().map(|s| s.to_owned());
+        if new_key.map(|s| s as &str) != old_key.as_deref() {
             // Call on_mouse_leave for old view
-            if let Some(old_key_str) = old_key
+            if let Some(ref old_key_str) = old_key
                 && let Some(old_id) = self.find_view_by_key(old_key_str)
             {
                 let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event);
+
+                // Deactivate reveal highlight on hover leave
+                if let Some(reveal) = state.get_reveal_mut(old_key_str) {
+                    reveal.active = false;
+                }
             }
 
             // Call on_mouse_enter for new view

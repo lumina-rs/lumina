@@ -28,6 +28,7 @@ pub mod engine;
 pub mod layout;
 pub mod math;
 pub mod memory;
+pub mod ripple;
 
 // Accessibility module (requires a11y feature)
 #[cfg(feature = "a11y")]
@@ -146,6 +147,9 @@ pub use engine::{
 
 // Layout re-exports (always available)
 pub use layout::{Backdrop, ClippedQuadGroup, FocusDirection, FocusState, InteractionContext, Layout, LayoutError, OverlayLayer, OverlayResolver, PositionedText, Rect, RenderTransform, TextMeasurer, ViewAnimationState, ViewTree};
+
+// Ripple re-exports (always available)
+pub use ripple::{RevealState, RippleInstance, ViewRipples};
 
 // Math re-exports (always available)
 pub use math::{distance_scale, world_to_screen};

@@ -282,6 +282,15 @@ pub struct Style {
     /// Default is `true` (normal hit testing).
     pub pointer_events: bool,
 
+    // === Interaction Ripple & Reveal ===
+
+    /// Ripple overlay color. When `Some`, enables Material Design-style ripple
+    /// effects on pointer interaction. Typically `text_color.with_alpha(0.12)`.
+    pub ripple_color: Option<Color>,
+    /// Reveal highlight color. When `Some`, enables Windows Fluent-style
+    /// cursor-tracking radial light on hover. Typically `text_color.with_alpha(0.08)`.
+    pub reveal_color: Option<Color>,
+
     // === Outline Properties (Focus Rings) ===
 
     /// Outline width in pixels (for focus rings).
@@ -365,6 +374,9 @@ impl Style {
             // Interaction defaults
             cursor: CursorStyle::Default,
             pointer_events: true,
+            // Ripple/reveal defaults
+            ripple_color: None,
+            reveal_color: None,
             // Outline defaults
             outline_width: 0.0,
             outline_color: Color::TRANSPARENT,
@@ -1571,6 +1583,34 @@ impl Style {
     #[inline]
     pub const fn pointer_events(mut self, enabled: bool) -> Self {
         self.pointer_events = enabled;
+        self
+    }
+
+    // === Ripple & Reveal Builders ===
+
+    /// Enables a Material Design-style ripple effect on pointer interaction.
+    ///
+    /// The ripple originates from the click/touch point and expands to fill
+    /// the view's bounds, clipped by the element's shape.
+    ///
+    /// # Arguments
+    /// * `color` - Ripple overlay color (typically `theme.text.with_alpha(0.12)`)
+    #[inline]
+    pub fn ripple(mut self, color: Color) -> Self {
+        self.ripple_color = Some(color);
+        self
+    }
+
+    /// Enables a Windows Fluent-style reveal highlight on hover.
+    ///
+    /// A soft radial gradient follows the pointer position continuously,
+    /// fading when the pointer leaves. Creates interactive, touch-responsive surfaces.
+    ///
+    /// # Arguments
+    /// * `color` - Reveal overlay color (typically `theme.text.with_alpha(0.08)`)
+    #[inline]
+    pub fn reveal_highlight(mut self, color: Color) -> Self {
+        self.reveal_color = Some(color);
         self
     }
 

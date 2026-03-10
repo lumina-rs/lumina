@@ -43,6 +43,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::api::{Transition, ViewId};
+use crate::ripple::{RevealState, ViewRipples};
 
 use super::animation::ViewAnimationState;
 use super::view_tree::ViewTree;
@@ -83,6 +84,12 @@ pub struct InteractionContext {
 
     /// Animation states for views with interactive styles (by stable key).
     animations: HashMap<Cow<'static, str>, ViewAnimationState>,
+
+    /// Active ripple instances per view (by stable key).
+    ripples: HashMap<Cow<'static, str>, ViewRipples>,
+
+    /// Reveal highlight state per view (by stable key).
+    reveals: HashMap<Cow<'static, str>, RevealState>,
 }
 
 impl Default for InteractionContext {
@@ -107,6 +114,8 @@ impl InteractionContext {
             selected: HashSet::new(),
             disabled: HashSet::new(),
             animations: HashMap::new(),
+            ripples: HashMap::new(),
+            reveals: HashMap::new(),
         }
     }
 
@@ -119,6 +128,8 @@ impl InteractionContext {
         self.selected.clear();
         self.disabled.clear();
         self.animations.clear();
+        self.ripples.clear();
+        self.reveals.clear();
     }
 
     // =========================================================================
@@ -406,6 +417,99 @@ impl InteractionContext {
     }
 
     // =========================================================================
+    // Ripple State
+    // =========================================================================
+
+    /// Creates a new ripple at the given normalized position on the specified view.
+    pub fn add_ripple(
+        &mut self,
+        key: impl Into<Cow<'static, str>>,
+        origin: [f32; 2],
+        color: crate::api::Color,
+    ) {
+        let vr = self.ripples.entry(key.into()).or_default();
+        vr.add(origin, color);
+    }
+
+    /// Marks all ripples on the specified view as released (triggers fade).
+    pub fn release_ripples(&mut self, key: &str) {
+        if let Some(vr) = self.ripples.get_mut(key) {
+            vr.release_all();
+        }
+    }
+
+    /// Returns the active ripples for a view, if any.
+    #[must_use]
+    pub fn get_ripples(&self, key: &str) -> Option<&ViewRipples> {
+        self.ripples.get(key)
+    }
+
+    /// Returns true if the view has any active ripples.
+    #[must_use]
+    pub fn has_ripples(&self, key: &str) -> bool {
+        self.ripples.get(key).is_some_and(|vr| !vr.is_empty())
+    }
+
+    // =========================================================================
+    // Reveal Highlight State
+    // =========================================================================
+
+    /// Gets or creates the reveal state for a view.
+    pub fn get_or_create_reveal(
+        &mut self,
+        key: impl Into<Cow<'static, str>>,
+        color: crate::api::Color,
+    ) -> &mut RevealState {
+        self.reveals
+            .entry(key.into())
+            .or_insert_with(|| RevealState::new(color))
+    }
+
+    /// Returns the reveal state for a view, if any.
+    #[must_use]
+    pub fn get_reveal(&self, key: &str) -> Option<&RevealState> {
+        self.reveals.get(key)
+    }
+
+    /// Returns mutable reveal state for a view, if it exists.
+    pub fn get_reveal_mut(&mut self, key: &str) -> Option<&mut RevealState> {
+        self.reveals.get_mut(key)
+    }
+
+    // =========================================================================
+    // Ripple & Reveal Animation Tick
+    // =========================================================================
+
+    /// Advances all ripple and reveal animations. Call once per frame.
+    ///
+    /// Returns `true` if any ripple or reveal is still animating.
+    pub fn update_ripples_and_reveals(&mut self, dt: f32) -> bool {
+        let mut any_active = false;
+
+        // Tick ripples
+        for vr in self.ripples.values_mut() {
+            vr.tick(dt);
+            if !vr.is_empty() {
+                any_active = true;
+            }
+        }
+        // Remove empty entries
+        self.ripples.retain(|_, vr| !vr.is_empty());
+
+        // Tick reveals
+        for reveal in self.reveals.values_mut() {
+            reveal.tick(dt);
+            if !reveal.is_idle() {
+                any_active = true;
+            }
+        }
+        // Remove idle entries
+        self.reveals.retain(|_, r| !r.is_idle());
+
+        any_active
+    }
+
+    // =========================================================================
     // Bulk State Queries
     // =========================================================================
 
@@ -581,5 +685,144 @@ mod tests {
         // Test with &'static str
         ctx.set_hovered(Some("static-key"));
         assert!(ctx.is_hovered("static-key"));
+    }
+
+    #[test]
+    fn add_and_get_ripples() {
+        let mut ctx = InteractionContext::new();
+        let color = crate::api::Color::WHITE.with_alpha(0.12);
+
+        assert!(!ctx.has_ripples("btn"));
+        assert!(ctx.get_ripples("btn").is_none());
+
+        ctx.add_ripple("btn", [0.5, 0.5], color);
+
+        assert!(ctx.has_ripples("btn"));
+        let vr = ctx.get_ripples("btn").unwrap();
+        assert_eq!(vr.ripples.len(), 1);
+        assert_eq!(vr.ripples[0].origin, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn release_ripples() {
+        let mut ctx = InteractionContext::new();
+        let color = crate::api::Color::WHITE.with_alpha(0.12);
+
+        ctx.add_ripple("btn", [0.3, 0.7], color);
+        ctx.add_ripple("btn", [0.6, 0.2], color);
+
+        // Not yet released
+        let vr = ctx.get_ripples("btn").unwrap();
+        assert!(vr.ripples.iter().all(|r| !r.released));
+
+        ctx.release_ripples("btn");
+
+        let vr = ctx.get_ripples("btn").unwrap();
+        assert!(vr.ripples.iter().all(|r| r.released));
+    }
+
+    #[test]
+    fn release_ripples_nonexistent_key_is_noop() {
+        let mut ctx = InteractionContext::new();
+        ctx.release_ripples("nonexistent"); // Should not panic
+    }
+
+    #[test]
+    fn reveal_get_or_create() {
+        let mut ctx = InteractionContext::new();
+        let color = crate::api::Color::WHITE.with_alpha(0.08);
+
+        assert!(ctx.get_reveal("card").is_none());
+
+        let reveal = ctx.get_or_create_reveal("card", color);
+        assert!(!reveal.active);
+        assert_eq!(reveal.opacity, 0.0);
+
+        // Activate it
+        reveal.active = true;
+        reveal.position = [0.3, 0.7];
+
+        // Second call returns existing (doesn't reset)
+        let reveal = ctx.get_or_create_reveal("card", color);
+        assert!(reveal.active);
+        assert_eq!(reveal.position, [0.3, 0.7]);
+    }
+
+    #[test]
+    fn reveal_get_mut() {
+        let mut ctx = InteractionContext::new();
+        let color = crate::api::Color::WHITE.with_alpha(0.08);
+
+        assert!(ctx.get_reveal_mut("card").is_none());
+
+        ctx.get_or_create_reveal("card", color);
+
+        let reveal = ctx.get_reveal_mut("card").unwrap();
+        reveal.active = true;
+        reveal.position = [0.5, 0.5];
+
+        // Verify through immutable getter
+        let reveal = ctx.get_reveal("card").unwrap();
+        assert!(reveal.active);
+        assert_eq!(reveal.position, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn update_ripples_and_reveals_advances_and_cleans() {
+        let mut ctx = InteractionContext::new();
+        let color = crate::api::Color::WHITE.with_alpha(0.12);
+
+        // Add a ripple and immediately release it
+        ctx.add_ripple("btn", [0.5, 0.5], color);
+        ctx.release_ripples("btn");
+
+        // Should be animating
+        assert!(ctx.update_ripples_and_reveals(0.01));
+        assert!(ctx.has_ripples("btn"));
+
+        // Tick until complete (expand 0.45s + fade 0.3s + margin)
+        ctx.update_ripples_and_reveals(1.0);
+
+        // Should be cleaned up
+        assert!(!ctx.has_ripples("btn"));
+    }
+
+    #[test]
+    fn update_reveals_cleans_idle() {
+        let mut ctx = InteractionContext::new();
+        let color = crate::api::Color::WHITE.with_alpha(0.08);
+
+        // Create and activate a reveal
+        let reveal = ctx.get_or_create_reveal("card", color);
+        reveal.active = true;
+
+        // Tick to build up opacity
+        ctx.update_ripples_and_reveals(0.5);
+        assert!(ctx.get_reveal("card").is_some());
+
+        // Deactivate
+        if let Some(r) = ctx.get_reveal_mut("card") {
+            r.active = false;
+        }
+
+        // Tick until faded
+        ctx.update_ripples_and_reveals(2.0);
+
+        // Should be cleaned up (idle)
+        assert!(ctx.get_reveal("card").is_none());
+    }
+
+    #[test]
+    fn clear_removes_ripples_and_reveals() {
+        let mut ctx = InteractionContext::new();
+        let color = crate::api::Color::WHITE.with_alpha(0.12);
+
+        ctx.add_ripple("btn", [0.5, 0.5], color);
+        ctx.get_or_create_reveal("card", color);
+
+        ctx.clear();
+
+        assert!(!ctx.has_ripples("btn"));
+        assert!(ctx.get_reveal("card").is_none());
     }
 }

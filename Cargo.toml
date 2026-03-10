@@ -417,6 +417,10 @@ path = "examples/platform/kiosk_demo.rs"
 
 # --- Effects ---
 [[example]]
+name = "ripple_demo"
+path = "examples/effects/ripple_demo.rs"
+
+[[example]]
 name = "surface_effect_demo"
 path = "examples/effects/surface_effect_demo.rs"
 

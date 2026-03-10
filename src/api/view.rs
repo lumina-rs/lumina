@@ -380,6 +380,27 @@ impl View {
         self
     }
 
+    /// Enables a Material Design-style ripple effect on pointer interaction.
+    ///
+    /// The ripple originates from the click/touch point and expands to fill
+    /// the view's bounds. Color is typically `theme.text.with_alpha(0.12)`.
+    #[inline]
+    pub fn ripple(mut self, color: Color) -> Self {
+        self.style.ripple_color = Some(color);
+        self
+    }
+
+    /// Enables a Windows Fluent-style reveal highlight on hover.
+    ///
+    /// A soft radial gradient follows the pointer position continuously,
+    /// creating interactive, touch-responsive surfaces.
+    /// Color is typically `theme.text.with_alpha(0.08)`.
+    #[inline]
+    pub fn reveal_highlight(mut self, color: Color) -> Self {
+        self.style.reveal_color = Some(color);
+        self
+    }
+
     /// Adds a child view.
     #[inline]
     pub fn child(mut self, child: View) -> Self {
@@ -2551,5 +2572,32 @@ mod tests {
         let view = View::new().letter_spacing(1.5);
         let tc = view.text_content().expect("should have text content");
         assert!((tc.letter_spacing - 1.5).abs() < 0.001);
+    }
+
+    // === Ripple / Reveal Builder Tests ===
+
+    #[test]
+    fn view_ripple_sets_style_color() {
+        let color = Color::WHITE.with_alpha(0.12);
+        let view = View::new().ripple(color);
+        assert_eq!(view.style.ripple_color, Some(color));
+    }
+
+    #[test]
+    fn view_reveal_highlight_sets_style_color() {
+        let color = Color::WHITE.with_alpha(0.08);
+        let view = View::new().reveal_highlight(color);
+        assert_eq!(view.style.reveal_color, Some(color));
+    }
+
+    #[test]
+    fn view_ripple_and_reveal_chainable() {
+        let view = View::new()
+            .key("btn")
+            .ripple(Color::WHITE.with_alpha(0.12))
+            .reveal_highlight(Color::WHITE.with_alpha(0.08));
+
+        assert!(view.style.ripple_color.is_some());
+        assert!(view.style.reveal_color.is_some());
     }
 }
