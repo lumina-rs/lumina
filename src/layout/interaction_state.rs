@@ -46,6 +46,7 @@ use crate::api::{Transition, ViewId};
 use crate::ripple::{RevealState, ViewRipples};
 
 use super::animation::ViewAnimationState;
+use super::timer::{TimerHandle, TimerManager};
 use super::view_tree::ViewTree;
 
 /// Ephemeral interaction state, keyed by stable strings.
@@ -90,6 +91,9 @@ pub struct InteractionContext {
 
     /// Reveal highlight state per view (by stable key).
     reveals: HashMap<Cow<'static, str>, RevealState>,
+
+    /// Timer manager for deferred callbacks (hover delays, auto-dismiss, etc.).
+    timers: TimerManager,
 }
 
 impl Default for InteractionContext {
@@ -116,6 +120,7 @@ impl InteractionContext {
             animations: HashMap::new(),
             ripples: HashMap::new(),
             reveals: HashMap::new(),
+            timers: TimerManager::new(),
         }
     }
 
@@ -130,6 +135,7 @@ impl InteractionContext {
         self.animations.clear();
         self.ripples.clear();
         self.reveals.clear();
+        self.timers.clear();
     }
 
     // =========================================================================
@@ -510,6 +516,51 @@ impl InteractionContext {
     }
 
     // =========================================================================
+    // Timers
+    // =========================================================================
+
+    /// Creates a [`TimerHandle`] for scheduling deferred callbacks.
+    ///
+    /// The returned handle is cheaply cloneable and can be captured by event
+    /// handler closures. Timer requests are buffered and processed during the
+    /// next [`tick_timers()`](Self::tick_timers) call.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let timer = state.timer_handle();
+    ///
+    /// View::new()
+    ///     .on_mouse_enter({
+    ///         let timer = timer.clone();
+    ///         move |_| {
+    ///             timer.schedule("open-submenu", Duration::from_millis(200), || {
+    ///                 submenu_signal.set(true);
+    ///             });
+    ///             EventResult::Propagate
+    ///         }
+    ///     })
+    /// ```
+    #[must_use]
+    pub fn timer_handle(&self) -> TimerHandle {
+        self.timers.handle()
+    }
+
+    /// Advances all timers by `dt` seconds, firing callbacks for expired timers.
+    ///
+    /// Call this once per frame alongside [`update_animations()`](Self::update_animations).
+    /// Returns `true` if any timers are still pending.
+    pub fn tick_timers(&mut self, dt: f32) -> bool {
+        self.timers.tick(dt)
+    }
+
+    /// Returns whether a timer with the given key is currently active.
+    #[must_use]
+    pub fn has_timer(&self, key: &str) -> bool {
+        self.timers.has_timer(key)
+    }
+
+    // =========================================================================
     // Bulk State Queries
     // =========================================================================
 
@@ -824,5 +875,89 @@ mod tests {
 
         assert!(!ctx.has_ripples("btn"));
         assert!(ctx.get_reveal("card").is_none());
+    }
+
+    // =========================================================================
+    // Timer Integration Tests
+    // =========================================================================
+
+    #[test]
+    fn timer_handle_from_context() {
+        let ctx = InteractionContext::new();
+        let handle = ctx.timer_handle();
+
+        // Handle should be usable
+        handle.schedule("test", std::time::Duration::from_millis(100), || {});
+        assert_eq!(handle.pending_request_count(), 1);
+    }
+
+    #[test]
+    fn tick_timers_fires_callback() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let mut ctx = InteractionContext::new();
+        let handle = ctx.timer_handle();
+
+        let fired = Rc::new(Cell::new(false));
+        let f = Rc::clone(&fired);
+        handle.schedule("test", std::time::Duration::from_millis(100), move || {
+            f.set(true);
+        });
+
+        // Not yet
+        assert!(ctx.tick_timers(0.05));
+        assert!(!fired.get());
+
+        // Now fires
+        ctx.tick_timers(0.1);
+        assert!(fired.get());
+    }
+
+    #[test]
+    fn has_timer_query() {
+        let mut ctx = InteractionContext::new();
+        let handle = ctx.timer_handle();
+
+        handle.schedule("hover-delay", std::time::Duration::from_millis(200), || {});
+        ctx.tick_timers(0.0);
+
+        assert!(ctx.has_timer("hover-delay"));
+        assert!(!ctx.has_timer("nonexistent"));
+    }
+
+    #[test]
+    fn clear_removes_timers() {
+        let mut ctx = InteractionContext::new();
+        let handle = ctx.timer_handle();
+
+        handle.schedule("test", std::time::Duration::from_secs(1), || {});
+        ctx.tick_timers(0.0);
+        assert!(ctx.has_timer("test"));
+
+        ctx.clear();
+        assert!(!ctx.has_timer("test"));
+    }
+
+    #[test]
+    fn timer_handle_survives_clone() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let mut ctx = InteractionContext::new();
+        let handle = ctx.timer_handle();
+
+        let fired = Rc::new(Cell::new(false));
+        let f = Rc::clone(&fired);
+
+        // Clone handle and use the clone
+        let handle2 = handle.clone();
+        handle2.schedule("test", std::time::Duration::from_millis(50), move || {
+            f.set(true);
+        });
+
+        // Tick via original context
+        ctx.tick_timers(0.1);
+        assert!(fired.get());
     }
 }

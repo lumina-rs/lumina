@@ -39,6 +39,7 @@ pub(crate) mod style_convert;
 pub(crate) mod taffy_layout;
 mod text_measurer;
 pub(crate) mod tree_helpers;
+mod timer;
 mod types;
 mod view_tree;
 mod view_tree_events;
@@ -54,6 +55,7 @@ pub use interaction_state::InteractionContext;
 pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
+pub use timer::TimerHandle;
 pub use types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
 pub use view_tree::ViewTree;
 
