@@ -115,7 +115,7 @@ pub trait TextClipboard {
 /// # Example
 ///
 /// ```rust
-/// use lumina::text::EditableText;
+/// use lumina::text::{EditableText, TextClipboard};
 ///
 /// let mut buffer = EditableText::new("Hello, World!");
 ///

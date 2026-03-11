@@ -324,6 +324,10 @@ Add to your MCP configuration:
 
 This is not optional for visual work. If you're building an example or demo, use the MCP server to confirm it looks right rather than guessing.
 
+## Git Worktrees
+
+**Worktrees must be created in `<workspace>/` as siblings to the real project directories.** The lumina projects (`lumina`, `lumina-ui`, `lumina-devtools`, `lumina-bevy`, `lumina-builder`, `lumina-orbital`, etc.) depend on each other via relative `path = "../lumina"` style paths in their `Cargo.toml` files. If a worktree is created in a nested or unrelated directory, these relative paths will break and the project won't compile.
+
 ---
 
 When in doubt, choose quality. This is infrastructure meant to be shared.
