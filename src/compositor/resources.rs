@@ -542,10 +542,6 @@ impl InstanceBuffer {
         &self.buffer
     }
 
-    /// Returns the maximum number of instances this buffer can hold.
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
 }
 
 /// Immutable GPU resources owned by the compositor.

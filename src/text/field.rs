@@ -23,6 +23,7 @@
 //! use lumina::text::TextField;
 //!
 //! let mut field = TextField::new("Hello").with_undo(100);
+//! field.set_cursor(5); // Move cursor to end
 //!
 //! field.insert_text(" World");
 //! assert_eq!(field.text(), "Hello World");
@@ -46,6 +47,7 @@
 //! use lumina::ImeEvent;
 //!
 //! let mut field = TextField::new("Hello ");
+//! field.set_cursor(6); // Move cursor to end
 //!
 //! // User types "toukyou" with Japanese IME
 //! field.handle_ime(&ImeEvent::Enabled);
@@ -554,6 +556,7 @@ impl TextField {
     /// use lumina::text::TextField;
     ///
     /// let mut field = TextField::new("Hello").with_undo(100);
+    /// field.set_cursor(5); // Move cursor to end
     /// field.insert_text(" World");
     /// assert_eq!(field.text(), "Hello World");
     ///
@@ -592,6 +595,7 @@ impl TextField {
     /// use lumina::text::TextField;
     ///
     /// let mut field = TextField::new("Hello").with_undo(100);
+    /// field.set_cursor(5); // Move cursor to end
     /// field.insert_text(" World");
     /// field.undo();
     ///
@@ -745,7 +749,9 @@ impl TextField {
             }
             ImeEvent::Preedit { text, cursor } => {
                 self.ime.set_preedit(text.clone(), *cursor);
-                self.invalidate_cache();
+                self.display_cache = None;
+                // Eagerly rebuild cache so display_text() returns the composed string
+                self.display_text_owned();
             }
             ImeEvent::Commit(text) => {
                 // Insert committed text at cursor position with undo support

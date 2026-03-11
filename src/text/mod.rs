@@ -43,6 +43,7 @@
 //! use lumina::text::TextField;
 //!
 //! let mut field = TextField::new("Hello").with_undo(100);
+//! field.set_cursor(5);
 //!
 //! field.insert_text(" World");
 //! assert_eq!(field.text(), "Hello World");

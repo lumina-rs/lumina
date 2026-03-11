@@ -239,14 +239,17 @@ fn create_panel_view_tree(
                 .label(preset.name)
                 .with_style(|mut s| {
                     s.position = Position::Absolute;
-                    s.inset_left = Some(*x);
-                    s.inset_top = Some(*y);
+                    s.inset_left = Dimension::Px(*x);
+                    s.inset_top = Dimension::Px(*y);
                     s.width = Dimension::Px(panel_width);
                     s.height = Dimension::Px(panel_height);
                     s.background = tint;
                     s.corner_radii = [24.0, 24.0, 24.0, 24.0];
-                    s.border_width = 1.0;
-                    s.border_color = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
+                    let bc = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
+                    s.border_top = Some((1.0, bc));
+                    s.border_right = Some((1.0, bc));
+                    s.border_bottom = Some((1.0, bc));
+                    s.border_left = Some((1.0, bc));
                     s.shadow_softness = 16.0;
                     s.shadow_color = Color::from_rgba(0.0, 0.0, 0.0, 0.4);
                     s.shadow_offset = [0.0, 8.0];
@@ -272,14 +275,17 @@ fn create_panel_view_tree(
         .label("Algorithm Info")
         .with_style(|mut s| {
             s.position = Position::Absolute;
-            s.inset_left = Some(info_x);
-            s.inset_top = Some(info_y);
+            s.inset_left = Dimension::Px(info_x);
+            s.inset_top = Dimension::Px(info_y);
             s.width = Dimension::Px(info_width);
             s.height = Dimension::Px(info_height);
             s.background = Color::from_rgba(0.1, 0.1, 0.15, 0.85);
             s.corner_radii = [20.0, 20.0, 20.0, 20.0];
-            s.border_width = 2.0;
-            s.border_color = Color::from_rgba(1.0, 1.0, 1.0, 0.4);
+            let bc = Color::from_rgba(1.0, 1.0, 1.0, 0.4);
+            s.border_top = Some((2.0, bc));
+            s.border_right = Some((2.0, bc));
+            s.border_bottom = Some((2.0, bc));
+            s.border_left = Some((2.0, bc));
             s.shadow_softness = 24.0;
             s.shadow_color = Color::from_rgba(0.0, 0.0, 0.0, 0.5);
             s.shadow_offset = [0.0, 12.0];

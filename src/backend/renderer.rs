@@ -44,7 +44,7 @@
 //!
 //! ```no_run
 //! # use lumina::Renderer;
-//! # fn example(renderer: &mut Renderer, quads: &[lumina::QuadInstance]) -> Result<(), lumina::backend::RenderError> {
+//! # fn example(renderer: &mut Renderer, quads: &[lumina::Quad]) -> Result<(), lumina::backend::RenderError> {
 //! // Queue text for rendering
 //! renderer.text("Score: 100")
 //!     .at(10.0, 10.0)
@@ -183,7 +183,7 @@ impl PresentationMode {
 /// ```no_run
 /// # use lumina::Renderer;
 /// # async fn example() -> Result<(), lumina::backend::RenderError> {
-/// # let window = todo!();
+/// # let window: std::sync::Arc<winit::window::Window> = todo!();
 /// let mut renderer = Renderer::new(window, 800, 600).await?;
 ///
 /// // Queue text (rendered automatically in present())
@@ -930,7 +930,7 @@ impl<'window> Renderer<'window> {
     /// # Example
     /// ```no_run
     /// # use lumina::Renderer;
-    /// # fn example(renderer: &mut Renderer, quads: &[lumina::QuadInstance]) -> Result<(), lumina::backend::RenderError> {
+    /// # fn example(renderer: &mut Renderer, quads: &[lumina::Quad]) -> Result<(), lumina::backend::RenderError> {
     /// renderer.frame(wgpu::Color::BLACK, 0.0)?
     ///     .quads(quads)
     ///     .present()?;

@@ -55,8 +55,6 @@ pub enum CachedPlanType {
     Feedback,
     /// Backdrop path - multi-pass blur with material effects.
     Backdrop,
-    /// Backdrop + feedback combined.
-    BackdropWithFeedback,
     /// Solid backdrop path - accessibility mode.
     SolidBackdrop,
 }
@@ -958,34 +956,6 @@ impl CompositorState {
         self.max_backdrop_regions = max_regions;
     }
 
-    /// Sets the display scale factor.
-    ///
-    /// # Arguments
-    ///
-    /// * `scale` - The scale factor (1.0 = standard, 2.0 = Retina/HiDPI)
-    ///
-    /// # Panics
-    ///
-    /// Panics in debug builds if `scale <= 0.0`. In release builds,
-    /// values below [`MIN_SCALE_FACTOR`] are clamped.
-    ///
-    /// # Note
-    ///
-    /// This invalidates the render plan cache. Call `invalidate_plan()` is
-    /// not needed after this method.
-    pub fn set_scale_factor(&mut self, scale: f32) {
-        debug_assert!(
-            scale > 0.0,
-            "Scale factor must be positive, got {}",
-            scale
-        );
-        let new_scale = scale.max(MIN_SCALE_FACTOR);
-        if (self.scale_factor - new_scale).abs() >= SCALE_FACTOR_EPSILON {
-            self.scale_factor = new_scale;
-            self.invalidate_plan();
-        }
-    }
-
     /// Invalidates the cached render plan, forcing a rebuild on next render.
     ///
     /// Call this when render configuration changes:
@@ -1195,36 +1165,6 @@ mod tests {
         let state = CompositorState::default();
         assert_eq!(state.physical_size, (800, 600));
         assert!((state.scale_factor - 1.0).abs() < SCALE_FACTOR_EPSILON);
-    }
-
-    #[test]
-    fn set_scale_factor_updates_value() {
-        let mut state = CompositorState::new(800, 600, 1.0);
-        state.set_scale_factor(2.0);
-        assert!((state.scale_factor - 2.0).abs() < SCALE_FACTOR_EPSILON);
-    }
-
-    #[test]
-    fn set_scale_factor_clamps_to_minimum() {
-        let mut state = CompositorState::new(800, 600, 1.0);
-        state.set_scale_factor(0.0001); // Below MIN_SCALE_FACTOR
-        assert!((state.scale_factor - MIN_SCALE_FACTOR).abs() < SCALE_FACTOR_EPSILON);
-    }
-
-    #[test]
-    fn set_scale_factor_invalidates_plan() {
-        let mut state = CompositorState::new(800, 600, 1.0);
-        state.plan_dirty = false; // Pretend plan is valid
-        state.set_scale_factor(2.0);
-        assert!(state.plan_dirty);
-    }
-
-    #[test]
-    fn set_scale_factor_no_op_if_same() {
-        let mut state = CompositorState::new(800, 600, 2.0);
-        state.plan_dirty = false;
-        state.set_scale_factor(2.0); // Same value
-        assert!(!state.plan_dirty); // Should not invalidate
     }
 
     #[test]
@@ -1751,7 +1691,6 @@ mod tests {
     fn cached_plan_type_equality() {
         assert_eq!(CachedPlanType::Simple, CachedPlanType::Simple);
         assert_ne!(CachedPlanType::Simple, CachedPlanType::Feedback);
-        assert_ne!(CachedPlanType::Backdrop, CachedPlanType::BackdropWithFeedback);
         assert_ne!(CachedPlanType::SolidBackdrop, CachedPlanType::Backdrop);
     }
 

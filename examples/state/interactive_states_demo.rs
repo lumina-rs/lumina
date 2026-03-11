@@ -245,7 +245,7 @@ impl ApplicationHandler for App {
         );
         let size = window.inner_size();
 
-        let mut renderer = pollster::block_on(Renderer::from_arc_window(
+        let renderer = pollster::block_on(Renderer::from_arc_window(
             window.clone(),
             size.width,
             size.height,

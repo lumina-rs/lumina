@@ -3,7 +3,7 @@
 //! These tests verify the RTT + mask texture + masked blit compositing pipeline.
 //! Alpha masks apply smooth SDF-based clipping to children via offscreen rendering.
 
-use lumina::api::{Color, Quad, Shape, Style};
+use lumina::api::{Color, Quad, Shape};
 use lumina::layout::ClippedQuadGroup;
 use lumina::testing::CompositorTestHarness;
 

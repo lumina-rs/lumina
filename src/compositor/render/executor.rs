@@ -824,7 +824,6 @@ impl Compositor {
                 self.state.blur_results_in_a.insert(region_index, result_in_a);
             }
             Effect::MaterialComposite {
-                source: _,
                 region_index,
                 config,
                 physical_rect,
@@ -832,7 +831,6 @@ impl Compositor {
                 source_rect,
                 scissor_rect,
                 adaptive,
-                shape_type: _,
             } => {
                 // Get which blur buffer has the result for this region
                 // Explicit error if no blur was executed for this region
@@ -1172,7 +1170,6 @@ mod tests {
                     target: RenderTarget::Output,
                     content: None,
                     effect: Some(Effect::MaterialComposite {
-                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
                         region_index: 0,
                         config: crate::compositor::config::BackdropConfig::default(),
                         physical_rect,
@@ -1180,7 +1177,6 @@ mod tests {
                         source_rect: [0.0, 0.0, 1.0, 1.0],
                         scissor_rect: physical_rect,
                         adaptive: false,
-                        shape_type: 0,
                     }),
                     load_op: LoadOp::Load,
                 },

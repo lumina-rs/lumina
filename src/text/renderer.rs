@@ -34,6 +34,7 @@ struct BufferCacheKey {
 }
 
 impl BufferCacheKey {
+    #[cfg(test)]
     fn new(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32) -> Self {
         Self::with_family(content, font_size, line_height, max_width, scale, None, None, None)
     }
