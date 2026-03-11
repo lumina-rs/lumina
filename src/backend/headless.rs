@@ -752,7 +752,8 @@ impl HeadlessContext {
             }
         } else {
             // Direct rendering - convert Quads to QuadInstances
-            let (tree_quads, _text) = tree.generate_render_data();
+            let (tree_quads, text) = tree.generate_render_data();
+            self.compositor.queue_positioned_text(&text);
             for quad in tree_quads {
                 quads.push(quad.to_instance(&mut self.compositor));
             }
