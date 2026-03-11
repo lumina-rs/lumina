@@ -259,6 +259,11 @@ pub struct Style {
     ///
     /// This field is ignored when using regular textures (non-array).
     pub texture_layer: u32,
+    /// When true, the texture's alpha channel is used as a stencil for the fill color.
+    ///
+    /// In template mode, `output.rgb = fill_color.rgb` and `output.a = fill_color.a * texture.a`.
+    /// This enables icon tinting: rasterize an SVG once in white, then tint to any color at render time.
+    pub texture_is_template: bool,
     /// Controls how an image texture maps to the view's layout box.
     ///
     /// Only relevant when `texture_mix > 0.0` and `image_fit` is not the default.
@@ -440,6 +445,7 @@ impl Style {
             texture_mix: 0.0,
             texture_scale: [1.0, 1.0],
             texture_layer: 0,
+            texture_is_template: false,
             image_fit: ImageFit::Cover,
             // Distortion default
             distortion: 0.0,
@@ -1610,6 +1616,18 @@ impl Style {
     #[inline]
     pub const fn texture_tile(mut self, scale: f32) -> Self {
         self.texture_scale = [scale, scale];
+        self
+    }
+
+    /// Enables or disables template rendering for the texture.
+    ///
+    /// In template mode, the texture's alpha channel acts as a stencil for the
+    /// fill color: `output.rgb = fill_color.rgb`, `output.a = fill_color.a * texture.a`.
+    /// This enables icon tinting — rasterize an SVG once in white, then tint to
+    /// any color at render time via `background()`.
+    #[inline]
+    pub const fn texture_template(mut self, template: bool) -> Self {
+        self.texture_is_template = template;
         self
     }
 

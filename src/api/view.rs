@@ -396,6 +396,32 @@ impl View {
         self
     }
 
+    /// Displays a template image texture for icon tinting.
+    ///
+    /// The texture's alpha channel acts as a stencil — opaque pixels show the
+    /// view's background color, transparent pixels stay transparent. Set the
+    /// tint color via `background()` or `with_style(|s| s.background(color))`.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Icon rasterized as white strokes on transparent background
+    /// let icon = textures.load_svg(&device, &queue, layout,
+    ///     include_bytes!("icon.svg"), 24, 24, 2.0, Some("Icon"))?;
+    ///
+    /// View::new()
+    ///     .image_template(icon)
+    ///     .with_style(|s| s.background(Color::RED).width(24.0).height(24.0))
+    /// // Result: red icon shape on transparent background
+    /// ```
+    #[inline]
+    pub fn image_template(mut self, texture: TextureId) -> Self {
+        self.style.texture = texture;
+        self.style.texture_mix = 1.0;
+        self.style.texture_is_template = true;
+        self
+    }
+
     /// Sets how an image texture maps to this view's layout box.
     ///
     /// Only relevant when a texture is applied (via `.image()` or `.grunge_texture()`).
@@ -1741,6 +1767,14 @@ mod tests {
         let view = View::new().grunge_texture(TextureId(42), 0.7);
         assert_eq!(view.style.texture, TextureId(42));
         assert!((view.style.texture_mix - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn view_image_template_sets_texture_mix_and_template() {
+        let view = View::new().image_template(TextureId(10));
+        assert_eq!(view.style.texture, TextureId(10));
+        assert!((view.style.texture_mix - 1.0).abs() < f32::EPSILON);
+        assert!(view.style.texture_is_template);
     }
 
     #[test]

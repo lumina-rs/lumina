@@ -700,6 +700,29 @@ fn style_texture_layer_with_scale() {
     assert_eq!(style.texture_scale, [2.0, 2.0]);
 }
 
+// === Texture Template Builder Tests ===
+
+#[test]
+fn style_texture_template_sets_field() {
+    let style = Style::new().texture_template(true);
+    assert!(style.texture_is_template);
+}
+
+#[test]
+fn style_texture_template_defaults_false() {
+    let style = Style::new();
+    assert!(!style.texture_is_template);
+}
+
+#[test]
+fn style_texture_template_does_not_affect_normal_texture() {
+    // Normal texture rendering is unchanged when texture_is_template is false
+    let style = Style::new().texture(TextureId(5), 0.8);
+    assert!(!style.texture_is_template);
+    assert_eq!(style.texture, TextureId(5));
+    assert!((style.texture_mix - 0.8).abs() < 0.001);
+}
+
 // === Distortion Builder Tests ===
 
 #[test]

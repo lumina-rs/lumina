@@ -1003,6 +1003,9 @@ fn inject_interaction_effects(
         }
         if style.texture_mix > 0.0 && style.texture.0 > 0 {
             m = m.texture_scaled(style.texture, style.texture_mix, style.texture_scale);
+            if style.texture_is_template {
+                m = m.texture_template(true);
+            }
         }
         if style.backdrop {
             m = m.backdrop_blur(crate::compositor::BackdropConfig::default().blur_radius(style.backdrop_blur));

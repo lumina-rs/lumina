@@ -51,7 +51,8 @@ struct QuadMaterial {
 
     // Texture (texture_id 0 = disabled)
     texture_id: u32,
-    _pad5a: f32, _pad5b: f32, _pad5c: f32,
+    texture_is_template: u32,
+    _pad5a: f32, _pad5b: f32,
     texture_blend: f32,
     texture_scale_x: f32,
     texture_scale_y: f32,
@@ -1485,8 +1486,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let tex_uv = in.uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
     let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
     if mat.texture_id > 0u {
-        // Blend between vector color and texture based on texture_blend
-        fill_color = mix(fill_color, tex_color, mat.texture_blend);
+        if mat.texture_is_template != 0u {
+            // Template mode: texture alpha acts as stencil for fill color
+            fill_color = vec4<f32>(fill_color.rgb, fill_color.a * tex_color.a);
+        } else {
+            // Normal mode: blend between vector color and texture
+            fill_color = mix(fill_color, tex_color, mat.texture_blend);
+        }
     }
 
     // Apply gradient: advanced (gradient_id > 0) or simple (2-color)
