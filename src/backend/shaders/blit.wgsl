@@ -164,3 +164,44 @@ fn fs_composite(in: VertexOutput) -> @location(0) vec4<f32> {
     let final_rgb = mix(raw, color.rgb, uniforms.tint.a);
     return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
 }
+
+// =============================================================================
+// Alpha mask texture (Bind Group 2)
+// =============================================================================
+// Separate bind group for the alpha mask texture, used by fs_masked_blit.
+// The mask is an R8 texture rendered by the SDF pipeline's fs_mask_write.
+
+@group(2) @binding(0)
+var mask_texture: texture_2d<f32>;
+
+@group(2) @binding(1)
+var mask_sampler: sampler;
+
+// Composites children texture (source) modulated by alpha mask texture.
+// source_texture (group 1) = children rendered to offscreen RTT target
+// mask_texture (group 2) = SDF shape rendered as soft alpha to R8 texture
+//
+// The mask UV is derived from the fragment's screen position and the dest_rect,
+// mapping the positioned quad back to the mask texture's UV space.
+@fragment
+fn fs_masked_blit(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Sample source (children content) — same as fs_copy
+    // Sample unconditionally for WebGPU uniform control flow
+    let source_color = textureSample(source_texture, source_sampler, in.uv);
+
+    // Sample mask texture using the same UV as source
+    // Both textures cover the same logical region (the masked container's bounds)
+    let mask_val = textureSample(mask_texture, mask_sampler, in.uv).r;
+
+    // Apply SDF corner masking from blit uniforms (for rounded container bounds)
+    let corner_alpha = sdf_mask_alpha(in.position.xy);
+
+    // Combine: content alpha * mask alpha * corner alpha
+    let final_alpha = source_color.a * mask_val * corner_alpha;
+
+    // Apply tint (same logic as fs_copy)
+    let tinted = source_color.rgb * uniforms.tint.rgb;
+    let final_rgb = mix(source_color.rgb, tinted, uniforms.tint.a);
+
+    return clamp(vec4<f32>(final_rgb, final_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
+}

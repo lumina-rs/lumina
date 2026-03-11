@@ -196,6 +196,7 @@ fn no_memory_leaks_on_repeated_renders() {
             position: [50.0, 50.0, 0.0],
             size: [100.0, 100.0],
             style: Style::default(),
+            render_layer: Default::default(),
         }];
 
         let mut encoder = ctx

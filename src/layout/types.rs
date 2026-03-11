@@ -28,6 +28,23 @@ pub struct ClipRegion {
     pub depth: u8,
 }
 
+/// Configuration for an alpha mask region.
+///
+/// Contains the information needed to render an SDF shape to an R8 mask texture
+/// and composite children through it. Unlike [`ClipRegion`] (binary stencil),
+/// alpha masks produce smooth falloff at the mask boundary.
+#[derive(Debug, Clone)]
+pub struct AlphaMaskRegion {
+    /// The shape to mask to.
+    pub shape: Shape,
+    /// Position and size in logical pixels [x, y, width, height].
+    pub bounds: [f32; 4],
+    /// Corner radii for RoundedRect masks [top-left, top-right, bottom-right, bottom-left].
+    pub corner_radii: [f32; 4],
+    /// Feather width in logical pixels (edge softness).
+    pub feather: f32,
+}
+
 /// A group of quads that share the same clip region.
 ///
 /// Used by [`ViewTree::generate_clipped_quads`](super::ViewTree::generate_clipped_quads)
@@ -36,6 +53,7 @@ pub struct ClipRegion {
 /// Clipping modes:
 /// - `clip_rect` only: axis-aligned scissor rect (fast, GPU hardware)
 /// - `clip_shapes` non-empty: stencil-based shape clipping (supports arbitrary shapes)
+/// - `alpha_mask` present: RTT + mask texture compositing (feathered/gradient edges)
 /// - Both: stencil clipping within the scissor rect bounds
 #[derive(Debug, Clone, Default)]
 pub struct ClippedQuadGroup {
@@ -46,6 +64,10 @@ pub struct ClippedQuadGroup {
     /// Empty means no shape clipping (rect-only or no clipping).
     /// Multiple entries represent nested clips (inner clips are later in the vec).
     pub clip_shapes: Vec<ClipRegion>,
+    /// Optional alpha mask for feathered/gradient clipping.
+    /// When present, quads in this group are rendered to an offscreen texture,
+    /// the mask shape is rendered to an R8 texture, and the two are composited.
+    pub alpha_mask: Option<AlphaMaskRegion>,
     /// Quads that should be rendered with this clip rect.
     pub quads: Vec<Quad>,
 }

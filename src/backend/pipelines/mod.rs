@@ -44,7 +44,7 @@ mod vibrant_text;
 mod sdf_text;
 
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
-pub use blit::{BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms};
+pub use blit::{BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms, MaskedBlitParams, MaskedBlitPipeline};
 pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};
@@ -54,7 +54,7 @@ pub use material::{
 };
 pub use region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator, StaleRegionIndexError};
 pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
-pub use sdf::{SdfFrameUniforms, SdfPipeline, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
+pub use sdf::{SdfFrameUniforms, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
 

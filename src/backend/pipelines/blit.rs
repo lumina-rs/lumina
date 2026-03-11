@@ -101,6 +101,31 @@ pub struct BlitPositionedParams<'a> {
     pub clear: bool,
 }
 
+/// Parameters for a masked blit operation.
+///
+/// Composites a source texture (children content) modulated by an alpha mask
+/// texture (SDF shape rendered to R8). Used for gradient/alpha mask clipping.
+pub struct MaskedBlitParams<'a> {
+    /// Source texture view (children rendered to offscreen RTT target).
+    pub source: &'a wgpu::TextureView,
+    /// Alpha mask texture view (SDF shape rendered to R8Unorm).
+    pub mask: &'a wgpu::TextureView,
+    /// Target texture view to composite onto.
+    pub target: &'a wgpu::TextureView,
+    /// Source UV rect: (u_min, v_min, u_width, v_height) in 0.0-1.0 range.
+    pub source_rect: [f32; 4],
+    /// Destination rect in physical pixels: (x, y, width, height).
+    pub dest_rect: [f32; 4],
+    /// Target viewport size in physical pixels for NDC conversion.
+    pub viewport_size: [f32; 2],
+    /// Opacity multiplied with final alpha.
+    pub opacity: f32,
+    /// Corner radii for SDF masking in physical pixels.
+    pub corner_radii: [f32; 4],
+    /// Whether to clear the target before blitting.
+    pub clear: bool,
+}
+
 /// Pipeline for blitting textures.
 ///
 /// # Performance: Bind Group Caching
@@ -587,6 +612,250 @@ impl BlitPipeline {
         render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*bind_group, &[]);
         // 6 vertices for positioned quad (vs 3 for fullscreen triangle)
+        render_pass.draw(0..6, 0..1);
+    }
+
+    /// Creates a masked blit pipeline variant for alpha mask compositing.
+    ///
+    /// The masked pipeline has a third bind group (group 2) for the alpha mask
+    /// texture, and uses the `fs_masked_blit` fragment entry point which
+    /// multiplies the source content's alpha by the mask texture value.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let masked_blit = blit_pipeline.create_masked_variant(&device, surface_format);
+    /// masked_blit.encode(&mut encoder, &device, &MaskedBlitParams { ... });
+    /// ```
+    pub fn create_masked_variant(
+        &self,
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+    ) -> MaskedBlitPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Blit Shader (Masked Variant)"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/blit.wgsl").into()),
+        });
+
+        // Reuse group 0 (uniforms) and group 1 (source texture) layouts from copy_pipeline
+        let uniform_layout = self.copy_pipeline.get_bind_group_layout(0);
+        let texture_layout = self.copy_pipeline.get_bind_group_layout(1);
+
+        // New group 2 layout for mask texture
+        let mask_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Masked Blit Mask Bind Group Layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Masked Blit Pipeline Layout"),
+            bind_group_layouts: &[&uniform_layout, &texture_layout, &mask_bind_group_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Masked Blit Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_masked_blit"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let mask_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Masked Blit Mask Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        MaskedBlitPipeline {
+            pipeline,
+            mask_bind_group_layout,
+            mask_sampler,
+            source_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Masked Blit Source Sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::FilterMode::Nearest,
+                ..Default::default()
+            }),
+            source_bind_group_layout: texture_layout,
+        }
+    }
+}
+
+/// Pipeline variant for alpha-masked blit compositing.
+///
+/// Composites a source texture (children content) multiplied by an alpha mask
+/// texture (SDF shape rendered to R8Unorm). Created by
+/// [`BlitPipeline::create_masked_variant`].
+///
+/// # Bind Groups
+///
+/// - Group 0: Uniforms (same layout as [`BlitPipeline`])
+/// - Group 1: Source texture + sampler (children content)
+/// - Group 2: Mask texture + sampler (R8 alpha mask)
+pub struct MaskedBlitPipeline {
+    pipeline: wgpu::RenderPipeline,
+    mask_bind_group_layout: wgpu::BindGroupLayout,
+    mask_sampler: wgpu::Sampler,
+    source_sampler: wgpu::Sampler,
+    source_bind_group_layout: wgpu::BindGroupLayout,
+}
+
+impl MaskedBlitPipeline {
+    /// Encodes a masked blit pass.
+    ///
+    /// Renders the source texture to the destination rectangle, with alpha
+    /// modulated by the mask texture. Both textures are sampled using the
+    /// same UV coordinates (derived from the positioned quad).
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &MaskedBlitParams<'_>,
+    ) {
+        // Build clip rect from dest_rect for SDF corner masking
+        let clip_rect = if params.corner_radii != [0.0; 4] {
+            params.dest_rect
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
+
+        let uniforms = BlitUniforms {
+            tint: [1.0, 1.0, 1.0, params.opacity],
+            source_rect: params.source_rect,
+            clip_rect,
+            corner_radii: params.corner_radii,
+            dest_rect: params.dest_rect,
+            viewport_size: params.viewport_size,
+            _padding: [0.0; 2],
+        };
+
+        // Isolated uniform buffer (avoids GPU race conditions with multiple blits)
+        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Masked Blit Uniform Buffer"),
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Masked Blit Uniform Bind Group"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: temp_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        // Source texture bind group (group 1)
+        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Masked Blit Source Bind Group"),
+            layout: &self.source_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(params.source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.source_sampler),
+                },
+            ],
+        });
+
+        // Mask texture bind group (group 2)
+        let mask_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Masked Blit Mask Bind Group"),
+            layout: &self.mask_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(params.mask),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.mask_sampler),
+                },
+            ],
+        });
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Masked Blit Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(&self.pipeline);
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &source_bind_group, &[]);
+        render_pass.set_bind_group(2, &mask_bind_group, &[]);
+        // 6 vertices for positioned quad
         render_pass.draw(0..6, 0..1);
     }
 }

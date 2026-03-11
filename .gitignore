@@ -24,6 +24,8 @@
 *.png
 !examples/assets/*.png
 !tests/golden/**/*.png
+tests/golden/**/*_actual.png
+tests/golden/**/*_diff.png
 
 # Profiling and debugging
 perf.data

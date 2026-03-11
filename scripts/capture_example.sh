@@ -41,11 +41,11 @@ fi
 
 # --- Build ---
 echo "Building example: $EXAMPLE${FEATURES:+ (features: $FEATURES)}..." >&2
-cargo build --release --example "$EXAMPLE" "${FEATURE_ARGS[@]}" 2>&1 | tail -1 >&2
+cargo build --release --example "$EXAMPLE" ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} 2>&1 | tail -1 >&2
 
 # --- Launch ---
 echo "Running example..." >&2
-cargo run --release --example "$EXAMPLE" "${FEATURE_ARGS[@]}" &>/dev/null &
+cargo run --release --example "$EXAMPLE" ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} &>/dev/null &
 PID=$!
 
 # Ensure cleanup on exit (kill the example process)

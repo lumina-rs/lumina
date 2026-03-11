@@ -41,8 +41,8 @@ pub struct SdfFrameUniforms {
     pub cursor_y: f32,
     /// Cursor pressure (0.0-1.0) for stylus/touch
     pub cursor_pressure: f32,
-    /// Padding to align to 32 bytes
-    pub _padding: [f32; 2],
+    /// Viewport offset in pixels (for RTT rendering where quads have world-space positions)
+    pub viewport_offset: [f32; 2],
 }
 
 impl Default for SdfFrameUniforms {
@@ -53,7 +53,7 @@ impl Default for SdfFrameUniforms {
             cursor_x: 0.0,
             cursor_y: 0.0,
             cursor_pressure: 1.0,
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         }
     }
 }
@@ -73,7 +73,7 @@ impl SdfFrameUniforms {
             cursor_x,
             cursor_y,
             cursor_pressure,
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         }
     }
 
@@ -85,7 +85,7 @@ impl SdfFrameUniforms {
             cursor_x: 0.0,
             cursor_y: 0.0,
             cursor_pressure: 1.0,
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         }
     }
 
@@ -898,6 +898,70 @@ impl SdfPipeline {
         SdfStencilPipeline { pipeline, mode }
     }
 
+    /// Creates a pipeline variant that writes SDF shapes to an R8 alpha mask texture.
+    ///
+    /// Unlike `create_stencil_variant` (binary in/out), this variant outputs
+    /// smooth alpha values based on SDF distance, enabling feathered mask edges.
+    /// The output texture format is `R8Unorm` (single-channel alpha).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let mask_pipeline = sdf_pipeline.create_mask_write_variant(&device);
+    ///
+    /// // Render mask shape to R8 texture
+    /// render_pass.set_pipeline(mask_pipeline.pipeline());
+    /// render_pass.set_bind_group(0, sdf_pipeline.dummy_texture_bind_group(), &[]);
+    /// render_pass.set_bind_group(1, materials_bind_group, &[]);
+    /// render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[offset]);
+    /// // ... draw mask shape quad
+    /// ```
+    pub fn create_mask_write_variant(
+        &self,
+        device: &wgpu::Device,
+    ) -> SdfMaskWritePipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("SDF Shader (Mask Write Variant)"),
+            source: wgpu::ShaderSource::Wgsl(self.shader_source.into()),
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("SDF Pipeline (Mask Write)"),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[QuadVertex::LAYOUT, QuadInstance::LAYOUT],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_mask_write"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R8Unorm,
+                    blend: None, // No blending — direct write
+                    write_mask: wgpu::ColorWrites::RED, // Only red channel (alpha mask)
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        SdfMaskWritePipeline { pipeline }
+    }
+
     /// Returns the surface format used by this pipeline.
     #[inline]
     pub fn surface_format(&self) -> wgpu::TextureFormat {
@@ -969,6 +1033,26 @@ impl SdfPipeline {
                 },
             ],
         })
+    }
+}
+
+/// A pipeline variant for writing alpha mask textures.
+///
+/// Created by [`SdfPipeline::create_mask_write_variant`]. Renders SDF shapes
+/// to an R8Unorm texture with smooth alpha falloff (not binary discard).
+/// Used for gradient/alpha mask clipping where content should fade at the
+/// mask boundary rather than being sharply cut.
+///
+/// Shares bind groups with the parent [`SdfPipeline`].
+pub struct SdfMaskWritePipeline {
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl SdfMaskWritePipeline {
+    /// Returns a reference to the render pipeline.
+    #[inline]
+    pub fn pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline
     }
 }
 
@@ -1156,7 +1240,7 @@ mod tests {
         assert_eq!(u.cursor_x, 0.0);
         assert_eq!(u.cursor_y, 0.0);
         assert_eq!(u.cursor_pressure, 1.0);
-        assert_eq!(u._padding, [0.0, 0.0]);
+        assert_eq!(u.viewport_offset, [0.0, 0.0]);
     }
 
     #[test]
@@ -1242,5 +1326,44 @@ mod tests {
         // The uniform data (32 bytes) must fit within the minimum alignment (typically 256).
         // This ensures each slot has enough room.
         assert!(SdfFrameUniforms::SIZE <= 256);
+    }
+
+    #[test]
+    fn frame_uniforms_viewport_offset_defaults_to_zero() {
+        let u = SdfFrameUniforms::without_cursor([800.0, 600.0], 0.0);
+        assert_eq!(u.viewport_offset, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn frame_uniforms_viewport_offset_settable() {
+        let mut u = SdfFrameUniforms::without_cursor([280.0, 280.0], 0.0);
+        u.viewport_offset = [100.0, 200.0];
+        assert_eq!(u.viewport_offset, [100.0, 200.0]);
+        assert_eq!(u.viewport_size, [280.0, 280.0]);
+    }
+
+    #[test]
+    fn frame_uniforms_viewport_offset_preserved_in_bytes() {
+        let mut u = SdfFrameUniforms::without_cursor([512.0, 512.0], 1.5);
+        u.viewport_offset = [150.0, 300.0];
+        let bytes = u.as_bytes();
+        let restored: &SdfFrameUniforms = bytemuck::from_bytes(bytes);
+        assert_eq!(restored.viewport_offset, [150.0, 300.0]);
+        assert_eq!(restored.viewport_size, [512.0, 512.0]);
+        assert_eq!(restored.time, 1.5);
+    }
+
+    #[test]
+    fn frame_uniforms_viewport_offset_at_correct_byte_offset() {
+        // viewport_offset occupies bytes 24-31 (replaces former _padding)
+        // Layout: viewport_size(8) + time(4) + cursor_x(4) + cursor_y(4) + cursor_pressure(4) = 24
+        let mut u = SdfFrameUniforms::without_cursor([0.0, 0.0], 0.0);
+        u.viewport_offset = [1.0, 2.0];
+        let bytes = u.as_bytes();
+        // Bytes 24-27 should be f32 1.0 = 0x3F800000
+        let offset_x = f32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+        let offset_y = f32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]);
+        assert_eq!(offset_x, 1.0);
+        assert_eq!(offset_y, 2.0);
     }
 }

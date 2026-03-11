@@ -148,7 +148,7 @@ pub use engine::{
 };
 
 // Layout re-exports (always available)
-pub use layout::{Backdrop, ClipRegion, ClippedQuadGroup, FocusDirection, FocusState, InteractionContext, Layout, LayoutError, OverlayLayer, OverlayResolver, PositionedText, Rect, RenderTransform, TextMeasurer, ViewAnimationState, ViewTree};
+pub use layout::{AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, FocusDirection, FocusState, InteractionContext, Layout, LayoutError, OverlayLayer, OverlayResolver, PositionedText, Rect, RenderTransform, TextMeasurer, ViewAnimationState, ViewTree};
 
 // Ripple re-exports (always available)
 pub use ripple::{RevealState, RippleInstance, ViewRipples};

@@ -7,7 +7,7 @@
 use crate::api::{Overflow, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
-use super::types::{ClipRegion, ClippedQuadGroup, Rect};
+use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
 use super::view_tree::ViewTree;
 
 // ==========================================================================
@@ -184,26 +184,26 @@ fn generate_outline_quad(
 
 /// Generates Quads grouped by clip rect for scissor clipping.
 pub fn generate_clipped_quads(tree: &ViewTree) -> Vec<ClippedQuadGroup> {
-    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Quad)> = Vec::new();
+    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)> = Vec::new();
 
     if tree.has_root_node() {
-        generate_clipped_quads_recursive(tree, tree.root(), 0.0, 0.0, 0.0, None, &[], &mut quads_with_z);
+        generate_clipped_quads_recursive(tree, tree.root(), 0.0, 0.0, 0.0, None, &[], None, &mut quads_with_z);
     }
 
     // Sort by z_index (stable sort maintains tree order for equal z values)
     quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Group by clip_rect + clip_shapes (maintaining z-sorted order within each group)
+    // Group by clip_rect + clip_shapes + alpha_mask (maintaining z-sorted order within each group)
     let mut groups: Vec<ClippedQuadGroup> = Vec::new();
-    for (_, clip_rect, clip_shapes, quad) in quads_with_z {
-        add_quad_to_group(&mut groups, clip_rect, clip_shapes, quad);
+    for (_, clip_rect, clip_shapes, alpha_mask, quad) in quads_with_z {
+        add_quad_to_group(&mut groups, clip_rect, clip_shapes, alpha_mask, quad);
     }
 
     // Merge groups with the same clip state
     merge_clip_groups(groups)
 }
 
-/// Recursively generates quads with clip rect and clip shape tracking.
+/// Recursively generates quads with clip rect, clip shape, and alpha mask tracking.
 #[allow(clippy::too_many_arguments)]
 fn generate_clipped_quads_recursive(
     tree: &ViewTree,
@@ -213,7 +213,8 @@ fn generate_clipped_quads_recursive(
     parent_z: f32,
     current_clip: Option<[f32; 4]>,
     current_clip_shapes: &[ClipRegion],
-    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Quad)>,
+    current_alpha_mask: Option<&AlphaMaskRegion>,
+    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)>,
 ) {
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -270,13 +271,13 @@ fn generate_clipped_quads_recursive(
             render_layer: Default::default(),
         };
 
-        quads.push((effective_z, current_clip, current_clip_shapes.to_vec(), quad));
+        quads.push((effective_z, current_clip, current_clip_shapes.to_vec(), current_alpha_mask.cloned(), quad));
     }
 
     // Generate per-edge border quads for non-uniform borders
     for quad in per_edge_border_quads(style, x, y, width, height, effective_z, opacity_mult) {
         let z = effective_z + 0.0005;
-        quads.push((z, current_clip, current_clip_shapes.to_vec(), quad));
+        quads.push((z, current_clip, current_clip_shapes.to_vec(), current_alpha_mask.cloned(), quad));
     }
 
     // Determine clip rect for children (in transformed space)
@@ -304,6 +305,20 @@ fn generate_clipped_quads_recursive(
         current_clip_shapes
     };
 
+    // Build alpha mask for children (overrides any inherited mask)
+    let child_alpha_mask_owned: Option<AlphaMaskRegion>;
+    let child_alpha_mask = if let Some(ref mask_shape) = style.alpha_mask {
+        child_alpha_mask_owned = Some(AlphaMaskRegion {
+            shape: mask_shape.clone(),
+            bounds: [x, y, width, height],
+            corner_radii: style.corner_radii,
+            feather: style.alpha_mask_feather,
+        });
+        child_alpha_mask_owned.as_ref()
+    } else {
+        current_alpha_mask
+    };
+
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
     let (child_x, child_y) = tree
         .get_scroll_offset_current(view.id())
@@ -312,7 +327,7 @@ fn generate_clipped_quads_recursive(
 
     // Recurse into children with accumulated z and potentially new clip rect
     for child in &view.children {
-        generate_clipped_quads_recursive(tree, child, child_x, child_y, effective_z, child_clip, child_clip_shapes_ref, quads);
+        generate_clipped_quads_recursive(tree, child, child_x, child_y, effective_z, child_clip, child_clip_shapes_ref, child_alpha_mask, quads);
     }
 }
 
@@ -527,7 +542,7 @@ pub fn generate_animated_clipped_quads(
     state: &InteractionContext,
     alpha: f32,
 ) -> Vec<ClippedQuadGroup> {
-    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Quad)> = Vec::new();
+    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)> = Vec::new();
 
     if tree.has_root_node() {
         generate_animated_clipped_quads_recursive(
@@ -539,6 +554,7 @@ pub fn generate_animated_clipped_quads(
             0.0,
             None,
             &[],
+            None,
             &mut quads_with_z,
             true,
             alpha,
@@ -550,8 +566,8 @@ pub fn generate_animated_clipped_quads(
 
     // Group by clip state (maintaining z-sorted order within each group)
     let mut groups: Vec<ClippedQuadGroup> = Vec::new();
-    for (_, clip_rect, clip_shapes, quad) in quads_with_z {
-        add_quad_to_group(&mut groups, clip_rect, clip_shapes, quad);
+    for (_, clip_rect, clip_shapes, alpha_mask, quad) in quads_with_z {
+        add_quad_to_group(&mut groups, clip_rect, clip_shapes, alpha_mask, quad);
     }
 
     // Merge groups with the same clip state
@@ -569,7 +585,8 @@ fn generate_animated_clipped_quads_recursive(
     parent_z: f32,
     current_clip: Option<[f32; 4]>,
     current_clip_shapes: &[ClipRegion],
-    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Quad)>,
+    current_alpha_mask: Option<&AlphaMaskRegion>,
+    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)>,
     apply_transform: bool,
     alpha: f32,
 ) {
@@ -644,6 +661,7 @@ fn generate_animated_clipped_quads_recursive(
             outline_z,
             current_clip,
             current_clip_shapes.to_vec(),
+            current_alpha_mask.cloned(),
             Quad {
                 position: [x - total_offset, y - total_offset, outline_z],
                 size: [width + total_offset * 2.0, height + total_offset * 2.0],
@@ -675,6 +693,7 @@ fn generate_animated_clipped_quads_recursive(
             effective_z,
             current_clip,
             current_clip_shapes.to_vec(),
+            current_alpha_mask.cloned(),
             Quad {
                 position: [x, y, effective_z],
                 size: [width, height],
@@ -685,7 +704,7 @@ fn generate_animated_clipped_quads_recursive(
 
         for quad in edge_quads {
             let z = effective_z + 0.0005;
-            quads.push((z, current_clip, current_clip_shapes.to_vec(), quad));
+            quads.push((z, current_clip, current_clip_shapes.to_vec(), current_alpha_mask.cloned(), quad));
         }
     }
 
@@ -714,6 +733,20 @@ fn generate_animated_clipped_quads_recursive(
         current_clip_shapes
     };
 
+    // Build alpha mask for children (overrides any inherited mask)
+    let child_alpha_mask_owned: Option<AlphaMaskRegion>;
+    let child_alpha_mask = if let Some(ref mask_shape) = view.style.alpha_mask {
+        child_alpha_mask_owned = Some(AlphaMaskRegion {
+            shape: mask_shape.clone(),
+            bounds: [x, y, width, height],
+            corner_radii: view.style.corner_radii,
+            feather: view.style.alpha_mask_feather,
+        });
+        child_alpha_mask_owned.as_ref()
+    } else {
+        current_alpha_mask
+    };
+
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
     // Interpolate between prev and current for smooth scrolling
     let (child_x, child_y) = tree
@@ -732,6 +765,7 @@ fn generate_animated_clipped_quads_recursive(
             effective_z,
             child_clip,
             child_clip_shapes_ref,
+            child_alpha_mask,
             quads,
             apply_transform,
             alpha,
@@ -743,15 +777,19 @@ fn generate_animated_clipped_quads_recursive(
 // Utility Functions
 // ==========================================================================
 
-/// Adds a quad to the appropriate group based on clip rect and clip shapes.
+/// Adds a quad to the appropriate group based on clip rect, clip shapes, and alpha mask.
 pub(crate) fn add_quad_to_group(
     groups: &mut Vec<ClippedQuadGroup>,
     clip_rect: Option<[f32; 4]>,
     clip_shapes: Vec<ClipRegion>,
+    alpha_mask: Option<AlphaMaskRegion>,
     quad: Quad,
 ) {
     for group in groups.iter_mut() {
-        if group.clip_rect == clip_rect && clip_shapes_match(&group.clip_shapes, &clip_shapes) {
+        if group.clip_rect == clip_rect
+            && clip_shapes_match(&group.clip_shapes, &clip_shapes)
+            && alpha_masks_match(&group.alpha_mask, &alpha_mask)
+        {
             group.quads.push(quad);
             return;
         }
@@ -760,6 +798,7 @@ pub(crate) fn add_quad_to_group(
     groups.push(ClippedQuadGroup {
         clip_rect,
         clip_shapes,
+        alpha_mask,
         quads: vec![quad],
     });
 }
@@ -775,6 +814,20 @@ fn clip_shapes_match(a: &[ClipRegion], b: &[ClipRegion]) -> bool {
             && ra.corner_radii == rb.corner_radii
             && std::mem::discriminant(&ra.shape) == std::mem::discriminant(&rb.shape)
     })
+}
+
+/// Returns true if two alpha mask configurations are equivalent.
+fn alpha_masks_match(a: &Option<AlphaMaskRegion>, b: &Option<AlphaMaskRegion>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(ma), Some(mb)) => {
+            ma.bounds == mb.bounds
+                && ma.corner_radii == mb.corner_radii
+                && (ma.feather - mb.feather).abs() < 0.001
+                && std::mem::discriminant(&ma.shape) == std::mem::discriminant(&mb.shape)
+        }
+        _ => false,
+    }
 }
 
 /// Intersects two clip rects, returning the overlapping region.
@@ -806,6 +859,7 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
         for (idx, existing) in merged.iter().enumerate() {
             if existing.clip_rect == group.clip_rect
                 && clip_shapes_match(&existing.clip_shapes, &group.clip_shapes)
+                && alpha_masks_match(&existing.alpha_mask, &group.alpha_mask)
             {
                 found_idx = Some(idx);
                 break;
