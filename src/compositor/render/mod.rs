@@ -487,7 +487,7 @@ impl Compositor {
             [width as f32, height as f32],
             request.time,
             request.cursor,
-        );
+        ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
@@ -757,7 +757,7 @@ impl Compositor {
             [width as f32, height as f32],
             request.time,
             request.cursor,
-        );
+        ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
@@ -1045,7 +1045,7 @@ impl Compositor {
             [width as f32, height as f32],
             time,
             request.cursor,
-        );
+        ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
@@ -1341,7 +1341,7 @@ impl Compositor {
             [width as f32, height as f32],
             request.time,
             request.cursor,
-        );
+        ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)

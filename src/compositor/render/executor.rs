@@ -246,6 +246,10 @@ impl Compositor {
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
+        // wgpu debug group — visible in RenderDoc/Xcode GPU Debugger
+        let step_label = format!("lumina::step::{}", step.target.debug_label());
+        encoder.push_debug_group(&step_label);
+
         // Resolve target texture view
         let target_view = self.resolve_target(&step.target, output)?;
 
@@ -295,6 +299,8 @@ impl Compositor {
                 self.clear_target(encoder, &target_view, color)?;
             }
         }
+
+        encoder.pop_debug_group();
 
         Ok(())
     }

@@ -41,6 +41,7 @@ use crate::compositor::region_blur_pool::{RegionBlurPool, DEFAULT_MAX_REGIONS};
 use crate::compositor::request::RttComposite;
 use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
 use crate::compositor::state::CompositorState;
+use crate::compositor::diagnostics::{trace_quad_upload, trace_text_upload};
 use crate::engine::DamageRegion;
 #[cfg(feature = "text")]
 use crate::layout::PositionedText;
@@ -82,6 +83,12 @@ pub struct Compositor {
 
     /// Mutable per-frame state.
     pub(crate) state: CompositorState,
+
+    /// Optional frame capture callback for rendering diagnostics.
+    frame_capture_callback: Option<crate::compositor::frame_capture::FrameCaptureCallback>,
+
+    /// Monotonically increasing frame counter for frame capture.
+    frame_number: u64,
 }
 
 
@@ -184,6 +191,8 @@ impl Compositor {
         Self {
             resources: None,
             state: CompositorState::new(width, height, scale_factor),
+            frame_capture_callback: None,
+            frame_number: 0,
         }
     }
 
@@ -491,7 +500,7 @@ impl Compositor {
             None
         };
 
-        Ok(Self { resources, state })
+        Ok(Self { resources, state, frame_capture_callback: None, frame_number: 0 })
     }
 
     /// Pre-warms the specified pipelines.
@@ -899,6 +908,8 @@ impl Compositor {
         Ok(Self {
             resources: Some(resources),
             state,
+            frame_capture_callback: None,
+            frame_number: 0,
         })
     }
 
@@ -982,6 +993,42 @@ impl Compositor {
     /// Returns the current display scale factor.
     pub fn scale_factor(&self) -> f32 {
         self.state.scale_factor
+    }
+
+    /// Registers a callback that is invoked after each frame render with
+    /// a [`FrameCapture`](crate::compositor::frame_capture::FrameCapture)
+    /// containing structured metadata about the frame.
+    ///
+    /// Only one callback can be active at a time; calling this again replaces
+    /// the previous callback.
+    pub fn on_frame_capture(&mut self, callback: impl Fn(&crate::compositor::frame_capture::FrameCapture) + Send + 'static) {
+        self.frame_capture_callback = Some(Box::new(callback));
+    }
+
+    /// Returns the current frame number (monotonically increasing).
+    pub fn frame_number(&self) -> u64 {
+        self.frame_number
+    }
+
+    /// Sets the debug overlay mode.
+    ///
+    /// When set to a non-`None` variant, the fragment shader replaces its
+    /// normal output with a diagnostic visualization (z-index heatmap,
+    /// layer view, material ID, or wireframe).
+    ///
+    /// Requires the `debug-overlay` feature.
+    #[cfg(feature = "debug-overlay")]
+    pub fn set_debug_overlay(&mut self, mode: crate::compositor::debug_overlay::DebugOverlayMode) {
+        self.state.debug_mode = mode.to_shader_value();
+    }
+
+    /// Returns the current debug overlay mode.
+    ///
+    /// Requires the `debug-overlay` feature.
+    #[cfg(feature = "debug-overlay")]
+    pub fn debug_overlay(&self) -> crate::compositor::debug_overlay::DebugOverlayMode {
+        crate::compositor::debug_overlay::DebugOverlayMode::from_shader_value(self.state.debug_mode)
+            .unwrap_or_default()
     }
 
     /// Returns the logical viewport size.
@@ -1623,7 +1670,7 @@ impl Compositor {
         let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             time,
-        );
+        ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -1867,6 +1914,7 @@ impl Compositor {
                 let buffer_capacity = self.state.buffer_capacity;
                 let total_instances = self.state.scaled_text_buffer.len().min(buffer_capacity);
 
+                trace_text_upload(total_instances as u32, "plain");
                 queue.write_buffer(
                     text_instance_buffer,
                     0,
@@ -1885,6 +1933,7 @@ impl Compositor {
                 let buffer_capacity = self.state.buffer_capacity;
                 let total_instances = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
 
+                trace_text_upload(total_instances as u32, "styled");
                 queue.write_buffer(
                     styled_text_instance_buffer,
                     0,
@@ -1903,6 +1952,7 @@ impl Compositor {
                 let buffer_capacity = self.state.buffer_capacity;
                 let total_instances = self.state.scaled_vibrant_text_buffer.len().min(buffer_capacity);
 
+                trace_text_upload(total_instances as u32, "vibrant");
                 queue.write_buffer(
                     vibrant_instance_buffer,
                     0,
@@ -2064,6 +2114,7 @@ impl Compositor {
                 self.state.scaled_quad_buffer.extend(quads.iter().map(|q| {
                     if needs_scaling { q.scaled(scale) } else { *q }
                 }));
+                trace_quad_upload(&self.state.scaled_quad_buffer, 1, "background");
                 queue.write_buffer(
                     resources.background_buffer.raw_buffer(),
                     0,
@@ -2741,6 +2792,7 @@ impl Compositor {
 
         // Single upload of all instance data
         if !self.state.scaled_quad_buffer.is_empty() {
+            trace_quad_upload(&self.state.scaled_quad_buffer, group_ranges.len() as u32, "background");
             queue.write_buffer(
                 resources.background_buffer.raw_buffer(),
                 0,
@@ -2752,7 +2804,7 @@ impl Compositor {
         let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             time,
-        );
+        ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms);
 
         // Create render pass with optional clear
@@ -3043,6 +3095,7 @@ impl Compositor {
             // Single upload of all mask instances
             if !all_mask_instances.is_empty() {
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                trace_quad_upload(&all_mask_instances, 1, "foreground");
                 queue.write_buffer(
                     resources.foreground_buffer.raw_buffer(),
                     0,
@@ -3069,7 +3122,7 @@ impl Compositor {
                 let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
                     [work.mask_w as f32, work.mask_h as f32],
                     time,
-                );
+                ).with_debug_mode(self.state.debug_mode);
                 rtt_uniforms.viewport_offset = [work.mask_x as f32, work.mask_y as f32];
                 let rtt_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &rtt_uniforms);
 
@@ -3103,7 +3156,7 @@ impl Compositor {
                 let mask_uniforms = SdfFrameUniforms::without_cursor(
                     [work.mask_w as f32, work.mask_h as f32],
                     time,
-                );
+                ).with_debug_mode(self.state.debug_mode);
                 let mask_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &mask_uniforms);
 
                 {
@@ -3199,6 +3252,19 @@ impl Compositor {
         self.render_to_view(&mut encoder, target, quads, clear_color, time)?;
 
         queue.submit(std::iter::once(encoder.finish()));
+
+        // Frame capture callback and tracing
+        self.frame_number += 1;
+        if self.frame_capture_callback.is_some() {
+            let mut tracker = crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number);
+            tracker.add_quads(quads.len() as u32);
+            let capture = tracker.finish();
+            capture.trace_summary();
+            if let Some(ref cb) = self.frame_capture_callback {
+                cb(&capture);
+            }
+        }
+
         Ok(())
     }
 
@@ -3867,6 +3933,7 @@ impl Compositor {
                 };
                 quad
             }).collect();
+            trace_quad_upload(&normalized_quads, render_data.batches.len() as u32, "background");
             queue.write_buffer(
                 resources.background_buffer.raw_buffer(),
                 0,
@@ -3878,7 +3945,7 @@ impl Compositor {
         let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             0.0, // time not used for RTT
-        );
+        ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
@@ -4046,6 +4113,7 @@ impl Compositor {
                 };
                 quad
             }).collect();
+            trace_quad_upload(&normalized_quads, render_data.batches.len() as u32, "rtt");
             queue.write_buffer(
                 resources.rtt_buffer.raw_buffer(),
                 0,
@@ -4057,7 +4125,7 @@ impl Compositor {
         let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             0.0,
-        );
+        ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
@@ -4207,6 +4275,7 @@ impl Compositor {
             .ok_or(CompositorError::TextNotEnabled)?;
 
         // Upload text instances to RTT-specific buffer
+        trace_text_upload(text_instances.len() as u32, "rtt-plain");
         queue.write_buffer(
             rtt_text_instance_buffer,
             0,

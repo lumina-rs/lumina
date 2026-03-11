@@ -132,9 +132,13 @@ pub use web::{
 // Compositor re-exports (always available)
 pub use compositor::{
     AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
-    Compositor, CompositorBuilder, CompositorError, FeedbackConfig, OverlayCompositor,
-    OverlayConfig, RenderRequest, VibrancyBlendMode, WarpMode,
+    CapturePhase, Compositor, CompositorBuilder, CompositorError, FeedbackConfig,
+    FrameCapture, FrameCaptureCallback, FrameCaptureTracker, OverlayCompositor,
+    OverlayConfig, QuadUploadSummary, RenderRequest, TextUploadSummary, VibrancyBlendMode,
+    WarpMode,
 };
+#[cfg(feature = "debug-overlay")]
+pub use compositor::DebugOverlayMode;
 #[cfg(feature = "text")]
 pub use compositor::{TextBuilder, VibrantTextConfig};
 

@@ -23,11 +23,13 @@ use bytemuck::{Pod, Zeroable};
 use crate::backend::buffers::{QuadInstance, QuadVertex};
 use crate::backend::cursors::CursorPosition;
 
-/// Per-frame uniforms for SDF pipeline (32 bytes).
+/// Per-frame uniforms for SDF pipeline (48 bytes).
 ///
-/// Contains viewport size, time, and cursor position. Written to a dynamic
-/// uniform buffer via [`SdfPipeline::write_frame_uniforms`] and bound as
-/// group 2 with a dynamic offset.
+/// Contains viewport size, time, cursor position, and debug mode.
+/// Written to a dynamic uniform buffer via [`SdfPipeline::write_frame_uniforms`]
+/// and bound as group 2 with a dynamic offset.
+///
+/// The struct is 48 bytes (multiple of 16) for WebGPU uniform buffer alignment.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct SdfFrameUniforms {
@@ -43,6 +45,11 @@ pub struct SdfFrameUniforms {
     pub cursor_pressure: f32,
     /// Viewport offset in pixels (for RTT rendering where quads have world-space positions)
     pub viewport_offset: [f32; 2],
+    /// Debug overlay mode (0 = none, 1 = z-index heatmap, 2 = layer view,
+    /// 3 = material ID, 4 = wireframe). Set via `Compositor::set_debug_overlay`.
+    pub debug_mode: u32,
+    /// Padding to maintain 48-byte size (multiple of 16 for WebGPU alignment).
+    pub _pad_debug: [u32; 3],
 }
 
 impl Default for SdfFrameUniforms {
@@ -54,13 +61,15 @@ impl Default for SdfFrameUniforms {
             cursor_y: 0.0,
             cursor_pressure: 1.0,
             viewport_offset: [0.0, 0.0],
+            debug_mode: 0,
+            _pad_debug: [0; 3],
         }
     }
 }
 
 impl SdfFrameUniforms {
-    /// Size in bytes (32 bytes).
-    pub const SIZE: u32 = 32;
+    /// Size in bytes (48 bytes).
+    pub const SIZE: u32 = 48;
 
     /// Creates frame uniforms with the given parameters.
     pub fn new(viewport_size: [f32; 2], time: f32, cursor: Option<&CursorPosition>) -> Self {
@@ -74,6 +83,8 @@ impl SdfFrameUniforms {
             cursor_y,
             cursor_pressure,
             viewport_offset: [0.0, 0.0],
+            debug_mode: 0,
+            _pad_debug: [0; 3],
         }
     }
 
@@ -86,7 +97,16 @@ impl SdfFrameUniforms {
             cursor_y: 0.0,
             cursor_pressure: 1.0,
             viewport_offset: [0.0, 0.0],
+            debug_mode: 0,
+            _pad_debug: [0; 3],
         }
+    }
+
+    /// Sets the debug overlay mode (0=none, 1-4=debug visualization).
+    #[inline]
+    pub fn with_debug_mode(mut self, mode: u32) -> Self {
+        self.debug_mode = mode;
+        self
     }
 
     /// Returns the uniforms as a byte slice.
@@ -1229,7 +1249,7 @@ mod tests {
             SdfFrameUniforms::SIZE as usize,
             std::mem::size_of::<SdfFrameUniforms>()
         );
-        assert_eq!(SdfFrameUniforms::SIZE, 32);
+        assert_eq!(SdfFrameUniforms::SIZE, 48);
     }
 
     #[test]
@@ -1277,7 +1297,7 @@ mod tests {
     #[test]
     fn frame_uniforms_as_bytes_length() {
         let u = SdfFrameUniforms::default();
-        assert_eq!(u.as_bytes().len(), 32);
+        assert_eq!(u.as_bytes().len(), 48);
     }
 
     #[test]
@@ -1323,7 +1343,7 @@ mod tests {
 
     #[test]
     fn frame_uniforms_size_fits_in_alignment() {
-        // The uniform data (32 bytes) must fit within the minimum alignment (typically 256).
+        // The uniform data (48 bytes) must fit within the minimum alignment (typically 256).
         // This ensures each slot has enough room.
         assert!(SdfFrameUniforms::SIZE <= 256);
     }

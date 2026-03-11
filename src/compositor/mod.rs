@@ -51,6 +51,10 @@ mod render;
 mod request;
 mod resources;
 mod state;
+#[cfg(feature = "debug-overlay")]
+mod debug_overlay;
+mod diagnostics;
+mod frame_capture;
 #[cfg(feature = "text")]
 mod text_builder;
 
@@ -73,6 +77,10 @@ pub use request::{
 };
 #[cfg(feature = "text")]
 pub use state::VibrantTextConfig;
+#[cfg(feature = "debug-overlay")]
+pub use debug_overlay::DebugOverlayMode;
+pub use diagnostics::{trace_quad_upload, trace_text_upload, QuadUploadSummary, TextUploadSummary};
+pub use frame_capture::{CapturePhase, FrameCapture, FrameCaptureCallback, FrameCaptureTracker};
 #[cfg(feature = "text")]
 pub use text_builder::TextBuilder;
 

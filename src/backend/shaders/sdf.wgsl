@@ -151,8 +151,8 @@ struct VertexOutput {
     @location(9) @interpolate(flat) vertex_count: u32,    // Number of vertices (for polygons)
 }
 
-// Per-frame uniforms - viewport, time, and cursor data
-// 32 bytes total, bound as group 2 with dynamic offset
+// Per-frame uniforms - viewport, time, cursor, and debug data
+// 48 bytes total, bound as group 2 with dynamic offset
 struct FrameUniforms {
     viewport_size: vec2<f32>,   // Viewport dimensions in pixels
     time: f32,                   // Time in seconds for animated effects
@@ -160,6 +160,10 @@ struct FrameUniforms {
     cursor_y: f32,               // Cursor Y position in logical pixels
     cursor_pressure: f32,        // Cursor pressure (0.0-1.0) for stylus/touch
     viewport_offset: vec2<f32>,  // Viewport offset for RTT rendering (world-space origin)
+    debug_mode: u32,             // 0=none, 1=z_heatmap, 2=layer, 3=material, 4=wireframe
+    _pad_debug_a: u32,
+    _pad_debug_b: u32,
+    _pad_debug_c: u32,
 }
 
 @group(2) @binding(0)
@@ -1665,6 +1669,57 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
         let reveal_overlay = vec4<f32>(mat.reveal_color.rgb, mat.reveal_color.a * reveal_a);
         result = blend_over(result, reveal_overlay);
+    }
+
+    // -------------------------------------------------------------------------
+    // Debug overlay: replace output with diagnostic visualization
+    // -------------------------------------------------------------------------
+    if frame.debug_mode != 0u {
+        // Normalized z from clip position (0=near, 1=far)
+        let z_norm = in.clip_position.z;
+        // Shape alpha for masking debug output to visible shapes
+        let debug_alpha = smoothstep(aa_width, -aa_width, dist);
+
+        if frame.debug_mode == 1u {
+            // Z-index heatmap: blue(near) → cyan → green → yellow → red(far)
+            let t = clamp(z_norm, 0.0, 1.0);
+            let r = clamp(2.0 * t - 1.0, 0.0, 1.0);
+            let g = 1.0 - abs(2.0 * t - 1.0);
+            let b = clamp(1.0 - 2.0 * t, 0.0, 1.0);
+            result = vec4<f32>(r, g, b, debug_alpha);
+        } else if frame.debug_mode == 2u {
+            // Render layer view: color by layer bits in flags
+            // Bits 9-10 encode the layer (0=Background, 1=Foreground, 2=Overlay)
+            let layer = (in.material_id >> 0u) & 3u; // Use material_id low bits as proxy
+            // Use distinct colors per layer
+            let layer_f = f32(layer % 3u);
+            let lr = select(0.2, select(0.2, 1.0, (layer_f > 1.5)), (layer_f > 0.5));
+            let lg = select(0.4, select(1.0, 0.4, (layer_f > 1.5)), (layer_f > 0.5));
+            let lb = select(1.0, select(0.2, 0.2, (layer_f > 1.5)), (layer_f > 0.5));
+            result = vec4<f32>(lr, lg, lb, debug_alpha);
+        } else if frame.debug_mode == 3u {
+            // Material ID view: unique color per material using golden ratio hash
+            let hash = f32(in.material_id) * 0.618033988749;
+            let hue = fract(hash) * 6.0;
+            let sector = u32(hue);
+            let frac_h = hue - f32(sector);
+            // HSV to RGB with S=0.8, V=1.0
+            var mr = 1.0; var mg = 1.0; var mb = 1.0;
+            if sector == 0u { mr = 1.0; mg = frac_h * 0.8 + 0.2; mb = 0.2; }
+            else if sector == 1u { mr = 1.0 - frac_h * 0.8; mg = 1.0; mb = 0.2; }
+            else if sector == 2u { mr = 0.2; mg = 1.0; mb = frac_h * 0.8 + 0.2; }
+            else if sector == 3u { mr = 0.2; mg = 1.0 - frac_h * 0.8; mb = 1.0; }
+            else if sector == 4u { mr = frac_h * 0.8 + 0.2; mg = 0.2; mb = 1.0; }
+            else { mr = 1.0; mg = 0.2; mb = 1.0 - frac_h * 0.8; }
+            result = vec4<f32>(mr, mg, mb, debug_alpha);
+        } else if frame.debug_mode == 4u {
+            // Wireframe: bright edge at SDF boundary, fading outward
+            let edge_dist = abs(dist);
+            let wire = 1.0 - smoothstep(0.0, 2.0, edge_dist);
+            let fill_dim = debug_alpha * 0.15;  // dim fill for context
+            let brightness = max(wire, fill_dim);
+            result = vec4<f32>(brightness, wire * 0.8, brightness, max(debug_alpha, wire));
+        }
     }
 
     return result;

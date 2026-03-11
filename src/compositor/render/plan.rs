@@ -60,6 +60,18 @@ pub enum RenderTarget {
     },
 }
 
+impl RenderTarget {
+    /// Returns a short label for debug group naming.
+    pub fn debug_label(&self) -> &'static str {
+        match self {
+            RenderTarget::Output => "output",
+            RenderTarget::Scene => "scene",
+            RenderTarget::Feedback(_) => "feedback",
+            RenderTarget::RegionBlur { .. } => "region_blur",
+        }
+    }
+}
+
 /// Selects which batches from SortedRenderData to render.
 ///
 /// Used to split content into background (below backdrop) and foreground (above backdrop),

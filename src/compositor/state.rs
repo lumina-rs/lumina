@@ -906,6 +906,10 @@ pub struct CompositorState {
     /// - Reduced transparency setting changes
     /// - Scale factor changes (affects physical rect calculations)
     pub plan_dirty: bool,
+
+    /// Debug overlay mode (shader value). 0 = off, 1-4 = various debug modes.
+    /// Written into `SdfFrameUniforms::debug_mode` each frame.
+    pub debug_mode: u32,
 }
 
 impl CompositorState {
@@ -948,6 +952,7 @@ impl CompositorState {
             cached_plan: None,
             cached_plan_type: None,
             plan_dirty: true, // Start dirty to force initial plan build
+            debug_mode: 0,
         }
     }
 

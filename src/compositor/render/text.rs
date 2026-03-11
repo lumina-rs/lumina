@@ -7,6 +7,7 @@
 //! - Vibrant text that adapts to backdrop luminance (VibrantTextPipeline)
 
 use crate::backend::pipelines::{TextUniforms, VibrantTextUniforms};
+use crate::compositor::diagnostics::trace_text_upload;
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 use crate::compositor::state::{CompositorState, QueuedText};
@@ -261,6 +262,7 @@ fn render_plain_text(
     }
 
     // Write ALL instances to GPU buffer
+    trace_text_upload(total_instances as u32, "plain");
     queue.write_buffer(
         text_instance_buffer,
         0,
@@ -477,6 +479,7 @@ fn render_styled_text(
     }
 
     // Write ALL instances to GPU buffer
+    trace_text_upload(total_instances as u32, "styled");
     queue.write_buffer(
         styled_instance_buffer,
         0,
@@ -682,6 +685,7 @@ fn render_sdf_text(
     }
 
     // Upload instances to dedicated SDF GPU buffer
+    trace_text_upload(instance_count as u32, "sdf");
     queue.write_buffer(
         sdf_instance_buffer,
         0,
@@ -884,6 +888,7 @@ fn render_vibrant_text(
     vibrant_pipeline.update_uniforms(queue, &uniforms);
 
     // Write instances to GPU buffer
+    trace_text_upload(total_instances as u32, "vibrant");
     queue.write_buffer(
         vibrant_instance_buffer,
         0,

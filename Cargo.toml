@@ -397,6 +397,11 @@ name = "physics_recorder_demo"
 path = "examples/performance/physics_recorder_demo.rs"
 required-features = ["dev-tools"]
 
+[[example]]
+name = "debug_overlay_demo"
+path = "examples/performance/debug_overlay_demo.rs"
+required-features = ["debug-overlay", "text"]
+
 # --- Integration ---
 [[example]]
 name = "game_overlay"
