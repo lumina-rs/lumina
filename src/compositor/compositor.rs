@@ -127,6 +127,7 @@ impl Compositor {
         surface_format: wgpu::TextureFormat,
         scale_factor: f32,
     ) -> Result<Self, CompositorError> {
+        tracing::info!(width, height, ?surface_format, scale_factor, "Creating compositor");
         Self::builder()
             .size(width, height)
             .scale(scale_factor)
@@ -517,6 +518,7 @@ impl Compositor {
         queue: &wgpu::Queue,
         set: PipelineSet,
     ) -> Result<(), CompositorError> {
+        tracing::info!(?set, "Pre-warming pipelines");
         let format = self.state.surface_format.ok_or(CompositorError::NotInitialized)?;
 
         // If resources don't exist yet, create them with required pipelines
@@ -1047,6 +1049,7 @@ impl Compositor {
         height: u32,
         surface_format: wgpu::TextureFormat,
     ) -> Result<(), CompositorError> {
+        tracing::info!(width, height, ?surface_format, "Initializing compositor");
         self.state.surface_format = Some(surface_format);
         self.state.physical_size = (width, height);
 
@@ -1165,6 +1168,7 @@ impl Compositor {
     /// The `width` and `height` should be **physical** pixel dimensions.
     /// This also clears all bind group caches since render targets change.
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        tracing::debug!(width, height, "Compositor resized");
         self.state.physical_size = (width, height);
         if let Some(ref mut resources) = self.resources {
             resources.render_targets.resize(device, width, height);
@@ -1276,6 +1280,7 @@ impl Compositor {
     /// Returns [`CompositorError::NotInitialized`] if feedback support was not
     /// enabled during compositor creation (use `.with_feedback()` in the builder).
     pub fn enable_feedback(&mut self, config: FeedbackConfig) -> Result<(), CompositorError> {
+        tracing::info!(?config, "Enabling feedback effects");
         // Check if feedback resources are available
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         if resources.feedback_pipeline.is_none() {
@@ -1564,6 +1569,7 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f32,
     ) -> Result<(), CompositorError> {
+        let _span = tracing::trace_span!("Compositor::render_to_view", quads = quads.len()).entered();
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
@@ -2019,7 +2025,7 @@ impl Compositor {
                             );
                             first_batch = false;
                         } else {
-                            log::warn!("TextureQuad references invalid target_index: {}", target_index);
+                            tracing::warn!(target_index, "TextureQuad references invalid target_index");
                         }
                     }
                 }
@@ -2123,6 +2129,7 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f32,
     ) -> Result<(), CompositorError> {
+        let _span = tracing::trace_span!("Compositor::render_to_view_with_rtt", quads = quads.len(), rtt_composites = rtt_composites.len()).entered();
         // Inject RTT composites as TextureQuad batches into the sorted render data
         // This ensures proper z-ordering with other content
         for composite in rtt_composites {
@@ -2540,6 +2547,7 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f32,
     ) -> Result<(), CompositorError> {
+        let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len()).entered();
         use crate::api::{Quad, Style};
         use crate::backend::pipelines::StencilMode;
         use crate::backend::render_targets::DepthStencilMode;
@@ -3455,6 +3463,7 @@ impl Compositor {
         instances: &[TextInstance],
         damage: Option<&DamageRegion>,
     ) -> Result<(), CompositorError> {
+        let _span = tracing::trace_span!("Compositor::render_text", instances = instances.len()).entered();
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let text_pipeline = resources
             .text_pipeline
@@ -3777,6 +3786,7 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         tree: &crate::layout::ViewTree,
     ) -> Result<usize, CompositorError> {
+        let _span = tracing::debug_span!("Compositor::render_view_tree_to_texture").entered();
         use crate::backend::pipelines::SdfFrameUniforms;
         use crate::compositor::state::{QueuedText, SortedRenderData};
         use crate::backend::buffers::RenderLayer;
@@ -3913,11 +3923,11 @@ impl Compositor {
                 }
                 crate::compositor::state::RenderBatch::VibrantText(_) => {
                     // Vibrant text not supported in RTT - would need scene texture
-                    log::debug!("VibrantText batch skipped in RTT render");
+                    tracing::debug!("VibrantText batch skipped in RTT render");
                 }
                 crate::compositor::state::RenderBatch::TextureQuad { .. } => {
                     // Nested TextureQuad not supported in RTT
-                    log::debug!("Nested TextureQuad skipped in RTT render");
+                    tracing::debug!("Nested TextureQuad skipped in RTT render");
                 }
             }
         }

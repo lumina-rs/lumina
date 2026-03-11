@@ -171,6 +171,7 @@ impl ViewTree {
     /// Returns [`LayoutError`] if the layout tree cannot be built (e.g., node
     /// creation fails due to capacity limits).
     pub fn new(root: View) -> Result<Self, LayoutError> {
+        let _span = tracing::debug_span!("ViewTree::new").entered();
         let now = Instant::now();
         let mut tree = Self {
             root,
@@ -388,6 +389,7 @@ impl ViewTree {
     ///
     /// Returns [`LayoutError`] if layout computation fails.
     pub fn compute_layout(&mut self, width: f32, height: f32) -> Result<(), LayoutError> {
+        let _span = tracing::trace_span!("ViewTree::compute_layout", width, height).entered();
         if let Some(root) = self.root_node {
             self.layout.compute(
                 root,
@@ -421,6 +423,7 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
+        let _span = tracing::trace_span!("ViewTree::compute_layout_with_text", width, height).entered();
         // 1. Layout main tree
         self.compute_layout_with_text_internal(width, height, text_measurer)?;
 

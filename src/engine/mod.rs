@@ -91,6 +91,7 @@ impl Engine {
     /// - The accumulator is capped to prevent runaway values
     /// - Alpha is clamped to [0, 1] for consistent interpolation
     pub fn update(&mut self) -> (u32, f32) {
+        let _span = tracing::trace_span!("Engine::update").entered();
         let now = Instant::now();
         let frame_time = now - self.last_tick;
         self.last_tick = now;
@@ -115,6 +116,7 @@ impl Engine {
         // Due to timing precision, alpha can occasionally exceed 1.0
         let alpha = (self.accumulator.as_secs_f32() / self.tick_rate.as_secs_f32()).clamp(0.0, 1.0);
 
+        tracing::trace!(ticks, alpha, frame_time_ms = frame_time.as_secs_f32() * 1000.0);
         (ticks, alpha)
     }
 

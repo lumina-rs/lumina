@@ -353,12 +353,10 @@ impl SdfAtlas {
             None => {
                 if !self.warned_80_percent {
                     self.warned_80_percent = true;
-                    log::warn!(
-                        "SDF atlas is FULL ({} glyphs cached in {}x{} atlas). \
-                        New glyphs will not be rendered.",
-                        self.cache.len(),
-                        self.size,
-                        self.size
+                    tracing::warn!(
+                        cached_glyphs = self.cache.len(),
+                        atlas_size = self.size,
+                        "SDF atlas is full — new glyphs will not be rendered"
                     );
                 }
                 return Err(SdfAtlasError::Full {

@@ -140,6 +140,7 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: &winit::event::WindowEvent,
     ) -> Option<PlatformOutput> {
+        let _span = tracing::trace_span!("ViewTree::handle_window_event").entered();
         use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
         use winit::keyboard::PhysicalKey;
 

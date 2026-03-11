@@ -170,6 +170,7 @@ impl HeadlessContext {
     /// This is an async operation because wgpu device creation is async.
     /// Use `pollster::block_on` in tests.
     pub async fn new(config: HeadlessConfig) -> Result<Self, HeadlessError> {
+        tracing::info!(width = config.width, height = config.height, "Creating headless context");
         // Create instance - use all backends to maximize compatibility
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
@@ -317,7 +318,7 @@ impl HeadlessContext {
             clear,
             time,
         ) {
-            log::error!("Headless render failed: {}", e);
+            tracing::error!(error = %e, "Headless render failed");
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -682,7 +683,7 @@ impl HeadlessContext {
             clear,
             0.0,
         ) {
-            log::error!("Headless ViewTree render failed: {}", e);
+            tracing::error!(error = %e, "Headless ViewTree render failed");
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -742,7 +743,7 @@ impl HeadlessContext {
                     });
                 }
                 Err(e) => {
-                    log::error!("Failed to render ViewTree to texture: {}", e);
+                    tracing::error!(error = %e, "Failed to render ViewTree to texture");
                     // Fallback: render directly
                     let (direct_quads, _) = tree.generate_render_data();
                     for quad in direct_quads {
@@ -834,7 +835,7 @@ impl HeadlessContext {
                         });
                     }
                     Err(e) => {
-                        log::error!("Failed to render ViewTree to texture: {}", e);
+                        tracing::error!(error = %e, "Failed to render ViewTree to texture");
                         // Fallback: add quads directly
                         let (direct_quads, text) =
                             tree.generate_animated_render_data(&self.interaction_state);
@@ -875,7 +876,7 @@ impl HeadlessContext {
                 rtt_composites: rtt_refs,
             },
         ) {
-            log::error!("Headless Frame API path render failed: {}", e);
+            tracing::error!(error = %e, "Headless Frame API path render failed");
         }
 
         // Reset RTT targets for next frame (like Frame::present does)

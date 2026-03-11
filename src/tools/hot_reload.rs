@@ -113,7 +113,7 @@ impl HotReloader {
             let path = entry.path();
             if path.extension().is_some_and(|ext| ext == "toml")
                 && let Err(e) = self.load_theme(&path) {
-                    log::warn!("Failed to load theme {:?}: {}", path, e);
+                    tracing::warn!(path = ?path, error = %e, "Failed to load theme");
                 }
         }
 
@@ -136,7 +136,7 @@ impl HotReloader {
             }
         })?;
 
-        log::debug!("Loaded theme '{}' from {:?}", name, path);
+        tracing::debug!(name = %name, path = ?path, "Loaded theme");
         self.themes.insert(name, theme);
 
         Ok(())
@@ -167,11 +167,11 @@ impl HotReloader {
                     self.handle_event(event);
                 }
                 Ok(Err(e)) => {
-                    log::warn!("File watcher error: {}", e);
+                    tracing::warn!(error = %e, "File watcher error");
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    log::error!("File watcher disconnected");
+                    tracing::error!("File watcher disconnected");
                     break;
                 }
             }
@@ -199,12 +199,12 @@ impl HotReloader {
         for path in event.paths {
             if path.extension().is_some_and(|ext| ext == "toml") {
                 if let Err(e) = self.load_theme(&path) {
-                    log::warn!("Failed to reload theme {:?}: {}", path, e);
+                    tracing::warn!(path = ?path, error = %e, "Failed to reload theme");
                 } else if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
                     if !self.modified.contains(&name.to_string()) {
                         self.modified.push(name.to_string());
                     }
-                    log::info!("Hot-reloaded theme: {}", name);
+                    tracing::info!(name = %name, "Hot-reloaded theme");
                 }
             }
         }

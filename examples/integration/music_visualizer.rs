@@ -1546,7 +1546,7 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 }
 
 fn main() {
-    env_logger::init();
+    tracing_subscriber::fmt::init();
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = VisualizerApp::new();

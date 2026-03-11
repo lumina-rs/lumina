@@ -160,7 +160,7 @@ impl StyleCache {
     pub fn invalidate(&mut self) {
         self.styles.clear();
         self.version = self.version.wrapping_add(1);
-        log::debug!("Style cache invalidated (version {})", self.version);
+        tracing::debug!(version = self.version, "Style cache invalidated");
     }
 
     /// Invalidates only styles from a specific theme.

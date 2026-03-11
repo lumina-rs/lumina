@@ -176,9 +176,9 @@ impl ViewTreeTargetPool {
     /// Index into active targets, or `None` if max_active limit reached.
     pub fn acquire(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
         if self.active.len() >= self.max_active {
-            log::warn!(
-                "[lumina::compositor] ViewTreeTargetPool: max active targets ({}) reached, skipping RTT",
-                self.max_active
+            tracing::warn!(
+                max_active = self.max_active,
+                "ViewTreeTargetPool: max active targets reached, skipping RTT"
             );
             return None;
         }
@@ -335,9 +335,9 @@ impl AlphaMaskTargetPool {
     /// Returns the index into active targets, or `None` if the limit is reached.
     pub fn acquire(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
         if self.active.len() >= self.max_active {
-            log::warn!(
-                "[lumina::compositor] AlphaMaskTargetPool: max active targets ({}) reached",
-                self.max_active
+            tracing::warn!(
+                max_active = self.max_active,
+                "AlphaMaskTargetPool: max active targets reached"
             );
             return None;
         }

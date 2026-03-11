@@ -879,7 +879,7 @@ impl Material {
         // Warn if lens effects used without squircle corners (causes diagonal artifacts)
         let is_lens = config.displacement_shape == 1 || config.displacement_shape == 2;
         if is_lens && self.inner.corner_smoothing < 0.5 {
-            log::warn!(
+            tracing::warn!(
                 "Lens displacement (ConvexLens/ConcaveLens) without corner_smoothing >= 0.5 \
                  will show diagonal artifacts. Use .corner_smoothing(0.6) or set \
                  BackdropConfig.corner_smoothing = 0.6 for G2+ continuous corners."
@@ -1207,11 +1207,11 @@ impl Material {
         let is_lens =
             shape == DisplacementShape::ConvexLens || shape == DisplacementShape::ConcaveLens;
         if is_lens && self.inner.corner_smoothing < 0.5 {
-            log::warn!(
-                "Lens displacement ({:?}) without corner_smoothing >= 0.5 will show diagonal \
+            tracing::warn!(
+                shape = ?shape,
+                "Lens displacement without corner_smoothing >= 0.5 will show diagonal \
                  artifacts. Call .corner_smoothing(0.6) before .displacement() for G2+ \
-                 continuous corners.",
-                shape
+                 continuous corners."
             );
         }
         self

@@ -775,7 +775,7 @@ impl Compositor {
                             *linear_space,
                         )
                     } else {
-                        log::warn!("No Kawase pipeline available - backdrop blur disabled");
+                        tracing::warn!("No Kawase pipeline available — backdrop blur disabled");
                         true // No blur applied, result stays in A
                     }
                 };
@@ -810,7 +810,7 @@ impl Compositor {
                             true // Gaussian result ends in A (H: A→B, V: B→A)
                         } else {
                             // Fall back to Kawase
-                            log::debug!("Gaussian blur pipeline not available, falling back to Kawase");
+                            tracing::debug!("Gaussian blur pipeline not available, falling back to Kawase");
                             apply_kawase(encoder, resources)
                         }
                     }

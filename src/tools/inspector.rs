@@ -33,7 +33,7 @@
 use crate::api::{Color, Dimension, FlexDirection, Key, Quad, View, ViewId};
 use crate::backend::buffers::RenderLayer;
 use crate::layout::{PositionedText, Rect, TextMeasurer, ViewTree};
-use log::info;
+use tracing::info;
 
 /// Inspection data for a single node.
 ///

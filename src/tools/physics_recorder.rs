@@ -361,9 +361,9 @@ impl PhysicsRecorder {
             self.start_time = Some(Instant::now());
             self.last_sample = None;
             self.playback_position = None;
-            log::info!("Physics recording started");
+            tracing::info!("Physics recording started");
         } else {
-            log::info!("Physics recording stopped ({} frames)", self.frame_count());
+            tracing::info!(frames = self.frame_count(), "Physics recording stopped");
         }
     }
 
@@ -626,7 +626,7 @@ impl PhysicsRecorder {
         })?;
 
         std::fs::write(&path, json)?;
-        log::info!("Saved physics recording to {}", path.display());
+        tracing::info!(path = %path.display(), "Saved physics recording");
         Ok(path)
     }
 
@@ -644,7 +644,7 @@ impl PhysicsRecorder {
             std::io::Error::new(std::io::ErrorKind::InvalidData, e)
         })?;
 
-        log::info!("Loaded physics recording from {} ({} frames)", path.display(), self.frame_count());
+        tracing::info!(path = %path.display(), frames = self.frame_count(), "Loaded physics recording");
         Ok(())
     }
 
@@ -662,7 +662,7 @@ impl PhysicsRecorder {
             self.write_index = (i + 1) % MAX_FRAMES;
         }
 
-        log::info!("Imported {} frames", self.total_frames);
+        tracing::info!(frames = self.total_frames, "Imported recording");
     }
 
     /// Clear all recorded data and registered springs.

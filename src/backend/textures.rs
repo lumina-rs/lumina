@@ -343,6 +343,7 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> TextureId {
+        tracing::debug!(width, height, label, "Loading texture");
         assert_eq!(
             pixels.len(),
             (width * height * 4) as usize,

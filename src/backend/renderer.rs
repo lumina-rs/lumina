@@ -311,6 +311,7 @@ impl<'window> Renderer<'window> {
         presentation_mode: PresentationMode,
         enable_feedback: bool,
     ) -> Result<Self, RenderError> {
+        let _span = tracing::info_span!("Renderer::init", width, height, ?presentation_mode, enable_feedback).entered();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
             ..Default::default()
@@ -434,6 +435,7 @@ impl<'window> Renderer<'window> {
     /// Resizes the rendering surface.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
+            tracing::info!(width, height, "Renderer resized");
             self.surface_config.width = width;
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
@@ -1296,7 +1298,7 @@ impl Renderer<'static> {
                     Some(crate::a11y::AccessibilityBridge::new(event_loop, &window));
                 window.set_visible(true);
             } else {
-                log::warn!(
+                tracing::warn!(
                     "Window is already visible — AccessKit adapter not created. \
                      Create the window with .with_visible(false) to enable accessibility."
                 );
@@ -2112,6 +2114,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// # Errors
     /// Returns an error if rendering fails.
     pub fn present(mut self) -> Result<crate::api::PlatformOutput, RenderError> {
+        let _span = tracing::trace_span!("Frame::present").entered();
         use crate::compositor::AutoBackdropRequest;
 
         // Create command encoder

@@ -253,10 +253,10 @@ fn render_plain_text(
     let total_instances = state.scaled_text_buffer.len().min(buffer_capacity);
 
     if state.scaled_text_buffer.len() > buffer_capacity {
-        log::warn!(
-            "[lumina::compositor] Text instance buffer overflow: {} instances but only {} capacity.",
-            state.scaled_text_buffer.len(),
-            buffer_capacity
+        tracing::warn!(
+            instances = state.scaled_text_buffer.len(),
+            capacity = buffer_capacity,
+            "Text instance buffer overflow"
         );
     }
 
@@ -469,10 +469,10 @@ fn render_styled_text(
     let total_instances = state.scaled_styled_text_buffer.len().min(buffer_capacity);
 
     if state.scaled_styled_text_buffer.len() > buffer_capacity {
-        log::warn!(
-            "[lumina::compositor] Styled text instance buffer overflow: {} instances but only {} capacity.",
-            state.scaled_styled_text_buffer.len(),
-            buffer_capacity
+        tracing::warn!(
+            instances = state.scaled_styled_text_buffer.len(),
+            capacity = buffer_capacity,
+            "Styled text instance buffer overflow"
         );
     }
 
@@ -674,10 +674,10 @@ fn render_sdf_text(
     let instance_count = sdf_instances.len().min(buffer_capacity);
 
     if sdf_instances.len() > buffer_capacity {
-        log::warn!(
-            "[lumina::compositor] SDF text instance buffer overflow: {} instances but only {} capacity.",
-            sdf_instances.len(),
-            buffer_capacity
+        tracing::warn!(
+            instances = sdf_instances.len(),
+            capacity = buffer_capacity,
+            "SDF text instance buffer overflow"
         );
     }
 
@@ -750,7 +750,7 @@ fn render_vibrant_text(
 
     // Check if vibrant text pipeline is available
     if resources.vibrant_text_pipeline.is_none() {
-        log::warn!(
+        tracing::warn!(
             "Vibrant text requested but VibrantText pipeline not enabled. \
              Text will render without backdrop adaptation. \
              Call renderer.enable_vibrant_text() or add Pipeline::VibrantText to your pipeline set."
@@ -844,10 +844,10 @@ fn render_vibrant_text(
     let total_instances = instances.len().min(buffer_capacity);
 
     if instances.len() > buffer_capacity {
-        log::warn!(
-            "[lumina::compositor] Vibrant text instance buffer overflow: {} instances but only {} capacity.",
-            instances.len(),
-            buffer_capacity
+        tracing::warn!(
+            instances = instances.len(),
+            capacity = buffer_capacity,
+            "Vibrant text instance buffer overflow"
         );
     }
 

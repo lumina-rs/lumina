@@ -6,7 +6,7 @@
 use lumina::engine::Engine;
 
 fn main() {
-    env_logger::init();
+    tracing_subscriber::fmt::init();
 
     println!("Lumina Game Overlay Example");
     println!("============================");

@@ -164,6 +164,7 @@ impl GlyphAtlas {
 
     /// Creates a new glyph atlas with the given size.
     pub fn new(device: &wgpu::Device, size: u32) -> Self {
+        tracing::info!(size, "Creating glyph atlas");
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Glyph Atlas Texture"),
             size: wgpu::Extent3d {
@@ -332,13 +333,12 @@ impl GlyphAtlas {
                 // Log warning once when atlas becomes full
                 if !self.warned_80_percent {
                     self.warned_80_percent = true;
-                    log::warn!(
-                        "Glyph atlas is FULL ({} glyphs cached in {}x{} atlas). \
-                        New glyphs will not be rendered. Consider using fewer unique font sizes, \
-                        calling atlas.clear(), or using a larger atlas size via GlyphAtlas::new().",
-                        self.cache.len(),
-                        self.size,
-                        self.size
+                    tracing::warn!(
+                        cached_glyphs = self.cache.len(),
+                        atlas_size = self.size,
+                        "Glyph atlas is full — new glyphs will not be rendered. \
+                         Consider fewer unique font sizes, calling atlas.clear(), \
+                         or using a larger atlas size via GlyphAtlas::new()"
                     );
                 }
                 return Err(AtlasError::Full {

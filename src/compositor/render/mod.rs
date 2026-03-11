@@ -739,11 +739,13 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
-        // Debug: Log that feedback path is being taken
-        log::debug!(
-            "[lumina::feedback] render_with_feedback called: {}x{}, {} instances, needs_clear={}, format={:?}",
-            width, height, instances.len(), self.state.feedback_needs_clear,
-            self.state.surface_format
+        tracing::debug!(
+            width,
+            height,
+            instances = instances.len(),
+            needs_clear = self.state.feedback_needs_clear,
+            format = ?self.state.surface_format,
+            "Feedback render pass"
         );
 
         // Validate feedback is enabled

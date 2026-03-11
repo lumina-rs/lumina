@@ -239,6 +239,7 @@ impl TextRenderer {
     /// `default-fonts` feature is enabled) or an empty one otherwise.
     /// Additional fonts can be loaded via `font_system_mut().db_mut().load_font_data()`.
     pub fn new() -> Self {
+        tracing::info!("Initializing text renderer");
         #[cfg(target_arch = "wasm32")]
         let font_system = {
             let mut db = cosmic_text::fontdb::Database::new();

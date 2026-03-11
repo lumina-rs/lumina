@@ -18,6 +18,7 @@ use super::view_tree::ViewTree;
 ///
 /// Returns a vector of Quads positioned according to the computed layout.
 pub fn generate_quads(tree: &ViewTree, apply_transform: bool) -> Vec<Quad> {
+    let _span = tracing::trace_span!("ViewTree::generate_quads").entered();
     let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
     if tree.has_root_node() {
         generate_quads_recursive(
@@ -184,6 +185,7 @@ fn generate_outline_quad(
 
 /// Generates Quads grouped by clip rect for scissor clipping.
 pub fn generate_clipped_quads(tree: &ViewTree) -> Vec<ClippedQuadGroup> {
+    let _span = tracing::trace_span!("ViewTree::generate_clipped_quads").entered();
     let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)> = Vec::new();
 
     if tree.has_root_node() {
@@ -390,6 +392,7 @@ pub fn generate_animated_quads(
     state: &InteractionContext,
     apply_transform: bool,
 ) -> Vec<Quad> {
+    let _span = tracing::trace_span!("ViewTree::generate_animated_quads").entered();
     let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
     if tree.has_root_node() {
         generate_animated_quads_recursive(
@@ -542,6 +545,7 @@ pub fn generate_animated_clipped_quads(
     state: &InteractionContext,
     alpha: f32,
 ) -> Vec<ClippedQuadGroup> {
+    let _span = tracing::trace_span!("ViewTree::generate_animated_clipped_quads").entered();
     let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)> = Vec::new();
 
     if tree.has_root_node() {
