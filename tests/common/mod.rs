@@ -3,6 +3,10 @@
 //! This module is not compiled as a test itself - it provides
 //! common helpers for other test modules.
 
+// Each test binary includes this module independently, so items used
+// by some binaries but not others will appear unused in the latter.
+#![allow(dead_code)]
+
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};

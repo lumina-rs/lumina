@@ -193,8 +193,11 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
             s.width = Dimension::Px(panel_width);
             s.height = Dimension::Px(panel_height);
             s.corner_radii = [24.0, 24.0, 24.0, 24.0];
-            s.border_width = 1.0;
-            s.border_color = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
+            let bc = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
+            s.border_top = Some((1.0, bc));
+            s.border_right = Some((1.0, bc));
+            s.border_bottom = Some((1.0, bc));
+            s.border_left = Some((1.0, bc));
             s.flex_direction = FlexDirection::Column;
             s.padding = [40.0, 30.0, 40.0, 30.0];
             s.gap = 20.0;
@@ -218,8 +221,11 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
             s.height = Dimension::Px(40.0);
             s.background = Color::from_rgba(0.2, 0.8, 0.4, 0.9);
             s.corner_radii = [8.0, 8.0, 8.0, 8.0];
-            s.border_width = 2.0;
-            s.border_color = Color::from_rgba(0.4, 1.0, 0.6, 1.0);
+            let bc = Color::from_rgba(0.4, 1.0, 0.6, 1.0);
+            s.border_top = Some((2.0, bc));
+            s.border_right = Some((2.0, bc));
+            s.border_bottom = Some((2.0, bc));
+            s.border_left = Some((2.0, bc));
             s
         })
         .label("Status Indicator");

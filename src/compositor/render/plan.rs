@@ -244,8 +244,6 @@ pub enum Effect {
     /// Note: Uniforms must be prepared via `prepare_region_uniforms()` before
     /// the plan is executed. This effect uses the pre-prepared uniforms by region_index.
     MaterialComposite {
-        /// Source blurred texture (not used directly - blur_results_in_a determines actual source).
-        source: RenderTarget,
         /// Index into backdrop regions array.
         region_index: usize,
         /// Backdrop material configuration.
@@ -260,8 +258,6 @@ pub enum Effect {
         scissor_rect: [u32; 4],
         /// Whether this region uses adaptive vibrancy (temporal blending).
         adaptive: bool,
-        /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line).
-        shape_type: u8,
     },
     /// Copy from source to target.
     ///
@@ -276,18 +272,6 @@ pub enum Effect {
     },
 }
 
-impl Effect {
-    /// Returns a short name for logging and debugging.
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Effect::Blur { .. } => "Blur",
-            Effect::FeedbackTransform { .. } => "FeedbackTransform",
-            Effect::MaterialComposite { .. } => "MaterialComposite",
-            Effect::Blit { .. } => "Blit",
-        }
-    }
-}
-
 /// Load operation for a render target.
 ///
 /// Wraps `wgpu::LoadOp` to provide `Copy` semantics for use in render plans.
@@ -297,17 +281,6 @@ pub enum LoadOp {
     Clear(wgpu::Color),
     /// Preserve existing target contents.
     Load,
-}
-
-impl LoadOp {
-    /// Converts to the corresponding wgpu load operation.
-    #[inline]
-    pub fn to_wgpu(self) -> wgpu::LoadOp<wgpu::Color> {
-        match self {
-            LoadOp::Clear(color) => wgpu::LoadOp::Clear(color),
-            LoadOp::Load => wgpu::LoadOp::Load,
-        }
-    }
 }
 
 /// A single render step in the plan.
@@ -324,7 +297,8 @@ impl LoadOp {
 /// the step begins.
 #[derive(Debug, Clone)]
 pub struct RenderStep {
-    /// Human-readable label for debugging.
+    /// Human-readable label for debugging (used in tests).
+    #[allow(dead_code)]
     pub label: &'static str,
     /// Where to render.
     pub target: RenderTarget,
@@ -345,9 +319,11 @@ pub struct RenderStep {
 pub struct RenderPlan {
     /// Ordered list of render steps.
     pub steps: Vec<RenderStep>,
-    /// Minimum z-index for normalization.
+    /// Minimum z-index for normalization (used in tests).
+    #[allow(dead_code)]
     pub min_z: f32,
-    /// Maximum z-index for normalization.
+    /// Maximum z-index for normalization (used in tests).
+    #[allow(dead_code)]
     pub max_z: f32,
 }
 
@@ -361,51 +337,6 @@ impl RenderPlan {
         }
     }
 
-    /// Returns a human-readable summary for debugging.
-    ///
-    /// # Example Output
-    ///
-    /// ```text
-    /// RenderPlan (6 steps, z: 0.0..100.0):
-    ///   0. Background to output → Output [content: BelowContentBoundary]
-    ///   1. Background to scene → Scene [content: BelowContentBoundary]
-    ///   ...
-    /// ```
-    pub fn summary(&self) -> String {
-        use std::fmt::Write;
-
-        let mut s = format!(
-            "RenderPlan ({} steps, z: {:.1}..{:.1}):\n",
-            self.steps.len(),
-            self.min_z,
-            self.max_z
-        );
-
-        for (i, step) in self.steps.iter().enumerate() {
-            write!(s, "  {}. {} → {:?}", i, step.label, step.target).unwrap();
-            if let Some(ref sel) = step.content {
-                write!(s, " [content: {:?}]", sel).unwrap();
-            }
-            if let Some(ref eff) = step.effect {
-                write!(s, " [effect: {}]", eff.name()).unwrap();
-            }
-            s.push('\n');
-        }
-
-        s
-    }
-
-    /// Returns the number of steps in this plan.
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.steps.len()
-    }
-
-    /// Returns true if this plan has no steps.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.steps.is_empty()
-    }
 }
 
 impl Default for RenderPlan {
@@ -463,83 +394,6 @@ pub struct TextBatchRange {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_render_plan_summary() {
-        let plan = RenderPlan {
-            steps: vec![
-                RenderStep {
-                    label: "Background to output",
-                    target: RenderTarget::Output,
-                    content: Some(ContentSelector::ZBelow(50.0)),
-                    effect: None,
-                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
-                },
-                RenderStep {
-                    label: "Blur region",
-                    target: RenderTarget::RegionBlur {
-                        region: 0,
-                        buffer: 0,
-                    },
-                    content: None,
-                    effect: Some(Effect::Blur {
-                        source: RenderTarget::Scene,
-                        algorithm: BlurAlgorithm::Kawase,
-                        radius: 20.0,
-                        linear_space: false,
-                    }),
-                    load_op: LoadOp::Load,
-                },
-            ],
-            min_z: 0.0,
-            max_z: 100.0,
-        };
-
-        let summary = plan.summary();
-        assert!(summary.contains("2 steps"));
-        assert!(summary.contains("z: 0.0..100.0"));
-        assert!(summary.contains("Background to output"));
-        assert!(summary.contains("ZBelow(50.0)"));
-        assert!(summary.contains("Blur region"));
-        assert!(summary.contains("[effect: Blur]"));
-    }
-
-    #[test]
-    fn test_load_op_to_wgpu() {
-        let clear = LoadOp::Clear(wgpu::Color::RED);
-        match clear.to_wgpu() {
-            wgpu::LoadOp::Clear(c) => {
-                assert_eq!(c.r, 1.0);
-                assert_eq!(c.g, 0.0);
-            }
-            _ => panic!("Expected Clear"),
-        }
-
-        let load = LoadOp::Load;
-        assert!(matches!(load.to_wgpu(), wgpu::LoadOp::Load));
-    }
-
-    #[test]
-    fn test_effect_name() {
-        assert_eq!(
-            Effect::Blur {
-                source: RenderTarget::Scene,
-                algorithm: BlurAlgorithm::Kawase,
-                radius: 10.0,
-                linear_space: false,
-            }
-            .name(),
-            "Blur"
-        );
-        assert_eq!(
-            Effect::Blit {
-                source: RenderTarget::Output,
-                source_rect: None,
-            }
-            .name(),
-            "Blit"
-        );
-    }
 
     #[test]
     fn test_render_target_equality() {
@@ -657,10 +511,4 @@ mod tests {
         assert_eq!(layer_selector.z_threshold(), z_selector.z_threshold());
     }
 
-    #[test]
-    fn test_render_plan_empty() {
-        let plan = RenderPlan::new();
-        assert!(plan.is_empty());
-        assert_eq!(plan.len(), 0);
-    }
 }

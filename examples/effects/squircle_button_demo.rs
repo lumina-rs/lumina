@@ -14,7 +14,7 @@
 //!   **Displacement**
 //!   D           - Cycle displacement shape (None/ConvexLens/ConcaveLens/Ripple/HeatHaze/Swirl)
 //!   Up/Down     - Adjust center displacement strength +/- 0.02
-//!   E/R         - Adjust edge refraction strength +/- 0.02
+//!   E/T         - Adjust edge refraction strength +/- 0.02
 //!   Left/Right  - Adjust IOR (index of refraction) +/- 0.1
 //!
 //!   **Backdrop Blur & Vibrancy**
@@ -817,7 +817,7 @@ impl ApplicationHandler for App {
                             self.settings.displacement_edge_strength
                         );
                     }
-                    PhysicalKey::Code(KeyCode::KeyR) => {
+                    PhysicalKey::Code(KeyCode::KeyT) => {
                         self.settings.displacement_edge_strength =
                             (self.settings.displacement_edge_strength - 0.02).max(0.0);
                         println!(

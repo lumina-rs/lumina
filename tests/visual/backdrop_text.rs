@@ -171,7 +171,7 @@ fn golden_text_with_backdrop() {
 
     // Get liquid_glass material ID
     let liquid_glass = Material::liquid_glass().build();
-    let material_id = compositor
+    let _material_id = compositor
         .materials_mut()
         .expect("compositor initialized")
         .get_or_insert(liquid_glass);
@@ -333,7 +333,7 @@ fn golden_text_with_backdrop() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_text_with_explicit_backdrop() {
-    use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest};
+    use lumina::compositor::BackdropRegion;
 
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
     let ctx = pollster::block_on(HeadlessContext::new(config))

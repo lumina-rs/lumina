@@ -102,7 +102,7 @@ fn headless_multiple_backdrop_regions() {
     let ctx = ctx.unwrap();
 
     // Create a colorful background
-    let background = vec![
+    let _background = vec![
         QuadInstance::new()
             .at(0.0, 0.0)
             .size(400.0, 600.0)
