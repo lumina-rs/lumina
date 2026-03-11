@@ -1,4 +1,4 @@
-//! Shape primitives demo - showcasing triangles, ellipses, hexagons, stars, callouts, lines, polylines, and arcs.
+//! Shape primitives demo - showcasing triangles, ellipses, hexagons, stars, callouts, lines, polylines, arcs, and high-vertex polygons.
 //!
 //! This example demonstrates Lumina's SDF shape rendering capabilities beyond rounded rectangles:
 //!
@@ -10,6 +10,7 @@
 //! - **Lines**: Separators, connectors
 //! - **Polylines**: Multi-segment connectors, flowchart paths
 //! - **Arcs**: Progress rings, pie slices, gauges, spinners
+//! - **High-vertex polygons**: 24-gons, 12-pointed stars, dodecagons (requires 24-vertex limit)
 //!
 //! All shapes support the same effects as rectangles: shadows, borders, rotation, skew.
 //!
@@ -41,13 +42,14 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     );
 
     // Title row labels with y offset
-    let _label_y = 20.0;
-    let row_1_y = 60.0;
-    let row_2_y = 200.0;
-    let row_3_y = 340.0;
-    let row_4_y = 480.0;
-    let row_5_y = 620.0;
-    let row_6_y = 760.0;
+    let _label_y = 15.0;
+    let row_1_y = 45.0;
+    let row_2_y = 170.0;
+    let row_3_y = 295.0;
+    let row_4_y = 420.0;
+    let row_5_y = 545.0;
+    let row_6_y = 670.0;
+    let row_7_y = 800.0;
 
     // =========================================================================
     // Row 1: Basic shapes - RoundedRect, Ellipse, Triangle, Hexagon, Star
@@ -562,6 +564,94 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         );
     }
 
+    // =========================================================================
+    // Row 7: High-vertex polygons (24-vertex limit showcase)
+    // =========================================================================
+
+    // 24-gon (visually indistinguishable from a circle at UI sizes)
+    quads.push(
+        Quad::new()
+            .at(50.0, row_7_y)
+            .size(90.0, 90.0)
+            .with_style(
+                Style::new()
+                    .shape(Shape::regular_polygon(24))
+                    .background(Color::new(0.3, 0.7, 0.9, 1.0))
+                    .shadow(8.0, Color::new(0.0, 0.2, 0.4, 0.4), [2.0, 4.0]),
+            ),
+    );
+
+    // Dodecagon (12-sided)
+    quads.push(
+        Quad::new()
+            .at(170.0, row_7_y)
+            .size(90.0, 90.0)
+            .with_style(
+                Style::new()
+                    .shape(Shape::regular_polygon(12))
+                    .background(Color::new(0.5, 0.8, 0.4, 1.0))
+                    .border(2.0, Color::WHITE.with_alpha(0.3))
+                    .shadow(8.0, Color::new(0.1, 0.3, 0.0, 0.4), [2.0, 4.0]),
+            ),
+    );
+
+    // 12-pointed star (needs 24 vertices: inner + outer for each point)
+    quads.push(
+        Quad::new()
+            .at(290.0, row_7_y)
+            .size(100.0, 100.0)
+            .with_style(
+                Style::new()
+                    .shape(Shape::star(12, 0.7))
+                    .background(Color::new(0.95, 0.8, 0.2, 1.0))
+                    .shadow(10.0, Color::new(0.4, 0.3, 0.0, 0.4), [2.0, 4.0]),
+            ),
+    );
+
+    // 8-pointed star (16 vertices) — previously at the limit, now comfortable
+    quads.push(
+        Quad::new()
+            .at(420.0, row_7_y)
+            .size(90.0, 90.0)
+            .with_style(
+                Style::new()
+                    .shape(Shape::star(8, 0.5))
+                    .background(Color::new(0.9, 0.4, 0.6, 1.0))
+                    .border(2.0, Color::WHITE.with_alpha(0.4))
+                    .shadow(8.0, Color::new(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
+            ),
+    );
+
+    // Rotating 12-pointed star
+    let rotation_deg = time * 30.0;
+    quads.push(
+        Quad::new()
+            .at(540.0, row_7_y)
+            .size(100.0, 100.0)
+            .with_style(
+                Style::new()
+                    .shape(Shape::star(12, lumina::CLASSIC_STAR_RATIO))
+                    .background(Color::new(0.6, 0.3, 0.9, 1.0))
+                    .rotate_degrees(rotation_deg)
+                    .transform_origin(0.5, 0.5)
+                    .shadow(10.0, Color::new(0.2, 0.0, 0.4, 0.4), [2.0, 4.0]),
+            ),
+    );
+
+    // 18-sided polygon (only possible with 24-vertex limit)
+    quads.push(
+        Quad::new()
+            .at(670.0, row_7_y)
+            .size(90.0, 90.0)
+            .with_style(
+                Style::new()
+                    .shape(Shape::regular_polygon(18))
+                    .background(Color::new(0.8, 0.6, 0.3, 1.0))
+                    .border(2.0, Color::new(1.0, 0.9, 0.7, 0.6))
+                    .shadow(8.0, Color::new(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
+            ),
+    );
+
     quads
 }
 
@@ -592,7 +682,7 @@ impl ApplicationHandler for App {
                 .create_window(
                     WindowAttributes::default()
                         .with_title("Lumina - Shape Primitives")
-                        .with_inner_size(winit::dpi::LogicalSize::new(800, 900)),
+                        .with_inner_size(winit::dpi::LogicalSize::new(800, 1040)),
                 )
                 .unwrap(),
         );
@@ -619,6 +709,7 @@ impl ApplicationHandler for App {
         println!("Row 4: Lines (solid, dashed, dotted), Chevron, Arrow");
         println!("Row 5: Polylines (step, zigzag, L-shape, U-shape, S-curve)");
         println!("Row 6: Arcs (progress ring, spinner, pie chart, donut, gauge, semicircle)");
+        println!("Row 7: High-vertex polygons (24-gon, dodecagon, 12-pointed stars, 18-gon)");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {

@@ -82,18 +82,27 @@ var blue_noise_sampler: sampler;
 // Polygon storage buffer for polygon SDF masking (bind group 2, binding 2)
 // Shares the auxiliary bind group with blue noise.
 struct PolygonData {
-    // Vertices 0-11 as 6 vec4s (pairs of x,y coords)
+    // Vertices 0-23 as 12 vec4s (pairs of x,y coords)
     verts_01: vec4<f32>,  // [v0.x, v0.y, v1.x, v1.y]
     verts_23: vec4<f32>,  // [v2.x, v2.y, v3.x, v3.y]
     verts_45: vec4<f32>,  // [v4.x, v4.y, v5.x, v5.y]
     verts_67: vec4<f32>,  // [v6.x, v6.y, v7.x, v7.y]
     verts_89: vec4<f32>,  // [v8.x, v8.y, v9.x, v9.y]
     verts_ab: vec4<f32>,  // [v10.x, v10.y, v11.x, v11.y]
+    verts_cd: vec4<f32>,  // [v12.x, v12.y, v13.x, v13.y]
+    verts_ef: vec4<f32>,  // [v14.x, v14.y, v15.x, v15.y]
+    verts_gh: vec4<f32>,  // [v16.x, v16.y, v17.x, v17.y]
+    verts_ij: vec4<f32>,  // [v18.x, v18.y, v19.x, v19.y]
+    verts_kl: vec4<f32>,  // [v20.x, v20.y, v21.x, v21.y]
+    verts_mn: vec4<f32>,  // [v22.x, v22.y, v23.x, v23.y]
 
-    // Per-vertex corner radii as 3 vec4s
+    // Per-vertex corner radii as 6 vec4s
     radii_0: vec4<f32>,   // [r0, r1, r2, r3]
     radii_1: vec4<f32>,   // [r4, r5, r6, r7]
     radii_2: vec4<f32>,   // [r8, r9, r10, r11]
+    radii_3: vec4<f32>,   // [r12, r13, r14, r15]
+    radii_4: vec4<f32>,   // [r16, r17, r18, r19]
+    radii_5: vec4<f32>,   // [r20, r21, r22, r23]
 }
 
 @group(2) @binding(2)
@@ -824,7 +833,7 @@ fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
 
 // General polygon SDF (based on Inigo Quilez winding-number method)
 // Works for any convex or concave simple polygon
-fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 12>, n: i32) -> f32 {
+fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 24>, n: i32) -> f32 {
     if n < 3 {
         return 1e10;
     }
@@ -864,8 +873,8 @@ fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 12>, n: i32) -> f32 {
 // Polygon SDF with per-vertex corner rounding
 fn sd_polygon_rounded(
     p: vec2<f32>,
-    v: array<vec2<f32>, 12>,
-    r: array<f32, 12>,
+    v: array<vec2<f32>, 24>,
+    r: array<f32, 24>,
     n: i32
 ) -> f32 {
     // Get base polygon distance
@@ -886,9 +895,9 @@ fn sd_polygon_rounded(
 }
 
 // Extract vertices from PolygonData, transforming from normalized (0-1) to element-local coords
-fn get_polygon_vertices(polygon_id: u32, size: vec2<f32>, half_size: vec2<f32>) -> array<vec2<f32>, 12> {
+fn get_polygon_vertices(polygon_id: u32, size: vec2<f32>, half_size: vec2<f32>) -> array<vec2<f32>, 24> {
     let poly = polygons[polygon_id];
-    var v: array<vec2<f32>, 12>;
+    var v: array<vec2<f32>, 24>;
 
     v[0] = vec2<f32>(poly.verts_01.x, poly.verts_01.y) * size - half_size;
     v[1] = vec2<f32>(poly.verts_01.z, poly.verts_01.w) * size - half_size;
@@ -902,14 +911,26 @@ fn get_polygon_vertices(polygon_id: u32, size: vec2<f32>, half_size: vec2<f32>) 
     v[9] = vec2<f32>(poly.verts_89.z, poly.verts_89.w) * size - half_size;
     v[10] = vec2<f32>(poly.verts_ab.x, poly.verts_ab.y) * size - half_size;
     v[11] = vec2<f32>(poly.verts_ab.z, poly.verts_ab.w) * size - half_size;
+    v[12] = vec2<f32>(poly.verts_cd.x, poly.verts_cd.y) * size - half_size;
+    v[13] = vec2<f32>(poly.verts_cd.z, poly.verts_cd.w) * size - half_size;
+    v[14] = vec2<f32>(poly.verts_ef.x, poly.verts_ef.y) * size - half_size;
+    v[15] = vec2<f32>(poly.verts_ef.z, poly.verts_ef.w) * size - half_size;
+    v[16] = vec2<f32>(poly.verts_gh.x, poly.verts_gh.y) * size - half_size;
+    v[17] = vec2<f32>(poly.verts_gh.z, poly.verts_gh.w) * size - half_size;
+    v[18] = vec2<f32>(poly.verts_ij.x, poly.verts_ij.y) * size - half_size;
+    v[19] = vec2<f32>(poly.verts_ij.z, poly.verts_ij.w) * size - half_size;
+    v[20] = vec2<f32>(poly.verts_kl.x, poly.verts_kl.y) * size - half_size;
+    v[21] = vec2<f32>(poly.verts_kl.z, poly.verts_kl.w) * size - half_size;
+    v[22] = vec2<f32>(poly.verts_mn.x, poly.verts_mn.y) * size - half_size;
+    v[23] = vec2<f32>(poly.verts_mn.z, poly.verts_mn.w) * size - half_size;
 
     return v;
 }
 
 // Extract per-vertex radii, scaled by element size
-fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 12> {
+fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 24> {
     let poly = polygons[polygon_id];
-    var r: array<f32, 12>;
+    var r: array<f32, 24>;
 
     r[0] = poly.radii_0.x * scale;
     r[1] = poly.radii_0.y * scale;
@@ -923,6 +944,18 @@ fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 12> {
     r[9] = poly.radii_2.y * scale;
     r[10] = poly.radii_2.z * scale;
     r[11] = poly.radii_2.w * scale;
+    r[12] = poly.radii_3.x * scale;
+    r[13] = poly.radii_3.y * scale;
+    r[14] = poly.radii_3.z * scale;
+    r[15] = poly.radii_3.w * scale;
+    r[16] = poly.radii_4.x * scale;
+    r[17] = poly.radii_4.y * scale;
+    r[18] = poly.radii_4.z * scale;
+    r[19] = poly.radii_4.w * scale;
+    r[20] = poly.radii_5.x * scale;
+    r[21] = poly.radii_5.y * scale;
+    r[22] = poly.radii_5.z * scale;
+    r[23] = poly.radii_5.w * scale;
 
     return r;
 }

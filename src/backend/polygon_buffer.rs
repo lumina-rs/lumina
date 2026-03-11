@@ -48,11 +48,11 @@ pub enum PolygonError {
 /// Stores vertex positions and per-vertex corner radii for arbitrary polygons.
 /// Also used to store line segment data and arc parameters.
 ///
-/// # Layout (144 bytes)
+/// # Layout (288 bytes)
 ///
 /// ```text
-/// Bytes  0-95:  12 vertices as 6 vec4s (x0,y0,x1,y1, x2,y2,x3,y3, ...)
-/// Bytes 96-143: 12 corner radii as 3 vec4s
+/// Bytes   0-191: 24 vertices as 12 vec4s (x0,y0,x1,y1, x2,y2,x3,y3, ...)
+/// Bytes 192-287: 24 corner radii as 6 vec4s
 /// ```
 ///
 /// ## Line Shape Layout
@@ -74,7 +74,7 @@ pub enum PolygonError {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct PolygonData {
-    // === Vertices (6 vec4s = 12 vertices) ===
+    // === Vertices (12 vec4s = 24 vertices) ===
     /// Vertices 0-1: [v0.x, v0.y, v1.x, v1.y]
     ///
     /// For lines: [start.x, start.y, end.x, end.y]
@@ -91,14 +91,32 @@ pub struct PolygonData {
     pub verts_89: [f32; 4],
     /// Vertices 10-11: [v10.x, v10.y, v11.x, v11.y]
     pub verts_ab: [f32; 4],
+    /// Vertices 12-13: [v12.x, v12.y, v13.x, v13.y]
+    pub verts_cd: [f32; 4],
+    /// Vertices 14-15: [v14.x, v14.y, v15.x, v15.y]
+    pub verts_ef: [f32; 4],
+    /// Vertices 16-17: [v16.x, v16.y, v17.x, v17.y]
+    pub verts_gh: [f32; 4],
+    /// Vertices 18-19: [v18.x, v18.y, v19.x, v19.y]
+    pub verts_ij: [f32; 4],
+    /// Vertices 20-21: [v20.x, v20.y, v21.x, v21.y]
+    pub verts_kl: [f32; 4],
+    /// Vertices 22-23: [v22.x, v22.y, v23.x, v23.y]
+    pub verts_mn: [f32; 4],
 
-    // === Corner Radii (3 vec4s = 12 radii) ===
+    // === Corner Radii (6 vec4s = 24 radii) ===
     /// Radii 0-3: [r0, r1, r2, r3]
     pub radii_0: [f32; 4],
     /// Radii 4-7: [r4, r5, r6, r7]
     pub radii_1: [f32; 4],
     /// Radii 8-11: [r8, r9, r10, r11]
     pub radii_2: [f32; 4],
+    /// Radii 12-15: [r12, r13, r14, r15]
+    pub radii_3: [f32; 4],
+    /// Radii 16-19: [r16, r17, r18, r19]
+    pub radii_4: [f32; 4],
+    /// Radii 20-23: [r20, r21, r22, r23]
+    pub radii_5: [f32; 4],
 }
 
 impl Default for PolygonData {
@@ -119,9 +137,18 @@ impl PolygonData {
         verts_67: [0.0; 4],
         verts_89: [0.0; 4],
         verts_ab: [0.0; 4],
+        verts_cd: [0.0; 4],
+        verts_ef: [0.0; 4],
+        verts_gh: [0.0; 4],
+        verts_ij: [0.0; 4],
+        verts_kl: [0.0; 4],
+        verts_mn: [0.0; 4],
         radii_0: [0.0; 4],
         radii_1: [0.0; 4],
         radii_2: [0.0; 4],
+        radii_3: [0.0; 4],
+        radii_4: [0.0; 4],
+        radii_5: [0.0; 4],
     };
 
     /// Creates polygon data from a Shape.
@@ -143,9 +170,18 @@ impl PolygonData {
                 verts_67: [0.0; 4],
                 verts_89: [0.0; 4],
                 verts_ab: [0.0; 4],
+                verts_cd: [0.0; 4],
+                verts_ef: [0.0; 4],
+                verts_gh: [0.0; 4],
+                verts_ij: [0.0; 4],
+                verts_kl: [0.0; 4],
+                verts_mn: [0.0; 4],
                 radii_0: [0.0; 4],
                 radii_1: [0.0; 4],
                 radii_2: [0.0; 4],
+                radii_3: [0.0; 4],
+                radii_4: [0.0; 4],
+                radii_5: [0.0; 4],
             }),
 
             Shape::Line {
@@ -166,9 +202,18 @@ impl PolygonData {
                     verts_67: [0.0; 4],
                     verts_89: [0.0; 4],
                     verts_ab: [0.0; 4],
+                    verts_cd: [0.0; 4],
+                    verts_ef: [0.0; 4],
+                    verts_gh: [0.0; 4],
+                    verts_ij: [0.0; 4],
+                    verts_kl: [0.0; 4],
+                    verts_mn: [0.0; 4],
                     radii_0: [0.0; 4],
                     radii_1: [0.0; 4],
                     radii_2: [0.0; 4],
+                    radii_3: [0.0; 4],
+                    radii_4: [0.0; 4],
+                    radii_5: [0.0; 4],
                 })
             }
 
@@ -214,6 +259,42 @@ impl PolygonData {
                         vertices.get(11).map_or(0.0, |v| v.0),
                         vertices.get(11).map_or(0.0, |v| v.1),
                     ],
+                    verts_cd: [
+                        vertices.get(12).map_or(0.0, |v| v.0),
+                        vertices.get(12).map_or(0.0, |v| v.1),
+                        vertices.get(13).map_or(0.0, |v| v.0),
+                        vertices.get(13).map_or(0.0, |v| v.1),
+                    ],
+                    verts_ef: [
+                        vertices.get(14).map_or(0.0, |v| v.0),
+                        vertices.get(14).map_or(0.0, |v| v.1),
+                        vertices.get(15).map_or(0.0, |v| v.0),
+                        vertices.get(15).map_or(0.0, |v| v.1),
+                    ],
+                    verts_gh: [
+                        vertices.get(16).map_or(0.0, |v| v.0),
+                        vertices.get(16).map_or(0.0, |v| v.1),
+                        vertices.get(17).map_or(0.0, |v| v.0),
+                        vertices.get(17).map_or(0.0, |v| v.1),
+                    ],
+                    verts_ij: [
+                        vertices.get(18).map_or(0.0, |v| v.0),
+                        vertices.get(18).map_or(0.0, |v| v.1),
+                        vertices.get(19).map_or(0.0, |v| v.0),
+                        vertices.get(19).map_or(0.0, |v| v.1),
+                    ],
+                    verts_kl: [
+                        vertices.get(20).map_or(0.0, |v| v.0),
+                        vertices.get(20).map_or(0.0, |v| v.1),
+                        vertices.get(21).map_or(0.0, |v| v.0),
+                        vertices.get(21).map_or(0.0, |v| v.1),
+                    ],
+                    verts_mn: [
+                        vertices.get(22).map_or(0.0, |v| v.0),
+                        vertices.get(22).map_or(0.0, |v| v.1),
+                        vertices.get(23).map_or(0.0, |v| v.0),
+                        vertices.get(23).map_or(0.0, |v| v.1),
+                    ],
                     radii_0: [
                         radii.first().copied().unwrap_or(0.0),
                         radii.get(1).copied().unwrap_or(0.0),
@@ -231,6 +312,24 @@ impl PolygonData {
                         radii.get(9).copied().unwrap_or(0.0),
                         radii.get(10).copied().unwrap_or(0.0),
                         radii.get(11).copied().unwrap_or(0.0),
+                    ],
+                    radii_3: [
+                        radii.get(12).copied().unwrap_or(0.0),
+                        radii.get(13).copied().unwrap_or(0.0),
+                        radii.get(14).copied().unwrap_or(0.0),
+                        radii.get(15).copied().unwrap_or(0.0),
+                    ],
+                    radii_4: [
+                        radii.get(16).copied().unwrap_or(0.0),
+                        radii.get(17).copied().unwrap_or(0.0),
+                        radii.get(18).copied().unwrap_or(0.0),
+                        radii.get(19).copied().unwrap_or(0.0),
+                    ],
+                    radii_5: [
+                        radii.get(20).copied().unwrap_or(0.0),
+                        radii.get(21).copied().unwrap_or(0.0),
+                        radii.get(22).copied().unwrap_or(0.0),
+                        radii.get(23).copied().unwrap_or(0.0),
                     ],
                 })
             }
@@ -267,7 +366,7 @@ impl PolygonData {
 ///
 /// # Performance
 ///
-/// - Polygon data is 144 bytes per entry
+/// - Polygon data is 288 bytes per entry
 /// - Buffer grows dynamically as needed
 /// - Changes are uploaded on `sync()` only if dirty
 ///
@@ -462,8 +561,8 @@ mod tests {
 
     #[test]
     fn test_polygon_data_size() {
-        // Verify the struct is exactly 144 bytes as documented
-        assert_eq!(std::mem::size_of::<PolygonData>(), 144);
+        // Verify the struct is exactly 288 bytes as documented
+        assert_eq!(std::mem::size_of::<PolygonData>(), 288);
     }
 
     #[test]

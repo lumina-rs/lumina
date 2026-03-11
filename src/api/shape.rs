@@ -37,9 +37,9 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Maximum vertices supported in a polygon shape.
 ///
-/// 12 covers: triangles (3), quads (4), pentagons-octagons (5-8),
-/// callouts (7), stars (10), and most practical UI shapes.
-pub const MAX_POLYGON_VERTICES: usize = 12;
+/// 24 covers: triangles (3), quads (4), pentagons-dodecagons (5-12),
+/// callouts (7), stars (up to 12-pointed), and most practical UI shapes.
+pub const MAX_POLYGON_VERTICES: usize = 24;
 
 /// Classic 5-pointed star inner radius ratio (golden ratio based).
 ///
@@ -479,7 +479,7 @@ pub enum Shape {
         vertices: [(f32, f32); MAX_POLYGON_VERTICES],
         /// Corner radius for each vertex. Unused radii are ignored.
         radii: [f32; MAX_POLYGON_VERTICES],
-        /// Number of active vertices (3-12).
+        /// Number of active vertices (3-24).
         count: u8,
     },
 
@@ -803,11 +803,35 @@ impl Shape {
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
             ],
             TriangleDirection::Down => [
                 (0.0, 0.0),
                 (1.0, 0.0),
                 (0.5, 1.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -831,11 +855,35 @@ impl Shape {
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
             ],
             TriangleDirection::Right => [
                 (0.0, 0.0),
                 (1.0, 0.5),
                 (0.0, 1.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -873,6 +921,18 @@ impl Shape {
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
             ],
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: 3,
@@ -890,7 +950,7 @@ impl Shape {
     ///
     /// # Arguments
     ///
-    /// * `sides` - Number of sides (clamped to 3-12)
+    /// * `sides` - Number of sides (clamped to 3-24)
     pub fn regular_polygon(sides: u8) -> Self {
         let n = sides.max(3).min(MAX_POLYGON_VERTICES as u8) as usize;
         let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
@@ -939,6 +999,18 @@ impl Shape {
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
             ],
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: 4,
@@ -973,6 +1045,18 @@ impl Shape {
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
             ],
             TriangleDirection::Left => [
                 (1.0, 0.0),       // top-right outer
@@ -981,6 +1065,18 @@ impl Shape {
                 (1.0 - t, 1.0),   // bottom-right inner
                 (1.0, 1.0),       // bottom-right outer
                 (t, 0.5),         // left point
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1001,6 +1097,18 @@ impl Shape {
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
             ],
             TriangleDirection::Up => [
                 (0.0, 1.0),       // bottom-left outer
@@ -1009,6 +1117,18 @@ impl Shape {
                 (1.0, 1.0 - t),   // bottom-right inner
                 (0.5, 0.0),       // top point (outer)
                 (0.0, 1.0 - t),   // bottom-left inner
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1055,6 +1175,18 @@ impl Shape {
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
             ],
             TriangleDirection::Left => [
                 (0.0, 0.5),                     // tip
@@ -1064,6 +1196,18 @@ impl Shape {
                 (1.0, 0.5 - half_tw),           // tail top
                 (head_size, 0.5 - half_tw),     // neck top
                 (head_size, 0.0),               // head top
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1083,6 +1227,18 @@ impl Shape {
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
             ],
             TriangleDirection::Up => [
                 (0.5, 0.0),                   // tip
@@ -1092,6 +1248,18 @@ impl Shape {
                 (0.5 - half_tw, 1.0),         // tail left
                 (0.5 - half_tw, head_size),   // neck left
                 (0.0, head_size),             // head left
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1247,6 +1415,18 @@ impl Shape {
                         (0.0, 0.0),
                         (0.0, 0.0),
                         (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
                     ],
                     7,
                 )
@@ -1262,6 +1442,18 @@ impl Shape {
                         (pos, 1.0),             // pointer apex
                         (pos - half_pw, inset), // left of pointer base
                         (0.0, inset),           // bottom-left of rect body
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
                         (0.0, 0.0),
                         (0.0, 0.0),
                         (0.0, 0.0),
@@ -1287,6 +1479,18 @@ impl Shape {
                         (0.0, 0.0),
                         (0.0, 0.0),
                         (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
                     ],
                     7,
                 )
@@ -1302,6 +1506,18 @@ impl Shape {
                         (inset, pos + half_pw), // below pointer base
                         (inset, 1.0),           // bottom-right of rect body
                         (0.0, 1.0),             // bottom-left
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
                         (0.0, 0.0),
                         (0.0, 0.0),
                         (0.0, 0.0),
@@ -1330,6 +1546,18 @@ impl Shape {
                 0.0,
                 0.0,
                 0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
             ],
             Edge::Bottom => [
                 corner_radius,
@@ -1339,6 +1567,18 @@ impl Shape {
                 apex_radius,
                 0.0,
                 corner_radius,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
                 0.0,
                 0.0,
                 0.0,
@@ -1358,6 +1598,18 @@ impl Shape {
                 0.0,
                 0.0,
                 0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
             ],
             Edge::Right => [
                 corner_radius,
@@ -1367,6 +1619,18 @@ impl Shape {
                 0.0,
                 corner_radius,
                 corner_radius,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
                 0.0,
                 0.0,
                 0.0,
@@ -1461,7 +1725,7 @@ impl Shape {
     /// Create a polyline from connected points.
     ///
     /// The polyline is rendered as a polygon with proper joins between segments.
-    /// Maximum 6 segments (7 points) due to the 12-vertex polygon limit.
+    /// Maximum 12 segments (13 points) due to the 24-vertex polygon limit.
     ///
     /// # Arguments
     ///
@@ -1472,7 +1736,7 @@ impl Shape {
     /// # Errors
     ///
     /// - `ShapeError::TooFewVertices` if fewer than 2 points
-    /// - `ShapeError::TooManyVertices` if more than 7 points (6 segments)
+    /// - `ShapeError::TooManyVertices` if more than 13 points (12 segments)
     ///
     /// # Example
     ///
@@ -1494,9 +1758,9 @@ impl Shape {
                 count: points.len(),
             });
         }
-        // 6 segments = 7 points, each segment needs 2 vertices on each side
+        // 12 segments = 13 points, each segment needs 2 vertices on each side
         // But with joins, we share vertices: N points → 2N polygon vertices
-        let max_points = MAX_POLYGON_VERTICES / 2 + 1; // 7 points max
+        let max_points = MAX_POLYGON_VERTICES / 2 + 1; // 13 points max
         if points.len() > max_points {
             return Err(ShapeError::TooManyVertices {
                 count: points.len(),
@@ -1734,9 +1998,9 @@ mod tests {
         let tri = Shape::regular_polygon(2);
         assert_eq!(tri.vertex_count(), 3);
 
-        // Maximum sides is 12
-        let max = Shape::regular_polygon(20);
-        assert_eq!(max.vertex_count(), 12);
+        // Maximum sides is 24
+        let max = Shape::regular_polygon(30);
+        assert_eq!(max.vertex_count(), 24);
     }
 
     #[test]
@@ -1749,13 +2013,13 @@ mod tests {
         let star3 = Shape::star(3, 0.4);
         assert_eq!(star3.vertex_count(), 6);
 
-        // Max 6-pointed star (12 vertices)
-        let star6 = Shape::star(6, 0.4);
-        assert_eq!(star6.vertex_count(), 12);
+        // Max 12-pointed star (24 vertices)
+        let star12 = Shape::star(12, 0.4);
+        assert_eq!(star12.vertex_count(), 24);
 
         // Clamped to max
-        let star_big = Shape::star(10, 0.4);
-        assert_eq!(star_big.vertex_count(), 12); // 6 points max = 12 vertices
+        let star_big = Shape::star(20, 0.4);
+        assert_eq!(star_big.vertex_count(), 24); // 12 points max = 24 vertices
     }
 
     #[test]
@@ -1874,11 +2138,11 @@ mod tests {
         assert!(matches!(result, Err(ShapeError::TooFewVertices { count: 2 })));
 
         // Too many vertices
-        let too_many: Vec<_> = (0..20).map(|i| (i as f32 * 0.1, 0.0)).collect();
+        let too_many: Vec<_> = (0..30).map(|i| (i as f32 * 0.1, 0.0)).collect();
         let result = Shape::polygon(&too_many);
         assert!(matches!(
             result,
-            Err(ShapeError::TooManyVertices { count: 20, max: 12 })
+            Err(ShapeError::TooManyVertices { count: 30, max: 24 })
         ));
 
         // Collinear vertices
@@ -1947,8 +2211,8 @@ mod tests {
         let result = Shape::polyline(&[(0.0, 0.0)], 0.05, JoinStyle::Miter);
         assert!(matches!(result, Err(ShapeError::TooFewVertices { count: 1 })));
 
-        // Too many points (max is 7)
-        let points: Vec<_> = (0..10).map(|i| (i as f32 * 0.1, 0.5)).collect();
+        // Too many points (max is 13)
+        let points: Vec<_> = (0..20).map(|i| (i as f32 * 0.05, 0.5)).collect();
         let result = Shape::polyline(&points, 0.05, JoinStyle::Miter);
         assert!(matches!(result, Err(ShapeError::TooManyVertices { .. })));
     }
@@ -1961,10 +2225,10 @@ mod tests {
             "polygon requires at least 3 vertices, got 2"
         );
 
-        let err = ShapeError::TooManyVertices { count: 15, max: 12 };
+        let err = ShapeError::TooManyVertices { count: 30, max: 24 };
         assert_eq!(
             err.to_string(),
-            "polygon has 15 vertices, maximum is 12"
+            "polygon has 30 vertices, maximum is 24"
         );
 
         let err = ShapeError::MismatchedRadii {
