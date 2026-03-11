@@ -158,7 +158,7 @@ struct FrameUniforms {
     cursor_x: f32,               // Cursor X position in logical pixels
     cursor_y: f32,               // Cursor Y position in logical pixels
     cursor_pressure: f32,        // Cursor pressure (0.0-1.0) for stylus/touch
-    _padding: vec2<f32>,         // Padding to 32 bytes
+    viewport_offset: vec2<f32>,  // Viewport offset for RTT rendering (world-space origin)
 }
 
 @group(2) @binding(0)
@@ -326,7 +326,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Convert to NDC
     // z position is used for depth ordering (not perspective - that's deferred)
-    let ndc = (world_pos / frame.viewport_size) * 2.0 - 1.0;
+    let ndc = ((world_pos - frame.viewport_offset) / frame.viewport_size) * 2.0 - 1.0;
     out.clip_position = vec4<f32>(ndc.x, -ndc.y, instance.quad_pos.z, 1.0);
 
     // Pass local position (pre-transform) for SDF calculation
@@ -1704,4 +1704,50 @@ fn fs_stencil_write(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+}
+
+// =============================================================================
+// Alpha mask write fragment shader
+// =============================================================================
+// Renders the mask shape to an R8 texture with gradual alpha falloff.
+// Unlike fs_stencil_write (binary in/out), this outputs a smooth alpha value
+// based on SDF distance, enabling feathered/gradient mask edges.
+//
+// The feather width (edge softness in pixels) is encoded in `in.color.a`
+// by the compositor when constructing the synthetic mask quad.
+
+@fragment
+fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
+    let mat = materials[in.material_id];
+
+    var skewed_pos = in.local_pos;
+    if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
+        skewed_pos = vec2<f32>(
+            in.local_pos.x - mat.skew_x * in.local_pos.y,
+            in.local_pos.y - mat.skew_y * in.local_pos.x
+        );
+    }
+
+    let half_size = in.size * 0.5;
+    let max_radius = min(half_size.x, half_size.y);
+    let radii = min(in.radii, vec4<f32>(max_radius));
+
+    let dist = calculate_shape_sdf(
+        skewed_pos,
+        half_size,
+        radii,
+        in.shape_type,
+        in.polygon_id,
+        in.vertex_count,
+        mat.corner_smoothing
+    );
+
+    // Feather width encoded in the quad's color alpha channel.
+    // 0.0 = hard edge (equivalent to binary stencil), >0 = soft edge.
+    let feather = max(in.color.a, 0.5); // minimum 0.5px for anti-aliasing
+
+    // Smooth falloff: 1.0 inside shape, 0.0 outside, gradual at edge
+    let alpha = 1.0 - smoothstep(-feather, 0.0, dist);
+
+    return vec4<f32>(alpha, 0.0, 0.0, 1.0);
 }

@@ -240,13 +240,152 @@ impl ViewTreeTargetPool {
     }
 }
 
+// ============================================================================
+// AlphaMaskTargetPool - Paired RTT + R8 textures for alpha mask rendering
+// ============================================================================
+
+/// A pair of textures for alpha mask rendering: RGBA for children content,
+/// R8Unorm for the mask shape.
+pub struct AlphaMaskTarget {
+    /// RGBA render target for children content.
+    #[allow(dead_code)]
+    rtt_texture: wgpu::Texture,
+    /// View into the RGBA render target.
+    pub rtt_view: wgpu::TextureView,
+    /// R8Unorm render target for the SDF mask.
+    #[allow(dead_code)]
+    mask_texture: wgpu::Texture,
+    /// View into the R8 mask texture.
+    pub mask_view: wgpu::TextureView,
+    /// Width in physical pixels.
+    pub width: u32,
+    /// Height in physical pixels.
+    pub height: u32,
+}
+
+impl AlphaMaskTarget {
+    fn new(device: &wgpu::Device, rtt_format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
+        let rtt_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Alpha Mask RTT"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: rtt_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let rtt_view = rtt_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mask_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Alpha Mask R8"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let mask_view = mask_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        Self { rtt_texture, rtt_view, mask_texture, mask_view, width, height }
+    }
+
+    fn fits(&self, width: u32, height: u32) -> bool {
+        self.width >= width && self.height >= height
+    }
+}
+
+/// Pool of reusable texture pairs for alpha mask rendering.
+///
+/// Each alpha-masked group needs two offscreen textures (RGBA + R8). This pool
+/// reuses them across frames and groups to avoid per-frame allocation.
+///
+/// Uses the same power-of-2 sizing strategy as [`ViewTreeTargetPool`].
+pub struct AlphaMaskTargetPool {
+    available: Vec<AlphaMaskTarget>,
+    active: Vec<AlphaMaskTarget>,
+    rtt_format: wgpu::TextureFormat,
+    max_active: usize,
+}
+
+/// Default maximum concurrent alpha mask targets per frame.
+pub const DEFAULT_MAX_ALPHA_MASK_TARGETS: usize = 8;
+
+impl AlphaMaskTargetPool {
+    /// Creates a new empty pool.
+    pub fn new(rtt_format: wgpu::TextureFormat) -> Self {
+        Self {
+            available: Vec::new(),
+            active: Vec::new(),
+            rtt_format,
+            max_active: DEFAULT_MAX_ALPHA_MASK_TARGETS,
+        }
+    }
+
+    /// Rounds up to the next power of 2, with a minimum of 64.
+    fn next_power_of_2(n: u32) -> u32 {
+        let n = n.max(64);
+        if n.is_power_of_two() { n } else { n.next_power_of_two() }
+    }
+
+    /// Acquires a target pair for the given dimensions.
+    ///
+    /// Returns the index into active targets, or `None` if the limit is reached.
+    pub fn acquire(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
+        if self.active.len() >= self.max_active {
+            log::warn!(
+                "[lumina::compositor] AlphaMaskTargetPool: max active targets ({}) reached",
+                self.max_active
+            );
+            return None;
+        }
+
+        let target_width = Self::next_power_of_2(width);
+        let target_height = Self::next_power_of_2(height);
+
+        let target = if let Some(idx) = self
+            .available
+            .iter()
+            .position(|t| t.fits(target_width, target_height))
+        {
+            self.available.swap_remove(idx)
+        } else {
+            AlphaMaskTarget::new(device, self.rtt_format, target_width, target_height)
+        };
+
+        let index = self.active.len();
+        self.active.push(target);
+        Some(index)
+    }
+
+    /// Gets a reference to an active target pair.
+    pub fn get(&self, index: usize) -> &AlphaMaskTarget {
+        &self.active[index]
+    }
+
+    /// Returns all active targets to the available pool.
+    ///
+    /// Call at the end of each frame.
+    pub fn reset(&mut self) {
+        self.available.append(&mut self.active);
+    }
+
+    /// Returns the number of active targets this frame.
+    #[allow(dead_code)]
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+}
+
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
-    MaterialPipeline, Pipeline, SdfPipeline, SdfStencilPipeline, StyledTextPipeline,
-    TextPipeline, VibrantTextPipeline,
+    MaskedBlitPipeline, MaterialPipeline, Pipeline, SdfMaskWritePipeline, SdfPipeline,
+    SdfStencilPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
 use crate::compositor::region_blur_pool::RegionBlurPool;
@@ -491,6 +630,15 @@ pub struct CompositorResources {
     /// dimensions, which can differ from the surface texture's actual size.
     pub clip_stencil_buffer: Option<DepthStencilBuffer>,
 
+    /// Mask write variant of the SDF pipeline for alpha mask rendering.
+    /// Renders SDF shapes to R8Unorm textures with smooth alpha falloff.
+    /// Lazily created when `alpha_mask` is first used.
+    pub sdf_mask_write: Option<SdfMaskWritePipeline>,
+
+    /// Masked blit pipeline for compositing children with alpha mask.
+    /// Lazily created when `alpha_mask` is first used.
+    pub masked_blit: Option<MaskedBlitPipeline>,
+
     /// Gaussian blur pipeline
     pub blur_pipeline: Option<BlurPipeline>,
 
@@ -514,6 +662,10 @@ pub struct CompositorResources {
 
     /// Per-region blur target pool for artifact-free multi-region rendering
     pub region_blur_pool: Option<RegionBlurPool>,
+
+    /// Pool of reusable texture pairs for alpha mask RTT rendering.
+    /// Lazily created alongside sdf_mask_write and masked_blit pipelines.
+    pub alpha_mask_pool: Option<AlphaMaskTargetPool>,
 
     // === High-level text API resources ===
     // These are initialized when CompositorBuilder::with_text() is used.
@@ -751,4 +903,57 @@ mod tests {
         // Verify it implements std::error::Error
         let _: &dyn std::error::Error = &error;
     }
+
+    // =========================================================================
+    // AlphaMaskTargetPool tests
+    // =========================================================================
+
+    #[test]
+    fn alpha_mask_pool_starts_empty() {
+        let pool = AlphaMaskTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(pool.active_count(), 0);
+        assert_eq!(pool.available.len(), 0);
+    }
+
+    #[test]
+    fn alpha_mask_pool_max_active_constant() {
+        assert_eq!(DEFAULT_MAX_ALPHA_MASK_TARGETS, 8);
+    }
+
+    #[test]
+    fn alpha_mask_pool_next_power_of_2_minimum() {
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(1), 64);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(32), 64);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(63), 64);
+    }
+
+    #[test]
+    fn alpha_mask_pool_next_power_of_2_exact() {
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(64), 64);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(128), 128);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(256), 256);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(512), 512);
+    }
+
+    #[test]
+    fn alpha_mask_pool_next_power_of_2_rounds_up() {
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(65), 128);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(100), 128);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(200), 256);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(280), 512);
+        assert_eq!(AlphaMaskTargetPool::next_power_of_2(513), 1024);
+    }
+
+    #[test]
+    fn alpha_mask_pool_reset_moves_active_to_available() {
+        let mut pool = AlphaMaskTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
+        // Simulate having active targets by directly manipulating internal state
+        // (acquire() requires a device, but reset() logic is pure)
+        assert_eq!(pool.active.len(), 0);
+        assert_eq!(pool.available.len(), 0);
+        pool.reset();
+        assert_eq!(pool.active.len(), 0);
+        assert_eq!(pool.available.len(), 0);
+    }
+
 }

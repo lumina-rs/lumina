@@ -444,6 +444,9 @@ impl Compositor {
                 sdf_stencil_write: None,
                 sdf_stencil_test: None,
                 clip_stencil_buffer: None,
+                sdf_mask_write: None,
+                masked_blit: None,
+                alpha_mask_pool: None,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -569,6 +572,9 @@ impl Compositor {
                 sdf_stencil_write: None,
                 sdf_stencil_test: None,
                 clip_stencil_buffer: None,
+                sdf_mask_write: None,
+                masked_blit: None,
+                alpha_mask_pool: None,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -841,6 +847,9 @@ impl Compositor {
             sdf_stencil_write: None,
             sdf_stencil_test: None,
                 clip_stencil_buffer: None,
+            sdf_mask_write: None,
+            masked_blit: None,
+            alpha_mask_pool: None,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -1091,6 +1100,9 @@ impl Compositor {
             sdf_stencil_write: None,
             sdf_stencil_test: None,
                 clip_stencil_buffer: None,
+            sdf_mask_write: None,
+            masked_blit: None,
+            alpha_mask_pool: None,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
@@ -2537,18 +2549,20 @@ impl Compositor {
             resources.materials.clear();
         }
 
-        // Check if any group uses shape clipping
+        // Check if any group uses shape clipping or alpha masks
         let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
+        let needs_alpha_mask = groups.iter().any(|g| g.alpha_mask.is_some());
 
         // Pre-convert all Quads to QuadInstances (registers materials)
         let mut converted_groups: Vec<(
             Option<[f32; 4]>,
             Vec<crate::layout::ClipRegion>,
+            Option<crate::layout::AlphaMaskRegion>,
             Vec<crate::backend::buffers::QuadInstance>,
         )> = Vec::with_capacity(groups.len());
         for group in groups {
             let instances = self.convert_quads(&group.quads);
-            converted_groups.push((group.clip_rect, group.clip_shapes.clone(), instances));
+            converted_groups.push((group.clip_rect, group.clip_shapes.clone(), group.alpha_mask.clone(), instances));
         }
 
         // Build clip shape quads and convert them too (so materials/polygons are registered)
@@ -2643,7 +2657,7 @@ impl Compositor {
         // Compute global max_z across all groups for consistent normalization
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, instances)| instances.iter().map(|q| q.position[2]))
+            .flat_map(|(_, _, _, instances)| instances.iter().map(|q| q.position[2]))
             .fold(1.0_f32, |acc, z| acc.max(z));
 
         // =========================================================================
@@ -2656,6 +2670,8 @@ impl Compositor {
         struct GroupRange {
             clip_rect: Option<[f32; 4]>,
             has_stencil: bool,
+            has_alpha_mask: bool,
+            alpha_mask: Option<crate::layout::AlphaMaskRegion>,
             stencil_start: u32,
             stencil_count: u32,
             content_start: u32,
@@ -2665,7 +2681,7 @@ impl Compositor {
 
         // First, accumulate clip shape instances (stencil write quads)
         let mut clip_shape_offset = 0usize;
-        for (clip_rect, clip_shapes, instances) in &converted_groups {
+        for (clip_rect, clip_shapes, alpha_mask, instances) in &converted_groups {
             if instances.is_empty() {
                 continue;
             }
@@ -2706,6 +2722,8 @@ impl Compositor {
             group_ranges.push(GroupRange {
                 clip_rect: *clip_rect,
                 has_stencil,
+                has_alpha_mask: alpha_mask.is_some(),
+                alpha_mask: alpha_mask.clone(),
                 stencil_start,
                 stencil_count,
                 content_start,
@@ -2741,9 +2759,9 @@ impl Compositor {
         };
 
         // =========================================================================
-        // Render groups without stencil first (fast path)
+        // Render groups without stencil or alpha mask first (fast path)
         // =========================================================================
-        let has_non_stencil = group_ranges.iter().any(|g| !g.has_stencil);
+        let has_non_stencil = group_ranges.iter().any(|g| !g.has_stencil && !g.has_alpha_mask);
         if has_non_stencil {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lumina Clipped Overlay Pass"),
@@ -2762,7 +2780,7 @@ impl Compositor {
             });
 
             for gr in &group_ranges {
-                if gr.has_stencil {
+                if gr.has_stencil || gr.has_alpha_mask {
                     continue;
                 }
 
@@ -2882,6 +2900,257 @@ impl Compositor {
                     content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                     content_pass.draw(0..6, gr.content_start..gr.content_start + gr.content_count);
+                }
+            }
+        }
+
+        // =========================================================================
+        // Render groups with alpha masks (RTT + mask texture + masked blit)
+        // =========================================================================
+        if needs_alpha_mask {
+            let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+            let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+
+            // Lazily initialize mask write pipeline, masked blit pipeline, and target pool
+            if let Some(resources) = self.resources.as_mut() {
+                if resources.sdf_mask_write.is_none() {
+                    resources.sdf_mask_write = Some(
+                        resources.sdf_pipeline.create_mask_write_variant(&device),
+                    );
+                }
+                if resources.masked_blit.is_none() {
+                    resources.masked_blit = Some(
+                        resources.blit_pipeline.create_masked_variant(
+                            &device,
+                            resources.sdf_pipeline.surface_format(),
+                        ),
+                    );
+                }
+                if resources.alpha_mask_pool.is_none() {
+                    resources.alpha_mask_pool = Some(
+                        crate::compositor::resources::AlphaMaskTargetPool::new(
+                            resources.sdf_pipeline.surface_format(),
+                        ),
+                    );
+                }
+            }
+
+            // =================================================================
+            // Phase 1: Pre-build all mask quads and accumulate instances
+            // =================================================================
+            // Must happen BEFORE any render passes because queue.write_buffer()
+            // is immediate but render passes are deferred. Writing to the same
+            // buffer offset in a loop would cause only the last write to survive.
+
+            struct AlphaMaskWork {
+                group_idx: usize,
+                mask_x: u32,
+                mask_y: u32,
+                mask_w: u32,
+                mask_h: u32,
+                target_idx: usize,
+                mask_instance_start: u32,
+                mask_instance_count: u32,
+            }
+            let mut mask_work: Vec<AlphaMaskWork> = Vec::new();
+            let mut all_mask_instances: Vec<crate::backend::buffers::QuadInstance> = Vec::new();
+
+            for (gi, gr) in group_ranges.iter().enumerate() {
+                if !gr.has_alpha_mask || gr.content_count == 0 {
+                    continue;
+                }
+
+                let mask_region = gr.alpha_mask.as_ref().unwrap();
+
+                let mask_x = (mask_region.bounds[0] * scale) as u32;
+                let mask_y = (mask_region.bounds[1] * scale) as u32;
+                let mask_w = (mask_region.bounds[2] * scale).ceil() as u32;
+                let mask_h = (mask_region.bounds[3] * scale).ceil() as u32;
+
+                if mask_w == 0 || mask_h == 0 {
+                    continue;
+                }
+
+                // Acquire pooled textures
+                let target_idx = {
+                    let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                    let pool = resources.alpha_mask_pool.as_mut()
+                        .ok_or_else(|| CompositorError::RenderFailed("alpha mask pool not initialized".into()))?;
+                    pool.acquire(&device, mask_w, mask_h)
+                        .ok_or_else(|| CompositorError::RenderFailed("alpha mask target pool exhausted".into()))?
+                };
+
+                // Build and convert mask quad (requires &mut self for material/polygon registration)
+                let mask_quad = crate::api::Quad {
+                    position: [0.0, 0.0, 0.5],
+                    size: [mask_w as f32, mask_h as f32],
+                    style: crate::api::Style::new()
+                        .background(crate::api::Color::new(1.0, 1.0, 1.0, mask_region.feather * scale))
+                        .corner_radii([
+                            mask_region.corner_radii[0] * scale,
+                            mask_region.corner_radii[1] * scale,
+                            mask_region.corner_radii[2] * scale,
+                            mask_region.corner_radii[3] * scale,
+                        ])
+                        .shape(mask_region.shape.clone()),
+                    render_layer: Default::default(),
+                };
+                let instances = self.convert_quads(&[mask_quad]);
+                let mask_instance_start = all_mask_instances.len() as u32;
+                let mask_instance_count = instances.len() as u32;
+                all_mask_instances.extend(instances);
+
+                mask_work.push(AlphaMaskWork {
+                    group_idx: gi,
+                    mask_x,
+                    mask_y,
+                    mask_w,
+                    mask_h,
+                    target_idx,
+                    mask_instance_start,
+                    mask_instance_count,
+                });
+            }
+
+            // Sync all materials/polygons registered by mask quads in one batch
+            if !mask_work.is_empty() {
+                if let Some(resources) = self.resources.as_mut() {
+                    let _ = resources.materials.sync(&device, &queue);
+                    let _ = resources.gradients.sync(&device, &queue);
+                    let poly_sync = resources.polygons.sync(&device, &queue);
+                    if let Ok(sync) = &poly_sync {
+                        if sync.needs_bind_group_rebuild() {
+                            resources.materials_gradients_bind_group =
+                                resources.sdf_pipeline.create_materials_gradients_bind_group(
+                                    &device,
+                                    resources.materials.gpu_buffer(),
+                                    resources.gradients.gpu_buffer(),
+                                    resources.polygons.gpu_buffer(),
+                                );
+                        }
+                    }
+                }
+            }
+
+            // Single upload of all mask instances
+            if !all_mask_instances.is_empty() {
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                queue.write_buffer(
+                    resources.foreground_buffer.raw_buffer(),
+                    0,
+                    bytemuck::cast_slice(&all_mask_instances),
+                );
+            }
+
+            // =================================================================
+            // Phase 2: Issue render passes (all buffer writes are done)
+            // =================================================================
+
+            for work in &mask_work {
+                let gr = &group_ranges[work.group_idx];
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let pool_target = resources.alpha_mask_pool.as_ref()
+                    .ok_or_else(|| CompositorError::RenderFailed("alpha mask pool not available".into()))?
+                    .get(work.target_idx);
+                let mask_write = resources.sdf_mask_write.as_ref()
+                    .ok_or_else(|| CompositorError::RenderFailed("mask write pipeline not initialized".into()))?;
+                let masked_blit = resources.masked_blit.as_ref()
+                    .ok_or_else(|| CompositorError::RenderFailed("masked blit pipeline not initialized".into()))?;
+
+                // --- Step 1: Render children to offscreen RGBA texture ---
+                let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
+                    [work.mask_w as f32, work.mask_h as f32],
+                    time,
+                );
+                rtt_uniforms.viewport_offset = [work.mask_x as f32, work.mask_y as f32];
+                let rtt_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &rtt_uniforms);
+
+                {
+                    let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Alpha Mask RTT Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &pool_target.rtt_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+
+                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    rtt_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                    rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    rtt_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[rtt_uniforms_offset]);
+                    rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                    rtt_pass.draw(0..6, gr.content_start..gr.content_start + gr.content_count);
+                }
+
+                // --- Step 2: Render mask shape to R8 texture ---
+                let mask_uniforms = SdfFrameUniforms::without_cursor(
+                    [work.mask_w as f32, work.mask_h as f32],
+                    time,
+                );
+                let mask_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &mask_uniforms);
+
+                {
+                    let mut mask_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Alpha Mask Write Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &pool_target.mask_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+
+                    mask_pass.set_pipeline(mask_write.pipeline());
+                    mask_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                    mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    mask_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[mask_uniforms_offset]);
+                    mask_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
+                    mask_pass.draw(0..6, work.mask_instance_start..work.mask_instance_start + work.mask_instance_count);
+                }
+
+                // --- Step 3: Masked blit — composite RTT × mask → main target ---
+                masked_blit.encode(
+                    encoder,
+                    &device,
+                    &crate::backend::pipelines::MaskedBlitParams {
+                        source: &pool_target.rtt_view,
+                        mask: &pool_target.mask_view,
+                        target,
+                        source_rect: [0.0, 0.0, 1.0, 1.0],
+                        dest_rect: [
+                            work.mask_x as f32,
+                            work.mask_y as f32,
+                            work.mask_w as f32,
+                            work.mask_h as f32,
+                        ],
+                        viewport_size: [width as f32, height as f32],
+                        opacity: 1.0,
+                        corner_radii: [0.0; 4],
+                        clear: false,
+                    },
+                );
+            }
+
+            // Return all alpha mask targets to the pool for reuse next frame
+            if let Some(resources) = self.resources.as_mut() {
+                if let Some(pool) = resources.alpha_mask_pool.as_mut() {
+                    pool.reset();
                 }
             }
         }

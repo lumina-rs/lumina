@@ -338,6 +338,39 @@ pub struct Style {
     ///     .clip_shape(Shape::hexagon())
     /// ```
     pub clip_shape: Option<Shape>,
+
+    /// Alpha mask shape for children of this view.
+    ///
+    /// When set, children are rendered to an offscreen texture, the mask shape
+    /// is rendered to an R8 alpha texture with smooth SDF falloff, and the two
+    /// are composited together. This enables gradient/feathered clipping where
+    /// content fades at the mask boundary instead of being sharply cut.
+    ///
+    /// For hard-edge clipping, prefer [`clip_shape`](Self::clip_shape) which
+    /// uses the stencil buffer (cheaper — no offscreen texture needed).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Soft circular mask with 8px feathered edge
+    /// Style::new()
+    ///     .size(200.0, 200.0)
+    ///     .alpha_mask(Shape::Ellipse)
+    ///     .alpha_mask_feather(8.0)
+    ///
+    /// // Hexagonal mask with default anti-aliased edge
+    /// Style::new()
+    ///     .size(150.0, 150.0)
+    ///     .alpha_mask(Shape::hexagon())
+    /// ```
+    pub alpha_mask: Option<Shape>,
+
+    /// Feather width for alpha mask edge softness in logical pixels.
+    ///
+    /// Controls how many pixels the mask transitions from fully opaque (inside)
+    /// to fully transparent (outside). Defaults to 1.0 (anti-aliased edge).
+    /// Higher values create a softer, more gradual fade.
+    pub alpha_mask_feather: f32,
 }
 
 impl Style {
@@ -422,6 +455,9 @@ impl Style {
             outline_offset: 0.0,
             // Clip defaults
             clip_shape: None,
+            // Alpha mask defaults
+            alpha_mask: None,
+            alpha_mask_feather: 1.0,
         }
     }
 
@@ -1136,6 +1172,39 @@ impl Style {
     #[inline]
     pub fn clip_shape(mut self, shape: Shape) -> Self {
         self.clip_shape = Some(shape);
+        self
+    }
+
+    /// Sets an alpha mask shape for feathered/gradient clipping of children.
+    ///
+    /// Children are rendered to an offscreen texture, then composited with
+    /// the mask shape's smooth SDF falloff. Use [`alpha_mask_feather`](Self::alpha_mask_feather)
+    /// to control edge softness.
+    ///
+    /// For hard-edge clipping, prefer [`clip_shape`](Self::clip_shape) instead.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// Style::new()
+    ///     .size(200.0, 200.0)
+    ///     .alpha_mask(Shape::Ellipse)
+    ///     .alpha_mask_feather(12.0)
+    /// ```
+    #[inline]
+    pub fn alpha_mask(mut self, shape: Shape) -> Self {
+        self.alpha_mask = Some(shape);
+        self
+    }
+
+    /// Sets the feather width for the alpha mask edge in logical pixels.
+    ///
+    /// Controls how many pixels the mask transitions from opaque to transparent.
+    /// Default is 1.0 (anti-aliased edge). Use 0.0 for the sharpest possible
+    /// edge, or higher values (8-20) for a soft vignette-like fade.
+    #[inline]
+    pub fn alpha_mask_feather(mut self, pixels: f32) -> Self {
+        self.alpha_mask_feather = pixels;
         self
     }
 

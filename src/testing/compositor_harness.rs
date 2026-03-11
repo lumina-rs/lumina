@@ -347,6 +347,54 @@ impl CompositorTestHarness {
         self.compare_golden(name, &pixels)
     }
 
+    /// Renders clipped quad groups (with scissor, stencil, and alpha mask support).
+    ///
+    /// This exercises the `render_clipped_quads` code path used by ViewTree rendering,
+    /// including alpha mask RTT compositing.
+    pub fn render_clipped_groups(
+        &mut self,
+        groups: &[crate::layout::ClippedQuadGroup],
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, CompositorHarnessError> {
+        let device = self.ctx.device();
+        let queue = self.ctx.queue();
+        let render_target = self.ctx.render_target();
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Compositor Clipped Groups Test Encoder"),
+        });
+
+        let clear = crate::api::Color::new(
+            clear_color.r as f32,
+            clear_color.g as f32,
+            clear_color.b as f32,
+            clear_color.a as f32,
+        );
+
+        self.compositor.render_clipped_quads(
+            &mut encoder,
+            &render_target.view,
+            groups,
+            Some(clear),
+            0.0,
+        )?;
+
+        queue.submit(std::iter::once(encoder.finish()));
+
+        Ok(self.read_pixels())
+    }
+
+    /// Renders clipped quad groups and compares to golden.
+    pub fn render_clipped_groups_and_compare(
+        &mut self,
+        name: &str,
+        groups: &[crate::layout::ClippedQuadGroup],
+        clear_color: wgpu::Color,
+    ) -> Result<ComparisonResult, CompositorHarnessError> {
+        let pixels = self.render_clipped_groups(groups, clear_color)?;
+        self.compare_golden(name, &pixels)
+    }
+
     /// Renders with backdrop, compares to golden, and returns the comparison result.
     pub fn render_backdrop_and_compare(
         &mut self,

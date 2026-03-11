@@ -80,3 +80,6 @@ mod glass_comparison;
 
 #[path = "visual/animations.rs"]
 mod animations;
+
+#[path = "visual/alpha_masks.rs"]
+mod alpha_masks;

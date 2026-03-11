@@ -3,10 +3,10 @@
 //! Separated from style.rs to keep the main module under 1500 lines.
 
 use crate::api::style::{
-    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, Style,
-    StyleOverride, TextureId,
+    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position,
+    Style, StyleOverride, TextureId,
 };
-use crate::api::Color;
+use crate::api::{Color, Shape};
 
 // === TextureId Tests ===
 
@@ -947,4 +947,69 @@ fn ripple_default_is_none() {
     let style = Style::new();
     assert!(style.ripple_color.is_none());
     assert!(style.reveal_color.is_none());
+}
+
+// === Alpha Mask Builder Tests ===
+
+#[test]
+fn alpha_mask_default_is_none() {
+    let style = Style::new();
+    assert!(style.alpha_mask.is_none());
+}
+
+#[test]
+fn alpha_mask_feather_default_is_one() {
+    let style = Style::new();
+    assert!((style.alpha_mask_feather - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn alpha_mask_sets_shape() {
+    let style = Style::new().alpha_mask(Shape::Ellipse);
+    assert_eq!(style.alpha_mask, Some(Shape::Ellipse));
+}
+
+#[test]
+fn alpha_mask_hexagon() {
+    let style = Style::new().alpha_mask(Shape::hexagon());
+    assert!(style.alpha_mask.is_some());
+    if let Some(Shape::Polygon { count, .. }) = &style.alpha_mask {
+        assert_eq!(*count, 6);
+    } else {
+        panic!("Expected polygon shape");
+    }
+}
+
+#[test]
+fn alpha_mask_feather_sets_value() {
+    let style = Style::new().alpha_mask_feather(8.0);
+    assert!((style.alpha_mask_feather - 8.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn alpha_mask_composable_with_other_styles() {
+    let style = Style::new()
+        .width(200.0)
+        .height(200.0)
+        .background(Color::WHITE)
+        .corner_radius(16.0)
+        .alpha_mask(Shape::Ellipse)
+        .alpha_mask_feather(4.0);
+
+    assert_eq!(style.alpha_mask, Some(Shape::Ellipse));
+    assert!((style.alpha_mask_feather - 4.0).abs() < f32::EPSILON);
+    assert_eq!(style.width, Dimension::Px(200.0));
+    assert_eq!(style.background, Color::WHITE);
+    assert_eq!(style.corner_radii, [16.0; 4]);
+}
+
+#[test]
+fn alpha_mask_independent_of_clip_shape() {
+    let style = Style::new()
+        .clip_shape(Shape::Ellipse)
+        .alpha_mask(Shape::hexagon());
+
+    assert_eq!(style.clip_shape, Some(Shape::Ellipse));
+    assert!(style.alpha_mask.is_some());
+    assert_ne!(style.clip_shape, style.alpha_mask);
 }

@@ -2695,3 +2695,165 @@ fn update_overlay_animations_removes_closing_overlay_when_done() {
     // Overlay should be removed after animation completes
     assert_eq!(tree.overlay_count(), 0);
 }
+
+// === Alpha Mask Tests ===
+
+#[test]
+fn alpha_mask_region_created_from_style() {
+    use crate::api::Shape;
+
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .alpha_mask(Shape::Ellipse)
+                .alpha_mask_feather(4.0),
+        )
+        .child(View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::RED),
+        ));
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let groups = tree.generate_clipped_quads();
+    // The child quad should be in a group with an alpha mask
+    let masked = groups.iter().any(|g| g.alpha_mask.is_some());
+    assert!(masked, "Expected at least one group with alpha mask");
+
+    let mask_group = groups.iter().find(|g| g.alpha_mask.is_some()).unwrap();
+    let mask = mask_group.alpha_mask.as_ref().unwrap();
+    assert_eq!(mask.shape, Shape::Ellipse);
+    assert!((mask.feather - 4.0).abs() < f32::EPSILON);
+    assert!((mask.bounds[2] - 200.0).abs() < f32::EPSILON); // width
+    assert!((mask.bounds[3] - 200.0).abs() < f32::EPSILON); // height
+}
+
+#[test]
+fn alpha_mask_not_set_when_style_has_no_mask() {
+    let root = View::new()
+        .style(Style::new().width(200.0).height(200.0).background(Color::WHITE))
+        .child(View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::RED),
+        ));
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let groups = tree.generate_clipped_quads();
+    let masked = groups.iter().any(|g| g.alpha_mask.is_some());
+    assert!(!masked, "No group should have alpha mask when style has none");
+}
+
+#[test]
+fn alpha_mask_groups_children_separately() {
+    use crate::api::Shape;
+
+    // Parent with alpha mask, two children
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(300.0)
+                .alpha_mask(Shape::Ellipse)
+                .column(),
+        )
+        .child(View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::RED),
+        ))
+        .child(View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::BLUE),
+        ));
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let groups = tree.generate_clipped_quads();
+    // Both children should be in the same alpha-masked group
+    let mask_group = groups.iter().find(|g| g.alpha_mask.is_some());
+    assert!(mask_group.is_some());
+    assert_eq!(mask_group.unwrap().quads.len(), 2);
+}
+
+#[test]
+fn alpha_mask_preserves_corner_radii() {
+    use crate::api::Shape;
+
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .corner_radii([10.0, 20.0, 30.0, 40.0])
+                .alpha_mask(Shape::RoundedRect),
+        )
+        .child(View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::RED),
+        ));
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let groups = tree.generate_clipped_quads();
+    let mask_group = groups.iter().find(|g| g.alpha_mask.is_some()).unwrap();
+    let mask = mask_group.alpha_mask.as_ref().unwrap();
+    assert_eq!(mask.corner_radii, [10.0, 20.0, 30.0, 40.0]);
+}
+
+#[test]
+fn alpha_mask_default_feather() {
+    use crate::api::Shape;
+
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .alpha_mask(Shape::Ellipse),
+        )
+        .child(View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::RED),
+        ));
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let groups = tree.generate_clipped_quads();
+    let mask = groups.iter()
+        .find(|g| g.alpha_mask.is_some())
+        .unwrap()
+        .alpha_mask.as_ref().unwrap();
+    // Default feather is 1.0
+    assert!((mask.feather - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn view_alpha_mask_convenience_method() {
+    use crate::api::Shape;
+
+    let view = View::new()
+        .alpha_mask(Shape::Ellipse)
+        .alpha_mask_feather(6.0);
+
+    assert_eq!(view.style.alpha_mask, Some(Shape::Ellipse));
+    assert!((view.style.alpha_mask_feather - 6.0).abs() < f32::EPSILON);
+}

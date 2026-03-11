@@ -441,6 +441,37 @@ impl View {
         self
     }
 
+    /// Sets an alpha mask shape for feathered/gradient clipping of children.
+    ///
+    /// Children fade at the mask boundary instead of being sharply cut.
+    /// Use `.alpha_mask_feather(px)` to control edge softness (default 1.0px).
+    ///
+    /// For hard-edge clipping, prefer [`clip_shape`](Self::clip_shape) instead.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .alpha_mask(Shape::Ellipse)
+    ///     .alpha_mask_feather(12.0)
+    ///     .size(200.0, 200.0)
+    ///     .child(content)
+    /// ```
+    #[inline]
+    pub fn alpha_mask(mut self, shape: Shape) -> Self {
+        self.style.alpha_mask = Some(shape);
+        self
+    }
+
+    /// Sets the feather width for the alpha mask edge in logical pixels.
+    ///
+    /// Default is 1.0 (anti-aliased edge). Higher values create softer fades.
+    #[inline]
+    pub fn alpha_mask_feather(mut self, pixels: f32) -> Self {
+        self.style.alpha_mask_feather = pixels;
+        self
+    }
+
     /// Enables a Material Design-style ripple effect on pointer interaction.
     ///
     /// The ripple originates from the click/touch point and expands to fill
