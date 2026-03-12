@@ -1361,7 +1361,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         final_rgb = mix(final_rgb, uniforms.glass_tint_color.rgb, uniforms.glass_tint_color.a);
     }
 
-    return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(final_rgb, mask_alpha);
 }
 
 // Simple copy variant (no material processing, for performance)
@@ -1380,7 +1380,7 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Mix raw blur and tinted version based on tint.a (no sharp scene bleed)
     let final_rgb = mix(raw_blur, color.rgb, uniforms.tint.a);
-    return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(final_rgb, mask_alpha);
 }
 
 // Temporal material composite with adaptive vibrancy
@@ -1456,7 +1456,7 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise, use_blue_noise), color.a);
     }
 
-    // Apply border alpha and clamp to valid range
+    // Apply border alpha
     color.a *= border_alpha;
-    return clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
+    return color;
 }

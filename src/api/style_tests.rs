@@ -1041,3 +1041,44 @@ fn alpha_mask_independent_of_clip_shape() {
     assert!(style.alpha_mask.is_some());
     assert_ne!(style.clip_shape, style.alpha_mask);
 }
+
+// ==========================================================================
+// HDR Style Tests
+// ==========================================================================
+
+#[test]
+fn style_hdr_content_default_false() {
+    let style = Style::new();
+    assert!(!style.hdr_content);
+}
+
+#[test]
+fn style_hdr_content_builder() {
+    let style = Style::new().hdr_content(true);
+    assert!(style.hdr_content);
+}
+
+#[test]
+fn style_exposure_default_zero() {
+    let style = Style::new();
+    assert_eq!(style.exposure, 0.0);
+}
+
+#[test]
+fn style_exposure_builder() {
+    let style = Style::new().exposure(1.5);
+    assert_eq!(style.exposure, 1.5);
+}
+
+#[test]
+fn style_exposure_negative() {
+    let style = Style::new().exposure(-2.0);
+    assert_eq!(style.exposure, -2.0);
+}
+
+#[test]
+fn style_hdr_content_with_exposure() {
+    let style = Style::new().hdr_content(true).exposure(1.0);
+    assert!(style.hdr_content);
+    assert_eq!(style.exposure, 1.0);
+}

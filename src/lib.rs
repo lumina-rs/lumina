@@ -145,6 +145,10 @@ pub use compositor::{TextBuilder, VibrantTextConfig};
 // Pipeline pre-warming (always available)
 pub use backend::pipelines::{Pipeline, PipelineSet, PipelineSetBuilder};
 
+// HDR types (requires hdr feature)
+#[cfg(feature = "hdr")]
+pub use api::{HdrConfig, ToneMapOperator};
+
 // Engine re-exports (always available)
 pub use engine::{
     CursorPosition, DamageRegion, DamageTracker, Engine, InterpolatedQuad, InterpolatedState,

@@ -160,8 +160,6 @@ Web is a first-class target. All code must work on `wasm32-unknown-unknown`. Web
 
 **Always search before reading user-provided file paths.** Use `Glob` first—don't assume files are in project root.
 
-**The `docs/` directory is gitignored.** Don't try to commit files from it.
-
 ### Planning Features
 
 When planning changes to data structures, trace the complete flow:

@@ -673,6 +673,7 @@ impl Quad {
             flags,
             texture_layer: self.style.texture_layer,
             polygon_id,
+            exposure: self.style.exposure,
         }
         .layer(self.render_layer)
     }
@@ -782,6 +783,7 @@ impl Quad {
             flags,
             texture_layer: self.style.texture_layer,
             polygon_id: 0,
+            exposure: self.style.exposure,
         }
         .layer(self.render_layer)
     }

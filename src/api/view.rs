@@ -498,6 +498,27 @@ impl View {
         self
     }
 
+    /// Marks this view as containing HDR content.
+    ///
+    /// The compositor will preserve values > 1.0 and apply tone mapping
+    /// at the final output stage rather than clamping.
+    #[inline]
+    pub fn hdr_content(mut self, enabled: bool) -> Self {
+        self.style.hdr_content = enabled;
+        self
+    }
+
+    /// Per-view exposure adjustment in EV stops, applied as a pre-multiply
+    /// before the global tone-map pass. 0.0 = no change.
+    ///
+    /// This is a creative offset — the global `HdrConfig::exposure_ev` sets
+    /// the baseline, and this shifts relative to it.
+    #[inline]
+    pub fn exposure(mut self, ev: f32) -> Self {
+        self.style.exposure = ev;
+        self
+    }
+
     /// Enables a Material Design-style ripple effect on pointer interaction.
     ///
     /// The ripple originates from the click/touch point and expands to fill
@@ -2810,5 +2831,26 @@ mod tests {
         let tc = view.text_content.as_ref().unwrap();
         assert_eq!(tc.weight, Some(FontWeight::Bold));
         assert_eq!(tc.style, Some(FontStyle::Italic));
+    }
+
+    // HDR tests
+
+    #[test]
+    fn view_hdr_content() {
+        let view = View::new().hdr_content(true);
+        assert!(view.style.hdr_content);
+    }
+
+    #[test]
+    fn view_exposure() {
+        let view = View::new().exposure(1.5);
+        assert_eq!(view.style.exposure, 1.5);
+    }
+
+    #[test]
+    fn view_hdr_content_with_exposure() {
+        let view = View::new().hdr_content(true).exposure(2.0);
+        assert!(view.style.hdr_content);
+        assert_eq!(view.style.exposure, 2.0);
     }
 }

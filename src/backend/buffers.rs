@@ -598,7 +598,7 @@ impl QuadVertex {
 ///
 /// # Shader Locations
 ///
-/// Uses 8 shader locations (2-9), well under the 16-location limit:
+/// Uses 9 shader locations (2-10), well under the 16-location limit:
 /// - loc 2: position (Float32x3)
 /// - loc 3: size (Float32x2)
 /// - loc 4: rotation (Float32x4)
@@ -607,6 +607,7 @@ impl QuadVertex {
 /// - loc 7: color (Float32x4)
 /// - loc 8: radii (Float32x4)
 /// - loc 9: material_flags (Uint32x4)
+/// - loc 10: exposure (Float32)
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct QuadInstance {
@@ -653,6 +654,13 @@ pub struct QuadInstance {
     /// For `Shape::Polygon` and `Shape::Line`, this references the polygon data.
     /// The shape_type in `flags` determines how the data is interpreted.
     pub polygon_id: u32,
+
+    // === HDR ===
+    /// Per-instance exposure adjustment in EV stops.
+    ///
+    /// Applied as `color.rgb *= exp2(exposure)` in the fragment shader.
+    /// 0.0 = no change (identity multiply by 1.0).
+    pub exposure: f32,
 }
 
 impl Default for QuadInstance {
@@ -695,7 +703,7 @@ impl QuadInstance {
 impl QuadInstance {
     /// Vertex buffer layout for instanced rendering.
     ///
-    /// Uses 8 shader locations (2-9), well under the 16-location limit.
+    /// Uses 9 shader locations (2-10), well under the 16-location limit.
     /// Locations 0-1 are reserved for QuadVertex (position, uv).
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
@@ -743,11 +751,17 @@ impl QuadInstance {
                 offset: 76,
                 shader_location: 8,
             },
-            // material_flags [material_id, flags, reserved0, reserved1]
+            // material_flags [material_id, flags, texture_layer, polygon_id]
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Uint32x4,
                 offset: 92,
                 shader_location: 9,
+            },
+            // exposure (EV stops)
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 108,
+                shader_location: 10,
             },
         ],
     };
@@ -768,6 +782,7 @@ impl QuadInstance {
         flags: 0, // shape_type = 0 (RoundedRect)
         texture_layer: 0,
         polygon_id: 0,
+        exposure: 0.0,
     };
 
     /// Creates a new QuadInstance with default values.
@@ -1055,6 +1070,16 @@ impl QuadInstance {
         self
     }
 
+    /// Sets the per-instance exposure adjustment in EV stops.
+    ///
+    /// Applied as `color.rgb *= exp2(exposure)` in the fragment shader.
+    /// 0.0 = no change.
+    #[inline]
+    pub const fn with_exposure(mut self, ev: f32) -> Self {
+        self.exposure = ev;
+        self
+    }
+
     // =========================================================================
     // Builder Methods - Shape
     // =========================================================================
@@ -1162,6 +1187,7 @@ impl QuadInstance {
             flags: self.flags,
             texture_layer: self.texture_layer,
             polygon_id: self.polygon_id,
+            exposure: self.exposure,
         }
     }
 }
@@ -1504,8 +1530,8 @@ mod tests {
 
     #[test]
     fn quad_instance_size_matches_expected() {
-        // QuadInstance should be 108 bytes (27 f32 values)
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 108);
+        // QuadInstance should be 112 bytes (28 f32 values)
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 112);
     }
 
     #[test]
@@ -1529,6 +1555,35 @@ mod tests {
     fn quad_instance_polygon_id_accessor() {
         let instance = QuadInstance::new().with_polygon(42);
         assert_eq!(instance.polygon_id, 42);
+    }
+
+    // ==========================================================================
+    // QuadInstance Exposure Tests
+    // ==========================================================================
+
+    #[test]
+    fn quad_instance_exposure_default_zero() {
+        let instance = QuadInstance::new();
+        assert_eq!(instance.exposure, 0.0);
+    }
+
+    #[test]
+    fn quad_instance_with_exposure() {
+        let instance = QuadInstance::new().with_exposure(1.5);
+        assert_eq!(instance.exposure, 1.5);
+    }
+
+    #[test]
+    fn quad_instance_exposure_negative() {
+        let instance = QuadInstance::new().with_exposure(-2.0);
+        assert_eq!(instance.exposure, -2.0);
+    }
+
+    #[test]
+    fn quad_instance_scaled_preserves_exposure() {
+        let instance = QuadInstance::new().with_exposure(1.5);
+        let scaled = instance.scaled(2.0);
+        assert_eq!(scaled.exposure, 1.5);
     }
 
     // ==========================================================================

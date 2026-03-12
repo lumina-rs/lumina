@@ -40,6 +40,9 @@ mod sdf;
 mod text;
 mod vibrant_text;
 
+#[cfg(feature = "hdr")]
+mod tonemap;
+
 #[cfg(feature = "text-sdf")]
 mod sdf_text;
 
@@ -57,6 +60,9 @@ pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
 pub use sdf::{SdfFrameUniforms, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
+
+#[cfg(feature = "hdr")]
+pub use tonemap::{TonemapParams, TonemapPipeline, TonemapUniforms};
 
 #[cfg(feature = "text-sdf")]
 pub use sdf_text::{SdfTextPipeline, SdfTextUniforms};

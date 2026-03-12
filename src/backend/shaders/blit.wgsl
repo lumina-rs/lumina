@@ -145,7 +145,7 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
     let raw = color.rgb;
     color = vec4(color.rgb * uniforms.tint.rgb, color.a);
     let final_rgb = mix(raw, color.rgb, uniforms.tint.a);
-    return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(final_rgb, mask_alpha);
 }
 
 // Alpha blend composite: source over destination
@@ -162,7 +162,7 @@ fn fs_composite(in: VertexOutput) -> @location(0) vec4<f32> {
     let raw = color.rgb;
     color = vec4(color.rgb * uniforms.tint.rgb, color.a);
     let final_rgb = mix(raw, color.rgb, uniforms.tint.a);
-    return clamp(vec4<f32>(final_rgb, mask_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(final_rgb, mask_alpha);
 }
 
 // =============================================================================
@@ -203,5 +203,5 @@ fn fs_masked_blit(in: VertexOutput) -> @location(0) vec4<f32> {
     let tinted = source_color.rgb * uniforms.tint.rgb;
     let final_rgb = mix(source_color.rgb, tinted, uniforms.tint.a);
 
-    return clamp(vec4<f32>(final_rgb, final_alpha), vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(final_rgb, final_alpha);
 }

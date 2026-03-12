@@ -133,7 +133,10 @@ struct InstanceInput {
     @location(8) radii: vec4<f32>,            // corner radii [tl, tr, br, bl]
 
     // Material reference and texture array support
-    @location(9) material_flags: vec4<u32>,   // [material_id, flags, texture_layer, reserved]
+    @location(9) material_flags: vec4<u32>,   // [material_id, flags, texture_layer, polygon_id]
+
+    // HDR: per-instance exposure in EV stops (0.0 = no change)
+    @location(10) exposure: f32,
 }
 
 struct VertexOutput {
@@ -149,6 +152,8 @@ struct VertexOutput {
     @location(7) @interpolate(flat) shape_type: u32,      // 0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line
     @location(8) @interpolate(flat) polygon_id: u32,      // Index into polygons storage buffer
     @location(9) @interpolate(flat) vertex_count: u32,    // Number of vertices (for polygons)
+    // HDR: per-instance exposure in EV stops
+    @location(10) exposure: f32,
 }
 
 // Per-frame uniforms - viewport, time, cursor, and debug data
@@ -351,6 +356,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.shape_type = flags & 0xFFu;
     out.polygon_id = instance.material_flags.w;
     out.vertex_count = (flags >> 16u) & 0xFFu;
+
+    // Pass through HDR exposure
+    out.exposure = instance.exposure;
 
     return out;
 }
@@ -1674,6 +1682,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
         let reveal_overlay = vec4<f32>(mat.reveal_color.rgb, mat.reveal_color.a * reveal_a);
         result = blend_over(result, reveal_overlay);
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Per-view exposure adjustment (HDR)
+    // -------------------------------------------------------------------------
+    // Applied as exp2(ev) multiply: 0.0 EV = ×1.0 (no-op), +1.0 EV = ×2.0,
+    // -1.0 EV = ×0.5. Only touches RGB; alpha is unchanged.
+    if in.exposure != 0.0 {
+        result = vec4<f32>(result.rgb * exp2(in.exposure), result.a);
     }
 
     // -------------------------------------------------------------------------
