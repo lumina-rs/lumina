@@ -372,6 +372,16 @@ impl Quad {
         self
     }
 
+    /// Sets an inline material for advanced optical effects.
+    ///
+    /// Delegates to [`Style::with_material()`]. The material is auto-registered
+    /// with the compositor during quad conversion.
+    #[inline]
+    pub fn with_material(mut self, material: crate::Material) -> Self {
+        self.style = self.style.with_material(material);
+        self
+    }
+
     /// Sets an explicit material ID (bypasses automatic material registration).
     #[inline]
     pub fn material(mut self, id: u32) -> Self {
@@ -633,7 +643,12 @@ impl Quad {
 
         // Build flags: shape_type (bits 0-7), backdrop (bit 8), vertex_count (bits 16-23)
         let mut flags = self.style.shape.shape_type_id() as u32;
-        if self.style.backdrop {
+
+        // Backdrop flag: set when blur is requested OR when displacement needs
+        // the composite pass (displacement runs in material.wgsl).
+        let has_displacement = self.style.inline_material.as_ref()
+            .is_some_and(|m| m.has_displacement());
+        if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
         }
         // Set vertex count for polygon shapes
@@ -741,7 +756,9 @@ impl Quad {
         };
 
         let mut flags = self.style.shape.shape_type_id() as u32;
-        if self.style.backdrop {
+        let has_displacement = self.style.inline_material.as_ref()
+            .is_some_and(|m| m.has_displacement());
+        if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
         }
         let vertex_count = self.style.shape.vertex_count();

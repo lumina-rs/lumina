@@ -1567,6 +1567,14 @@ impl Material {
             .dynamic_lighting(LightingMode::Animated, 0.25)
     }
 
+    /// Returns true if this material uses UV displacement effects.
+    ///
+    /// Displacement requires the compositor's composite pass to run,
+    /// so quads with displacement need the backdrop flag set.
+    pub fn has_displacement(&self) -> bool {
+        self.inner.displacement_shape != 0
+    }
+
     /// Converts the builder to the GPU representation.
     pub fn build(self) -> QuadMaterial {
         self.inner
@@ -1844,6 +1852,24 @@ impl MaterialCache {
     pub fn add_unique(&mut self, material: QuadMaterial) -> u32 {
         self.misses += 1;
         self.buffer.add(material)
+    }
+
+    /// Updates an existing material in-place. Returns `false` if the ID is out of bounds.
+    ///
+    /// Use this for per-frame animation of material properties. The material ID
+    /// remains stable so Quads referencing it update automatically on next render.
+    pub fn update(&mut self, id: u32, material: QuadMaterial) -> bool {
+        if self.buffer.get(id).is_some() {
+            self.buffer.update(id, material);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the material at the given ID, if it exists.
+    pub fn get(&self, id: u32) -> Option<&QuadMaterial> {
+        self.buffer.get(id)
     }
 
     /// Syncs underlying buffer to GPU.

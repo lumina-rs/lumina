@@ -1520,7 +1520,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var surface_normal = vec2<f32>(0.0, -1.0);
     var effective_light_pos = vec2<f32>(0.5, 0.0);
 
-    if mat.inset_intensity > 0.0 || mat.specular_intensity > 0.0 {
+    if mat.inset_intensity > 0.0 || mat.specular_intensity > 0.0 || mat.fresnel_intensity > 0.0 || mat.lighting_mode != 0u {
         surface_normal = calculate_surface_normal(
             skewed_pos,
             half_size,
@@ -1590,15 +1590,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // -------------------------------------------------------------------------
     // 5. Specular Highlight (top layer, rendered on shape surface)
     // -------------------------------------------------------------------------
-    if mat.specular_intensity > 0.0 {
+    if mat.specular_intensity > 0.0 || mat.fresnel_intensity > 0.0 || mat.lighting_mode != 0u {
+        // When only fresnel or dynamic lighting is set without explicit specular,
+        // use sensible defaults so the effect is visible.
+        let effective_specular = select(mat.specular_intensity, 0.3, mat.specular_intensity == 0.0);
+        let effective_power = select(mat.specular_power, 16.0, mat.specular_power == 0.0);
+
         // Surface normal and light position already computed in step 2b
         let spec = calculate_specular(
             surface_normal,
             effective_light_pos,
             in.local_pos,
             in.size,
-            mat.specular_intensity,
-            mat.specular_power,
+            effective_specular,
+            effective_power,
             mat.fresnel_intensity
         );
 

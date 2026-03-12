@@ -393,9 +393,11 @@ impl Compositor {
             let has_flag_backdrop = quad.has_backdrop();
 
             if has_material_backdrop || has_flag_backdrop {
-                // This quad has backdrop blur - extract region and add to foreground
-                let config = if has_material_backdrop {
-                    crate::compositor::BackdropConfig::from_material(material.unwrap())
+                // This quad needs the composite pass — extract region and add to foreground.
+                // Always prefer material-derived config so displacement/vibrancy fields
+                // are captured even when backdrop_blur_enabled is 0.
+                let config = if let Some(mat) = material {
+                    crate::compositor::BackdropConfig::from_material(mat)
                 } else {
                     self.state.backdrop_config
                 };

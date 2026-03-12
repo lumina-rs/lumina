@@ -1554,6 +1554,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
         self.render_overlays(tree, &mut quads, viewport_w, viewport_h, false);
 
+        // Merge any previously set explicit quads (from .quads() call)
+        if let Some(explicit) = self.quads.take() {
+            let mut combined = Vec::with_capacity(explicit.len() + quads.len());
+            combined.extend_from_slice(explicit);
+            combined.extend(quads);
+            quads = combined;
+        }
+
         self.view_tree_quads = Some(quads);
         self
     }
@@ -1608,6 +1616,15 @@ impl<'r, 'window> Frame<'r, 'window> {
             let focused = self.renderer.interaction_state.focused()
                 .and_then(|key| tree.find_view_by_key(key));
             bridge.update(tree, focused);
+        }
+
+        // Merge any previously set explicit quads (from .quads() call) so that
+        // the pattern `.quads(&bg).animated_view_tree(&mut tree)` works correctly.
+        if let Some(explicit) = self.quads.take() {
+            let mut combined = Vec::with_capacity(explicit.len() + quads.len());
+            combined.extend_from_slice(explicit);
+            combined.extend(quads);
+            quads = combined;
         }
 
         self.view_tree_quads = Some(quads);
