@@ -1,18 +1,25 @@
 # Masks Implementation Plan
 
-**Status:** Phase 1 (alpha shape masking) COMPLETE via `alpha_mask: Option<Shape>` on Style + RTT compositing. Phase 2 (texture masks, stencil nesting) NOT STARTED. Phase 3 (view-masking-view) NOT STARTED.
+**Status:** Phase 1 (shape-based alpha masking) COMPLETE. Phase 2 (texture masks) NOT STARTED. Phase 3 (nested stencil masks) NOT STARTED. Phase 4 (view-masking-view) NOT STARTED.
 
-**What's done:** Shape-based alpha masking with feathering, inherited by children, golden tests in `tests/visual/alpha_masks.rs`. Consolidated from `MASKING_IMPLEMENTATION_PLAN.md` (arbitrary style masking proposal).
+**What's done:** Shape-based alpha masking with feathering via `alpha_mask: Option<Shape>` on Style + RTT compositing, inherited by children, golden tests in `tests/visual/alpha_masks.rs`, demos in `examples/effects/alpha_mask_demo.rs` and `examples/effects/clip_shape_demo.rs`.
 
 ## Overview
 
-This document outlines the implementation plan for texture-based masks in Lumina. Masks allow using a texture's alpha (or luminance) channel to control another element's visibility.
+Lumina supports three masking strategies, each suited to different use cases:
 
-**Scope:** This plan covers texture-based masks only. Geometric clipping (similar to CSS `clip-path`) is a separate feature that would use SDF path rendering.
+| Strategy | API | Mechanism | Edge Quality | Cost |
+|----------|-----|-----------|-------------|------|
+| **Scissor clip** | `overflow: Hidden` | Hardware scissor rect | Hard, axis-aligned | Free |
+| **Shape clip** | `clip_shape(Shape)` | Stencil buffer SDF | Hard, arbitrary shape | Cheap (stencil pass) |
+| **Shape alpha mask** | `alpha_mask(Shape)` | RTT + R8 mask compositing | Soft/feathered | Moderate (offscreen) |
+| **Texture mask** | `texture_mask(TextureId)` | MaterialBuffer + shader sampling | Texture-defined | Cheap (1 sample/frag) |
+
+This plan covers **Phase 2: texture-based masks** — using a texture's alpha (or luminance) channel to control element visibility. Geometric clipping (CSS `clip-path` style) is handled by the existing `clip_shape` infrastructure.
 
 ## Design Decisions
 
-The following decisions were made after reviewing Core Animation, CSS, SwiftUI, and Flutter implementations:
+Reviewed against Core Animation, CSS `mask-image`, SwiftUI `.mask()`, and Flutter `ShaderMask`:
 
 ### 1. Mask Coordinate Space: Independent Control
 
@@ -20,66 +27,80 @@ Masks have their own positioning/sizing, independent of the element's texture. T
 
 ### 2. Mask Animation: Supported (No Special API)
 
-Masks animate through the existing animation system. Users update `MaskConfig` fields (offset, texture ID) like any other style property. No mask-specific animation API needed.
+Masks animate through the existing animation system. Users update `TextureMaskConfig` fields (offset, texture ID) like any other style property. No mask-specific animation API needed.
 
-### 3. Nested Masks: Stencil Reference Values (Limit 8)
+### 3. Mask Softness: Blur Radius (Core Animation Model)
 
-Nested stencil masks use incrementing reference values (1-8). Exceeds practical UI needs (typical depth: 3-4 levels). Returns clear error if exceeded.
+Soft edges via `blur_radius` on `TextureMaskConfig`, matching how Core Animation applies filters to mask layers. Only pays blur cost when `blur_radius > 0`. Blur radius is clamped to `0.0..=64.0` to prevent excessive GPU work.
 
-### 4. Mask Softness: Blur Radius (Core Animation Model)
+### 4. Mask Modes: Alpha and Luminance
 
-Soft edges via `blur_radius` on `MaskConfig`, matching how Core Animation applies filters to mask layers. Only pays blur cost when `blur_radius > 0`.
+Supports both alpha masks (default) and luminance masks (use brightness as alpha), matching CSS `mask-mode`. Luminance uses the sRGB Rec. 709 formula: `0.2126*R + 0.7152*G + 0.0722*B`.
 
-### 5. Mask Modes: Alpha and Luminance
-
-Supports both alpha masks (default) and luminance masks (use brightness as alpha), matching CSS `mask-mode`. Luminance enables grayscale images as masks.
-
-### 6. Effect Interaction Order
+### 5. Effect Interaction Order
 
 - Mask applies to content
 - Shadow follows masked shape (not clipped rectangular)
 - Border clips inside mask
 - Backdrop blur clips to masked region
 
-### 7. API Placement: On Style
+### 6. API Placement: On Style
 
-Mask is a style property, not a wrapper/modifier. Matches CSS model and our flat-structure API design standards.
+Mask is a style property, not a wrapper/modifier. Matches CSS model and our flat-structure API design. Named `texture_mask` to distinguish from the existing shape-based `alpha_mask`.
 
-### 8. Single Mask Per Element (Future-Compatible)
+### 7. Single Mask Per Element (Future-Compatible)
 
-Initial implementation supports one mask. API is designed so `masks(&[...])` can be added later without breaking changes.
+Initial implementation supports one mask. API is designed so `texture_masks(&[...])` can be added later without breaking changes.
+
+### 8. Data Lives in MaterialBuffer (Not Vertex Attributes)
+
+Mask configuration is stored in `QuadMaterial` (GPU storage buffer), not as vertex attributes. This follows the established pattern — every other effect (border, shadow, gradient, backdrop blur, optical effects, ripples, reveal) already lives in `QuadMaterial`. No new pipeline or instance type is needed.
+
+**Why not vertex attributes?** QuadInstance uses 8 of 16 locations (2-9). While there's room, the MaterialBuffer pattern is the correct architectural choice:
+- All other per-quad effect data already lives there
+- No shader/pipeline duplication needed
+- All effects compose naturally (texture mask + gradient + shadow = just works)
+- Zero overhead for non-masked quads (`mask_texture_id == 0` → skip)
 
 ## Current Infrastructure
 
-### Stencil Buffer Support (Already Implemented)
+### Shape-Based Masking (Phase 1 — Complete)
 
-Lumina already has stencil buffer infrastructure:
-
-- **`StencilMode` enum** in `src/backend/pipelines/sdf.rs`:
-  - `Disabled` (default)
-  - `Write { reference: u8 }` - writes to stencil buffer
-  - `Test { reference: u8, compare: StencilCompare }` - tests against stencil
-
-- **`StencilCompare` enum** with full comparison support
-
-- **`SdfStencilPipeline`** - stencil-enabled pipeline variant
-
+- **`alpha_mask: Option<Shape>`** on `Style` — feathered SDF masking via RTT compositing
+- **`clip_shape: Option<Shape>`** on `Style` — hard-edge stencil-based clipping
+- **`AlphaMaskRegion`** / **`ClipRegion`** / **`ClippedQuadGroup`** in `src/layout/types.rs`
+- **`MaskedBlitPipeline`** in `src/backend/pipelines/blit.rs` — composites RTT through mask
+- **`AlphaMaskTargetPool`** in `src/compositor/resources.rs` — paired RTT + R8 textures
+- **`SdfStencilPipeline`** / **`SdfMaskWritePipeline`** — stencil and mask write variants
 - **`DepthStencilBuffer`** in `src/backend/render_targets.rs`
 
-### QuadInstance Structure
+### QuadInstance Structure (108 bytes, 8 locations)
 
-Current `QuadInstance` (184 bytes) uses **all 16 vertex attribute locations** (wgpu limit: locations 0-15, with 0-1 reserved for QuadVertex). This means:
+```
+loc 2: position     [f32; 3]   — x, y, z
+loc 3: size         [f32; 2]   — width, height
+loc 4: rotation     [f32; 4]   — quaternion
+loc 5: scale        [f32; 3]   — sx, sy, sz
+loc 6: origin       [f32; 3]   — transform origin
+loc 7: color        [f32; 4]   — rgba
+loc 8: radii        [f32; 4]   — corner radii
+loc 9: material_flags [u32; 4] — material_id, flags, texture_layer, polygon_id
+```
 
-- ❌ Cannot add new fields to `QuadInstance` without exceeding the limit
-- ❌ Cannot repurpose unused slots (e.g., `texture_params[3]`) for mask data without violating API design standards
-- ✅ Must use a separate `MaskedQuadInstance` type with its own pipeline (see Phase 1B)
+**8 locations free (10-15).** No vertex attribute pressure — but mask data belongs in MaterialBuffer regardless.
+
+### QuadMaterial (480 bytes, storage buffer)
+
+Contains: border, shadow, gradient, style transforms, texture, backdrop blur, optical effects (specular, surface, inset, fresnel), dynamic lighting, corner smoothing, UV displacement, glass fill/tint, ripples, reveal highlight.
+
+Mask fields will extend this struct.
 
 ## API Design
 
 ### Core Types
 
 ```rust
-/// How the mask fits within element bounds.
+/// How the mask texture fits within element bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum MaskFit {
     /// Stretch to fill element bounds exactly (may distort aspect ratio).
@@ -89,7 +110,7 @@ pub enum MaskFit {
     Cover,
     /// Scale to fit inside element, letterboxing if needed.
     Contain,
-    /// Use mask's natural size, no scaling.
+    /// Use mask's natural size, no scaling. Excess is clipped to element bounds.
     None,
 }
 
@@ -100,13 +121,17 @@ pub enum MaskMode {
     #[default]
     Alpha,
     /// Use the mask texture's luminance (brightness) as alpha.
-    /// Luminance = 0.2126*R + 0.7152*G + 0.0722*B
+    /// Luminance = 0.2126*R + 0.7152*G + 0.0722*B (sRGB Rec. 709)
     Luminance,
 }
 
-/// Full mask configuration.
+/// Configuration for texture-based masking.
+///
+/// Controls how a texture is used to mask (clip) an element's visibility.
+/// Where the mask is opaque, the element is visible; where transparent,
+/// the element is hidden.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MaskConfig {
+pub struct TextureMaskConfig {
     /// The mask texture ID.
     pub texture: TextureId,
     /// How the mask fits within element bounds.
@@ -115,14 +140,14 @@ pub struct MaskConfig {
     pub offset: (f32, f32),
     /// Whether to invert the mask (render where mask is transparent).
     pub invert: bool,
-    /// Blur radius applied to mask before masking. 0.0 = sharp edges.
-    /// Matches Core Animation's filter-on-mask behavior.
+    /// Blur radius applied to mask texture before masking. 0.0 = sharp edges.
+    /// Clamped to 0.0..=64.0.
     pub blur_radius: f32,
     /// How to interpret the mask texture.
     pub mode: MaskMode,
 }
 
-impl Default for MaskConfig {
+impl Default for TextureMaskConfig {
     fn default() -> Self {
         Self {
             texture: TextureId::NONE,
@@ -135,7 +160,10 @@ impl Default for MaskConfig {
     }
 }
 
-impl MaskConfig {
+/// Maximum blur radius for mask textures (prevents excessive GPU work).
+pub const MAX_MASK_BLUR_RADIUS: f32 = 64.0;
+
+impl TextureMaskConfig {
     pub const fn new(texture: TextureId) -> Self {
         Self {
             texture,
@@ -162,8 +190,9 @@ impl MaskConfig {
         self
     }
 
-    pub const fn blur(mut self, radius: f32) -> Self {
-        self.blur_radius = radius;
+    /// Sets blur radius, clamped to 0.0..=64.0.
+    pub fn blur(mut self, radius: f32) -> Self {
+        self.blur_radius = radius.clamp(0.0, MAX_MASK_BLUR_RADIUS);
         self
     }
 
@@ -178,42 +207,41 @@ impl MaskConfig {
 
 ```rust
 impl Style {
-    /// Sets a mask texture with default settings (fill, no blur, alpha mode).
+    /// Sets a texture mask with default settings (fill, no blur, alpha mode).
     ///
     /// The mask texture's alpha channel determines element visibility.
     /// Where the mask is opaque, the element is visible; where transparent,
     /// the element is clipped.
     ///
+    /// For shape-based masking with feathered edges, see [`alpha_mask`](Self::alpha_mask).
+    /// For hard-edge shape clipping, see [`clip_shape`](Self::clip_shape).
+    ///
     /// # Example
     ///
-    /// ```
-    /// use lumina::{Style, Color};
-    ///
+    /// ```ignore
     /// let style = Style::new()
     ///     .background(Color::RED)
-    ///     .mask(circular_mask_texture);
+    ///     .texture_mask(circular_mask_texture);
     /// ```
-    pub const fn mask(mut self, texture: TextureId) -> Self {
-        self.mask_config = Some(MaskConfig::new(texture));
+    pub const fn texture_mask(mut self, texture: TextureId) -> Self {
+        self.texture_mask_config = Some(TextureMaskConfig::new(texture));
         self
     }
 
-    /// Sets a mask with full configuration.
+    /// Sets a texture mask with full configuration.
     ///
     /// # Example
     ///
-    /// ```
-    /// use lumina::{Style, MaskConfig, MaskFit, MaskMode};
-    ///
+    /// ```ignore
     /// let style = Style::new()
     ///     .background(gradient)
-    ///     .mask_config(MaskConfig::new(grunge_texture)
+    ///     .texture_mask_config(TextureMaskConfig::new(grunge_texture)
     ///         .fit(MaskFit::Cover)
     ///         .blur(4.0)
     ///         .luminance());
     /// ```
-    pub const fn mask_config(mut self, config: MaskConfig) -> Self {
-        self.mask_config = Some(config);
+    pub const fn texture_mask_config(mut self, config: TextureMaskConfig) -> Self {
+        self.texture_mask_config = Some(config);
         self
     }
 }
@@ -226,133 +254,217 @@ impl Style {
 View::new()
     .size(100.0, 100.0)
     .background(avatar_image)
-    .mask(circle_texture)
+    .texture_mask(circle_texture)
 
 // Soft vignette using luminance mask
 View::new()
     .size(800.0, 600.0)
     .background(photo)
-    .mask_config(MaskConfig::new(radial_gradient)
+    .texture_mask_config(TextureMaskConfig::new(radial_gradient)
         .luminance()
         .blur(20.0))
 
 // Reveal animation (offset animates over time)
 View::new()
     .background(content)
-    .mask_config(MaskConfig::new(wipe_mask)
+    .texture_mask_config(TextureMaskConfig::new(wipe_mask)
         .offset(reveal_offset, 0.0))
 
 // Inverted mask (punch a hole)
 View::new()
     .background(frosted_glass)
-    .mask_config(MaskConfig::new(circle_texture)
+    .texture_mask_config(TextureMaskConfig::new(circle_texture)
         .invert())
+
+// Texture mask + gradient + shadow all compose naturally
+View::new()
+    .background(Color::RED)
+    .gradient(Gradient::linear(Color::BLUE, Color::GREEN))
+    .shadow(8.0)
+    .texture_mask(star_texture)
+```
+
+### Masking Strategy Cheat Sheet
+
+```rust
+// Hard circle clip (stencil, no offscreen cost)
+Style::new().clip_shape(Shape::Ellipse)
+
+// Soft circle mask with feathered edge (RTT, SDF-based)
+Style::new().alpha_mask(Shape::Ellipse).alpha_mask_feather(8.0)
+
+// Texture-defined mask (fragment shader, image-based)
+Style::new().texture_mask(grunge_texture_id)
 ```
 
 ## Implementation Phases
 
-### Phase 1: Texture-Based Masks
+### Phase 2: Texture-Based Masks
 
-**Goal:** Basic texture masking with full MaskConfig support.
+**Goal:** Image-driven masking via MaterialBuffer + SDF shader sampling.
 
-#### 1A: API Types
-- Add `MaskFit`, `MaskMode`, `MaskConfig` to `src/api/`
-- Add `mask_config: Option<MaskConfig>` to `Style`
-- Add `mask()` and `mask_config()` builder methods
+#### 2A: API Types
+
+- Add `MaskFit`, `MaskMode`, `TextureMaskConfig` to `src/api/mask.rs`
+- Add `texture_mask_config: Option<TextureMaskConfig>` to `Style`
+- Add `texture_mask()` and `texture_mask_config()` builder methods
 - Re-export from `src/lib.rs`
 
-#### 1B: MaskedQuadInstance Type + Pipeline
+#### 2B: MaterialBuffer Extension
 
-**Constraint:** `QuadInstance` uses all 16 vertex attribute locations (wgpu limit). We cannot add fields to it without violating API design standards (no field repurposing hacks).
-
-**Solution:** Create a separate `MaskedQuadInstance` type with its own pipeline.
+Add mask fields to `QuadMaterial` (Rust) and `QuadMaterial` (WGSL):
 
 ```rust
-/// Instance data for a masked quad.
-///
-/// This extends QuadInstance with mask-specific fields. Used only when
-/// a Style has `mask_config` set. Elements without masks use the standard
-/// QuadInstance for zero overhead.
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-#[repr(C)]
-pub struct MaskedQuadInstance {
-    // Core quad fields (subset of QuadInstance - 136 bytes)
-    pub position: [f32; 2],
-    pub size: [f32; 2],
-    pub color: Color,
-    pub radii: [f32; 4],
-    pub border_shadow_sizes: [f32; 2],
-    pub border_color: Color,
-    pub shadow_color: Color,
-    pub shadow_offset: [f32; 2],
-    pub transform_style: [f32; 4],
-    pub texture_params: [f32; 4],
-    pub transform_origin: [f32; 2],
-
-    // Mask fields (32 bytes)
-    /// [mask_texture_id, fit_mode, offset_x, offset_y]
-    pub mask_params: [f32; 4],
-    /// [invert, mode, blur_radius, _reserved]
-    pub mask_config: [f32; 4],
-}
+// In QuadMaterial — appended after reveal_color
+// === Texture Mask (mask_texture_id 0 = disabled) ===
+/// Mask texture ID. 0 = no mask.
+pub mask_texture_id: u32,
+/// Mask mode: 0 = Alpha, 1 = Luminance.
+pub mask_mode: u32,
+/// Mask fit: 0 = Fill, 1 = Cover, 2 = Contain, 3 = None.
+pub mask_fit: u32,
+/// Mask invert: 0 = normal, 1 = inverted.
+pub mask_invert: u32,
+/// Mask offset [x, y] in logical pixels.
+pub mask_offset: [f32; 2],
+/// Mask blur radius. 0.0 = sharp edges. Max 64.0.
+pub mask_blur_radius: f32,
+/// Padding for GPU alignment.
+pub _pad_mask: f32,
 ```
 
-**Location budget:** Uses 13 of 16 locations (2-14), leaving location 15 free for future use.
-
-**Trade-offs:**
-- ✅ Clean API, no packing hacks
-- ✅ Non-masked quads pay zero overhead
-- ✅ Mask fields have dedicated, documented purpose
-- ✅ Full transform support (rotation, skew, custom origin)
-- ⚠️ Separate render pass for masked elements
-- ⚠️ Gradient fields omitted (masked elements use solid/textured backgrounds)
-
-**Implementation:**
-- Add `MaskedQuadInstance` to `src/backend/buffers.rs`
-- Create `sdf_masked.wgsl` shader with mask sampling logic
-- Add `SdfMaskedPipeline` to `src/backend/pipelines/`
-- Compositor sorts quads: non-masked → standard pipeline, masked → masked pipeline
-- Both pipelines share texture atlas bindings
-
-#### 1C: Shader Implementation
 ```wgsl
-// In fragment shader, after computing base alpha
-if (has_mask) {
-    let mask_uv = compute_mask_uv(position, mask_fit, mask_offset, element_bounds);
-    let mask_sample = textureSample(mask_atlas, mask_sampler, mask_uv);
+// In WGSL QuadMaterial struct — appended after reveal_color
+// Texture mask (mask_texture_id 0 = disabled)
+mask_texture_id: u32,
+mask_mode: u32,       // 0=alpha, 1=luminance
+mask_fit: u32,        // 0=fill, 1=cover, 2=contain, 3=none
+mask_invert: u32,     // 0=normal, 1=inverted
+mask_offset_x: f32,
+mask_offset_y: f32,
+mask_blur_radius: f32,
+_pad_mask: f32,
+```
 
-    // Select alpha or luminance mode
-    let mask_value = select(
-        mask_sample.a,
-        dot(mask_sample.rgb, vec3(0.2126, 0.7152, 0.0722)),
-        mask_mode == LUMINANCE
+**Size impact:** QuadMaterial grows from 480 → 512 bytes (clean power-of-two). Update `QUAD_MATERIAL_WGSL_SIZE` constant accordingly.
+
+**Why this is correct:**
+- Follows the established `material_id → QuadMaterial` storage buffer pattern
+- All other effects (border, shadow, gradient, backdrop, optical, ripples, reveal) live here
+- No new pipeline, no new instance type, no shader duplication
+- All effects compose naturally — masked quads still get gradients, shadows, etc.
+- Zero overhead for non-masked quads (`mask_texture_id == 0`)
+
+#### 2C: Shader Implementation
+
+**Critical: WGSL uniform control flow.** `textureSample` cannot appear inside branches that depend on per-fragment data. All samples must be unconditional.
+
+```wgsl
+// Mask UV calculation (called for every fragment — branchless)
+fn compute_mask_uv(local_uv: vec2<f32>, fit: u32, offset: vec2<f32>,
+                   quad_size: vec2<f32>, mask_size: vec2<f32>) -> vec2<f32> {
+    // Fill: local_uv maps directly (stretch to fit)
+    var uv = local_uv;
+
+    // Cover: scale to fill, crop excess (preserve aspect ratio)
+    let aspect_quad = quad_size.x / quad_size.y;
+    let aspect_mask = mask_size.x / mask_size.y;
+    let cover_scale = select(
+        vec2<f32>(1.0, aspect_quad / aspect_mask),
+        vec2<f32>(aspect_mask / aspect_quad, 1.0),
+        aspect_quad > aspect_mask
     );
+    let cover_uv = (local_uv - 0.5) * cover_scale + 0.5;
 
-    // Apply inversion
-    let final_mask = select(mask_value, 1.0 - mask_value, mask_invert);
+    // Contain: scale to fit inside, letterbox (preserve aspect ratio)
+    let contain_scale = select(
+        vec2<f32>(aspect_mask / aspect_quad, 1.0),
+        vec2<f32>(1.0, aspect_quad / aspect_mask),
+        aspect_quad > aspect_mask
+    );
+    let contain_uv = (local_uv - 0.5) * contain_scale + 0.5;
 
-    alpha *= final_mask;
+    // None: natural size (mask pixels map 1:1 to element pixels)
+    let none_uv = local_uv * quad_size / mask_size;
+
+    // Select fit mode branchlessly
+    uv = select(uv, cover_uv, fit == 1u);
+    uv = select(uv, contain_uv, fit == 2u);
+    uv = select(uv, none_uv, fit == 3u);
+
+    // Apply offset (normalized to element bounds)
+    uv += offset / quad_size;
+
+    return uv;
+}
+
+// In fragment shader main, after computing base SDF alpha:
+
+// --- Texture mask sampling (unconditional for WGSL safety) ---
+let mask_offset = vec2<f32>(mat.mask_offset_x, mat.mask_offset_y);
+let mask_uv = compute_mask_uv(local_uv, mat.mask_fit, mask_offset, size, size);
+let mask_sample = textureSample(texture_atlas, texture_sampler, mask_uv);
+
+// Compute mask value: alpha or luminance (sRGB Rec. 709)
+let mask_lum = dot(mask_sample.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+let mask_raw = select(mask_sample.a, mask_lum, mat.mask_mode == 1u);
+
+// Apply inversion
+let mask_value = select(mask_raw, 1.0 - mask_raw, mat.mask_invert == 1u);
+
+// Apply only when mask is active (identity = 1.0 when disabled)
+let mask_factor = select(1.0, mask_value, mat.mask_texture_id > 0u);
+alpha *= mask_factor;
+```
+
+**Note on `textureSample` placement:** The sample uses `texture_atlas` which is already bound. The mask texture is loaded into the texture atlas alongside content textures, referenced by `mask_texture_id`. The sample is always executed but its result is discarded when `mask_texture_id == 0`.
+
+#### 2D: Mask Blur Support
+
+When `blur_radius > 0`, the compositor routes through the existing `AlphaMaskTargetPool`:
+
+1. Render mask texture to temporary R8 texture
+2. Apply existing blur pipeline to the R8 texture
+3. Use blurred R8 result as the mask source
+4. Cache blurred masks when mask texture + blur_radius are unchanged between frames
+
+When `blur_radius == 0`, the mask is sampled directly in the SDF fragment shader — no extra passes.
+
+#### 2E: Style → QuadMaterial Translation
+
+In the layout/compositor path that builds `QuadMaterial` from `Style`:
+
+```rust
+// When building QuadMaterial from Style
+if let Some(ref mask_config) = style.texture_mask_config {
+    material.mask_texture_id = mask_config.texture.0;
+    material.mask_mode = mask_config.mode as u32;
+    material.mask_fit = mask_config.fit as u32;
+    material.mask_invert = if mask_config.invert { 1 } else { 0 };
+    material.mask_offset = [mask_config.offset.0, mask_config.offset.1];
+    material.mask_blur_radius = mask_config.blur_radius;
 }
 ```
 
-#### 1D: Mask Blur Support
-- When `blur_radius > 0`, render mask to temporary texture and blur
-- Use existing blur pipeline infrastructure
-- Cache blurred masks when static
+#### 2F: Golden Tests
 
-#### 1E: Golden Tests
-- `mask_circular_clip` - basic alpha masking
-- `mask_inverted` - inverted mask
-- `mask_luminance` - grayscale image as mask
-- `mask_soft_edge` - blur radius effect
-- `mask_with_backdrop_blur` - interaction with backdrop effects
-- `mask_offset_animation` - animated offset
+- `texture_mask_circular` — red square with circular alpha texture → corners transparent
+- `texture_mask_inverted` — inverted mask → hole in center
+- `texture_mask_luminance` — grayscale gradient as mask → fade effect
+- `texture_mask_soft_edge` — mask with `blur_radius > 0` → softened edges
+- `texture_mask_with_gradient` — mask + gradient compose correctly
+- `texture_mask_with_shadow` — shadow follows masked shape
+- `texture_mask_with_backdrop_blur` — blur clips to masked region
+- `texture_mask_offset` — offset shifts mask position
 
-### Phase 2: Stencil-Based Nested Masks
+### Phase 3: Nested Stencil Masks
 
-**Goal:** Support nested masking hierarchies using stencil buffer.
+**Goal:** Support nested masking hierarchies using the existing stencil buffer infrastructure.
 
-#### 2A: Mask Stack
+**Prerequisite:** The stencil buffer infrastructure already exists (`StencilMode`, `SdfStencilPipeline`, `DepthStencilBuffer`). This phase adds the nesting depth management.
+
+#### 3A: Mask Stack
+
 ```rust
 /// Maximum nesting depth for stencil-based masks.
 pub const MAX_MASK_DEPTH: u8 = 8;
@@ -379,18 +491,19 @@ impl MaskStack {
 }
 ```
 
-#### 2B: Multi-Pass Rendering
-- Create stencil buffer in compositor resources
+#### 3B: Multi-Pass Rendering
+
 - Pass 1: Render mask shapes with `StencilMode::Write { reference: depth }`
 - Pass 2: Render content with `StencilMode::Test { reference: depth, compare: Equal }`
 
-#### 2C: ViewTree Integration
+#### 3C: ViewTree Integration
+
 - Track mask relationships in view hierarchy
 - Generate separate mask quad lists per nesting level
 
-### Phase 3: View-Level Masking (Future)
+### Phase 4: View-Level Masking (Future)
 
-**Goal:** Allow masking one View with another View's shape.
+**Goal:** Allow masking one View with another View's rendered output.
 
 ```rust
 View::new()
@@ -398,20 +511,21 @@ View::new()
     .mask_view("mask-shape")  // Use another view as mask
 ```
 
-This depends on Phase 2 infrastructure and is not required for initial release.
+This depends on Phase 3 infrastructure and is not required for initial release.
 
 ## Effect Interaction Details
 
 ### Render Order
 
 ```
-1. If mask has blur_radius > 0:
-   a. Render mask texture to temp buffer
-   b. Apply blur to temp buffer
-   c. Use blurred result as mask
+1. If texture mask has blur_radius > 0:
+   a. Render mask texture to temp R8 buffer
+   b. Apply blur pipeline to R8 buffer
+   c. Use blurred result as mask source in shader
 
 2. Compute masked content alpha:
-   content_alpha * mask_alpha
+   content_alpha * mask_factor
+   (mask_factor = 1.0 when no mask, allowing branchless composition)
 
 3. Render backdrop blur (if any):
    - Sample from masked region only
@@ -425,7 +539,7 @@ This depends on Phase 2 infrastructure and is not required for initial release.
 
 6. Render border:
    - Border clips inside mask bounds
-   - Does NOT follow mask edge (would require SDF of mask)
+   - Does NOT follow mask edge (would require SDF of mask texture)
 ```
 
 ### Shadow Behavior
@@ -433,53 +547,11 @@ This depends on Phase 2 infrastructure and is not required for initial release.
 Shadows follow the masked shape because the shadow is computed from the element's alpha, which includes the mask:
 
 ```wgsl
-// Shadow uses same alpha as content
+// Shadow uses same alpha as content (mask already applied)
 let shadow_alpha = compute_shadow_sdf(position) * masked_alpha;
 ```
 
 This matches Core Animation and SwiftUI behavior where a circular mask produces a circular shadow.
-
-## Instance Layout
-
-**Standard quads** continue to use `QuadInstance` (184 bytes, 14 vertex attributes at locations 2-15).
-
-**Masked quads** use `MaskedQuadInstance` (168 bytes, 13 vertex attributes):
-
-```rust
-#[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct MaskedQuadInstance {
-    // Locations 2-12: Core quad fields (136 bytes)
-    pub position: [f32; 2],           // @location(2)
-    pub size: [f32; 2],               // @location(3)
-    pub color: Color,                 // @location(4)
-    pub radii: [f32; 4],              // @location(5)
-    pub border_shadow_sizes: [f32; 2], // @location(6)
-    pub border_color: Color,          // @location(7)
-    pub shadow_color: Color,          // @location(8)
-    pub shadow_offset: [f32; 2],      // @location(9)
-    pub transform_style: [f32; 4],    // @location(10)
-    pub texture_params: [f32; 4],     // @location(11)
-    pub transform_origin: [f32; 2],   // @location(12)
-
-    // Locations 13-14: Mask fields (32 bytes)
-    /// [mask_texture_id, fit_mode, offset_x, offset_y]
-    pub mask_params: [f32; 4],        // @location(13)
-    /// [invert (0/1), mode (0=alpha/1=luminance), blur_radius, _]
-    pub mask_config: [f32; 4],        // @location(14)
-}
-```
-
-**Location budget:** 13 locations used (2-14), leaving location 15 free.
-
-**Omitted from MaskedQuadInstance:**
-- `gradient_start`, `gradient_end`, `gradient_params` - Masked elements typically don't need gradients. If gradient+mask is needed, render gradient to texture first.
-
-**Why separate types?**
-- `QuadInstance` uses 14 of 16 available vertex attribute locations
-- Adding mask fields would exceed the limit
-- Packing mask data into unused gradient slots violates API design standards (creates "field X ignored when Y" situations)
-- Separate types ensure clean semantics: each field has one purpose
 
 ## Testing Strategy
 
@@ -488,8 +560,8 @@ pub struct MaskedQuadInstance {
 ```rust
 #[test]
 #[ignore]
-fn mask_circular_clip() {
-    // Red square with circular mask
+fn texture_mask_circular() {
+    // Red square with circular alpha texture mask
     // Corners should be transparent
     let harness = CompositorTestHarness::new(200, 200);
     // ... render and compare to golden
@@ -497,30 +569,37 @@ fn mask_circular_clip() {
 
 #[test]
 #[ignore]
-fn mask_luminance_gradient() {
-    // Element masked by grayscale gradient
+fn texture_mask_luminance_gradient() {
+    // Element masked by grayscale gradient in luminance mode
     // Should fade from visible to transparent
 }
 
 #[test]
 #[ignore]
-fn mask_shadow_follows_shape() {
+fn texture_mask_shadow_follows_shape() {
     // Masked element with shadow
     // Shadow should be circular, not clipped rectangle
 }
 
 #[test]
 #[ignore]
-fn mask_with_backdrop_blur() {
+fn texture_mask_with_backdrop_blur() {
     // Masked element with backdrop blur
     // Blur should only appear in masked region
 }
 
 #[test]
 #[ignore]
-fn mask_blur_soft_edge() {
+fn texture_mask_blur_soft_edge() {
     // Mask with blur_radius > 0
-    // Edges should be softened
+    // Edges should be softened compared to sharp mask
+}
+
+#[test]
+#[ignore]
+fn texture_mask_with_gradient() {
+    // Masked element with gradient background
+    // Gradient should render fully, then be masked
 }
 
 #[test]
@@ -533,22 +612,23 @@ fn mask_nested_stencil() {
 
 ### Unit Tests
 
-- `MaskConfig` builder methods
+- `TextureMaskConfig` builder methods (all combinator functions)
 - `MaskFit` UV calculation for each mode
-- Mask flags packing/unpacking
-- Stencil reference value management
+- `blur_radius` clamping to `0.0..=64.0`
+- `MaskMode` luminance coefficient correctness
+- Stencil reference value management (Phase 3)
 
 ## Performance Considerations
 
-1. **Texture masks (no blur):** Single texture sample per fragment - negligible cost
+1. **Texture masks (no blur):** Single texture sample per fragment, branchless composition — negligible cost. Non-masked quads pay zero cost (`mask_texture_id == 0` → `mask_factor = 1.0`).
 
-2. **Texture masks (with blur):** One blur pass per unique mask+blur_radius combo. Cache blurred results for static masks.
+2. **Texture masks (with blur):** One blur pass per unique mask+blur_radius combination. Reuses existing blur pipeline. Cache blurred results for static masks across frames.
 
 3. **Stencil masks:** Extra render passes proportional to nesting depth. Typically 1-2 passes for most UIs.
 
-4. **Batching:** Quads with same mask texture can still be batched together.
+4. **Batching:** All quads use the same SDF pipeline regardless of masking. No pipeline switches, no batching disruption.
 
-5. **Atlas packing:** Common mask shapes (circle, rounded rect, soft circle) can be pre-generated in a mask atlas.
+5. **MaterialBuffer growth:** 480 → 512 bytes per material. Power-of-two alignment is cache-friendly. Most elements share materials (default material at index 0).
 
 ## Future Expansion
 
@@ -559,11 +639,11 @@ API is designed for future expansion:
 ```rust
 // Future: Multiple masks with compositing
 impl Style {
-    pub fn masks(mut self, masks: &[MaskLayer]) -> Self;
+    pub fn texture_masks(mut self, masks: &[TextureMaskLayer]) -> Self;
 }
 
-pub struct MaskLayer {
-    pub config: MaskConfig,
+pub struct TextureMaskLayer {
+    pub config: TextureMaskConfig,
     pub composite: MaskComposite,
 }
 
@@ -576,12 +656,12 @@ pub enum MaskComposite {
 }
 ```
 
-### Geometric Clipping (Separate Feature)
+### Geometric Clipping (Separate Feature — Partially Done)
 
-Full `clip-path` support would be a separate feature using SDF path rendering:
+Basic geometric clipping already works via `clip_shape(Shape)`. Full CSS `clip-path` with arbitrary path data would extend this:
 
 ```rust
-// Future: Geometric clipping (not part of mask implementation)
+// Future: Arbitrary path clipping
 Style::new()
     .clip_path(ClipPath::polygon(&[...]))
     .clip_path(ClipPath::circle(50.0))
@@ -589,16 +669,26 @@ Style::new()
 
 ## Dependencies
 
-- Phase 1 has no external dependencies
-- Phase 2 uses existing stencil infrastructure
-- Phase 3 depends on Phase 2
+- Phase 2 has no external dependencies (extends existing MaterialBuffer + shader)
+- Phase 3 uses existing stencil infrastructure
+- Phase 4 depends on Phase 3
 
 ## User Story Validation
 
 | Persona | Use Case | Covered By |
 |---------|----------|------------|
-| Sarah (Web) | Circular avatars, card reveals | Phase 1: texture mask |
-| Marcus (Desktop) | Knob glow falloff, artistic shapes | Phase 1: luminance + blur |
-| Elias (OS) | Window shapes, panel clipping | Phase 2: stencil nesting |
-| Alex (Game) | HUD vignettes, dissolve effects | Phase 1: luminance + animation |
-| Ravi (Embedded) | Touch ripple masks, icon shapes | Phase 1: texture mask |
+| Sarah (Web) | Circular avatars, card reveals | Phase 2: texture mask |
+| Marcus (Desktop) | Knob glow falloff, artistic shapes | Phase 2: luminance + blur |
+| Elias (OS) | Window shapes, panel clipping | Phase 1 (done): clip_shape/alpha_mask; Phase 3: nested stencil |
+| Alex (Game) | HUD vignettes, dissolve effects | Phase 2: luminance + animated offset |
+| Ravi (Embedded) | Touch ripple masks, icon shapes | Phase 2: texture mask |
+
+## Safety Checklist
+
+- [ ] `blur_radius` clamped to `0.0..=64.0` in `TextureMaskConfig::blur()`
+- [ ] `textureSample` calls are unconditional in WGSL (uniform control flow)
+- [ ] `MaskFit::None` documents that excess mask is clipped to element bounds
+- [ ] `QUAD_MATERIAL_WGSL_SIZE` constant updated after adding mask fields
+- [ ] Compile-time size/alignment assertions added for new fields
+- [ ] No `unsafe` code in any mask implementation
+- [ ] All `Result` returns for stencil depth overflow (no panics)
