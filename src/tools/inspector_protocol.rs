@@ -65,6 +65,33 @@ pub struct WidgetSnapshot {
     pub margin: [f32; 4],
     /// Child widgets in tree order.
     pub children: Vec<WidgetSnapshot>,
+
+    // === Accessibility attributes ===
+
+    /// Semantic role (e.g., "Button", "Tab", "MenuItem"). `None` for generic containers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Accessibility label set by the widget author.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Text content rendered by this view (from `.text()`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Current value (sliders, text fields).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Whether the element is disabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    /// Whether the element is expanded (menus, accordions).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<bool>,
+    /// Whether the element is selected (tabs, list items).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    /// Whether the element is checked (checkboxes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
 }
 
 /// Events emitted by the inspector to keep external tools synchronized.
@@ -190,6 +217,31 @@ impl ViewTree {
 
         let type_name = self.get_type_name(view_id);
 
+        // Text content from the view's .text() call
+        let text = view.text_content().map(|tc| tc.text.clone());
+
+        // Accessibility attributes (behind a11y feature)
+        #[cfg(feature = "a11y")]
+        let (role, label, value, disabled, expanded, selected, checked) = {
+            let a = &view.a11y;
+            let role = match a.role {
+                crate::a11y::Role::GenericContainer => None,
+                _ => Some(self.get_type_name(view_id)),
+            };
+            (
+                role,
+                a.label.clone(),
+                a.value.clone(),
+                if a.disabled { Some(true) } else { None },
+                a.expanded,
+                a.selected,
+                a.checked,
+            )
+        };
+        #[cfg(not(feature = "a11y"))]
+        let (role, label, value, disabled, expanded, selected, checked) =
+            (None, None, None, None, None, None, None);
+
         WidgetSnapshot {
             id,
             type_name,
@@ -198,6 +250,14 @@ impl ViewTree {
             padding,
             margin,
             children,
+            role,
+            label,
+            text,
+            value,
+            disabled,
+            expanded,
+            selected,
+            checked,
         }
     }
 }
