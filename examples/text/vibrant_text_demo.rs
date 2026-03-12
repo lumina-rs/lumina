@@ -102,7 +102,7 @@ impl ApplicationHandler for App {
                         Quad::new()
                             .at(x, 0.0)
                             .size(stripe_width + 1.0, height)
-                            .color(Color::from_rgb(luminance, luminance, luminance)),
+                            .color(Color::from_linear_rgb(luminance, luminance, luminance)),
                     );
                 }
 
@@ -111,13 +111,13 @@ impl ApplicationHandler for App {
                     Quad::new()
                         .at(width * 0.25, height * 0.6)
                         .size(width * 0.2, height * 0.3)
-                        .color(Color::from_rgb(0.2, 0.4, 0.8)),
+                        .color(Color::from_linear_rgb(0.2, 0.4, 0.8)),
                 );
                 quads.push(
                     Quad::new()
                         .at(width * 0.55, height * 0.6)
                         .size(width * 0.2, height * 0.3)
-                        .color(Color::from_rgb(0.8, 0.6, 0.2)),
+                        .color(Color::from_linear_rgb(0.8, 0.6, 0.2)),
                 );
 
                 // Queue text using the high-level API

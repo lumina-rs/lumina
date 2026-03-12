@@ -20,22 +20,22 @@ fn golden_zero_size_quads() {
         QuadInstance::new()
             .at(50.0, 50.0)
             .size(0.0, 100.0)
-            .color(Color::from_rgb(1.0, 0.0, 0.0)),
+            .color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
         // Zero height
         QuadInstance::new()
             .at(100.0, 50.0)
             .size(100.0, 0.0)
-            .color(Color::from_rgb(0.0, 1.0, 0.0)),
+            .color(Color::from_linear_rgb(0.0, 1.0, 0.0)),
         // Both zero
         QuadInstance::new()
             .at(75.0, 100.0)
             .size(0.0, 0.0)
-            .color(Color::from_rgb(0.0, 0.0, 1.0)),
+            .color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         // Normal quad for reference
         QuadInstance::new()
             .at(60.0, 60.0)
             .size(80.0, 80.0)
-            .color(Color::from_rgba(0.5, 0.5, 0.5, 0.5)),
+            .color(Color::from_linear_rgba(0.5, 0.5, 0.5, 0.5)),
     ];
 
     let result = harness
@@ -61,17 +61,17 @@ fn golden_negative_position() {
         QuadInstance::new()
             .at(-50.0, 50.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgb(0.8, 0.2, 0.2)),
+            .color(Color::from_linear_rgb(0.8, 0.2, 0.2)),
         // Partially offscreen top
         QuadInstance::new()
             .at(100.0, -30.0)
             .size(80.0, 80.0)
-            .color(Color::from_rgb(0.2, 0.8, 0.2)),
+            .color(Color::from_linear_rgb(0.2, 0.8, 0.2)),
         // Partially offscreen top-left corner
         QuadInstance::new()
             .at(-25.0, -25.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgb(0.2, 0.2, 0.8)),
+            .color(Color::from_linear_rgb(0.2, 0.2, 0.8)),
     ];
 
     let result = harness
@@ -97,12 +97,12 @@ fn golden_oversized_quads() {
         QuadInstance::new()
             .at(-100.0, -100.0)
             .size(400.0, 400.0)
-            .color(Color::from_rgb(0.3, 0.5, 0.7)),
+            .color(Color::from_linear_rgb(0.3, 0.5, 0.7)),
         // Smaller overlay for reference
         QuadInstance::new()
             .at(50.0, 50.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.5)),
+            .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.5)),
     ];
 
     let result = harness
@@ -128,19 +128,19 @@ fn golden_oversized_corner_radii() {
         QuadInstance::new()
             .at(20.0, 50.0)
             .size(80.0, 100.0)
-            .color(Color::from_rgb(0.8, 0.3, 0.3))
+            .color(Color::from_linear_rgb(0.8, 0.3, 0.3))
             .corner_radii([100.0, 100.0, 100.0, 100.0]),
         // Radius larger than both dimensions
         QuadInstance::new()
             .at(120.0, 50.0)
             .size(60.0, 80.0)
-            .color(Color::from_rgb(0.3, 0.8, 0.3))
+            .color(Color::from_linear_rgb(0.3, 0.8, 0.3))
             .corner_radii([200.0, 200.0, 200.0, 200.0]),
         // Normal for comparison
         QuadInstance::new()
             .at(200.0, 50.0)
             .size(80.0, 100.0)
-            .color(Color::from_rgb(0.3, 0.3, 0.8))
+            .color(Color::from_linear_rgb(0.3, 0.3, 0.8))
             .corner_radii([20.0, 20.0, 20.0, 20.0]),
     ];
 
@@ -166,11 +166,11 @@ fn golden_backdrop_at_edge() {
         QuadInstance::new()
             .at(0.0, 0.0)
             .size(300.0, 200.0)
-            .color(Color::from_rgb(0.3, 0.5, 0.7)),
+            .color(Color::from_linear_rgb(0.3, 0.5, 0.7)),
         QuadInstance::new()
             .at(100.0, 50.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgb(0.9, 0.8, 0.2)),
+            .color(Color::from_linear_rgb(0.9, 0.8, 0.2)),
     ];
 
     let regions = [
@@ -212,11 +212,11 @@ fn golden_zero_blur_radius() {
         QuadInstance::new()
             .at(0.0, 0.0)
             .size(150.0, 200.0)
-            .color(Color::from_rgb(0.8, 0.2, 0.2)),
+            .color(Color::from_linear_rgb(0.8, 0.2, 0.2)),
         QuadInstance::new()
             .at(150.0, 0.0)
             .size(150.0, 200.0)
-            .color(Color::from_rgb(0.2, 0.2, 0.8)),
+            .color(Color::from_linear_rgb(0.2, 0.2, 0.8)),
     ];
 
     let mut config = BackdropConfig::default();
@@ -227,7 +227,7 @@ fn golden_zero_blur_radius() {
     let foreground = vec![QuadInstance::new()
         .at(75.0, 50.0)
         .size(150.0, 100.0)
-        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.3))
+        .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.3))
         .corner_radii([12.0, 12.0, 12.0, 12.0])];
 
     let result = harness
@@ -268,7 +268,7 @@ fn golden_many_overlapping_quads() {
             QuadInstance::new()
                 .at(x, y)
                 .size(60.0, 60.0)
-                .color(Color::from_rgba(r, g, b, 0.3))
+                .color(Color::from_linear_rgba(r, g, b, 0.3))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
     }
@@ -329,7 +329,7 @@ fn golden_subpixel_quads() {
         QuadInstance::new()
             .at(70.0, 130.0)
             .size(60.0, 40.0)
-            .color(Color::from_rgb(0.5, 0.5, 0.5)),
+            .color(Color::from_linear_rgb(0.5, 0.5, 0.5)),
     ];
 
     let result = harness
@@ -355,27 +355,27 @@ fn golden_transparency_extremes() {
         QuadInstance::new()
             .at(20.0, 50.0)
             .size(60.0, 100.0)
-            .color(Color::from_rgba(0.8, 0.2, 0.2, 1.0)),
+            .color(Color::from_linear_rgba(0.8, 0.2, 0.2, 1.0)),
         // Very slightly transparent
         QuadInstance::new()
             .at(90.0, 50.0)
             .size(60.0, 100.0)
-            .color(Color::from_rgba(0.2, 0.8, 0.2, 0.99)),
+            .color(Color::from_linear_rgba(0.2, 0.8, 0.2, 0.99)),
         // 50% transparent
         QuadInstance::new()
             .at(160.0, 50.0)
             .size(60.0, 100.0)
-            .color(Color::from_rgba(0.2, 0.2, 0.8, 0.5)),
+            .color(Color::from_linear_rgba(0.2, 0.2, 0.8, 0.5)),
         // Very transparent
         QuadInstance::new()
             .at(230.0, 50.0)
             .size(60.0, 100.0)
-            .color(Color::from_rgba(0.8, 0.8, 0.2, 0.01)),
+            .color(Color::from_linear_rgba(0.8, 0.8, 0.2, 0.01)),
         // Fully transparent (invisible)
         QuadInstance::new()
             .at(100.0, 75.0)
             .size(100.0, 50.0)
-            .color(Color::from_rgba(0.0, 0.0, 0.0, 0.0)),
+            .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.0)),
     ];
 
     let result = harness

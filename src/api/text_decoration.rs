@@ -28,7 +28,7 @@
 //!
 //! // Custom styled underline
 //! let styled = TextDecoration::underline()
-//!     .with_color(Color::from_rgb(0.0, 0.5, 1.0))
+//!     .with_color(Color::from_linear_rgb(0.0, 0.5, 1.0))
 //!     .with_thickness(2.0)
 //!     .with_offset(3.0);
 //!
@@ -56,7 +56,7 @@ use super::Color;
 ///
 /// // Styled underline with color
 /// let blue_underline = TextDecoration::underline()
-///     .with_color(Color::from_rgb(0.0, 0.0, 1.0));
+///     .with_color(Color::from_linear_rgb(0.0, 0.0, 1.0));
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextDecoration {
@@ -155,7 +155,7 @@ impl TextDecoration {
     /// use lumina::Color;
     ///
     /// let decoration = TextDecoration::underline()
-    ///     .with_color(Color::from_rgb(1.0, 0.0, 0.0));
+    ///     .with_color(Color::from_linear_rgb(1.0, 0.0, 0.0));
     /// assert!(decoration.underline_color.is_some());
     /// ```
     pub fn with_color(mut self, color: Color) -> Self {
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn text_decoration_with_color() {
-        let red = Color::from_rgb(1.0, 0.0, 0.0);
+        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
         let decoration = TextDecoration::underline().with_color(red);
         assert_eq!(decoration.underline_color, Some(red));
     }
@@ -318,7 +318,7 @@ mod tests {
 
     #[test]
     fn text_decoration_with_strikethrough_color() {
-        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
         let decoration = TextDecoration::strikethrough().with_strikethrough_color(blue);
         assert_eq!(decoration.strikethrough_color, Some(blue));
     }
@@ -366,8 +366,8 @@ mod tests {
 
     #[test]
     fn text_decoration_builder_chain() {
-        let red = Color::from_rgb(1.0, 0.0, 0.0);
-        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
+        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
 
         let decoration = TextDecoration::new()
             .enable_underline()

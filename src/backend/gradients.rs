@@ -507,8 +507,8 @@ impl Gradient {
     /// ```ignore
     /// // Creates 5 dark→light stripes
     /// Gradient::linear(0.0)
-    ///     .stop(Color::from_rgb(0.1, 0.1, 0.3), 0.0)
-    ///     .stop(Color::from_rgb(0.9, 0.9, 1.0), 0.2)  // 20% pattern
+    ///     .stop(Color::from_linear_rgb(0.1, 0.1, 0.3), 0.0)
+    ///     .stop(Color::from_linear_rgb(0.9, 0.9, 1.0), 0.2)  // 20% pattern
     ///     .repeating()  // Repeats 5 times (100% / 20% = 5)
     ///     .build();
     ///
@@ -842,9 +842,9 @@ mod tests {
     use super::*;
 
     // Test color constants
-    const RED: Color = Color::from_rgb(1.0, 0.0, 0.0);
-    const GREEN: Color = Color::from_rgb(0.0, 1.0, 0.0);
-    const BLUE: Color = Color::from_rgb(0.0, 0.0, 1.0);
+    const RED: Color = Color::from_linear_rgb(1.0, 0.0, 0.0);
+    const GREEN: Color = Color::from_linear_rgb(0.0, 1.0, 0.0);
+    const BLUE: Color = Color::from_linear_rgb(0.0, 0.0, 1.0);
 
     #[test]
     fn test_gradient_definition_size() {

@@ -198,16 +198,16 @@ impl TestSceneBuilder {
 
         vec![
             self.background(Color::WHITE),
-            self.circle(cx - offset, cy, radius, Color::from_rgba(1.0, 0.0, 0.0, 0.7)),
-            self.circle(cx + offset, cy - offset * 0.5, radius, Color::from_rgba(0.0, 1.0, 0.0, 0.7)),
-            self.circle(cx + offset, cy + offset * 0.5, radius, Color::from_rgba(0.0, 0.0, 1.0, 0.7)),
+            self.circle(cx - offset, cy, radius, Color::from_linear_rgba(1.0, 0.0, 0.0, 0.7)),
+            self.circle(cx + offset, cy - offset * 0.5, radius, Color::from_linear_rgba(0.0, 1.0, 0.0, 0.7)),
+            self.circle(cx + offset, cy + offset * 0.5, radius, Color::from_linear_rgba(0.0, 0.0, 1.0, 0.7)),
         ]
     }
 
     /// Creates a scene for testing various corner radii.
     pub fn corner_radius_showcase(&self) -> Vec<QuadInstance> {
         let mut quads = Vec::new();
-        quads.push(self.background(Color::from_rgb(0.2, 0.2, 0.2)));
+        quads.push(self.background(Color::from_linear_rgb(0.2, 0.2, 0.2)));
 
         let radii = [0.0, 5.0, 10.0, 20.0, 40.0];
         let size = 80.0;
@@ -261,19 +261,19 @@ impl TestSceneBuilder {
             QuadInstance::new()
                 .at(50.0, 50.0)
                 .size(200.0, 150.0)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.2))
+                .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.2))
                 .corner_radii([10.0; 4]),
             // Window 2 frame
             QuadInstance::new()
                 .at(300.0, 100.0)
                 .size(180.0, 200.0)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.15))
+                .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.15))
                 .corner_radii([8.0; 4]),
             // Window 3 frame
             QuadInstance::new()
                 .at(520.0, 50.0)
                 .size(230.0, 180.0)
-                .color(Color::from_rgba(0.0, 0.0, 0.0, 0.3))
+                .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.3))
                 .corner_radii([12.0; 4]),
         ];
 
@@ -303,12 +303,12 @@ fn hsv_to_color(h: f32, s: f32, v: f32) -> Color {
         _ => (v, p, q),
     };
 
-    Color::from_rgb(r, g, b)
+    Color::from_linear_rgb(r, g, b)
 }
 
 /// Linearly interpolates between two colors.
 fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    Color::from_rgba(
+    Color::from_linear_rgba(
         a.r + (b.r - a.r) * t,
         a.g + (b.g - a.g) * t,
         a.b + (b.b - a.b) * t,
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn test_solid_rect() {
         let scene = TestSceneBuilder::new(800, 600);
-        let red = Color::from_rgb(1.0, 0.0, 0.0);
+        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
         let quad = scene.solid_rect(10.0, 20.0, 100.0, 50.0, red);
         // QuadInstance uses position [x, y, z] and size internally
         assert_eq!(quad.position, [10.0, 20.0, 0.0]);
@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn test_centered_rect() {
         let scene = TestSceneBuilder::new(800, 600);
-        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
         let quad = scene.centered_rect(200.0, 100.0, blue);
         // Should be centered: (800-200)/2 = 300, (600-100)/2 = 250
         assert_eq!(quad.position, [300.0, 250.0, 0.0]);

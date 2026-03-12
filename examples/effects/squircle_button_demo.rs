@@ -364,8 +364,8 @@ fn build_background_quads(w: f32, h: f32, time: f32) -> Vec<Quad> {
             .at(0.0, 0.0)
             .size(w, h)
             .gradient(
-                Color::from_rgb(0.08, 0.08, 0.12),
-                Color::from_rgb(0.15, 0.12, 0.18),
+                Color::from_linear_rgb(0.08, 0.08, 0.12),
+                Color::from_linear_rgb(0.15, 0.12, 0.18),
             )
             .gradient_angle_degrees(135.0),
     );

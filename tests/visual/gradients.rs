@@ -25,8 +25,8 @@ fn golden_linear_gradient_horizontal() {
         .expect("Failed to create harness");
 
     let gradient = Gradient::linear(0.0)
-        .stop(Color::from_rgb(1.0, 0.2, 0.2), 0.0)
-        .stop(Color::from_rgb(0.2, 0.2, 1.0), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 0.2, 0.2), 0.0)
+        .stop(Color::from_linear_rgb(0.2, 0.2, 1.0), 1.0)
         .build();
 
     let grad_id = harness.add_gradient(gradient);
@@ -58,8 +58,8 @@ fn golden_linear_gradient_vertical() {
         .expect("Failed to create harness");
 
     let gradient = Gradient::linear(90.0)
-        .stop(Color::from_rgb(0.2, 0.8, 0.2), 0.0)
-        .stop(Color::from_rgb(0.2, 0.2, 0.8), 1.0)
+        .stop(Color::from_linear_rgb(0.2, 0.8, 0.2), 0.0)
+        .stop(Color::from_linear_rgb(0.2, 0.2, 0.8), 1.0)
         .build();
 
     let grad_id = harness.add_gradient(gradient);
@@ -91,8 +91,8 @@ fn golden_linear_gradient_diagonal() {
         .expect("Failed to create harness");
 
     let gradient = Gradient::linear(45.0)
-        .stop(Color::from_rgb(1.0, 0.6, 0.2), 0.0)
-        .stop(Color::from_rgb(0.6, 0.2, 1.0), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 0.6, 0.2), 0.0)
+        .stop(Color::from_linear_rgb(0.6, 0.2, 1.0), 1.0)
         .build();
 
     let grad_id = harness.add_gradient(gradient);
@@ -124,11 +124,11 @@ fn golden_linear_gradient_multi_stop() {
         .expect("Failed to create harness");
 
     let gradient = Gradient::linear(90.0)
-        .stop(Color::from_rgb(1.0, 0.4, 0.4), 0.0)
-        .stop(Color::from_rgb(1.0, 0.7, 0.3), 0.25)
-        .stop(Color::from_rgb(1.0, 0.9, 0.4), 0.5)
-        .stop(Color::from_rgb(0.5, 0.3, 0.8), 0.75)
-        .stop(Color::from_rgb(0.2, 0.1, 0.4), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 0.4, 0.4), 0.0)
+        .stop(Color::from_linear_rgb(1.0, 0.7, 0.3), 0.25)
+        .stop(Color::from_linear_rgb(1.0, 0.9, 0.4), 0.5)
+        .stop(Color::from_linear_rgb(0.5, 0.3, 0.8), 0.75)
+        .stop(Color::from_linear_rgb(0.2, 0.1, 0.4), 1.0)
         .build();
 
     let grad_id = harness.add_gradient(gradient);
@@ -166,9 +166,9 @@ fn golden_radial_gradient_centered() {
     let gradient = Gradient::radial()
         .center(0.5, 0.5)
         .radius(0.5, 0.5)
-        .stop(Color::from_rgb(1.0, 1.0, 0.8), 0.0)
-        .stop(Color::from_rgb(0.8, 0.4, 0.1), 0.5)
-        .stop(Color::from_rgb(0.2, 0.1, 0.05), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 1.0, 0.8), 0.0)
+        .stop(Color::from_linear_rgb(0.8, 0.4, 0.1), 0.5)
+        .stop(Color::from_linear_rgb(0.2, 0.1, 0.05), 1.0)
         .build();
 
     let grad_id = harness.add_gradient(gradient);
@@ -202,8 +202,8 @@ fn golden_radial_gradient_spotlight() {
     let gradient = Gradient::radial()
         .center(0.3, 0.3)
         .radius(0.7, 0.7)
-        .stop(Color::from_rgb(1.0, 1.0, 1.0), 0.0)
-        .stop(Color::from_rgba(0.0, 0.0, 0.0, 0.8), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 1.0, 1.0), 0.0)
+        .stop(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.8), 1.0)
         .build();
 
     let grad_id = harness.add_gradient(gradient);
@@ -241,13 +241,13 @@ fn golden_conic_gradient_color_wheel() {
     let gradient = Gradient::conic()
         .center(0.5, 0.5)
         .start_angle(0.0)
-        .stop(Color::from_rgb(1.0, 0.0, 0.0), 0.0)
-        .stop(Color::from_rgb(1.0, 1.0, 0.0), 0.166)
-        .stop(Color::from_rgb(0.0, 1.0, 0.0), 0.333)
-        .stop(Color::from_rgb(0.0, 1.0, 1.0), 0.5)
-        .stop(Color::from_rgb(0.0, 0.0, 1.0), 0.666)
-        .stop(Color::from_rgb(1.0, 0.0, 1.0), 0.833)
-        .stop(Color::from_rgb(1.0, 0.0, 0.0), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 0.0, 0.0), 0.0)
+        .stop(Color::from_linear_rgb(1.0, 1.0, 0.0), 0.166)
+        .stop(Color::from_linear_rgb(0.0, 1.0, 0.0), 0.333)
+        .stop(Color::from_linear_rgb(0.0, 1.0, 1.0), 0.5)
+        .stop(Color::from_linear_rgb(0.0, 0.0, 1.0), 0.666)
+        .stop(Color::from_linear_rgb(1.0, 0.0, 1.0), 0.833)
+        .stop(Color::from_linear_rgb(1.0, 0.0, 0.0), 1.0)
         .build();
 
     let grad_id = harness.add_gradient(gradient);
@@ -283,8 +283,8 @@ fn golden_linear_gradient_repeating() {
         .expect("Failed to create harness");
 
     let gradient = Gradient::linear(0.0)
-        .stop(Color::from_rgb(0.1, 0.1, 0.3), 0.0)
-        .stop(Color::from_rgb(0.9, 0.9, 1.0), 0.2)
+        .stop(Color::from_linear_rgb(0.1, 0.1, 0.3), 0.0)
+        .stop(Color::from_linear_rgb(0.9, 0.9, 1.0), 0.2)
         .repeating()
         .build();
 
@@ -317,8 +317,8 @@ fn golden_linear_gradient_mirrored() {
         .expect("Failed to create harness");
 
     let gradient = Gradient::linear(0.0)
-        .stop(Color::from_rgb(0.9, 0.2, 0.2), 0.0)
-        .stop(Color::from_rgb(0.2, 0.2, 0.9), 0.2)
+        .stop(Color::from_linear_rgb(0.9, 0.2, 0.2), 0.0)
+        .stop(Color::from_linear_rgb(0.2, 0.2, 0.9), 0.2)
         .mirrored()
         .build();
 
@@ -356,15 +356,15 @@ fn golden_oklab_vs_srgb_comparison() {
 
     // Top: sRGB (will look muddy/brown in the middle)
     let srgb_gradient = Gradient::linear(0.0)
-        .stop(Color::from_rgb(1.0, 0.0, 0.0), 0.0)
-        .stop(Color::from_rgb(0.0, 1.0, 0.0), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 0.0, 0.0), 0.0)
+        .stop(Color::from_linear_rgb(0.0, 1.0, 0.0), 1.0)
         .srgb()
         .build();
 
     // Bottom: Oklab (will go through yellow, look more natural)
     let oklab_gradient = Gradient::linear(0.0)
-        .stop(Color::from_rgb(1.0, 0.0, 0.0), 0.0)
-        .stop(Color::from_rgb(0.0, 1.0, 0.0), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 0.0, 0.0), 0.0)
+        .stop(Color::from_linear_rgb(0.0, 1.0, 0.0), 1.0)
         .oklab()
         .build();
 
@@ -414,25 +414,25 @@ fn golden_gradient_gallery() {
         .expect("Failed to create harness");
 
     let linear = Gradient::linear(45.0)
-        .stop(Color::from_rgb(0.9, 0.2, 0.4), 0.0)
-        .stop(Color::from_rgb(0.2, 0.4, 0.9), 1.0)
+        .stop(Color::from_linear_rgb(0.9, 0.2, 0.4), 0.0)
+        .stop(Color::from_linear_rgb(0.2, 0.4, 0.9), 1.0)
         .oklab()
         .build();
 
     let radial = Gradient::radial()
-        .stop(Color::from_rgb(1.0, 0.9, 0.7), 0.0)
-        .stop(Color::from_rgb(0.4, 0.2, 0.6), 1.0)
+        .stop(Color::from_linear_rgb(1.0, 0.9, 0.7), 0.0)
+        .stop(Color::from_linear_rgb(0.4, 0.2, 0.6), 1.0)
         .build();
 
     let conic = Gradient::conic()
-        .stop(Color::from_rgb(0.2, 0.7, 0.5), 0.0)
-        .stop(Color::from_rgb(0.8, 0.4, 0.2), 0.5)
-        .stop(Color::from_rgb(0.2, 0.7, 0.5), 1.0)
+        .stop(Color::from_linear_rgb(0.2, 0.7, 0.5), 0.0)
+        .stop(Color::from_linear_rgb(0.8, 0.4, 0.2), 0.5)
+        .stop(Color::from_linear_rgb(0.2, 0.7, 0.5), 1.0)
         .build();
 
     let striped = Gradient::linear(0.0)
-        .stop(Color::from_rgb(0.1, 0.1, 0.1), 0.0)
-        .stop(Color::from_rgb(0.9, 0.9, 0.9), 0.1)
+        .stop(Color::from_linear_rgb(0.1, 0.1, 0.1), 0.0)
+        .stop(Color::from_linear_rgb(0.9, 0.9, 0.9), 0.1)
         .repeating()
         .build();
 

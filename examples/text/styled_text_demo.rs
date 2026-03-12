@@ -118,7 +118,7 @@ impl App {
             .text("Outlines & Shadows")
             .at(80.0, 140.0)
             .size(20.0)
-            .color(Color::from_rgba(0.8, 0.9, 1.0, 1.0))
+            .color(Color::from_linear_rgba(0.8, 0.9, 1.0, 1.0))
             .outline([0.2, 0.3, 0.5, 0.8], 1.0)
             .queue();
 
@@ -127,7 +127,7 @@ impl App {
             .text("Heavy Shadow")
             .at(80.0, 190.0)
             .size(24.0)
-            .color(Color::from_rgba(1.0, 0.9, 0.7, 1.0))
+            .color(Color::from_linear_rgba(1.0, 0.9, 0.7, 1.0))
             .shadow_blur([0.0, 0.0, 0.0, 0.8], [4.0, 4.0], 2.0)
             .queue();
 
@@ -136,7 +136,7 @@ impl App {
             .text("BOLD OUTLINE")
             .at(80.0, 240.0)
             .size(26.0)
-            .color(Color::from_rgba(0.2, 0.2, 0.3, 1.0))
+            .color(Color::from_linear_rgba(0.2, 0.2, 0.3, 1.0))
             .outline([1.0, 0.8, 0.2, 1.0], 2.5)
             .queue();
 
@@ -145,7 +145,7 @@ impl App {
             .text("Slightly Rotated")
             .at(80.0, 300.0)
             .size(18.0)
-            .color(Color::from_rgba(0.7, 0.9, 1.0, 1.0))
+            .color(Color::from_linear_rgba(0.7, 0.9, 1.0, 1.0))
             .outline([0.3, 0.5, 0.7, 0.6], 1.0)
             .rotation(-0.1)
             .queue();
@@ -155,7 +155,7 @@ impl App {
             .text("True Italic via font typeface")
             .at(80.0, 340.0)
             .size(20.0)
-            .color(Color::from_rgba(0.7, 0.95, 0.8, 1.0))
+            .color(Color::from_linear_rgba(0.7, 0.95, 0.8, 1.0))
             .font_style(lumina::FontStyle::Italic)
             .queue();
 
@@ -163,7 +163,7 @@ impl App {
             .text("Faux Italic via geometric skew")
             .at(80.0, 370.0)
             .size(20.0)
-            .color(Color::from_rgba(0.95, 0.8, 0.7, 1.0))
+            .color(Color::from_linear_rgba(0.95, 0.8, 0.7, 1.0))
             .italic(-0.2)
             .queue();
 
@@ -171,14 +171,14 @@ impl App {
             .text("Normal upright for comparison")
             .at(80.0, 400.0)
             .size(20.0)
-            .color(Color::from_rgba(0.7, 0.8, 0.9, 1.0))
+            .color(Color::from_linear_rgba(0.7, 0.8, 0.9, 1.0))
             .queue();
 
         renderer
             .text("Bold + True Italic")
             .at(80.0, 430.0)
             .size(20.0)
-            .color(Color::from_rgba(0.8, 0.85, 1.0, 1.0))
+            .color(Color::from_linear_rgba(0.8, 0.85, 1.0, 1.0))
             .font_weight(700)
             .font_style(lumina::FontStyle::Italic)
             .queue();
@@ -188,7 +188,7 @@ impl App {
             .text("TIGHT HEADING")
             .at(80.0, 480.0)
             .size(22.0)
-            .color(Color::from_rgba(0.9, 0.75, 0.5, 1.0))
+            .color(Color::from_linear_rgba(0.9, 0.75, 0.5, 1.0))
             .outline([0.0, 0.0, 0.0, 0.6], 1.0)
             .letter_spacing(-1.0)
             .queue();
@@ -197,7 +197,7 @@ impl App {
             .text("WIDE HEADING")
             .at(80.0, 520.0)
             .size(22.0)
-            .color(Color::from_rgba(0.5, 0.85, 0.9, 1.0))
+            .color(Color::from_linear_rgba(0.5, 0.85, 0.9, 1.0))
             .outline([0.0, 0.0, 0.0, 0.6], 1.0)
             .letter_spacing(4.0)
             .queue();
@@ -222,7 +222,7 @@ impl App {
             .text(&stats_text)
             .at(width - 180.0, height - 80.0)
             .size(14.0)
-            .color(Color::from_rgba(0.5, 0.5, 0.6, 1.0))
+            .color(Color::from_linear_rgba(0.5, 0.5, 0.6, 1.0))
             .queue();
 
         // SDF text section (feature-gated)
@@ -266,7 +266,7 @@ impl App {
             .text("Resolution Independent")
             .at(x_offset, 140.0)
             .size(20.0)
-            .color(Color::from_rgba(0.7, 0.8, 1.0, 1.0))
+            .color(Color::from_linear_rgba(0.7, 0.8, 1.0, 1.0))
             .scalable()
             .queue();
 
@@ -277,7 +277,7 @@ impl App {
             .text("Smooth Scaling")
             .at(x_offset, 190.0)
             .size(28.0)
-            .color(Color::from_rgba(1.0, 0.9, 0.5, 1.0))
+            .color(Color::from_linear_rgba(1.0, 0.9, 0.5, 1.0))
             .outline([0.0, 0.0, 0.0, 0.8], 1.5)
             .scale(scale, scale)
             .scalable()
@@ -302,7 +302,7 @@ impl App {
             .text("SDF Outline")
             .at(x_offset, 320.0)
             .size(32.0)
-            .color(Color::from_rgba(0.1, 0.1, 0.2, 1.0))
+            .color(Color::from_linear_rgba(0.1, 0.1, 0.2, 1.0))
             .outline([1.0, 0.6, 0.2, 1.0], 2.5)
             .scalable()
             .queue();

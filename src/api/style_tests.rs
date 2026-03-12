@@ -510,7 +510,7 @@ fn style_border_no_border() {
 
 #[test]
 fn style_shadow() {
-    let color = Color::from_rgba(0.0, 0.0, 0.0, 0.5);
+    let color = Color::from_linear_rgba(0.0, 0.0, 0.0, 0.5);
     let style = Style::new().shadow(10.0, color, [4.0, 4.0]);
     assert_eq!(style.shadow_softness, 10.0);
     assert_eq!(style.shadow_color, color);
@@ -591,8 +591,8 @@ fn style_transform_origin() {
 
 #[test]
 fn style_gradient() {
-    let start = Color::from_rgb(1.0, 0.0, 0.0);
-    let end = Color::from_rgb(0.0, 0.0, 1.0);
+    let start = Color::from_linear_rgb(1.0, 0.0, 0.0);
+    let end = Color::from_linear_rgb(0.0, 0.0, 1.0);
     let style = Style::new().gradient(start, end);
 
     assert!(style.gradient_enabled);
@@ -877,7 +877,7 @@ fn style_apply_override_text_color() {
 
 #[test]
 fn style_apply_override_brightness_lighten() {
-    let base = Style::new().background(Color::from_rgb(0.5, 0.5, 0.5));
+    let base = Style::new().background(Color::from_linear_rgb(0.5, 0.5, 0.5));
     let so = StyleOverride::new().brightness(0.5);
 
     let result = base.apply_override(&so, 1.0);
@@ -889,7 +889,7 @@ fn style_apply_override_brightness_lighten() {
 
 #[test]
 fn style_apply_override_brightness_darken() {
-    let base = Style::new().background(Color::from_rgb(0.5, 0.5, 0.5));
+    let base = Style::new().background(Color::from_linear_rgb(0.5, 0.5, 0.5));
     let so = StyleOverride::new().brightness(-0.5);
 
     let result = base.apply_override(&so, 1.0);
@@ -901,7 +901,7 @@ fn style_apply_override_brightness_darken() {
 
 #[test]
 fn style_apply_override_saturation_desaturate() {
-    let base = Style::new().background(Color::from_rgb(1.0, 0.0, 0.0)); // Pure red
+    let base = Style::new().background(Color::from_linear_rgb(1.0, 0.0, 0.0)); // Pure red
     let so = StyleOverride::new().saturation(0.0); // Grayscale
 
     let result = base.apply_override(&so, 1.0);
@@ -929,8 +929,13 @@ fn style_apply_override_interactive_button() {
     assert_eq!(result_0.translation, [0.0, 0.0]);
 
     // At t=1, should be fully overridden
+    // Note: lerp(other, 1.0) may differ from `other` by 1 ULP due to float arithmetic
     let result_1 = base.apply_override(&hover, 1.0);
-    assert_eq!(result_1.background, Color::from_hex(0x60A5FA));
+    let expected = Color::from_hex(0x60A5FA);
+    assert!((result_1.background.r - expected.r).abs() < 1e-6);
+    assert!((result_1.background.g - expected.g).abs() < 1e-6);
+    assert!((result_1.background.b - expected.b).abs() < 1e-6);
+    assert!((result_1.background.a - expected.a).abs() < 1e-6);
     assert_eq!(result_1.translation, [0.0, -2.0]);
     assert_eq!(result_1.text_color, Some(Color::WHITE));
 }

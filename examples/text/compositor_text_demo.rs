@@ -158,7 +158,7 @@ impl App {
             Quad::new()
                 .at(0.0, 0.0)
                 .size(w, h)
-                .color(Color::from_rgb(0.08, 0.08, 0.12)),
+                .color(Color::from_linear_rgb(0.08, 0.08, 0.12)),
         );
 
         // Header panel
@@ -166,16 +166,16 @@ impl App {
             Quad::new()
                 .at(20.0, 20.0)
                 .size(w - 40.0, 80.0)
-                .color(Color::from_rgba(0.15, 0.15, 0.2, 0.95))
+                .color(Color::from_linear_rgba(0.15, 0.15, 0.2, 0.95))
                 .corner_radii([12.0, 12.0, 12.0, 12.0])
-                .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.1)),
+                .border(1.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1)),
         );
 
         // Status indicator (green if text enabled, red if not)
         let status_color = if has_text {
-            Color::from_rgb(0.2, 0.8, 0.3)
+            Color::from_linear_rgb(0.2, 0.8, 0.3)
         } else {
-            Color::from_rgb(0.8, 0.2, 0.2)
+            Color::from_linear_rgb(0.8, 0.2, 0.2)
         };
         quads.push(
             Quad::new()
@@ -194,9 +194,9 @@ impl App {
             Quad::new()
                 .at(20.0, panel_y)
                 .size(w / 2.0 - 30.0, panel_height)
-                .color(Color::from_rgba(0.12, 0.12, 0.16, 0.9))
+                .color(Color::from_linear_rgba(0.12, 0.12, 0.16, 0.9))
                 .corner_radii([12.0, 12.0, 12.0, 12.0])
-                .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.08)),
+                .border(1.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.08)),
         );
 
         // Right panel - Animation demo
@@ -204,9 +204,9 @@ impl App {
             Quad::new()
                 .at(w / 2.0 + 10.0, panel_y)
                 .size(w / 2.0 - 30.0, panel_height)
-                .color(Color::from_rgba(0.12, 0.12, 0.16, 0.9))
+                .color(Color::from_linear_rgba(0.12, 0.12, 0.16, 0.9))
                 .corner_radii([12.0, 12.0, 12.0, 12.0])
-                .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.08)),
+                .border(1.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.08)),
         );
 
         // Queue text using the high-level API
@@ -224,7 +224,7 @@ impl App {
                 .text("Press T to toggle text support")
                 .at(70.0, 75.0)
                 .size(14.0)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.6))
+                .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.6))
                 .queue();
 
             // Status text
@@ -247,7 +247,7 @@ impl App {
                 .text("High-Level Text API")
                 .at(left_x, y)
                 .size(20.0)
-                .color(Color::from_rgb(0.6, 0.8, 1.0))
+                .color(Color::from_linear_rgb(0.6, 0.8, 1.0))
                 .queue();
             y += 40.0;
 
@@ -255,7 +255,7 @@ impl App {
                 .text("Simple usage:")
                 .at(left_x, y)
                 .size(14.0)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7))
+                .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.7))
                 .queue();
             y += 25.0;
 
@@ -263,7 +263,7 @@ impl App {
                 .text("compositor.text(\"Hello\")")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.4, 0.9, 0.6))
+                .color(Color::from_linear_rgb(0.4, 0.9, 0.6))
                 .queue();
             y += 20.0;
 
@@ -271,7 +271,7 @@ impl App {
                 .text("    .at(100.0, 50.0)")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.4, 0.9, 0.6))
+                .color(Color::from_linear_rgb(0.4, 0.9, 0.6))
                 .queue();
             y += 20.0;
 
@@ -279,7 +279,7 @@ impl App {
                 .text("    .size(24.0)")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.4, 0.9, 0.6))
+                .color(Color::from_linear_rgb(0.4, 0.9, 0.6))
                 .queue();
             y += 20.0;
 
@@ -287,7 +287,7 @@ impl App {
                 .text("    .color(Color::WHITE)")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.4, 0.9, 0.6))
+                .color(Color::from_linear_rgb(0.4, 0.9, 0.6))
                 .queue();
             y += 20.0;
 
@@ -295,7 +295,7 @@ impl App {
                 .text("    .scalable()  // For animated sizes")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.4, 0.9, 0.6))
+                .color(Color::from_linear_rgb(0.4, 0.9, 0.6))
                 .queue();
             y += 20.0;
 
@@ -303,7 +303,7 @@ impl App {
                 .text("    .queue();")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.4, 0.9, 0.6))
+                .color(Color::from_linear_rgb(0.4, 0.9, 0.6))
                 .queue();
             y += 40.0;
 
@@ -311,7 +311,7 @@ impl App {
                 .text("Enable in builder:")
                 .at(left_x, y)
                 .size(14.0)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7))
+                .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.7))
                 .queue();
             y += 25.0;
 
@@ -319,7 +319,7 @@ impl App {
                 .text("Compositor::builder()")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.9, 0.7, 0.4))
+                .color(Color::from_linear_rgb(0.9, 0.7, 0.4))
                 .queue();
             y += 20.0;
 
@@ -327,7 +327,7 @@ impl App {
                 .text("    .with_text()  // Enable!")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.9, 0.7, 0.4))
+                .color(Color::from_linear_rgb(0.9, 0.7, 0.4))
                 .queue();
             y += 20.0;
 
@@ -335,7 +335,7 @@ impl App {
                 .text("    .build(...)?")
                 .at(left_x + 20.0, y)
                 .size(13.0)
-                .color(Color::from_rgb(0.9, 0.7, 0.4))
+                .color(Color::from_linear_rgb(0.9, 0.7, 0.4))
                 .queue();
 
             // Right panel - Animated text
@@ -346,7 +346,7 @@ impl App {
                 .text("Animated Text")
                 .at(right_x, y)
                 .size(20.0)
-                .color(Color::from_rgb(1.0, 0.8, 0.6))
+                .color(Color::from_linear_rgb(1.0, 0.8, 0.6))
                 .queue();
             y += 50.0;
 
@@ -356,7 +356,7 @@ impl App {
                 .text("Bouncing!")
                 .at(right_x, y + bounce)
                 .size(18.0)
-                .color(Color::from_rgb(1.0, 0.4, 0.4))
+                .color(Color::from_linear_rgb(1.0, 0.4, 0.4))
                 .queue();
             y += 40.0;
 
@@ -368,7 +368,7 @@ impl App {
                 .text("Rainbow colors!")
                 .at(right_x, y)
                 .size(18.0)
-                .color(Color::from_rgb(r, g, b))
+                .color(Color::from_linear_rgb(r, g, b))
                 .queue();
             y += 40.0;
 
@@ -381,7 +381,7 @@ impl App {
                 .text("Pulsing size!")
                 .at(right_x, y)
                 .size(pulse_size) // Animated size - only works with .scalable()!
-                .color(Color::from_rgb(0.6, 0.6, 1.0))
+                .color(Color::from_linear_rgb(0.6, 0.6, 1.0))
                 .scalable() // Use SDF rendering for resolution-independent scaling
                 .queue();
             y += 50.0;
@@ -392,7 +392,7 @@ impl App {
                 .text(&format!("Queued text items: {}", count + 1))
                 .at(right_x, y)
                 .size(14.0)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.5))
+                .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.5))
                 .queue();
 
             // Footer text
@@ -400,7 +400,7 @@ impl App {
                 .text("Q/Escape: Quit  |  T: Toggle text support")
                 .at(20.0, h - 25.0)
                 .size(12.0)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.4))
+                .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.4))
                 .queue();
         }
 

@@ -1495,7 +1495,7 @@ impl Style {
     ///
     /// // Sunset gradient at 45 degrees
     /// Style::new()
-    ///     .gradient(Color::from_rgb(1.0, 0.6, 0.2), Color::from_rgb(0.8, 0.2, 0.4))
+    ///     .gradient(Color::from_linear_rgb(1.0, 0.6, 0.2), Color::from_linear_rgb(0.8, 0.2, 0.4))
     ///     .gradient_angle_degrees(45.0);
     /// ```
     #[inline]

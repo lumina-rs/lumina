@@ -226,7 +226,7 @@ fn create_panel_view_tree(
                 .map(|_| {
                     View::new()
                         .with_style(|mut s| {
-                            s.background = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
+                            s.background = Color::from_linear_rgba(1.0, 1.0, 1.0, 0.08);
                             s.width = Dimension::Percent(100.0);
                             s.height = Dimension::Px(50.0);
                             s.corner_radii = [12.0, 12.0, 12.0, 12.0];
@@ -245,13 +245,13 @@ fn create_panel_view_tree(
                     s.height = Dimension::Px(panel_height);
                     s.background = tint;
                     s.corner_radii = [24.0, 24.0, 24.0, 24.0];
-                    let bc = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
+                    let bc = Color::from_linear_rgba(1.0, 1.0, 1.0, 0.3);
                     s.border_top = Some((1.0, bc));
                     s.border_right = Some((1.0, bc));
                     s.border_bottom = Some((1.0, bc));
                     s.border_left = Some((1.0, bc));
                     s.shadow_softness = 16.0;
-                    s.shadow_color = Color::from_rgba(0.0, 0.0, 0.0, 0.4);
+                    s.shadow_color = Color::from_linear_rgba(0.0, 0.0, 0.0, 0.4);
                     s.shadow_offset = [0.0, 8.0];
                     s.flex_direction = FlexDirection::Column;
                     s.padding = [70.0, 20.0, 20.0, 20.0]; // Extra top padding for label space
@@ -279,15 +279,15 @@ fn create_panel_view_tree(
             s.inset_top = Dimension::Px(info_y);
             s.width = Dimension::Px(info_width);
             s.height = Dimension::Px(info_height);
-            s.background = Color::from_rgba(0.1, 0.1, 0.15, 0.85);
+            s.background = Color::from_linear_rgba(0.1, 0.1, 0.15, 0.85);
             s.corner_radii = [20.0, 20.0, 20.0, 20.0];
-            let bc = Color::from_rgba(1.0, 1.0, 1.0, 0.4);
+            let bc = Color::from_linear_rgba(1.0, 1.0, 1.0, 0.4);
             s.border_top = Some((2.0, bc));
             s.border_right = Some((2.0, bc));
             s.border_bottom = Some((2.0, bc));
             s.border_left = Some((2.0, bc));
             s.shadow_softness = 24.0;
-            s.shadow_color = Color::from_rgba(0.0, 0.0, 0.0, 0.5);
+            s.shadow_color = Color::from_linear_rgba(0.0, 0.0, 0.0, 0.5);
             s.shadow_offset = [0.0, 12.0];
             // Enable backdrop blur for info panel too
             s.backdrop = true;
@@ -323,8 +323,8 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
             .at(0.0, 0.0)
             .size(width, height)
             .gradient(
-                Color::from_rgb(0.18, 0.20, 0.28),
-                Color::from_rgb(0.25, 0.20, 0.22),
+                Color::from_linear_rgb(0.18, 0.20, 0.28),
+                Color::from_linear_rgb(0.25, 0.20, 0.22),
             )
             .gradient_angle_degrees(150.0),
     );

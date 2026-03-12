@@ -221,14 +221,14 @@ impl std::fmt::Debug for EventHandlers {
 /// // Slanted menu item (dynamic UI style)
 /// View::new()
 ///     .style(Style::new()
-///         .background(Color::from_rgb(0.9, 0.1, 0.1))
+///         .background(Color::from_linear_rgb(0.9, 0.1, 0.1))
 ///         .skew(0.3)
 ///         .corner_radius(4.0))
 ///
 /// // Aged parchment panel (ornate/weathered style)
 /// View::new()
 ///     .style(Style::new()
-///         .background(Color::from_rgb(0.95, 0.9, 0.8))
+///         .background(Color::from_linear_rgb(0.95, 0.9, 0.8))
 ///         .grunge_texture(TextureId(1), 0.4)
 ///         .wobbly_edges(1.5))
 /// ```
@@ -788,7 +788,7 @@ impl View {
     /// ```ignore
     /// View::new()
     ///     .text("Warning!")
-    ///     .text_color(Color::from_rgb(1.0, 0.0, 0.0))
+    ///     .text_color(Color::from_linear_rgb(1.0, 0.0, 0.0))
     /// ```
     #[inline]
     pub fn text_color(mut self, color: Color) -> Self {
@@ -1727,7 +1727,7 @@ mod tests {
 
     #[test]
     fn view_style_sets_style() {
-        let red = Color::from_rgb(1.0, 0.0, 0.0);
+        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
         let style = Style::new().background(red);
         let view = View::new().style(style);
 
@@ -1736,7 +1736,7 @@ mod tests {
 
     #[test]
     fn view_with_style_modifies_style() {
-        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
         let view = View::new().with_style(|s| s.background(blue).skew(0.5));
 
         assert_eq!(view.style.background, blue);
@@ -1745,7 +1745,7 @@ mod tests {
 
     #[test]
     fn view_background_shortcut() {
-        let green = Color::from_rgb(0.0, 1.0, 0.0);
+        let green = Color::from_linear_rgb(0.0, 1.0, 0.0);
         let view = View::new().background(green);
         assert_eq!(view.style.background, green);
     }
@@ -1876,7 +1876,7 @@ mod tests {
 
     #[test]
     fn view_text_color_sets_color() {
-        let red = Color::from_rgb(1.0, 0.0, 0.0);
+        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
         let view = View::new().text("Test").text_color(red);
         let tc = view.text_content().expect("should have text content");
         assert_eq!(tc.color, Some(red));
@@ -1884,7 +1884,7 @@ mod tests {
 
     #[test]
     fn view_text_color_creates_text_content_if_missing() {
-        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
         let view = View::new().text_color(blue);
         assert!(view.text_content().is_some());
     }
@@ -2127,7 +2127,7 @@ mod tests {
     #[test]
     fn view_full_builder_chain() {
         let view = View::new()
-            .background(Color::from_rgb(0.5, 0.5, 0.5))
+            .background(Color::from_linear_rgb(0.5, 0.5, 0.5))
             .skew(0.2)
             .rotate(0.1)
             .distortion(1.0)

@@ -194,8 +194,8 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .at(0.0, 0.0)
             .size(width, height)
             .gradient(
-                Color::from_rgb(0.15, 0.25, 0.30),  // Muted dark teal
-                Color::from_rgb(0.25, 0.22, 0.35),  // Muted slate purple
+                Color::from_linear_rgb(0.15, 0.25, 0.30),  // Muted dark teal
+                Color::from_linear_rgb(0.25, 0.22, 0.35),  // Muted slate purple
             )
             .gradient_angle_degrees(135.0),
     );
@@ -213,7 +213,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             Quad::new()
                 .at(x, y)
                 .size(60.0, 40.0)
-                .color(Color::from_rgba(r, g, b, 0.85))
+                .color(Color::from_linear_rgba(r, g, b, 0.85))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
     }
@@ -228,7 +228,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             Quad::new()
                 .at(x, y)
                 .size(80.0, 50.0)
-                .color(Color::from_rgba(brightness, brightness, brightness, 1.0))
+                .color(Color::from_linear_rgba(brightness, brightness, brightness, 1.0))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
     }
@@ -257,9 +257,9 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
             Quad::new()
                 .at(*x, *y)
                 .size(half_w, half_h)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.15))
+                .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.15))
                 .corner_radii([16.0, 16.0, 16.0, 16.0])
-                .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.3)),
+                .border(1.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.3)),
         );
 
         // Label background bar at top
@@ -267,7 +267,7 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
             Quad::new()
                 .at(*x + 10.0, *y + 10.0)
                 .size(half_w - 20.0, 36.0)
-                .color(Color::from_rgba(0.0, 0.0, 0.0, 0.4))
+                .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.4))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
 
@@ -277,7 +277,7 @@ fn create_foreground_panels(width: f32, height: f32, labels: [&str; 4]) -> Vec<Q
                 Quad::new()
                     .at(*x + 20.0, *y + 70.0 + j as f32 * 50.0)
                     .size(half_w - 40.0, 40.0)
-                    .color(Color::from_rgba(0.0, 0.0, 0.0, 0.08))
+                    .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.08))
                     .corner_radii([6.0, 6.0, 6.0, 6.0]),
             );
         }

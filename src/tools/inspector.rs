@@ -575,7 +575,7 @@ impl Inspector {
             Quad::new()
                 .at(x, y)
                 .size(width, height)
-                .background(Color::from_rgba(
+                .background(Color::from_linear_rgba(
                     self.config.help_panel_color[0],
                     self.config.help_panel_color[1],
                     self.config.help_panel_color[2],
@@ -606,7 +606,7 @@ impl Inspector {
             Quad::new()
                 .at(x, y)
                 .size(width, height)
-                .background(Color::from_rgba(
+                .background(Color::from_linear_rgba(
                     self.config.badge_color[0],
                     self.config.badge_color[1],
                     self.config.badge_color[2],
@@ -734,9 +734,9 @@ impl Inspector {
         text_measurer: &mut M,
     ) -> Option<ViewTree> {
         let body_size = 12.0;
-        let label_color = Color::from_rgba(0.6, 0.65, 0.7, 1.0);
-        let value_color = Color::from_rgba(0.9, 0.92, 0.95, 1.0);
-        let bg = Color::from_rgba(
+        let label_color = Color::from_linear_rgba(0.6, 0.65, 0.7, 1.0);
+        let value_color = Color::from_linear_rgba(0.9, 0.92, 0.95, 1.0);
+        let bg = Color::from_linear_rgba(
             self.config.info_panel_color[0],
             self.config.info_panel_color[1],
             self.config.info_panel_color[2],
@@ -844,7 +844,7 @@ impl Inspector {
             let color = if is_header {
                 Color::WHITE
             } else {
-                Color::from_rgba(0.8, 0.82, 0.85, 1.0)
+                Color::from_linear_rgba(0.8, 0.82, 0.85, 1.0)
             };
 
             text.push(positioned_text(line, panel_x + padding, y, size, color));
@@ -856,7 +856,7 @@ impl Inspector {
         Quad::new()
             .at(x, y)
             .size(w, h)
-            .background(Color::from_rgba(color[0], color[1], color[2], color[3]))
+            .background(Color::from_linear_rgba(color[0], color[1], color[2], color[3]))
             .layer(RenderLayer::Overlay)
     }
 
@@ -874,7 +874,7 @@ impl Inspector {
         Quad::new()
             .at(x, y)
             .size(w, h)
-            .background(Color::from_rgba(fill[0], fill[1], fill[2], fill[3]))
+            .background(Color::from_linear_rgba(fill[0], fill[1], fill[2], fill[3]))
             .layer(RenderLayer::Overlay)
     }
 }
@@ -958,7 +958,7 @@ mod tests {
 
     fn create_test_tree() -> ViewTree {
         let child = View::new().with_style(|mut s| {
-            s.background = Color::from_rgba(0.0, 1.0, 0.0, 1.0);
+            s.background = Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
             s.padding = [5.0, 5.0, 5.0, 5.0];
@@ -968,7 +968,7 @@ mod tests {
 
         let parent = View::new()
             .with_style(|mut s| {
-                s.background = Color::from_rgba(1.0, 0.0, 0.0, 1.0);
+                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
                 s.width = 200.0.into();
                 s.height = 200.0.into();
                 s.padding = [10.0, 10.0, 10.0, 10.0];

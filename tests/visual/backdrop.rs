@@ -28,7 +28,7 @@ fn golden_single_blur_region() {
         QuadInstance::new()
             .at(100.0, 75.0)
             .size(200.0, 150.0)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.1))
+            .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1))
             .corner_radii([12.0, 12.0, 12.0, 12.0]),
     ];
 
@@ -297,19 +297,19 @@ fn golden_vibrant_dark() {
         QuadInstance::new()
             .at(0.0, 0.0)
             .size(400.0, 300.0)
-            .color(Color::from_rgb(0.9, 0.85, 0.8)),
+            .color(Color::from_linear_rgb(0.9, 0.85, 0.8)),
         QuadInstance::new()
             .at(50.0, 50.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgb(0.8, 0.3, 0.3)),
+            .color(Color::from_linear_rgb(0.8, 0.3, 0.3)),
         QuadInstance::new()
             .at(250.0, 50.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgb(0.3, 0.7, 0.3)),
+            .color(Color::from_linear_rgb(0.3, 0.7, 0.3)),
         QuadInstance::new()
             .at(150.0, 150.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgb(0.3, 0.3, 0.8)),
+            .color(Color::from_linear_rgb(0.3, 0.3, 0.8)),
     ];
 
     let regions = [BackdropRegion::vibrant_dark(80.0, 100.0, 240.0, 120.0).with_corner_radius(16.0)];
@@ -350,19 +350,19 @@ fn golden_blur_with_foreground() {
         QuadInstance::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.3))
+            .color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.3))
             .corner_radii([20.0, 20.0, 20.0, 20.0]),
         // Title bar
         QuadInstance::new()
             .at(85.0, 60.0)
             .size(230.0, 30.0)
-            .color(Color::from_rgba(0.0, 0.0, 0.0, 0.2))
+            .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.2))
             .corner_radii([8.0, 8.0, 0.0, 0.0]),
         // Button
         QuadInstance::new()
             .at(150.0, 180.0)
             .size(100.0, 40.0)
-            .color(Color::from_rgba(0.2, 0.5, 0.9, 0.9))
+            .color(Color::from_linear_rgba(0.2, 0.5, 0.9, 0.9))
             .corner_radii([8.0, 8.0, 8.0, 8.0]),
     ];
 
@@ -434,9 +434,9 @@ fn golden_convex_lens_displacement() {
     for i in 0..20 {
         let x = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgb(0.3, 0.5, 0.8)
+            Color::from_linear_rgb(0.3, 0.5, 0.8)
         } else {
-            Color::from_rgb(0.8, 0.5, 0.3)
+            Color::from_linear_rgb(0.8, 0.5, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -450,9 +450,9 @@ fn golden_convex_lens_displacement() {
     for i in 0..15 {
         let y = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgba(0.2, 0.7, 0.2, 0.3)
+            Color::from_linear_rgba(0.2, 0.7, 0.2, 0.3)
         } else {
-            Color::from_rgba(0.7, 0.2, 0.7, 0.3)
+            Color::from_linear_rgba(0.7, 0.2, 0.7, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -514,9 +514,9 @@ fn golden_concave_lens_displacement() {
     for i in 0..20 {
         let x = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgb(0.3, 0.5, 0.8)
+            Color::from_linear_rgb(0.3, 0.5, 0.8)
         } else {
-            Color::from_rgb(0.8, 0.5, 0.3)
+            Color::from_linear_rgb(0.8, 0.5, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -530,9 +530,9 @@ fn golden_concave_lens_displacement() {
     for i in 0..15 {
         let y = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgba(0.2, 0.7, 0.2, 0.3)
+            Color::from_linear_rgba(0.2, 0.7, 0.2, 0.3)
         } else {
-            Color::from_rgba(0.7, 0.2, 0.7, 0.3)
+            Color::from_linear_rgba(0.7, 0.2, 0.7, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -593,9 +593,9 @@ fn golden_ripple_displacement() {
     for i in 0..20 {
         let x = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgb(0.2, 0.4, 0.8)
+            Color::from_linear_rgb(0.2, 0.4, 0.8)
         } else {
-            Color::from_rgb(0.8, 0.6, 0.2)
+            Color::from_linear_rgb(0.8, 0.6, 0.2)
         };
         background.push(
             QuadInstance::new()
@@ -608,9 +608,9 @@ fn golden_ripple_displacement() {
     for i in 0..15 {
         let y = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgba(0.1, 0.6, 0.3, 0.3)
+            Color::from_linear_rgba(0.1, 0.6, 0.3, 0.3)
         } else {
-            Color::from_rgba(0.6, 0.1, 0.6, 0.3)
+            Color::from_linear_rgba(0.6, 0.1, 0.6, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -671,9 +671,9 @@ fn golden_heat_haze_displacement() {
     for i in 0..20 {
         let x = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgb(0.8, 0.3, 0.2)
+            Color::from_linear_rgb(0.8, 0.3, 0.2)
         } else {
-            Color::from_rgb(0.9, 0.7, 0.3)
+            Color::from_linear_rgb(0.9, 0.7, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -686,9 +686,9 @@ fn golden_heat_haze_displacement() {
     for i in 0..15 {
         let y = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgba(0.9, 0.5, 0.1, 0.3)
+            Color::from_linear_rgba(0.9, 0.5, 0.1, 0.3)
         } else {
-            Color::from_rgba(0.7, 0.2, 0.1, 0.3)
+            Color::from_linear_rgba(0.7, 0.2, 0.1, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -749,9 +749,9 @@ fn golden_swirl_displacement() {
     for i in 0..20 {
         let x = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgb(0.4, 0.2, 0.7)
+            Color::from_linear_rgb(0.4, 0.2, 0.7)
         } else {
-            Color::from_rgb(0.2, 0.7, 0.6)
+            Color::from_linear_rgb(0.2, 0.7, 0.6)
         };
         background.push(
             QuadInstance::new()
@@ -764,9 +764,9 @@ fn golden_swirl_displacement() {
     for i in 0..15 {
         let y = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgba(0.5, 0.1, 0.8, 0.3)
+            Color::from_linear_rgba(0.5, 0.1, 0.8, 0.3)
         } else {
-            Color::from_rgba(0.1, 0.5, 0.8, 0.3)
+            Color::from_linear_rgba(0.1, 0.5, 0.8, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -824,16 +824,16 @@ fn golden_preset_liquid_glass() {
         QuadInstance::new()
             .at(0.0, 0.0)
             .size(400.0, 300.0)
-            .color(Color::from_rgb(0.15, 0.18, 0.22)),
+            .color(Color::from_linear_rgb(0.15, 0.18, 0.22)),
     ];
 
     // Vertical stripes - alternating warm/cool colors
     for i in 0..20 {
         let x = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgb(0.3, 0.5, 0.8)
+            Color::from_linear_rgb(0.3, 0.5, 0.8)
         } else {
-            Color::from_rgb(0.8, 0.5, 0.3)
+            Color::from_linear_rgb(0.8, 0.5, 0.3)
         };
         background.push(
             QuadInstance::new()
@@ -847,9 +847,9 @@ fn golden_preset_liquid_glass() {
     for i in 0..15 {
         let y = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::from_rgba(0.2, 0.7, 0.4, 0.4)
+            Color::from_linear_rgba(0.2, 0.7, 0.4, 0.4)
         } else {
-            Color::from_rgba(0.7, 0.2, 0.5, 0.4)
+            Color::from_linear_rgba(0.7, 0.2, 0.5, 0.4)
         };
         background.push(
             QuadInstance::new()
@@ -878,7 +878,7 @@ fn golden_preset_liquid_glass() {
         QuadInstance::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
-            .color(Color::from_rgba(0.1, 0.1, 0.12, 0.7))
+            .color(Color::from_linear_rgba(0.1, 0.1, 0.12, 0.7))
             .corner_radii([24.0; 4]),
     ];
 
@@ -945,7 +945,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_x - circle_radius, glass_center_y - circle_radius)
             .size(circle_radius * 2.0, circle_radius * 2.0)
-            .color(Color::from_rgba(0.2, 0.8, 0.9, 0.9))
+            .color(Color::from_linear_rgba(0.2, 0.8, 0.9, 0.9))
             .corner_radius(circle_radius),
     );
 
@@ -954,7 +954,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_right - circle_radius, glass_center_y - circle_radius)
             .size(circle_radius * 2.0, circle_radius * 2.0)
-            .color(Color::from_rgba(0.7, 0.3, 0.9, 0.9))
+            .color(Color::from_linear_rgba(0.7, 0.3, 0.9, 0.9))
             .corner_radius(circle_radius),
     );
 
@@ -963,7 +963,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_center_x - circle_radius, glass_y - circle_radius)
             .size(circle_radius * 2.0, circle_radius * 2.0)
-            .color(Color::from_rgba(0.3, 0.8, 0.4, 0.9))
+            .color(Color::from_linear_rgba(0.3, 0.8, 0.4, 0.9))
             .corner_radius(circle_radius),
     );
 
@@ -972,7 +972,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_center_x - circle_radius, glass_bottom - circle_radius)
             .size(circle_radius * 2.0, circle_radius * 2.0)
-            .color(Color::from_rgba(0.9, 0.85, 0.2, 0.9))
+            .color(Color::from_linear_rgba(0.9, 0.85, 0.2, 0.9))
             .corner_radius(circle_radius),
     );
 
@@ -984,7 +984,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_x - corner_radius * 0.3, glass_y - corner_radius * 0.3)
             .size(corner_radius * 2.0, corner_radius * 2.0)
-            .color(Color::from_rgba(0.9, 0.3, 0.3, 0.9))
+            .color(Color::from_linear_rgba(0.9, 0.3, 0.3, 0.9))
             .corner_radius(corner_radius),
     );
 
@@ -993,7 +993,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_right - corner_radius * 1.7, glass_y - corner_radius * 0.3)
             .size(corner_radius * 2.0, corner_radius * 2.0)
-            .color(Color::from_rgba(0.3, 0.4, 0.9, 0.9))
+            .color(Color::from_linear_rgba(0.3, 0.4, 0.9, 0.9))
             .corner_radius(corner_radius),
     );
 
@@ -1002,7 +1002,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_x - corner_radius * 0.3, glass_bottom - corner_radius * 1.7)
             .size(corner_radius * 2.0, corner_radius * 2.0)
-            .color(Color::from_rgba(0.95, 0.6, 0.2, 0.9))
+            .color(Color::from_linear_rgba(0.95, 0.6, 0.2, 0.9))
             .corner_radius(corner_radius),
     );
 
@@ -1011,7 +1011,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_right - corner_radius * 1.7, glass_bottom - corner_radius * 1.7)
             .size(corner_radius * 2.0, corner_radius * 2.0)
-            .color(Color::from_rgba(0.95, 0.4, 0.7, 0.9))
+            .color(Color::from_linear_rgba(0.95, 0.4, 0.7, 0.9))
             .corner_radius(corner_radius),
     );
 
@@ -1021,7 +1021,7 @@ fn debug_displacement_edge_clipping() {
         Quad::new()
             .at(glass_x, glass_y)
             .size(glass_w, glass_h)
-            .color(Color::from_rgba(0.1, 0.1, 0.12, 0.7))
+            .color(Color::from_linear_rgba(0.1, 0.1, 0.12, 0.7))
             .corner_radius(32.0)
             .material(material_id),
     );
@@ -1066,12 +1066,12 @@ fn golden_debug_blur_stripes() {
         QuadInstance::new()
             .at(130.0, 100.0)
             .size(60.0, 60.0)
-            .color(Color::from_rgb(1.0, 0.0, 0.0)),
+            .color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
         // Blue square - edges should blur
         QuadInstance::new()
             .at(210.0, 120.0)
             .size(60.0, 60.0)
-            .color(Color::from_rgb(0.0, 0.0, 1.0)),
+            .color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
     ];
 
     // Blur with full opacity to clearly show blur effect
@@ -1129,13 +1129,13 @@ fn golden_debug_liquid_glass_preset() {
             .at(130.0, 100.0)
             .size(60.0, 60.0)
             .z(0.0)
-            .color(Color::from_rgb(1.0, 0.0, 0.0)),
+            .color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
         // Blue square - should blur
         Quad::new()
             .at(210.0, 120.0)
             .size(60.0, 60.0)
             .z(0.0)
-            .color(Color::from_rgb(0.0, 0.0, 1.0)),
+            .color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         // Glass panel with liquid_glass material (z=1.0)
         // Use transparent color so we see the blur effect
         Quad::new()
@@ -1192,12 +1192,12 @@ fn golden_debug_liquid_glass_no_displacement() {
             .at(130.0, 100.0)
             .size(60.0, 60.0)
             .z(0.0)
-            .color(Color::from_rgb(1.0, 0.0, 0.0)),
+            .color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
         Quad::new()
             .at(210.0, 120.0)
             .size(60.0, 60.0)
             .z(0.0)
-            .color(Color::from_rgb(0.0, 0.0, 1.0)),
+            .color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(100.0, 75.0)
             .size(200.0, 150.0)
@@ -1236,9 +1236,9 @@ fn golden_glass_regular() {
 
     let quads = vec![
         Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
-        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.6, 0.0)),
-        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.6, 0.0)),
+        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -1269,9 +1269,9 @@ fn golden_glass_clear() {
 
     let quads = vec![
         Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
-        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.6, 0.0)),
-        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.6, 0.0)),
+        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -1298,15 +1298,15 @@ fn golden_glass_regular_tinted() {
         .expect("Failed to create harness");
 
     let material = Material::glass_regular()
-        .glass_tint(Color::from_rgba(0.2, 0.7, 0.3, 0.25))
+        .glass_tint(Color::from_linear_rgba(0.2, 0.7, 0.3, 0.25))
         .build();
     let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
 
     let quads = vec![
         Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
-        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.6, 0.0)),
-        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.6, 0.0)),
+        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -1333,15 +1333,15 @@ fn golden_glass_clear_tinted() {
         .expect("Failed to create harness");
 
     let material = Material::glass_clear()
-        .glass_tint(Color::from_rgba(0.2, 0.7, 0.3, 0.25))
+        .glass_tint(Color::from_linear_rgba(0.2, 0.7, 0.3, 0.25))
         .build();
     let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
 
     let quads = vec![
         Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
-        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.6, 0.0)),
-        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.6, 0.0)),
+        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -1369,8 +1369,8 @@ fn golden_glass_regular_circle() {
 
     let quads = vec![
         Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(80.0, 60.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
-        Quad::new().at(200.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new().at(80.0, 60.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(200.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(100.0, 50.0)
             .size(200.0, 200.0)
@@ -1401,8 +1401,8 @@ fn golden_glass_clear_circle() {
 
     let quads = vec![
         Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(80.0, 60.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(1.0, 0.0, 0.0)),
-        Quad::new().at(200.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_rgb(0.0, 0.0, 1.0)),
+        Quad::new().at(80.0, 60.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(1.0, 0.0, 0.0)),
+        Quad::new().at(200.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::from_linear_rgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(100.0, 50.0)
             .size(200.0, 200.0)

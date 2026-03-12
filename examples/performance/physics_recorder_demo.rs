@@ -150,12 +150,12 @@ impl App {
         self.boxes.clear();
 
         let colors = [
-            Color::from_rgb(0.9, 0.3, 0.3), // Red
-            Color::from_rgb(0.3, 0.9, 0.3), // Green
-            Color::from_rgb(0.3, 0.3, 0.9), // Blue
-            Color::from_rgb(0.9, 0.9, 0.3), // Yellow
-            Color::from_rgb(0.9, 0.3, 0.9), // Magenta
-            Color::from_rgb(0.3, 0.9, 0.9), // Cyan
+            Color::from_linear_rgb(0.9, 0.3, 0.3), // Red
+            Color::from_linear_rgb(0.3, 0.9, 0.3), // Green
+            Color::from_linear_rgb(0.3, 0.3, 0.9), // Blue
+            Color::from_linear_rgb(0.9, 0.9, 0.3), // Yellow
+            Color::from_linear_rgb(0.9, 0.3, 0.9), // Magenta
+            Color::from_linear_rgb(0.3, 0.9, 0.9), // Cyan
         ];
 
         let box_size = 100.0;
@@ -254,9 +254,9 @@ impl App {
             format!("[R] Stopped: {} frames", self.recorder.frame_count())
         };
         let rec_color = if self.recorder.is_recording() {
-            Color::from_rgb(1.0, 0.3, 0.3)
+            Color::from_linear_rgb(1.0, 0.3, 0.3)
         } else {
-            Color::from_rgb(0.6, 0.6, 0.6)
+            Color::from_linear_rgb(0.6, 0.6, 0.6)
         };
         renderer
             .text(&rec_status)
@@ -276,9 +276,9 @@ impl App {
             }
         );
         let tl_color = if self.timeline.is_visible() {
-            Color::from_rgb(0.3, 1.0, 0.3)
+            Color::from_linear_rgb(0.3, 1.0, 0.3)
         } else {
-            Color::from_rgb(0.6, 0.6, 0.6)
+            Color::from_linear_rgb(0.6, 0.6, 0.6)
         };
         renderer
             .text(&tl_status)
@@ -299,7 +299,7 @@ impl App {
                 .text(&pb_status)
                 .at(text_x, text_y)
                 .size(14.0)
-                .color(Color::from_rgb(0.5, 0.8, 1.0))
+                .color(Color::from_linear_rgb(0.5, 0.8, 1.0))
                 .queue();
             text_y += line_height;
         }
@@ -309,7 +309,7 @@ impl App {
             .text("[S]ave  [L]oad  Click boxes to animate")
             .at(text_x, text_y + 4.0)
             .size(12.0)
-            .color(Color::from_rgb(0.5, 0.5, 0.5))
+            .color(Color::from_linear_rgb(0.5, 0.5, 0.5))
             .queue();
 
         // Time label on timeline
@@ -334,7 +334,7 @@ impl App {
             .text("Space: Trigger all | R: Record | T: Timeline | S: Save | L: Load")
             .at((width - 500.0) / 2.0, instructions_y)
             .size(12.0)
-            .color(Color::from_rgba(0.5, 0.5, 0.5, 0.8))
+            .color(Color::from_linear_rgba(0.5, 0.5, 0.5, 0.8))
             .queue();
 
         // Render frame

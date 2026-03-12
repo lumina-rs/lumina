@@ -32,7 +32,7 @@ pub mod text_decoration;
 mod transition;
 mod view;
 
-pub use color::Color;
+pub use color::{srgb_u8_to_linear, Color};
 pub use cursor::CursorStyle;
 pub use display::DisplayConfig;
 pub use platform_output::PlatformOutput;

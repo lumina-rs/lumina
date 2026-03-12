@@ -196,8 +196,8 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .at(0.0, 0.0)
             .size(width, height)
             .gradient(
-                Color::from_rgb(0.20, 0.18, 0.25),  // Muted purple-gray
-                Color::from_rgb(0.12, 0.20, 0.25),  // Muted teal-gray
+                Color::from_linear_rgb(0.20, 0.18, 0.25),  // Muted purple-gray
+                Color::from_linear_rgb(0.12, 0.20, 0.25),  // Muted teal-gray
             )
             .gradient_angle_degrees(120.0),
     );

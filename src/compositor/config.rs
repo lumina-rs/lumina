@@ -967,7 +967,7 @@ impl BackdropConfig {
         }
 
         // Override tint if material has a non-default value (default is transparent)
-        let tint = Color::from_rgba(
+        let tint = Color::from_linear_rgba(
             material.backdrop_tint[0],
             material.backdrop_tint[1],
             material.backdrop_tint[2],
@@ -1002,7 +1002,7 @@ impl BackdropConfig {
             vibrancy: material.backdrop_vibrancy,
             brightness: material.backdrop_brightness,
             noise_intensity: material.backdrop_noise,
-            tint: Color::from_rgba(
+            tint: Color::from_linear_rgba(
                 material.backdrop_tint[0],
                 material.backdrop_tint[1],
                 material.backdrop_tint[2],
@@ -1013,13 +1013,13 @@ impl BackdropConfig {
             displacement_edge_strength: material.displacement_edge_strength,
             displacement_ior: material.displacement_ior,
             corner_smoothing: material.corner_smoothing,
-            glass_fill_color: Color::from_rgba(
+            glass_fill_color: Color::from_linear_rgba(
                 material.backdrop_glass_fill_color[0],
                 material.backdrop_glass_fill_color[1],
                 material.backdrop_glass_fill_color[2],
                 material.backdrop_glass_fill_color[3],
             ),
-            glass_tint_color: Color::from_rgba(
+            glass_tint_color: Color::from_linear_rgba(
                 material.backdrop_glass_tint_color[0],
                 material.backdrop_glass_tint_color[1],
                 material.backdrop_glass_tint_color[2],

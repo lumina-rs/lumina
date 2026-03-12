@@ -326,7 +326,7 @@ impl ImeEvent {
 ///
 /// // Custom style: thick blue underline
 /// let custom_style = PreeditStyle::new()
-///     .with_color(Color::from_rgb(0.0, 0.0, 1.0))
+///     .with_color(Color::from_linear_rgb(0.0, 0.0, 1.0))
 ///     .with_thickness(2.0);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn preedit_style_with_color() {
-        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
         let style = PreeditStyle::new().with_color(blue);
         assert_eq!(style.underline_color, Some(blue));
     }
@@ -638,7 +638,7 @@ mod tests {
 
     #[test]
     fn preedit_style_with_cursor_background() {
-        let highlight = Color::from_rgba(1.0, 1.0, 0.0, 0.3);
+        let highlight = Color::from_linear_rgba(1.0, 1.0, 0.0, 0.3);
         let style = PreeditStyle::new().with_cursor_background(highlight);
         assert_eq!(style.cursor_background, Some(highlight));
     }
@@ -651,8 +651,8 @@ mod tests {
 
     #[test]
     fn preedit_style_builder_chain() {
-        let red = Color::from_rgb(1.0, 0.0, 0.0);
-        let yellow = Color::from_rgba(1.0, 1.0, 0.0, 0.5);
+        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
+        let yellow = Color::from_linear_rgba(1.0, 1.0, 0.0, 0.5);
         let style = PreeditStyle::new()
             .with_color(red)
             .with_thickness(2.0)

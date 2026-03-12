@@ -632,8 +632,8 @@ mod tests {
 
     #[test]
     fn color_interpolate() {
-        let red = Color::from_rgb(1.0, 0.0, 0.0);
-        let blue = Color::from_rgb(0.0, 0.0, 1.0);
+        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
+        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
         let purple = Interpolate::lerp(&red, &blue, 0.5);
         assert!((purple.r - 0.5).abs() < 0.001);
         assert!((purple.g - 0.0).abs() < 0.001);

@@ -292,11 +292,11 @@ impl App {
         // === Cards A-E: 60x60, cornerRadius 8, spacing 12 ===
         // SwiftUI system colors (light mode)
         let card_colors = [
-            Color::from_rgb(1.0, 0.23, 0.19),   // .red
-            Color::from_rgb(0.20, 0.78, 0.35),   // .green
-            Color::from_rgb(0.0, 0.48, 1.0),     // .blue
-            Color::from_rgb(1.0, 0.58, 0.0),     // .orange
-            Color::from_rgb(0.69, 0.32, 0.87),   // .purple
+            Color::from_linear_rgb(1.0, 0.23, 0.19),   // .red
+            Color::from_linear_rgb(0.20, 0.78, 0.35),   // .green
+            Color::from_linear_rgb(0.0, 0.48, 1.0),     // .blue
+            Color::from_linear_rgb(1.0, 0.58, 0.0),     // .orange
+            Color::from_linear_rgb(0.69, 0.32, 0.87),   // .purple
         ];
         let card_w = 60.0;
         let card_gap = 12.0;
@@ -315,10 +315,10 @@ impl App {
 
         // === Four colored circles: 40x40, spacing 20 ===
         let circle_colors = [
-            Color::from_rgb(1.0, 0.80, 0.0),     // .yellow
-            Color::from_rgb(0.0, 0.78, 0.75),     // .mint
-            Color::from_rgb(0.20, 0.68, 0.90),    // .cyan
-            Color::from_rgb(0.19, 0.69, 0.78),    // .teal
+            Color::from_linear_rgb(1.0, 0.80, 0.0),     // .yellow
+            Color::from_linear_rgb(0.0, 0.78, 0.75),     // .mint
+            Color::from_linear_rgb(0.20, 0.68, 0.90),    // .cyan
+            Color::from_linear_rgb(0.19, 0.69, 0.78),    // .teal
         ];
         let cd = 40.0;
         let cg = 20.0;
@@ -337,11 +337,11 @@ impl App {
 
         // === Icon circles (proxy for SF Symbols): ~28x28, spacing 16 ===
         let icon_colors = [
-            Color::from_rgb(1.0, 0.80, 0.0),     // star - .yellow
-            Color::from_rgb(1.0, 0.23, 0.19),     // heart - .red
-            Color::from_rgb(1.0, 0.58, 0.0),      // bolt - .orange
-            Color::from_rgb(0.20, 0.78, 0.35),    // leaf - .green
-            Color::from_rgb(0.0, 0.48, 1.0),      // drop - .blue
+            Color::from_linear_rgb(1.0, 0.80, 0.0),     // star - .yellow
+            Color::from_linear_rgb(1.0, 0.23, 0.19),     // heart - .red
+            Color::from_linear_rgb(1.0, 0.58, 0.0),      // bolt - .orange
+            Color::from_linear_rgb(0.20, 0.78, 0.35),    // leaf - .green
+            Color::from_linear_rgb(0.0, 0.48, 1.0),      // drop - .blue
         ];
         let icon_size = 28.0;
         let icon_gap = 16.0;
@@ -401,14 +401,14 @@ impl App {
 
         // Description: .body, .secondary, centered, maxWidth 400
         renderer.text("Drag the glass panel across this area to observe how")
-            .at(70.0, 100.0).size(15.0).color(Color::from_rgb(0.55, 0.55, 0.58)).z(0.0).queue();
+            .at(70.0, 100.0).size(15.0).color(Color::from_linear_rgb(0.55, 0.55, 0.58)).z(0.0).queue();
         renderer.text("different glass settings affect the content underneath.")
-            .at(75.0, 120.0).size(15.0).color(Color::from_rgb(0.55, 0.55, 0.58)).z(0.0).queue();
+            .at(75.0, 120.0).size(15.0).color(Color::from_linear_rgb(0.55, 0.55, 0.58)).z(0.0).queue();
 
         // App labels: .title3, with icon colors
-        renderer.text("Photos").at(155.0, 168.0).size(20.0).color(Color::from_rgb(0.0, 0.48, 1.0)).z(0.0).queue();
-        renderer.text("Music").at(265.0, 168.0).size(20.0).color(Color::from_rgb(1.0, 0.18, 0.33)).z(0.0).queue();
-        renderer.text("Mail").at(370.0, 168.0).size(20.0).color(Color::from_rgb(0.35, 0.34, 0.84)).z(0.0).queue();
+        renderer.text("Photos").at(155.0, 168.0).size(20.0).color(Color::from_linear_rgb(0.0, 0.48, 1.0)).z(0.0).queue();
+        renderer.text("Music").at(265.0, 168.0).size(20.0).color(Color::from_linear_rgb(1.0, 0.18, 0.33)).z(0.0).queue();
+        renderer.text("Mail").at(370.0, 168.0).size(20.0).color(Color::from_linear_rgb(0.35, 0.34, 0.84)).z(0.0).queue();
 
         // Card labels A-E: .title2.bold(), white, centered on each card
         let labels = ["A", "B", "C", "D", "E"];
@@ -432,9 +432,9 @@ impl App {
         // FPS counter (top right)
         let fps_text = format!("{:.0} fps", self.current_fps);
         renderer.text(&fps_text)
-            .at(w - 70.0, 10.0).size(14.0).color(Color::from_rgb(0.4, 0.4, 0.4)).z(3.0).queue();
+            .at(w - 70.0, 10.0).size(14.0).color(Color::from_linear_rgb(0.4, 0.4, 0.4)).z(3.0).queue();
 
-        renderer.text(&hud).at(10.0, h - 20.0).size(11.0).color(Color::from_rgb(0.3, 0.3, 0.3)).z(3.0).queue();
+        renderer.text(&hud).at(10.0, h - 20.0).size(11.0).color(Color::from_linear_rgb(0.3, 0.3, 0.3)).z(3.0).queue();
 
         let result = renderer.frame(wgpu::Color::WHITE, time).map(|frame| {
             frame.quads(&quads).present()

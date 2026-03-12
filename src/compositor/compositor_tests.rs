@@ -379,7 +379,7 @@ fn compositor_text_with_all_builder_options() {
         .at(100.0, 200.0)
         .size(24.0)
         .line_height(30.0)
-        .color(Color::from_rgba(1.0, 0.5, 0.0, 0.9))
+        .color(Color::from_linear_rgba(1.0, 0.5, 0.0, 0.9))
         .max_width(400.0)
         .queue();
 
@@ -389,7 +389,7 @@ fn compositor_text_with_all_builder_options() {
     assert_eq!(queued.position, [100.0, 200.0]);
     assert_eq!(queued.font_size, 24.0);
     assert_eq!(queued.line_height, 30.0);
-    assert_eq!(queued.color, Color::from_rgba(1.0, 0.5, 0.0, 0.9));
+    assert_eq!(queued.color, Color::from_linear_rgba(1.0, 0.5, 0.0, 0.9));
     assert_eq!(queued.max_width, Some(400.0));
 }
 

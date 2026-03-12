@@ -25,19 +25,19 @@ fn golden_shape_ellipse() {
         QuadInstance::new()
             .at(50.0, 50.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgb(0.3, 0.6, 0.9))
+            .color(Color::from_linear_rgb(0.3, 0.6, 0.9))
             .with_shape_type(1), // Ellipse
         // Horizontal oval
         QuadInstance::new()
             .at(200.0, 50.0)
             .size(150.0, 80.0)
-            .color(Color::from_rgb(0.9, 0.4, 0.3))
+            .color(Color::from_linear_rgb(0.9, 0.4, 0.3))
             .with_shape_type(1),
         // Vertical oval
         QuadInstance::new()
             .at(100.0, 180.0)
             .size(80.0, 100.0)
-            .color(Color::from_rgb(0.4, 0.8, 0.4))
+            .color(Color::from_linear_rgb(0.4, 0.8, 0.4))
             .with_shape_type(1),
     ];
 
@@ -60,10 +60,10 @@ fn golden_shape_triangles() {
         .expect("Failed to create harness");
 
     let directions = [
-        (TriangleDirection::Up, Color::from_rgb(0.9, 0.3, 0.3)),
-        (TriangleDirection::Down, Color::from_rgb(0.3, 0.9, 0.3)),
-        (TriangleDirection::Left, Color::from_rgb(0.3, 0.3, 0.9)),
-        (TriangleDirection::Right, Color::from_rgb(0.9, 0.9, 0.3)),
+        (TriangleDirection::Up, Color::from_linear_rgb(0.9, 0.3, 0.3)),
+        (TriangleDirection::Down, Color::from_linear_rgb(0.3, 0.9, 0.3)),
+        (TriangleDirection::Left, Color::from_linear_rgb(0.3, 0.3, 0.9)),
+        (TriangleDirection::Right, Color::from_linear_rgb(0.9, 0.9, 0.3)),
     ];
 
     let mut quads = Vec::new();
@@ -105,9 +105,9 @@ fn golden_shape_polygons() {
         .expect("Failed to create harness");
 
     let shapes = [
-        (Shape::hexagon(), Color::from_rgb(0.4, 0.7, 0.3), 6u8),
-        (Shape::octagon(), Color::from_rgb(0.7, 0.3, 0.5), 8u8),
-        (Shape::diamond(), Color::from_rgb(0.3, 0.5, 0.8), 4u8),
+        (Shape::hexagon(), Color::from_linear_rgb(0.4, 0.7, 0.3), 6u8),
+        (Shape::octagon(), Color::from_linear_rgb(0.7, 0.3, 0.5), 8u8),
+        (Shape::diamond(), Color::from_linear_rgb(0.3, 0.5, 0.8), 4u8),
     ];
 
     let mut quads = Vec::new();
@@ -148,9 +148,9 @@ fn golden_shape_stars() {
         .expect("Failed to create harness");
 
     let shapes = [
-        (Shape::star(5, CLASSIC_STAR_RATIO), Color::from_rgb(0.95, 0.8, 0.2), 10u8),
-        (Shape::star(6, 0.5), Color::from_rgb(0.9, 0.5, 0.2), 12u8),
-        (Shape::star(4, 0.4), Color::from_rgb(0.8, 0.3, 0.6), 8u8),
+        (Shape::star(5, CLASSIC_STAR_RATIO), Color::from_linear_rgb(0.95, 0.8, 0.2), 10u8),
+        (Shape::star(6, 0.5), Color::from_linear_rgb(0.9, 0.5, 0.2), 12u8),
+        (Shape::star(4, 0.4), Color::from_linear_rgb(0.8, 0.3, 0.6), 8u8),
     ];
 
     let mut quads = Vec::new();
@@ -197,13 +197,13 @@ fn golden_shape_lines() {
     // Thickness specified via .thickness() - element size is just the "canvas"
     let shapes = [
         // 4px thick horizontal line
-        (Shape::line_horizontal().thickness(4.0), 50.0, 30.0, 200.0, 20.0, Color::from_rgb(0.5, 0.5, 0.6)),
+        (Shape::line_horizontal().thickness(4.0), 50.0, 30.0, 200.0, 20.0, Color::from_linear_rgb(0.5, 0.5, 0.6)),
         // 4px thick vertical line
-        (Shape::line_vertical().thickness(4.0), 300.0, 30.0, 20.0, 150.0, Color::from_rgb(0.4, 0.7, 0.4)),
+        (Shape::line_vertical().thickness(4.0), 300.0, 30.0, 20.0, 150.0, Color::from_linear_rgb(0.4, 0.7, 0.4)),
         // 4px thick diagonal - now possible! (was impossible when thickness = element height)
-        (Shape::line_diagonal_down().thickness(4.0), 50.0, 100.0, 120.0, 120.0, Color::from_rgb(0.7, 0.4, 0.5)),
+        (Shape::line_diagonal_down().thickness(4.0), 50.0, 100.0, 120.0, 120.0, Color::from_linear_rgb(0.7, 0.4, 0.5)),
         // 4px thick diagonal up
-        (Shape::line_diagonal_up().thickness(4.0), 200.0, 100.0, 120.0, 120.0, Color::from_rgb(0.5, 0.4, 0.7)),
+        (Shape::line_diagonal_up().thickness(4.0), 200.0, 100.0, 120.0, 120.0, Color::from_linear_rgb(0.5, 0.4, 0.7)),
     ];
 
     let mut quads = Vec::new();
@@ -251,10 +251,10 @@ fn golden_shape_callouts() {
     ];
 
     let colors = [
-        Color::from_rgb(0.2, 0.2, 0.25),
-        Color::from_rgb(0.15, 0.25, 0.35),
-        Color::from_rgb(0.25, 0.2, 0.3),
-        Color::from_rgb(0.3, 0.25, 0.2),
+        Color::from_linear_rgb(0.2, 0.2, 0.25),
+        Color::from_linear_rgb(0.15, 0.25, 0.35),
+        Color::from_linear_rgb(0.25, 0.2, 0.3),
+        Color::from_linear_rgb(0.3, 0.25, 0.2),
     ];
 
     let mut quads = Vec::new();
@@ -307,15 +307,15 @@ fn golden_shape_arrows() {
     let shapes = [
         (
             Shape::chevron(TriangleDirection::Right, 0.4),
-            Color::from_rgb(0.3, 0.7, 0.9),
+            Color::from_linear_rgb(0.3, 0.7, 0.9),
         ),
         (
             Shape::arrow(TriangleDirection::Right, 0.5),
-            Color::from_rgb(0.9, 0.6, 0.2),
+            Color::from_linear_rgb(0.9, 0.6, 0.2),
         ),
         (
             Shape::chevron(TriangleDirection::Down, 0.3),
-            Color::from_rgb(0.6, 0.3, 0.8),
+            Color::from_linear_rgb(0.6, 0.3, 0.8),
         ),
     ];
 
@@ -383,7 +383,7 @@ fn golden_shape_polylines() {
         QuadInstance::new()
             .at(30.0, 30.0)
             .size(150.0, 80.0)
-            .color(Color::from_rgb(0.4, 0.7, 0.9))
+            .color(Color::from_linear_rgb(0.4, 0.7, 0.9))
             .with_shape_type(2) // Polygon (polylines render as filled polygons)
             .with_polygon(step_id)
             .with_vertex_count(step_path.vertex_count() as u8),
@@ -413,7 +413,7 @@ fn golden_shape_polylines() {
         QuadInstance::new()
             .at(220.0, 30.0)
             .size(200.0, 80.0)
-            .color(Color::from_rgb(0.9, 0.5, 0.3))
+            .color(Color::from_linear_rgb(0.9, 0.5, 0.3))
             .with_shape_type(2)
             .with_polygon(zigzag_id)
             .with_vertex_count(zigzag.vertex_count() as u8),
@@ -433,7 +433,7 @@ fn golden_shape_polylines() {
         QuadInstance::new()
             .at(30.0, 150.0)
             .size(100.0, 100.0)
-            .color(Color::from_rgb(0.5, 0.8, 0.4))
+            .color(Color::from_linear_rgb(0.5, 0.8, 0.4))
             .with_shape_type(2)
             .with_polygon(l_id)
             .with_vertex_count(l_shape.vertex_count() as u8),
@@ -457,7 +457,7 @@ fn golden_shape_polylines() {
         QuadInstance::new()
             .at(170.0, 150.0)
             .size(120.0, 100.0)
-            .color(Color::from_rgb(0.7, 0.4, 0.8))
+            .color(Color::from_linear_rgb(0.7, 0.4, 0.8))
             .with_shape_type(2)
             .with_polygon(u_id)
             .with_vertex_count(u_shape.vertex_count() as u8),
@@ -481,7 +481,7 @@ fn golden_shape_polylines() {
         QuadInstance::new()
             .at(330.0, 150.0)
             .size(140.0, 100.0)
-            .color(Color::from_rgb(0.9, 0.7, 0.2))
+            .color(Color::from_linear_rgb(0.9, 0.7, 0.2))
             .with_shape_type(2)
             .with_polygon(arrow_id)
             .with_vertex_count(arrow_path.vertex_count() as u8),
@@ -512,7 +512,7 @@ fn golden_shape_mixed() {
         QuadInstance::new()
             .at(20.0, 20.0)
             .size(560.0, 360.0)
-            .color(Color::from_rgb(0.15, 0.15, 0.18))
+            .color(Color::from_linear_rgb(0.15, 0.15, 0.18))
             .corner_radii([12.0, 12.0, 12.0, 12.0]),
     );
 
@@ -521,7 +521,7 @@ fn golden_shape_mixed() {
         QuadInstance::new()
             .at(40.0, 40.0)
             .size(60.0, 60.0)
-            .color(Color::from_rgb(0.4, 0.6, 0.9))
+            .color(Color::from_linear_rgb(0.4, 0.6, 0.9))
             .with_shape_type(1),
     );
 
@@ -536,7 +536,7 @@ fn golden_shape_mixed() {
         QuadInstance::new()
             .at(520.0, 55.0)
             .size(30.0, 20.0)
-            .color(Color::from_rgb(0.6, 0.6, 0.7))
+            .color(Color::from_linear_rgb(0.6, 0.6, 0.7))
             .with_shape_type(2)
             .with_polygon(tri_id)
             .with_vertex_count(3),
@@ -553,7 +553,7 @@ fn golden_shape_mixed() {
         QuadInstance::new()
             .at(480.0, 150.0)
             .size(80.0, 80.0)
-            .color(Color::from_rgb(0.3, 0.7, 0.5))
+            .color(Color::from_linear_rgb(0.3, 0.7, 0.5))
             .with_shape_type(2)
             .with_polygon(hex_id)
             .with_vertex_count(6),
@@ -571,7 +571,7 @@ fn golden_shape_mixed() {
             QuadInstance::new()
                 .at(40.0 + (i as f32 * 45.0), 300.0)
                 .size(40.0, 40.0)
-                .color(Color::from_rgb(0.95, 0.8, 0.2))
+                .color(Color::from_linear_rgb(0.95, 0.8, 0.2))
                 .with_shape_type(2)
                 .with_polygon(star_id)
                 .with_vertex_count(10),
@@ -589,7 +589,7 @@ fn golden_shape_mixed() {
         QuadInstance::new()
             .at(40.0, 130.0)
             .size(520.0, 10.0)  // Height is now just the canvas, not the line thickness
-            .color(Color::from_rgb(0.3, 0.3, 0.35))
+            .color(Color::from_linear_rgb(0.3, 0.3, 0.35))
             .with_shape_type(3)
             .with_polygon(line_id)
             .with_vertex_count(2),
@@ -632,7 +632,7 @@ fn golden_shape_arcs() {
             30.0,
             100.0,
             100.0,
-            Color::from_rgb(0.3, 0.7, 0.9),
+            Color::from_linear_rgb(0.3, 0.7, 0.9),
         ),
         // Full ring (complete circle with hole)
         (
@@ -641,7 +641,7 @@ fn golden_shape_arcs() {
             30.0,
             100.0,
             100.0,
-            Color::from_rgb(0.9, 0.5, 0.3),
+            Color::from_linear_rgb(0.9, 0.5, 0.3),
         ),
         // Pie slice (quarter, no hole)
         (
@@ -650,7 +650,7 @@ fn golden_shape_arcs() {
             30.0,
             100.0,
             100.0,
-            Color::from_rgb(0.5, 0.8, 0.4),
+            Color::from_linear_rgb(0.5, 0.8, 0.4),
         ),
         // Semicircle (flat edge at bottom)
         (
@@ -659,7 +659,7 @@ fn golden_shape_arcs() {
             30.0,
             100.0,
             100.0,
-            Color::from_rgb(0.8, 0.4, 0.7),
+            Color::from_linear_rgb(0.8, 0.4, 0.7),
         ),
         // Thin gauge arc (270° sweep, thin ring)
         (
@@ -668,7 +668,7 @@ fn golden_shape_arcs() {
             170.0,
             100.0,
             100.0,
-            Color::from_rgb(0.6, 0.6, 0.9),
+            Color::from_linear_rgb(0.6, 0.6, 0.9),
         ),
         // Half ring (donut half)
         (
@@ -677,7 +677,7 @@ fn golden_shape_arcs() {
             170.0,
             100.0,
             100.0,
-            Color::from_rgb(0.9, 0.8, 0.3),
+            Color::from_linear_rgb(0.9, 0.8, 0.3),
         ),
         // Small sweep (30° wedge)
         (
@@ -686,7 +686,7 @@ fn golden_shape_arcs() {
             170.0,
             100.0,
             100.0,
-            Color::from_rgb(0.4, 0.9, 0.7),
+            Color::from_linear_rgb(0.4, 0.9, 0.7),
         ),
         // Nearly full ring with small gap
         (
@@ -695,7 +695,7 @@ fn golden_shape_arcs() {
             170.0,
             100.0,
             100.0,
-            Color::from_rgb(0.9, 0.4, 0.4),
+            Color::from_linear_rgb(0.9, 0.4, 0.4),
         ),
     ];
 

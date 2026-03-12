@@ -40,7 +40,7 @@ fn create_stripe_background(width: f32, height: f32, num_stripes: usize) -> Vec<
             Quad::new()
                 .at(x, 0.0)
                 .size(stripe_width + 1.0, height) // +1 to avoid gaps
-                .color(Color::from_rgb(luminance, luminance, luminance))
+                .color(Color::from_linear_rgb(luminance, luminance, luminance))
         })
         .collect()
 }
@@ -309,11 +309,11 @@ fn golden_vibrant_alignment_debug() {
         Quad::new()
             .at(0.0, 0.0)
             .size(200.0, 100.0)
-            .color(Color::from_rgb(0.9, 0.9, 0.9)), // Light left
+            .color(Color::from_linear_rgb(0.9, 0.9, 0.9)), // Light left
         Quad::new()
             .at(200.0, 0.0)
             .size(200.0, 100.0)
-            .color(Color::from_rgb(0.1, 0.1, 0.1)), // Dark right
+            .color(Color::from_linear_rgb(0.1, 0.1, 0.1)), // Dark right
     ];
 
     // Text spanning the boundary - should transition at x=200

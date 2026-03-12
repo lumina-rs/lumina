@@ -127,7 +127,7 @@ impl App {
                 .at(60.0, 60.0)
                 .size(200.0, 200.0)
                 .with_texture(tex, 1.0)
-                .shadow(16.0, Color::from_rgba(0.91, 0.30, 0.24, 0.4), [0.0, 8.0]),
+                .shadow(16.0, Color::from_linear_rgba(0.91, 0.30, 0.24, 0.4), [0.0, 8.0]),
         );
 
         // Row of hearts at decreasing blend levels
@@ -137,7 +137,7 @@ impl App {
                 Quad::new()
                     .at(300.0 + i as f32 * 80.0, 80.0)
                     .size(64.0, 64.0)
-                    .color(Color::from_rgb(0.2, 0.2, 0.3)) // base color shows through
+                    .color(Color::from_linear_rgb(0.2, 0.2, 0.3)) // base color shows through
                     .with_texture(tex, blend)
                     .corner_radius(8.0),
             );
@@ -158,9 +158,9 @@ impl App {
 
         // Heart on colored card backgrounds
         let colors = [
-            Color::from_rgb(0.15, 0.15, 0.25),
-            Color::from_rgb(0.25, 0.15, 0.15),
-            Color::from_rgb(0.15, 0.25, 0.15),
+            Color::from_linear_rgb(0.15, 0.15, 0.25),
+            Color::from_linear_rgb(0.25, 0.15, 0.15),
+            Color::from_linear_rgb(0.15, 0.25, 0.15),
         ];
         for (i, color) in colors.iter().enumerate() {
             let cx = 60.0 + i as f32 * 140.0;
@@ -172,8 +172,8 @@ impl App {
                     .size(120.0, 120.0)
                     .color(*color)
                     .corner_radius(16.0)
-                    .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.1))
-                    .shadow(8.0, Color::from_rgba(0.0, 0.0, 0.0, 0.3), [2.0, 4.0]),
+                    .border(1.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1))
+                    .shadow(8.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.3), [2.0, 4.0]),
             );
             // Heart centered in card
             quads.push(
@@ -200,7 +200,7 @@ impl App {
                 .at(60.0, 60.0)
                 .size(200.0, 200.0)
                 .with_texture(tex, 1.0)
-                .shadow(24.0, Color::from_rgba(0.95, 0.77, 0.06, 0.5), [0.0, 4.0]),
+                .shadow(24.0, Color::from_linear_rgba(0.95, 0.77, 0.06, 0.5), [0.0, 4.0]),
         );
 
         // Star grid (3x3) showing tiling via texture_scale
@@ -213,9 +213,9 @@ impl App {
                         .size(110.0, 110.0)
                         .with_texture(tex, 1.0)
                         .with_texture_scale(scale, scale)
-                        .color(Color::from_rgb(0.1, 0.1, 0.15))
+                        .color(Color::from_linear_rgb(0.1, 0.1, 0.15))
                         .corner_radius(12.0)
-                        .border(1.0, Color::from_rgba(0.95, 0.77, 0.06, 0.2)),
+                        .border(1.0, Color::from_linear_rgba(0.95, 0.77, 0.06, 0.2)),
                 );
             }
         }
@@ -227,7 +227,7 @@ impl App {
                 .size(128.0, 128.0)
                 .with_texture(tex, 1.0)
                 .corner_radius(64.0)
-                .border(3.0, Color::from_rgba(0.95, 0.77, 0.06, 0.6)),
+                .border(3.0, Color::from_linear_rgba(0.95, 0.77, 0.06, 0.6)),
         );
 
         // Star with heavy border
@@ -236,10 +236,10 @@ impl App {
                 .at(220.0, 320.0)
                 .size(128.0, 128.0)
                 .with_texture(tex, 0.8)
-                .color(Color::from_rgb(0.05, 0.05, 0.1))
+                .color(Color::from_linear_rgb(0.05, 0.05, 0.1))
                 .corner_radius(20.0)
-                .border(4.0, Color::from_rgba(1.0, 1.0, 1.0, 0.2))
-                .shadow(12.0, Color::from_rgba(0.0, 0.0, 0.0, 0.5), [4.0, 8.0]),
+                .border(4.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.2))
+                .shadow(12.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.5), [4.0, 8.0]),
         );
 
         (Some(tex), quads)
@@ -258,7 +258,7 @@ impl App {
                 .size(256.0, 256.0)
                 .with_texture(tex, 1.0)
                 .corner_radius(128.0)
-                .shadow(20.0, Color::from_rgba(0.20, 0.35, 0.71, 0.5), [0.0, 8.0]),
+                .shadow(20.0, Color::from_linear_rgba(0.20, 0.35, 0.71, 0.5), [0.0, 8.0]),
         );
 
         // Row of circles at different sizes
@@ -277,10 +277,10 @@ impl App {
 
         // Gradient circle blended over colored backgrounds
         let bg_colors = [
-            Color::from_rgb(0.8, 0.2, 0.2),
-            Color::from_rgb(0.2, 0.8, 0.2),
-            Color::from_rgb(0.2, 0.2, 0.8),
-            Color::from_rgb(0.8, 0.8, 0.2),
+            Color::from_linear_rgb(0.8, 0.2, 0.2),
+            Color::from_linear_rgb(0.2, 0.8, 0.2),
+            Color::from_linear_rgb(0.2, 0.2, 0.8),
+            Color::from_linear_rgb(0.8, 0.8, 0.2),
         ];
         for (i, bg) in bg_colors.iter().enumerate() {
             let cx = 60.0 + i as f32 * 160.0;
@@ -319,7 +319,7 @@ impl App {
                 .size(400.0, 160.0)
                 .with_texture(tex, 1.0)
                 .corner_radius(16.0)
-                .shadow(16.0, Color::from_rgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0]),
+                .shadow(16.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0]),
         );
 
         // ImageFit demonstration
@@ -345,9 +345,9 @@ impl App {
                 Quad::new()
                     .at(x, y)
                     .size(view_w, view_h)
-                    .color(Color::from_rgb(0.15, 0.15, 0.18))
+                    .color(Color::from_linear_rgb(0.15, 0.15, 0.18))
                     .corner_radius(12.0)
-                    .border(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.1)),
+                    .border(1.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1)),
             );
 
             // Logo with fit transform

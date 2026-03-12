@@ -1391,7 +1391,7 @@ fn view_tree_generate_quads_with_opacity_transform() {
         Style::new()
             .width(100.0)
             .height(100.0)
-            .background(Color::from_rgba(1.0, 0.0, 0.0, 1.0)),
+            .background(Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0)),
     );
     let mut tree = ViewTree::new(view).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();

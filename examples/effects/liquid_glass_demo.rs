@@ -286,13 +286,13 @@ impl App {
                 .at(0.0, 0.0)
                 .size(w, 45.0)
                 .z(2.0)
-                .color(Color::from_rgba(0.0, 0.0, 0.0, 0.85)),
+                .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.85)),
             // Footer bar
             Quad::new()
                 .at(0.0, h - 35.0)
                 .size(w, 35.0)
                 .z(2.0)
-                .color(Color::from_rgba(0.0, 0.0, 0.0, 0.85)),
+                .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.85)),
         ];
 
         // Combine glass + UI quads (background comes from ViewTree)
@@ -365,15 +365,15 @@ impl App {
 fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
     // Create text lines
     let text_lines = [
-        ("The quick brown fox jumps over the lazy dog.", 24.0, Color::from_rgb(0.8, 0.2, 0.1)),
-        ("Pack my box with five dozen liquor jugs.", 24.0, Color::from_rgb(0.1, 0.4, 0.8)),
-        ("How vexingly quick daft zebras jump!", 24.0, Color::from_rgb(0.6, 0.1, 0.6)),
-        ("The five boxing wizards jump quickly.", 24.0, Color::from_rgb(0.1, 0.6, 0.2)),
-        ("Sphinx of black quartz, judge my vow.", 24.0, Color::from_rgb(0.7, 0.5, 0.1)),
+        ("The quick brown fox jumps over the lazy dog.", 24.0, Color::from_linear_rgb(0.8, 0.2, 0.1)),
+        ("Pack my box with five dozen liquor jugs.", 24.0, Color::from_linear_rgb(0.1, 0.4, 0.8)),
+        ("How vexingly quick daft zebras jump!", 24.0, Color::from_linear_rgb(0.6, 0.1, 0.6)),
+        ("The five boxing wizards jump quickly.", 24.0, Color::from_linear_rgb(0.1, 0.6, 0.2)),
+        ("Sphinx of black quartz, judge my vow.", 24.0, Color::from_linear_rgb(0.7, 0.5, 0.1)),
         ("", 20.0, Color::TRANSPARENT),
-        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 22.0, Color::from_rgb(0.9, 0.3, 0.2)),
-        ("abcdefghijklmnopqrstuvwxyz", 22.0, Color::from_rgb(0.2, 0.3, 0.9)),
-        ("0123456789 !@#$%^&*()_+-=", 22.0, Color::from_rgb(0.2, 0.7, 0.3)),
+        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 22.0, Color::from_linear_rgb(0.9, 0.3, 0.2)),
+        ("abcdefghijklmnopqrstuvwxyz", 22.0, Color::from_linear_rgb(0.2, 0.3, 0.9)),
+        ("0123456789 !@#$%^&*()_+-=", 22.0, Color::from_linear_rgb(0.2, 0.7, 0.3)),
         ("", 20.0, Color::TRANSPARENT),
         ("Lorem ipsum dolor sit amet, consectetur adipiscing", 20.0, Color::BLACK),
         ("elit. Sed do eiusmod tempor incididunt ut labore", 20.0, Color::BLACK),
@@ -400,7 +400,7 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
             s.align_items = AlignItems::Center;
             s.gap = 8.0;
             s.padding = [60.0, 40.0, 50.0, 40.0]; // Top padding for header
-            s.background = Color::from_rgb(0.72, 0.75, 0.82);
+            s.background = Color::from_linear_rgb(0.72, 0.75, 0.82);
             s
         })
         .children(text_views);

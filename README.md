@@ -226,7 +226,7 @@ Go beyond clean rectangles when your design calls for it:
 // Skewed menu item (racing game UI, action titles)
 let menu_item = View::new()
     .with_style(|s| s
-        .background(Color::from_rgb(0.9, 0.1, 0.2))
+        .background(Color::from_linear_rgb(0.9, 0.1, 0.2))
         .skew(0.3)
         .corner_radius(4.0)
         .shadow(8.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]));
@@ -234,7 +234,7 @@ let menu_item = View::new()
 // Hand-painted edges (RPG, artistic applications)
 let parchment = View::new()
     .with_style(|s| s
-        .background(Color::from_rgb(0.95, 0.9, 0.8))
+        .background(Color::from_linear_rgb(0.95, 0.9, 0.8))
         .wobbly_edges(1.5)
         .grunge_texture(TextureId(1), 0.4));
 ```

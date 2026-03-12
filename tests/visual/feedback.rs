@@ -19,22 +19,22 @@ fn create_colorful_scene() -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(50.0, 50.0)
             .size(80.0, 80.0)
-            .color(Color::from_rgb(1.0, 0.2, 0.2)),
+            .color(Color::from_linear_rgb(1.0, 0.2, 0.2)),
         // Green square top-right
         QuadInstance::new()
             .at(270.0, 50.0)
             .size(80.0, 80.0)
-            .color(Color::from_rgb(0.2, 1.0, 0.2)),
+            .color(Color::from_linear_rgb(0.2, 1.0, 0.2)),
         // Blue square bottom-left
         QuadInstance::new()
             .at(50.0, 170.0)
             .size(80.0, 80.0)
-            .color(Color::from_rgb(0.2, 0.2, 1.0)),
+            .color(Color::from_linear_rgb(0.2, 0.2, 1.0)),
         // Yellow square bottom-right
         QuadInstance::new()
             .at(270.0, 170.0)
             .size(80.0, 80.0)
-            .color(Color::from_rgb(1.0, 1.0, 0.2)),
+            .color(Color::from_linear_rgb(1.0, 1.0, 0.2)),
         // White center square
         QuadInstance::new()
             .at(160.0, 110.0)
@@ -69,7 +69,7 @@ fn golden_feedback_basic_pipeline() {
     let red_square = vec![QuadInstance::new()
         .at(175.0, 125.0)
         .size(50.0, 50.0)
-        .color(Color::from_rgb(1.0, 0.0, 0.0))];
+        .color(Color::from_linear_rgb(1.0, 0.0, 0.0))];
     let _ = harness
         .render_feedback_frame(&red_square, wgpu::Color::BLACK)
         .expect("Frame 1 failed");
@@ -78,7 +78,7 @@ fn golden_feedback_basic_pipeline() {
     let green_square = vec![QuadInstance::new()
         .at(50.0, 50.0)
         .size(30.0, 30.0)
-        .color(Color::from_rgb(0.0, 1.0, 0.0))];
+        .color(Color::from_linear_rgb(0.0, 1.0, 0.0))];
     let pixels = harness
         .render_feedback_frame(&green_square, wgpu::Color::BLACK)
         .expect("Frame 2 failed");
@@ -250,7 +250,7 @@ fn golden_feedback_trails() {
         let particle = vec![QuadInstance::new()
             .at(x, 135.0)
             .size(30.0, 30.0)
-            .color(Color::from_rgb(1.0, 0.8, 0.2))
+            .color(Color::from_linear_rgb(1.0, 0.8, 0.2))
             .corner_radii([15.0, 15.0, 15.0, 15.0])];
 
         pixels = harness

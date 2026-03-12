@@ -50,7 +50,7 @@ fn golden_spring_position() {
         let quads = vec![Quad::new()
             .at(x, 25.0)
             .size(50.0, 50.0)
-            .color(Color::from_rgb(0.2, 0.6, 1.0))
+            .color(Color::from_linear_rgb(0.2, 0.6, 1.0))
             .corner_radii([10.0, 10.0, 10.0, 10.0])];
 
         let pixels = harness
@@ -97,7 +97,7 @@ fn golden_spring_bouncy() {
         let quads = vec![Quad::new()
             .at(x, 25.0)
             .size(50.0, 50.0)
-            .color(Color::from_rgb(1.0, 0.4, 0.2))
+            .color(Color::from_linear_rgb(1.0, 0.4, 0.2))
             .corner_radii([25.0, 25.0, 25.0, 25.0])]; // Circle
 
         let pixels = harness
@@ -140,12 +140,12 @@ fn golden_hover_transition() {
             Style::new()
                 .width(140.0)
                 .height(44.0)
-                .background(Color::from_rgb(0.2, 0.4, 0.8))
+                .background(Color::from_linear_rgb(0.2, 0.4, 0.8))
                 .corner_radius(10.0),
         )
         .hover_style(
             StyleOverride::new()
-                .background(Color::from_rgb(0.4, 0.6, 1.0)),
+                .background(Color::from_linear_rgb(0.4, 0.6, 1.0)),
         )
         .transition(Transition::SMOOTH);
 
@@ -155,7 +155,7 @@ fn golden_hover_transition() {
                 Style::new()
                     .width(200.0)
                     .height(80.0)
-                    .background(Color::from_rgb(0.95, 0.95, 0.97))
+                    .background(Color::from_linear_rgb(0.95, 0.95, 0.97))
                     .center(),
             )
             .child(button),
@@ -209,9 +209,9 @@ fn golden_keyframe_color() {
         .expect("Failed to create harness");
 
     let mut anim = KeyframeAnimation::new(1.0)
-        .keyframe(0.0, Color::from_rgb(1.0, 0.2, 0.2))  // Red
-        .keyframe(0.5, Color::from_rgb(0.2, 0.9, 0.3))  // Green
-        .keyframe(1.0, Color::from_rgb(0.2, 0.4, 1.0))  // Blue
+        .keyframe(0.0, Color::from_linear_rgb(1.0, 0.2, 0.2))  // Red
+        .keyframe(0.5, Color::from_linear_rgb(0.2, 0.9, 0.3))  // Green
+        .keyframe(1.0, Color::from_linear_rgb(0.2, 0.4, 1.0))  // Blue
         .timing(TimingFunction::EaseInOut)
         .timing(TimingFunction::EaseInOut);
 
@@ -276,7 +276,7 @@ fn golden_keyframe_pingpong() {
         let quads = vec![Quad::new()
             .at(25.0, y)
             .size(50.0, 50.0)
-            .color(Color::from_rgb(0.8, 0.3, 0.7))
+            .color(Color::from_linear_rgb(0.8, 0.3, 0.7))
             .corner_radii([25.0, 25.0, 25.0, 25.0])];
 
         let pixels = harness
@@ -325,9 +325,9 @@ fn golden_timed_fade_in() {
         let quads = vec![Quad::new()
             .at(25.0, 25.0)
             .size(150.0, 150.0)
-            .color(Color::from_rgba(0.15, 0.15, 0.2, alpha))
+            .color(Color::from_linear_rgba(0.15, 0.15, 0.2, alpha))
             .corner_radii([16.0, 16.0, 16.0, 16.0])
-            .shadow(12.0, Color::from_rgba(0.0, 0.0, 0.0, 0.2 * alpha), [0.0, 4.0])];
+            .shadow(12.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.2 * alpha), [0.0, 4.0])];
 
         let pixels = harness
             .render_quads(&quads, wgpu::Color::WHITE)
@@ -378,7 +378,7 @@ fn golden_spring_interrupt() {
         let quads = vec![Quad::new()
             .at(x, 25.0)
             .size(50.0, 50.0)
-            .color(Color::from_rgb(0.3, 0.8, 0.4))
+            .color(Color::from_linear_rgb(0.3, 0.8, 0.4))
             .corner_radii([8.0, 8.0, 8.0, 8.0])];
 
         let pixels = harness
