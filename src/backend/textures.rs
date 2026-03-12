@@ -1897,6 +1897,7 @@ fn generate_mipmaps_f16(
     base_f32: &[f32],
     mip_levels: u32,
 ) {
+    let _span = tracing::debug_span!("generate_mipmaps_f16", width, height, mip_levels).entered();
     use image::{ImageBuffer, Rgba, imageops::FilterType};
 
     let Some(mut current) = ImageBuffer::<Rgba<f32>, Vec<f32>>::from_raw(
@@ -1985,6 +1986,7 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
+        let _span = tracing::debug_span!("TextureManager::load_hdr", bytes = bytes.len(), label, mipmaps = options.mipmaps).entered();
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Hdr)
             .map_err(|e| TextureError::Decode(format!("HDR decode error: {e}")))?;
         let rgba32f = img.to_rgba32f();
@@ -2038,6 +2040,7 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
+        let _span = tracing::debug_span!("TextureManager::load_exr", bytes = bytes.len(), label, mipmaps = options.mipmaps).entered();
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::OpenExr)
             .map_err(|e| TextureError::Decode(format!("OpenEXR decode error: {e}")))?;
         let rgba32f = img.to_rgba32f();
@@ -2063,7 +2066,7 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> TextureId {
-        tracing::debug!(width, height, label, "Loading HDR texture (Rgba16Float)");
+        let _span = tracing::debug_span!("TextureManager::load_float_image", width, height, label).entered();
 
         let mip_levels = if options.mipmaps {
             calculate_mip_levels(width, height)

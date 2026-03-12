@@ -61,6 +61,7 @@ impl TonemapPipeline {
     ///
     /// `target_format` should be the swapchain surface format (e.g. `Bgra8UnormSrgb`).
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let _span = tracing::debug_span!("TonemapPipeline::new", ?target_format).entered();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Tonemap Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/tonemap.wgsl").into()),
@@ -170,6 +171,13 @@ impl TonemapPipeline {
         device: &wgpu::Device,
         params: &TonemapParams<'_>,
     ) {
+        let _span = tracing::trace_span!(
+            "TonemapPipeline::encode",
+            exposure = params.uniforms.exposure,
+            tone_op = params.uniforms.tone_op,
+            max_nits = params.uniforms.max_nits,
+        )
+        .entered();
         // Create isolated uniform buffer for this frame
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Tonemap Uniform Buffer"),

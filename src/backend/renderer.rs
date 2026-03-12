@@ -545,6 +545,12 @@ impl<'window> Renderer<'window> {
     /// ```
     #[cfg(feature = "hdr")]
     pub fn set_hdr_config(&mut self, config: crate::api::HdrConfig) {
+        tracing::debug!(
+            operator = ?config.operator,
+            exposure_ev = config.exposure_ev,
+            max_nits = config.max_nits,
+            "HDR config updated"
+        );
         self.hdr_config = config;
     }
 
