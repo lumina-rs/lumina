@@ -1,12 +1,12 @@
 # HDR Rendering Implementation Plan
 
-> **Status:** Phases 1-4 COMPLETE (branch `hdr-rendering`). Phase 5 NOT STARTED.
+> **Status:** ALL PHASES COMPLETE (branch `hdr-rendering`).
 >
 > **Prerequisite:** None (all work is additive behind feature flag)
 >
 > **Primary consumer:** lumina-builder canvas (HDR image preview, color authoring)
 >
-> **What's done:** Phase 1: Rgba16Float intermediate buffer. Phase 2: Tone mapping pass (ACES/Reinhard/Passthrough). Phase 3: HDR swapchain negotiation — auto-selects Rgba16Float > Rgb10a2Unorm > sRGB fallback. Phase 4: HDR image loading — `load_hdr()`/`load_exr()` decode via `image` crate, convert f32→f16, upload to Rgba16Float textures with float-space mipmaps. All 2120 tests pass with `hdr` on; 2079 pass with `hdr` off.
+> **What's done:** Phase 1: Rgba16Float intermediate buffer. Phase 2: Tone mapping pass (ACES/Reinhard/Passthrough). Phase 3: HDR swapchain negotiation — auto-selects Rgba16Float > Rgb10a2Unorm > sRGB fallback. Phase 4: HDR image loading — `load_hdr()`/`load_exr()` decode via `image` crate, convert f32→f16, upload to Rgba16Float textures with float-space mipmaps. Phase 5: HDR-aware View API — `hdr_content(bool)` and `exposure(f32)` on Style/View, per-instance exposure via `exp2(ev)` in fragment shader at vertex attribute location 10, QuadInstance expanded to 112 bytes. All 2133 tests pass with `hdr` on.
 
 ---
 
@@ -208,7 +208,7 @@ need (relative brightness control) without architectural cost.
 | 2 | Tone mapping pass | 6-8h | Phase 1 | COMPLETE |
 | 3 | HDR swapchain negotiation | 4-6h | Phase 2 | COMPLETE |
 | 4 | HDR image loading (.hdr, .exr) | 4-6h | Phase 1 | COMPLETE |
-| 5 | HDR-aware View API | 4-6h | Phase 1, 2 | Not started |
+| 5 | HDR-aware View API | 4-6h | Phase 1, 2 | COMPLETE |
 | **Total** | | **22-32h** | | |
 
 Phases 3 and 4 can be done in parallel after Phase 1. Phase 5 can start after

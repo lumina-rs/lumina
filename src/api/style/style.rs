@@ -376,6 +376,25 @@ pub struct Style {
     /// to fully transparent (outside). Defaults to 1.0 (anti-aliased edge).
     /// Higher values create a softer, more gradual fade.
     pub alpha_mask_feather: f32,
+
+    // === HDR Properties ===
+
+    /// Whether this view contains HDR content.
+    ///
+    /// Semantic marker for views displaying HDR images, emissive effects, or
+    /// super-white UI accents. When the `hdr` feature is enabled, values > 1.0
+    /// flow through the Rgba16Float compositor intermediate and are tone-mapped
+    /// at the final output stage rather than being clamped.
+    pub hdr_content: bool,
+
+    /// Per-view exposure adjustment in EV stops.
+    ///
+    /// Applied as `color.rgb *= pow(2.0, exposure)` in the fragment shader
+    /// before compositing into the intermediate buffer. 0.0 = no change.
+    ///
+    /// This is a creative offset — the global `HdrConfig::exposure_ev` on the
+    /// Renderer sets the baseline, and this shifts relative to it.
+    pub exposure: f32,
 }
 
 impl Style {
@@ -464,6 +483,9 @@ impl Style {
             // Alpha mask defaults
             alpha_mask: None,
             alpha_mask_feather: 1.0,
+            // HDR defaults
+            hdr_content: false,
+            exposure: 0.0,
         }
     }
 
@@ -1823,6 +1845,53 @@ impl Style {
     #[inline]
     pub const fn outline_offset(mut self, offset: f32) -> Self {
         self.outline_offset = offset;
+        self
+    }
+
+    // === HDR Builders ===
+
+    /// Marks this view as containing HDR content.
+    ///
+    /// HDR views can contain color values > 1.0 that flow through the
+    /// Rgba16Float compositor intermediate and are tone-mapped at the
+    /// final output stage. Standard UI views (widgets, text, panels)
+    /// don't need this — their values stay in [0,1].
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // HDR image preview panel
+    /// Style::new()
+    ///     .hdr_content(true)
+    ///     .exposure(1.5)
+    /// ```
+    #[inline]
+    pub const fn hdr_content(mut self, enabled: bool) -> Self {
+        self.hdr_content = enabled;
+        self
+    }
+
+    /// Sets per-view exposure adjustment in EV stops.
+    ///
+    /// Applied as `color *= pow(2.0, ev)` in the fragment shader before
+    /// compositing. 0.0 = no change, +1.0 = double brightness,
+    /// -1.0 = half brightness.
+    ///
+    /// This is a creative offset — the global `HdrConfig::exposure_ev`
+    /// sets the baseline, and this shifts relative to it.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Bright accent element (1 stop brighter)
+    /// Style::new()
+    ///     .hdr_content(true)
+    ///     .exposure(1.0)
+    ///     .background(Color::new(2.0, 0.5, 0.1, 1.0))
+    /// ```
+    #[inline]
+    pub const fn exposure(mut self, ev: f32) -> Self {
+        self.exposure = ev;
         self
     }
 
