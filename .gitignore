@@ -2,21 +2,20 @@
 **/target/
 **/dist/
 
-# Cargo lock for library crates (optional - remove if you want to commit it)
-# Cargo.lock
+# Library crate — consumers use their own lock file
+Cargo.lock
 
-# IDE and editor files
+# macOS
+.DS_Store
+
+# Editors
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
-.DS_Store
 
-# Local scratch/draft files
-/scratch/
-
-# Environment files
+# Environment
 .env
 .env.local
 
@@ -27,19 +26,18 @@
 tests/golden/**/*_actual.png
 tests/golden/**/*_diff.png
 
-# Profiling and debugging
+# Profiling
 perf.data
 perf.data.old
 flamegraph.svg
 cachegrind.out.*
 callgrind.out.*
 
-# Debug output (physics recordings, etc.)
+# Debug output
 .lumina/
 
-# Documentation drafts and plans
-docs/
+# Temporary files
 .tmp/
 
-# Compiled script helpers
+# Compiled scripts
 scripts/.build/
