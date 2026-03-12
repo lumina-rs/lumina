@@ -97,7 +97,7 @@ tone mapping.
 | Default operator | ACES Filmic | Industry standard, good highlight rolloff, preserves saturation. Used by Unreal, Unity, Blender |
 | Fallback operator | Reinhard (extended) | Simpler, useful for previewing raw dynamic range |
 | API | Per-frame configurable | Builder needs to switch operators for preview; games may want artistic control |
-| Exposure | Manual + auto-exposure option | Auto-exposure averages scene luminance; manual lets apps set a fixed EV |
+| Exposure | Manual only | Applications drive `exposure_ev` dynamically if needed; auto-exposure is an app-level concern (see Resolved Questions) |
 
 **New shader:** `src/backend/shaders/tonemap.wgsl`
 
@@ -109,10 +109,10 @@ tone mapping.
 @group(0) @binding(1) var source_sampler: sampler;
 
 struct TonemapUniforms {
-    exposure: f32,        // EV adjustment (default 0.0 = no change)
-    operator: u32,        // 0 = ACES, 1 = Reinhard, 2 = Passthrough
-    max_nits: f32,        // Display peak luminance (SDR: 80, HDR: 400-1000+)
-    _padding: f32,
+    exposure: f32,            // EV adjustment (default 0.0 = no change)
+    operator: u32,            // 0 = ACES, 1 = Reinhard, 2 = Passthrough
+    max_nits: f32,            // Display peak luminance (SDR: 80, HDR: 400-1000+)
+    output_color_space: u32,  // 0 = sRGB (default), 1 = Display-P3, 2 = Rec.2020 (reserved)
 }
 @group(0) @binding(2) var<uniform> uniforms: TonemapUniforms;
 
@@ -290,11 +290,11 @@ impl View {
     /// at the final output stage rather than clamping.
     pub fn hdr_content(mut self, enabled: bool) -> Self { ... }
 
-    /// Sets the tone mapping operator for this view's HDR content.
-    /// Only meaningful when `hdr_content(true)` is set.
-    pub fn tone_map(mut self, operator: ToneMapOperator) -> Self { ... }
-
-    /// Sets the exposure adjustment in EV stops for this view's content.
+    /// Per-view exposure adjustment in EV stops, applied as a pre-multiply
+    /// before the global tone-map pass. 0.0 = no change.
+    ///
+    /// This is a creative offset — the global `HdrConfig::exposure_ev` sets
+    /// the baseline, and this shifts relative to it.
     pub fn exposure(mut self, ev: f32) -> Self { ... }
 }
 ```
@@ -303,8 +303,17 @@ impl View {
 - Views without `hdr_content` render into the Rgba16Float intermediate but their
   values stay in [0,1] (standard UI).
 - Views with `hdr_content` render without clamping.
+- Per-view `exposure()` is applied as `color *= pow(2.0, ev)` in the fragment shader,
+  before compositing into the intermediate buffer. This is a scalar multiply — no
+  separate render targets needed.
 - The tone-map pass runs once at the end of the frame, operating on the full
-  composited intermediate.
+  composited intermediate. The operator is controlled globally via `HdrConfig`.
+
+**Why no per-view tone mapping operator?** Per-view operators would require
+compositing into separate render targets (one per unique operator), breaking the
+single-pass model. The use case is narrow — switching operators between app scenes
+is common, but within a single frame is not. Per-view *exposure* covers the real
+need (relative brightness control) without architectural cost.
 
 **Effort:** 4-6 hours
 
@@ -334,12 +343,50 @@ Phase 2 lands.
 - **Non-HDR rendering** — when `hdr` feature is disabled, the pipeline is identical to
   today. Zero runtime cost.
 
-## Open Questions
+## Resolved Questions
 
-1. **Auto-exposure** — should Lumina provide a compute shader that averages scene
-   luminance for auto-exposure, or leave this to applications?
-2. **Wide gamut (P3/Rec.2020)** — the current color space is sRGB/Rec.709. Wide gamut
-   is orthogonal to HDR but often requested alongside it. Could be a follow-up.
-3. **Per-view tone mapping vs global** — the plan uses a single global tone-map pass.
-   Per-view operators would require compositing into separate targets. Probably not
-   worth the complexity for v1.
+### 1. Auto-Exposure: Application-Level (Not Lumina)
+
+**Decision:** Don't build it. Provide manual `exposure_ev` only.
+
+**Rationale:** Lumina is a compositor, not a post-processing engine. Auto-exposure
+is a creative/application-level decision — a photo editor, a game HUD, and an OS
+shell all want fundamentally different exposure behavior. No compute shader
+infrastructure exists today, and adding one solely for auto-exposure would mean
+building compute pipeline management, shader compilation paths, and buffer readback
+for a feature most users won't need.
+
+Applications that want auto-exposure can compute luminance averages (via readback,
+histogram, or heuristic) and feed the result into `HdrConfig::exposure_ev`. The
+boundary stays clean. If demand emerges later, a `lumina-postfx` crate could add
+compute-based auto-exposure without any API changes to the core.
+
+### 2. Wide Gamut (P3/Rec.2020): Deferred, Extension Point Reserved
+
+**Decision:** Defer implementation. Reserve `output_color_space` field in
+`TonemapUniforms` now (default 0 = sRGB, hardcoded in shader).
+
+**Rationale:** The `Color` type already stores unclamped f32 linear sRGB. Display-P3
+values outside the sRGB gamut are representable in this space (e.g., P3 red =
+approximately `Color { r: 1.093, g: -0.227, b: -0.150, a: 1.0 }` in sRGB linear
+coordinates). The real work for wide gamut is in the output conversion — a 3x3
+matrix multiply in the tone-map shader, trivial to add once tone mapping exists.
+
+By adding the reserved `output_color_space` field now, we avoid a breaking shader
+uniform change later. When P3/Rec.2020 output support lands, it's a shader-only
+change with no API modifications needed.
+
+### 3. Per-View Tone Mapping: Global Only, Per-View Exposure as Pre-Multiply
+
+**Decision:** Single global tone-map pass. Per-view `exposure()` as a pre-multiply
+in the fragment shader. No per-view operator selection.
+
+**Rationale:** Per-view tone mapping operators would require compositing into
+separate render targets (one per unique operator/exposure combination), breaking
+the single-pass compositor model. The use case is narrow — switching operators
+between app scenes is common, but within a single frame is not.
+
+Per-view exposure is the real need, and it's solved cheaply: `color *= pow(2.0, ev)`
+as a scalar multiply in the fragment shader before compositing. This gives views
+relative brightness control without any architectural cost. The global `HdrConfig`
+on the Renderer controls the operator and baseline exposure for the frame.
