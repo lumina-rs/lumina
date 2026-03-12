@@ -1,5 +1,7 @@
 # Compositor Feature Matrix
 
+> **Last Updated:** 2026-03-12
+
 Comprehensive comparison of Lumina's compositor capabilities against industry-standard compositing systems.
 
 ## Comparison Targets
@@ -34,7 +36,7 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | **Opacity** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Alpha compositing |
 | **Blend modes** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Normal, Additive, Multiply, Screen (missing: Overlay, Soft Light, Difference, etc.) |
 | **Masks** | :x: | :white_check_mark: | :white_check_mark: | Alpha/luminosity masks for clipping |
-| **Gradient fills** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Linear gradients with angle; radial/conic planned |
+| **Gradient fills** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Linear/radial/conic, 8-stop, Oklab interpolation, tile modes |
 | **Image rendering** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Basic texture support, needs scaling modes |
 | **Filters** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Blur complete; saturation/brightness/contrast planned |
 | **3D transforms** | :x: | :white_check_mark: | :white_check_mark: | Perspective, rotation, sublayerTransform |
@@ -70,11 +72,11 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | **Spring physics** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Physically-based springs (240Hz physics loop) |
 | **Timing functions** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `TimingFunction` enum, `CubicBezier`, CSS-compatible |
 | **Timed animations** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `TimedAnimation` with duration, retarget, reverse |
-| **Keyframe animations** | :x: | :white_check_mark: | :white_check_mark: | Multi-step animations |
+| **Keyframe animations** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `KeyframeAnimation<T>`, per-segment timing, repeat modes |
 | **Animation groups** | :x: | :white_check_mark: | :white_check_mark: | Coordinated animation sets |
 | **Implicit animations** | :x: | :white_check_mark: | :white_check_mark: | Auto-animate property changes |
 | **Interruptible animations** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Spring-based + timed retarget |
-| **Animation events** | :x: | :white_check_mark: | :white_check_mark: | Start/end/repeat callbacks |
+| **Animation events** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `AnimationEvent`, `WithCallbacks`, `AnimationSignal` |
 | **Stagger/sequence** | :x: | :white_check_mark: | :white_check_mark: | Sequential orchestration |
 | **Shared element transitions** | :x: | :white_check_mark: | :white_check_mark: | Hero animations between screens |
 | **Physics simulations** | :x: | :large_orange_diamond: | :x: | Gravity, friction, collision |
@@ -135,7 +137,7 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | **Hover states** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Mouse enter/leave |
 | **Context menus** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Handler only, not native |
 | **IME support** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Full: ImeEvent, ImeState, PreeditStyle, winit/web bridges |
-| **Cursor management** | :x: | :white_check_mark: | :white_check_mark: | Custom cursor shapes (not exposed in public API) |
+| **Cursor management** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `CursorStyle` enum (37 variants), `Style::cursor()`, `ViewTree::hovered_cursor()` |
 | **Haptic feedback** | :x: | :white_check_mark: | :white_check_mark: | Mobile/trackpad |
 
 ### Lumina Advantages
@@ -144,7 +146,7 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 - **Full IME support**: Composition events, preedit styling, winit and web bridges
 
 ### Remaining Gaps
-- **Cursor management**: Needed for resize handles, text editing, etc.
+- ~~Cursor management~~ ✅ Resolved
 
 ---
 
@@ -192,7 +194,8 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | **Display detection** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Basic DPI support |
 | **Color profiles** | :x: | :white_check_mark: | :white_check_mark: | ICC profile support |
 | **Power management** | :x: | :white_check_mark: | :white_check_mark: | Battery status |
-| **System theme** | :x: | :white_check_mark: | :white_check_mark: | Dark/light mode |
+| **System theme** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `ColorScheme::detect()` — macOS, Windows, Linux, Web |
+| **Reduced motion** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `MotionPreference::detect()` — honors system preference |
 | **Reduced transparency** | :white_check_mark: | :white_check_mark: | :large_orange_diamond: | Accessibility mode for backdrop blur |
 
 ### Gaps
@@ -239,7 +242,7 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | **Keyboard navigation** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Focus system exists |
 | **Focus indicators** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Inspector shows focus |
 | **High contrast** | :x: | :white_check_mark: | :white_check_mark: | Accessibility mode |
-| **Reduced motion** | :x: | :white_check_mark: | :white_check_mark: | System preference |
+| **Reduced motion** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `MotionPreference::detect()` |
 | **Voice control** | :x: | :white_check_mark: | :white_check_mark: | Voice-driven input |
 | **Switch control** | :x: | :white_check_mark: | :white_check_mark: | Alternative input |
 | **Reduced transparency** | :white_check_mark: | :white_check_mark: | :large_orange_diamond: | Disables/reduces backdrop blur |
@@ -249,8 +252,8 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 - **Web ARIA support**: Browser accessibility via web module
 - **Reduced transparency**: Built-in support for accessibility preference
 
-### Critical Gaps
-- **Reduced motion**: Should honor system preference to disable animations
+### Remaining Gaps
+- ~~Reduced motion~~ ✅ Resolved — `MotionPreference::detect()`
 - **High contrast**: Important for visual accessibility
 
 ---
@@ -311,22 +314,26 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 21. **SDF text** for resolution-independent rendering
 
 ### Remaining Gaps for Production Use
-1. **Masks**: Required for reveal animations, profile circles
+1. **Masks**: Required for reveal animations, profile circles (Phase 1 shape masking done; texture masks remaining)
 2. **3D transforms**: Needed for card flips, perspective effects
-3. **Timing functions**: Standard animation curves (ease-in, cubic-bezier)
-4. **Cursor management**: Custom cursor shapes
-5. **System theme detection**: Dark/light mode
-6. **Reduced motion preference**: Accessibility setting
+3. **Post-processing filters**: Saturate, brightness, contrast (CSS parity)
+4. **HDR rendering**: Pipeline clamps to [0,1]; needs Rgba16Float intermediates + tone mapping
+
+### Recently Resolved (since initial analysis)
+- ~~Timing functions~~ → `TimingFunction`, `CubicBezier`, CSS-compatible
+- ~~Cursor management~~ → `CursorStyle` (37 variants)
+- ~~System theme detection~~ → `ColorScheme::detect()`
+- ~~Reduced motion~~ → `MotionPreference::detect()`
+- ~~Keyframe animations~~ → `KeyframeAnimation<T>` with per-segment timing
+- ~~Animation events~~ → `AnimationEvent`, `WithCallbacks`, `AnimationSignal`
+- ~~Radial/conic gradients~~ → Full gradient system with Oklab, tile modes, 8 stops
 
 ### Nice-to-Have Features
-1. Keyframe animations
-2. Animation groups and sequencing
-3. Shared element transitions
-4. Multi-window support
-5. Notifications
-6. High contrast mode support
-7. Radial/conic gradients
-8. Post-processing filters (saturate, brightness, contrast)
+1. Animation groups and sequencing
+2. Shared element transitions
+3. Multi-window support
+4. Notifications
+5. High contrast mode support
 
 ---
 

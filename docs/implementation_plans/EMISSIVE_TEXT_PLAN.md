@@ -1,5 +1,7 @@
 # Emissive Text Implementation Plan
 
+> **Status:** NOT STARTED — Blocked on HDR rendering (Phases 1-2). Low priority until HDR pipeline lands.
+
 This document outlines the implementation of emissive (glowing) text for Lumina, designed to be HDR-ready from the start even though HDR/bloom is a future enhancement.
 
 ## Goals

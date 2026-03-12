@@ -1,6 +1,6 @@
 # Post-Processing Filters Implementation Plan
 
-> **Status**: Ready for implementation
+> **Status**: NOT STARTED — Medium priority. CSS-parity color filters.
 > **Created**: December 2025
 > **Estimated effort**: ~1400 lines total across 3 phases
 

@@ -1,5 +1,7 @@
 # Unified Render Pipeline Implementation Plan
 
+> **Status:** SUBSTANTIALLY COMPLETE. `RenderPlan` + `ContentSelector` architecture in place. Old 4-pathway code still being phased out.
+
 ## Executive Summary
 
 Replace the current 4 separate render pathways with a unified plan-based architecture where render behavior is determined by data (render plans) rather than code paths. This eliminates the class of bugs where content types are missing from specific pathways and makes adding new features straightforward.

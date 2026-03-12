@@ -2,6 +2,10 @@
 
 **Status: IN PROGRESS (Phases 0-2 complete, additional displacement shapes added)**
 
+**Remaining:** Phase 3 (highlight inertia), Phase 4 (caustic shadows), Phase 5 (v2 preset)
+
+**Physics upgrade (consolidated from liquid_glass_physics_upgrade.md):** Current convex lens uses linear falloff (`1.0 - dist`). Should be replaced with spherical cap profile (`sqrt(1 - r²)`) plus Fresnel-based rim distortion for the "Apple" thick glass look. Same upgrade needed for concave lens (inverse spherical), ripple (geometric decay `1/r`), and heat haze (blue noise turbulence instead of trig noise). Apply during Phase 3-4 work.
+
 ## Overview
 
 This plan implements the Liquid Glass design language in Lumina. Liquid Glass differs from traditional frosted glass by emphasizing **optical distortion** (refraction) and **surface fluidity** (responsive highlights) over blur.

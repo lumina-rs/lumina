@@ -1,5 +1,7 @@
 # Embossed & Engraved Text Implementation Plan
 
+> **Status:** NOT STARTED — Low priority. Niche visual effect. Consider dropping unless roadmapped.
+
 This document outlines the implementation of embossed (raised) and engraved (recessed) text effects for Lumina, using SDF-derived normals and lighting calculations.
 
 ## Overview

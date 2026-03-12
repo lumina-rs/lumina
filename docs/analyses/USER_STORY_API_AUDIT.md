@@ -1,7 +1,17 @@
 # User Story API Audit
 
 **Date:** 2025-12-18
+**Last Updated:** 2026-03-12
 **Purpose:** Systematic validation of Lumina's API against user story requirements to prevent implementation oversights.
+
+> **2026-03-12 Update:** Both critical gaps identified in this audit have been resolved:
+> - **Shape primitives** — COMPLETE. Triangle, ellipse, arc, polygon, star, diamond, chevron, arrow, callout, polyline all implemented with golden tests.
+> - **Cursor styles** — COMPLETE. `CursorStyle` enum with 37 variants in `src/api/cursor.rs`, `Style::cursor()` builder.
+> - **Line primitive** — COMPLETE. `Shape::line()` with `CapStyle` and configurable thickness.
+>
+> Remaining planned gap: **IME support** (Phase 8.5) — now also COMPLETE (`ImeEvent`, `ImeState`, `PreeditStyle`).
+>
+> **Next audit due:** Before 1.0 release candidate.
 
 ---
 

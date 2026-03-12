@@ -1,5 +1,7 @@
 # G2/G3 Continuous Corners Implementation Plan
 
+> **Status:** Phase 1 COMPLETE. Remaining phases (Iquilez cosine corners, per-corner superellipse, Apple-exact Bézier) are low priority — cosmetic corner artifacts in `sdf_to_normal()`.
+
 ## Status
 
 **Phase 1 Complete** - Pure superellipse SDF implemented and tested.

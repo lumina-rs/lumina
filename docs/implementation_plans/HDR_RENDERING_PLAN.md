@@ -1,10 +1,12 @@
 # HDR Rendering Implementation Plan
 
-> **Status:** Not started — `hdr` feature flag declared in Cargo.toml but ungated
+> **Status:** NOT STARTED — `hdr` feature flag declared in Cargo.toml but ungated. **HIGH PRIORITY.**
 >
 > **Prerequisite:** None (all work is additive behind feature flag)
 >
 > **Primary consumer:** lumina-builder canvas (HDR image preview, color authoring)
+>
+> **Foundations in place:** `Color` type already stores f32 linear sRGB (values > 1.0 representable), sRGB↔linear conversions exist in shaders, `Rgba16Float` textures proven for normals. The pipeline just clamps everything to [0,1] and presents through 8-bit sRGB.
 
 ---
 

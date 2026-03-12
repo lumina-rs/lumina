@@ -1,5 +1,9 @@
 # Masks Implementation Plan
 
+**Status:** Phase 1 (alpha shape masking) COMPLETE via `alpha_mask: Option<Shape>` on Style + RTT compositing. Phase 2 (texture masks, stencil nesting) NOT STARTED. Phase 3 (view-masking-view) NOT STARTED.
+
+**What's done:** Shape-based alpha masking with feathering, inherited by children, golden tests in `tests/visual/alpha_masks.rs`. Consolidated from `MASKING_IMPLEMENTATION_PLAN.md` (arbitrary style masking proposal).
+
 ## Overview
 
 This document outlines the implementation plan for texture-based masks in Lumina. Masks allow using a texture's alpha (or luminance) channel to control another element's visibility.

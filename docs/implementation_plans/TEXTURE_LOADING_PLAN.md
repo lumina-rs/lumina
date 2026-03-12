@@ -1,5 +1,7 @@
 # Texture Loading Implementation Plan
 
+> **Status:** Core COMPLETE. Advanced features NOT STARTED (GPU mipmaps, animated textures, atlas packing, HDR textures).
+>
 > **Core Features:** ✅ Complete - see `src/backend/textures.rs`
 >
 > **This document:** Planned advanced features (4 features, ~28-36 hours total)

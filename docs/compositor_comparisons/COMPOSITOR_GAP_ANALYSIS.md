@@ -2,8 +2,8 @@
 
 Based on comparative analysis against macOS Core Animation, Windows.UI.Composition, iOS UIKit/SwiftUI, and the Rust UI ecosystem, this document identifies feature gaps in Lumina and provides prioritized implementation recommendations.
 
-> **Last Updated**: December 2025
-> **Status**: Many previously-critical gaps have been resolved. See "Recently Completed" section.
+> **Last Updated**: March 2026
+> **Status**: All P0 and most P1 gaps resolved. Shape primitives, cursor styles, keyframe animations, animation events, advanced gradients, system preferences all complete. See "Recently Completed" section.
 
 ## Recently Completed Features
 
@@ -521,7 +521,8 @@ The following previously-critical blockers are now complete:
 
 ### ⏳ Remaining P1 Gaps for Professional UX
 
-1. **Masks** - Alpha/luminosity masking
+1. **Masks** - Phase 1 (shape masking via `alpha_mask`) complete; texture masks and stencil nesting remaining
+2. **HDR Rendering** - `Color` type supports >1.0 values but pipeline clamps to [0,1]; needs Rgba16Float intermediates + tone mapping
 
 ### ⏳ Remaining P2 Gaps
 
@@ -541,8 +542,8 @@ Lumina is now **production-ready for most use cases**. The gradient system now m
 | Repeating/mirror | ✅ | ❌ | ✅ |
 | Perceptual (Oklab) | ✅ | ❌ | ✅ |
 
-The only remaining P1 gap is:
+The remaining gaps are:
 
-1. **Masks** (enables creative effects - see `docs/MASKS_IMPLEMENTATION_PLAN.md`)
-
-This feature would bring Lumina to full parity with platform expectations for professional desktop applications.
+1. **Masks** — Phase 1 shape masking done; texture masks and stencil nesting remaining (see `docs/implementation_plans/MASKS_IMPLEMENTATION_PLAN.md`)
+2. **HDR Rendering** — High priority; pipeline needs Rgba16Float intermediates + tone mapping (see `docs/implementation_plans/HDR_RENDERING_PLAN.md`)
+3. **Post-Processing Filters** — CSS-parity color filters (see `docs/implementation_plans/POST_PROCESSING_FILTERS_PLAN.md`)
