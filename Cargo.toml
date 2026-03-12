@@ -475,6 +475,11 @@ path = "examples/effects/squircle_button_demo.rs"
 name = "clip_shape_demo"
 path = "examples/effects/clip_shape_demo.rs"
 
+[[example]]
+name = "hdr_demo"
+path = "examples/effects/hdr_demo.rs"
+required-features = ["hdr"]
+
 # === Feature-gated tests ===
 
 [[test]]

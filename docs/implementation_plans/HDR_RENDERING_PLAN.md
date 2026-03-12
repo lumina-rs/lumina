@@ -1,12 +1,12 @@
 # HDR Rendering Implementation Plan
 
-> **Status:** Phase 1 COMPLETE (branch `hdr-rendering`). Phases 2-5 NOT STARTED.
+> **Status:** Phases 1-3 COMPLETE (branch `hdr-rendering`). Phases 4-5 NOT STARTED.
 >
 > **Prerequisite:** None (all work is additive behind feature flag)
 >
 > **Primary consumer:** lumina-builder canvas (HDR image preview, color authoring)
 >
-> **What's done:** Rgba16Float intermediate buffer behind `hdr` feature flag. All compositor pipelines and render targets use Rgba16Float internally. Removed 6 redundant fragment output clamps from blit.wgsl and material.wgsl. HDR intermediate + final blit to sRGB swapchain in Renderer. Resize handling. All 2077 unit tests pass with both `hdr` on and off. Zero cost when feature is disabled.
+> **What's done:** Phase 1: Rgba16Float intermediate buffer. Phase 2: Tone mapping pass (ACES/Reinhard/Passthrough). Phase 3: HDR swapchain negotiation — auto-selects Rgba16Float > Rgb10a2Unorm > sRGB fallback. Defaults to Passthrough on HDR surfaces so values > 1.0 reach the display (macOS EDR, Windows scRGB). Public API: `supports_hdr()`, `surface_format()`, `peak_luminance_nits()`. All 2109 tests pass with `hdr` on; 2077 pass with `hdr` off. WASM compiles cleanly.
 
 ---
 
@@ -85,7 +85,7 @@ This final blit becomes the tone-mapping pass insertion point in Phase 2.
 
 ---
 
-### Phase 2: Tone Mapping Pass
+### Phase 2: Tone Mapping Pass — COMPLETE
 
 **Goal:** Full-screen post-process that maps linear HDR → display output.
 
@@ -98,90 +98,29 @@ This final blit becomes the tone-mapping pass insertion point in Phase 2.
 | API | Per-frame configurable | Builder needs to switch operators for preview; games may want artistic control |
 | Exposure | Manual only | Applications drive `exposure_ev` dynamically if needed; auto-exposure is an app-level concern (see Resolved Questions) |
 
-**New shader:** `src/backend/shaders/tonemap.wgsl`
+**Implementation:**
 
-```wgsl
-// Inputs: Rgba16Float source texture, exposure uniform, operator selector
-// Output: Display-referred color (sRGB or PQ depending on swapchain)
-
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var source_sampler: sampler;
-
-struct TonemapUniforms {
-    exposure: f32,            // EV adjustment (default 0.0 = no change)
-    operator: u32,            // 0 = ACES, 1 = Reinhard, 2 = Passthrough
-    max_nits: f32,            // Display peak luminance (SDR: 80, HDR: 400-1000+)
-    output_color_space: u32,  // 0 = sRGB (default), 1 = Display-P3, 2 = Rec.2020 (reserved)
-}
-@group(0) @binding(2) var<uniform> uniforms: TonemapUniforms;
-
-fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
-}
-
-fn reinhard_extended(x: vec3<f32>, max_white: f32) -> vec3<f32> {
-    let numerator = x * (1.0 + x / (max_white * max_white));
-    return numerator / (1.0 + x);
-}
-```
-
-**Rust API:**
-
-```rust
-/// Tone mapping operator for HDR → display conversion.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ToneMapOperator {
-    /// ACES Filmic — cinematic highlight rolloff. Default.
-    #[default]
-    AcesFilmic,
-    /// Reinhard (extended) — softer, preserves more highlight detail.
-    Reinhard,
-    /// Passthrough — no tone mapping (for HDR displays with PQ/scRGB).
-    Passthrough,
-}
-
-/// HDR rendering configuration.
-pub struct HdrConfig {
-    pub operator: ToneMapOperator,
-    /// Exposure value adjustment in EV stops. 0.0 = no change.
-    pub exposure_ev: f32,
-    /// Display peak luminance in nits. SDR = 80.0, typical HDR = 400-1000.
-    pub max_nits: f32,
-}
-```
+| File | Change |
+|------|--------|
+| `src/backend/shaders/tonemap.wgsl` | New shader: fullscreen tone mapping with ACES Filmic, Reinhard extended, and Passthrough operators. Exposure as `2^ev` multiply. `output_color_space` field reserved for future wide-gamut. |
+| `src/backend/pipelines/tonemap.rs` | New `TonemapPipeline`: single bind group (texture + sampler + uniforms), isolated uniform buffer per frame, fullscreen triangle draw. `TonemapUniforms` (16 bytes, Pod/Zeroable). |
+| `src/api/hdr.rs` | Public types: `ToneMapOperator` enum (AcesFilmic/Reinhard/Passthrough), `HdrConfig` struct (operator, exposure_ev, max_nits). |
+| `src/backend/renderer.rs` | Replaced `hdr_output_blit: BlitPipeline` with `hdr_tonemap: TonemapPipeline` + `hdr_config: HdrConfig`. `Frame::present()` encodes tone mapping pass instead of plain blit. Added `set_hdr_config()`/`hdr_config()` methods. |
 
 **Effort:** 6-8 hours
 
 ---
 
-### Phase 3: HDR Swapchain Negotiation
+### Phase 3: HDR Swapchain Negotiation — COMPLETE
 
 **Goal:** Request an HDR-capable surface format when the display supports it.
 
-**Changes to `src/backend/renderer.rs`:**
+**Implementation:**
 
-```rust
-// Current (SDR only):
-let surface_format = surface_caps.formats.iter()
-    .find(|f| f.is_srgb())
-    .copied()
-    .unwrap_or(surface_caps.formats[0]);
-
-// New (HDR-aware):
-#[cfg(feature = "hdr")]
-let surface_format = negotiate_surface_format(&surface_caps);
-
-#[cfg(not(feature = "hdr"))]
-let surface_format = surface_caps.formats.iter()
-    .find(|f| f.is_srgb())
-    .copied()
-    .unwrap_or(surface_caps.formats[0]);
-```
+| File | Change |
+|------|--------|
+| `src/backend/render_targets.rs` | `negotiate_hdr_surface_format()`: prefers Rgba16Float > Rgb10a2Unorm > sRGB fallback. Returns `(surface_format, render_format, is_hdr)`. 5 unit tests covering all negotiation paths. |
+| `src/backend/renderer.rs` | Surface format selection uses `negotiate_hdr_surface_format()` when `hdr` enabled. Added `hdr_surface: bool` field. Auto-configures `HdrConfig` to Passthrough on HDR surfaces. Added `supports_hdr()`, `surface_format()`, `peak_luminance_nits()` methods. Logs HDR detection at init. |
 
 **Format preference order (HDR):**
 
@@ -190,28 +129,6 @@ let surface_format = surface_caps.formats.iter()
 | 1 | `Rgba16Float` | Full HDR — scRGB extended range, best precision |
 | 2 | `Rgb10a2Unorm` | HDR10 — 10-bit, covers most HDR displays |
 | 3 | `Bgra8UnormSrgb` | Fallback to SDR if no HDR format available |
-
-**Platform notes:**
-- macOS: `Rgba16Float` supported via Metal EDR (Extended Dynamic Range)
-- Windows: `Rgba16Float` for scRGB, `Rgb10a2Unorm` for HDR10
-- Linux/Wayland: `Rgb10a2Unorm` support varies; Vulkan HDR extensions needed
-- Web/WebGPU: `Rgba16Float` canvas support is experimental
-
-**New API on Renderer:**
-
-```rust
-impl Renderer {
-    /// Returns true if the current surface supports HDR output.
-    pub fn supports_hdr(&self) -> bool { ... }
-
-    /// Returns the active surface format.
-    pub fn surface_format(&self) -> wgpu::TextureFormat { ... }
-
-    /// Returns the display's estimated peak luminance in nits.
-    /// Falls back to 80.0 (SDR) if unknown.
-    pub fn peak_luminance_nits(&self) -> f32 { ... }
-}
-```
 
 **Effort:** 4-6 hours
 
@@ -320,14 +237,14 @@ need (relative brightness control) without architectural cost.
 
 ## Summary
 
-| Phase | Feature | Effort | Depends on |
-|-------|---------|--------|------------|
-| 1 | Rgba16Float intermediate | 4-6h | — |
-| 2 | Tone mapping pass | 6-8h | Phase 1 |
-| 3 | HDR swapchain negotiation | 4-6h | Phase 2 |
-| 4 | HDR image loading (.hdr, .exr) | 4-6h | Phase 1 |
-| 5 | HDR-aware View API | 4-6h | Phase 1, 2 |
-| **Total** | | **22-32h** | |
+| Phase | Feature | Effort | Depends on | Status |
+|-------|---------|--------|------------|--------|
+| 1 | Rgba16Float intermediate | 4-6h | — | COMPLETE |
+| 2 | Tone mapping pass | 6-8h | Phase 1 | COMPLETE |
+| 3 | HDR swapchain negotiation | 4-6h | Phase 2 | COMPLETE |
+| 4 | HDR image loading (.hdr, .exr) | 4-6h | Phase 1 | Not started |
+| 5 | HDR-aware View API | 4-6h | Phase 1, 2 | Not started |
+| **Total** | | **22-32h** | | |
 
 Phases 3 and 4 can be done in parallel after Phase 1. Phase 5 can start after
 Phase 2 lands.

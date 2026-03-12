@@ -32,6 +32,9 @@ pub mod text_decoration;
 mod transition;
 mod view;
 
+#[cfg(feature = "hdr")]
+mod hdr;
+
 pub use color::{srgb_u8_to_linear, Color};
 pub use cursor::CursorStyle;
 pub use display::DisplayConfig;
@@ -60,3 +63,6 @@ pub use text_content::{
 };
 pub use quad::Quad;
 pub use view::{EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, PointerHandler, ScrollHandler, View, ViewId};
+
+#[cfg(feature = "hdr")]
+pub use hdr::{HdrConfig, ToneMapOperator};

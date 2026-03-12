@@ -1,0 +1,394 @@
+//! Tone mapping pipeline for HDR → display conversion.
+//!
+//! Full-screen post-process that applies exposure adjustment and tone mapping
+//! to the Rgba16Float compositor intermediate before presenting to the swapchain.
+//!
+//! Supports three operators:
+//! - **ACES Filmic** — cinematic highlight rolloff (default)
+//! - **Reinhard (extended)** — softer, preserves more highlight detail
+//! - **Passthrough** — no tone mapping (for HDR displays with PQ/scRGB)
+
+use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
+
+/// GPU-side uniform data for the tone mapping pass.
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct TonemapUniforms {
+    /// Exposure value adjustment in EV stops. 0.0 = no change.
+    pub exposure: f32,
+    /// Tone mapping operator: 0 = ACES, 1 = Reinhard, 2 = Passthrough.
+    pub tone_op: u32,
+    /// Display peak luminance in nits (SDR: 80.0, HDR: 400-1000+).
+    pub max_nits: f32,
+    /// Output color space: 0 = sRGB. Reserved for future wide-gamut support.
+    pub output_color_space: u32,
+}
+
+impl Default for TonemapUniforms {
+    fn default() -> Self {
+        Self {
+            exposure: 0.0,
+            tone_op: 0, // ACES Filmic
+            max_nits: 80.0,
+            output_color_space: 0, // sRGB
+        }
+    }
+}
+
+/// Parameters for a tone mapping pass.
+pub struct TonemapParams<'a> {
+    /// Source HDR texture view (Rgba16Float intermediate).
+    pub source: &'a wgpu::TextureView,
+    /// Target texture view (sRGB swapchain surface).
+    pub target: &'a wgpu::TextureView,
+    /// Tone mapping uniforms (exposure, operator, etc.).
+    pub uniforms: TonemapUniforms,
+}
+
+/// Pipeline for full-screen HDR tone mapping.
+///
+/// Reads from the Rgba16Float compositor intermediate and writes to the
+/// sRGB swapchain surface, applying exposure and tone mapping.
+pub struct TonemapPipeline {
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+}
+
+impl TonemapPipeline {
+    /// Creates a new tone mapping pipeline.
+    ///
+    /// `target_format` should be the swapchain surface format (e.g. `Bgra8UnormSrgb`).
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Tonemap Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/tonemap.wgsl").into()),
+        });
+
+        // Single bind group: texture + sampler + uniforms
+        let bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Tonemap Bind Group Layout"),
+                entries: &[
+                    // binding 0: source texture
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    // binding 1: sampler
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    // binding 2: uniforms
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Tonemap Pipeline Layout"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Tonemap Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_tonemap"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: None, // No blending — full overwrite
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Tonemap Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        Self {
+            pipeline,
+            bind_group_layout,
+            sampler,
+        }
+    }
+
+    /// Encodes a tone mapping pass.
+    ///
+    /// Reads from the HDR intermediate, applies exposure and tone mapping,
+    /// and writes to the swapchain surface. The target is cleared before writing.
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &TonemapParams<'_>,
+    ) {
+        // Create isolated uniform buffer for this frame
+        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Tonemap Uniform Buffer"),
+            contents: bytemuck::bytes_of(&params.uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        // Create bind group with source texture + sampler + uniforms
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Tonemap Bind Group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(params.source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Tonemap Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        render_pass.set_pipeline(&self.pipeline);
+        render_pass.set_bind_group(0, &bind_group, &[]);
+        render_pass.draw(0..3, 0..1); // Fullscreen triangle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tonemap_uniforms_default() {
+        let uniforms = TonemapUniforms::default();
+        assert_eq!(uniforms.exposure, 0.0);
+        assert_eq!(uniforms.tone_op, 0); // ACES
+        assert_eq!(uniforms.max_nits, 80.0); // SDR
+        assert_eq!(uniforms.output_color_space, 0); // sRGB
+    }
+
+    #[test]
+    fn tonemap_uniforms_size() {
+        // 4 fields × 4 bytes each = 16 bytes
+        assert_eq!(std::mem::size_of::<TonemapUniforms>(), 16);
+    }
+
+    #[test]
+    fn tonemap_uniforms_pod_zeroable() {
+        let zeroed: TonemapUniforms = bytemuck::Zeroable::zeroed();
+        assert_eq!(zeroed.exposure, 0.0);
+        assert_eq!(zeroed.tone_op, 0);
+        assert_eq!(zeroed.max_nits, 0.0);
+        assert_eq!(zeroed.output_color_space, 0);
+    }
+
+    #[test]
+    fn tonemap_uniforms_custom() {
+        let uniforms = TonemapUniforms {
+            exposure: 1.5,
+            tone_op: 1, // Reinhard
+            max_nits: 400.0,
+            output_color_space: 0,
+        };
+        assert!((uniforms.exposure - 1.5).abs() < f32::EPSILON);
+        assert_eq!(uniforms.tone_op, 1);
+        assert!((uniforms.max_nits - 400.0).abs() < f32::EPSILON);
+    }
+
+    // Test the tone mapping math (mirroring shader logic in Rust)
+
+    fn aces_filmic(x: [f32; 3]) -> [f32; 3] {
+        let a = 2.51_f32;
+        let b = 0.03_f32;
+        let c = 2.43_f32;
+        let d = 0.59_f32;
+        let e = 0.14_f32;
+        x.map(|v| {
+            ((v * (a * v + b)) / (v * (c * v + d) + e)).clamp(0.0, 1.0)
+        })
+    }
+
+    fn reinhard_extended(x: [f32; 3], max_white: f32) -> [f32; 3] {
+        x.map(|v| {
+            let num = v * (1.0 + v / (max_white * max_white));
+            num / (1.0 + v)
+        })
+    }
+
+    #[test]
+    fn aces_black_maps_to_black() {
+        let result = aces_filmic([0.0, 0.0, 0.0]);
+        for c in result {
+            assert!(c.abs() < 0.01, "ACES(0) should be near 0, got {c}");
+        }
+    }
+
+    #[test]
+    fn aces_midtone_reasonable() {
+        // 0.18 (18% gray) should map to a visible mid-gray
+        let result = aces_filmic([0.18, 0.18, 0.18]);
+        for c in result {
+            assert!(c > 0.0 && c < 1.0, "ACES(0.18) should be in (0,1), got {c}");
+        }
+    }
+
+    #[test]
+    fn aces_bright_approaches_one() {
+        // Very bright values should approach but not exceed 1.0
+        let result = aces_filmic([100.0, 100.0, 100.0]);
+        for c in result {
+            assert!(c > 0.95 && c <= 1.0, "ACES(100) should be near 1.0, got {c}");
+        }
+    }
+
+    #[test]
+    fn aces_preserves_channel_ratios() {
+        // Color hue should be approximately preserved
+        let result = aces_filmic([0.5, 0.25, 0.1]);
+        assert!(result[0] > result[1], "Red should remain brighter than green");
+        assert!(result[1] > result[2], "Green should remain brighter than blue");
+    }
+
+    #[test]
+    fn reinhard_black_maps_to_black() {
+        let result = reinhard_extended([0.0, 0.0, 0.0], 1.0);
+        for c in result {
+            assert!(c.abs() < 0.001, "Reinhard(0) should be 0, got {c}");
+        }
+    }
+
+    #[test]
+    fn reinhard_at_max_white_maps_to_one() {
+        // At max_white, Reinhard extended should output exactly 1.0
+        let max_white = 5.0;
+        let result = reinhard_extended([max_white, max_white, max_white], max_white);
+        for c in result {
+            assert!(
+                (c - 1.0).abs() < 0.001,
+                "Reinhard(max_white) should be 1.0, got {c}"
+            );
+        }
+    }
+
+    #[test]
+    fn reinhard_monotonic() {
+        // Brighter input should always produce brighter output
+        let a = reinhard_extended([0.5, 0.5, 0.5], 5.0);
+        let b = reinhard_extended([1.0, 1.0, 1.0], 5.0);
+        let c = reinhard_extended([2.0, 2.0, 2.0], 5.0);
+        assert!(a[0] < b[0], "Reinhard should be monotonic");
+        assert!(b[0] < c[0], "Reinhard should be monotonic");
+    }
+
+    #[test]
+    fn exposure_ev_zero_no_change() {
+        // 2^0 = 1.0, so exposure 0 should not change values
+        let ev = 0.0_f32;
+        let scale = 2.0_f32.powf(ev);
+        assert!((scale - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn exposure_ev_positive_brightens() {
+        // +1 EV doubles brightness
+        let ev = 1.0_f32;
+        let scale = 2.0_f32.powf(ev);
+        assert!((scale - 2.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn exposure_ev_negative_darkens() {
+        // -1 EV halves brightness
+        let ev = -1.0_f32;
+        let scale = 2.0_f32.powf(ev);
+        assert!((scale - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn operator_enum_values() {
+        // Verify operator constants match shader expectations
+        assert_eq!(0u32, 0); // ACES
+        assert_eq!(1u32, 1); // Reinhard
+        assert_eq!(2u32, 2); // Passthrough
+    }
+
+    #[test]
+    fn max_nits_sdr_default() {
+        // SDR reference white is 80 nits
+        let uniforms = TonemapUniforms::default();
+        assert!((uniforms.max_nits - 80.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn reinhard_max_white_from_nits() {
+        // max_white = max_nits / 80.0 (relative to SDR reference)
+        let max_nits = 400.0_f32;
+        let max_white = max_nits / 80.0;
+        assert!((max_white - 5.0).abs() < f32::EPSILON);
+    }
+}

@@ -444,6 +444,50 @@ pub fn compositor_format(surface_format: wgpu::TextureFormat) -> wgpu::TextureFo
     }
 }
 
+/// Negotiates the best HDR-capable surface format from available capabilities.
+///
+/// Prefers formats in this order:
+/// 1. `Rgba16Float` — full HDR with scRGB extended range (macOS EDR, Windows scRGB)
+/// 2. `Rgb10a2Unorm` — HDR10 (10-bit, covers most HDR displays)
+/// 3. Falls back to the best sRGB format (SDR)
+///
+/// Returns `(surface_format, render_format, is_hdr)` where:
+/// - `surface_format` is the format for `SurfaceConfiguration`
+/// - `render_format` is the format for texture views (same as surface_format for HDR)
+/// - `is_hdr` indicates whether an HDR format was selected
+#[cfg(feature = "hdr")]
+pub fn negotiate_hdr_surface_format(
+    caps: &wgpu::SurfaceCapabilities,
+) -> (wgpu::TextureFormat, wgpu::TextureFormat, bool) {
+    // Priority 1: Rgba16Float (full HDR — macOS EDR, Windows scRGB)
+    if caps.formats.contains(&wgpu::TextureFormat::Rgba16Float) {
+        return (
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureFormat::Rgba16Float,
+            true,
+        );
+    }
+
+    // Priority 2: Rgb10a2Unorm (HDR10)
+    if caps.formats.contains(&wgpu::TextureFormat::Rgb10a2Unorm) {
+        return (
+            wgpu::TextureFormat::Rgb10a2Unorm,
+            wgpu::TextureFormat::Rgb10a2Unorm,
+            true,
+        );
+    }
+
+    // Fallback: best sRGB format (SDR)
+    let surface_format = caps
+        .formats
+        .iter()
+        .find(|f| f.is_srgb())
+        .copied()
+        .unwrap_or(caps.formats[0]);
+    let render_format = surface_format.add_srgb_suffix();
+    (surface_format, render_format, false)
+}
+
 /// A render target with its associated texture and view.
 pub struct RenderTarget {
     /// The underlying texture
@@ -1060,5 +1104,84 @@ mod tests {
         assert!(!DepthStencilMode::StencilOnly.has_depth());
         assert!(DepthStencilMode::DepthOnly.has_depth());
         assert!(DepthStencilMode::DepthStencil.has_depth());
+    }
+
+    // ========================================================================
+    // HDR Surface Negotiation Tests
+    // ========================================================================
+
+    #[cfg(feature = "hdr")]
+    fn make_caps(formats: Vec<wgpu::TextureFormat>) -> wgpu::SurfaceCapabilities {
+        wgpu::SurfaceCapabilities {
+            formats,
+            present_modes: vec![wgpu::PresentMode::Fifo],
+            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        }
+    }
+
+    #[cfg(feature = "hdr")]
+    #[test]
+    fn negotiate_hdr_prefers_rgba16float() {
+        let caps = make_caps(vec![
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Rgb10a2Unorm,
+            wgpu::TextureFormat::Rgba16Float,
+        ]);
+        let (surface, render, is_hdr) = negotiate_hdr_surface_format(&caps);
+        assert_eq!(surface, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(render, wgpu::TextureFormat::Rgba16Float);
+        assert!(is_hdr);
+    }
+
+    #[cfg(feature = "hdr")]
+    #[test]
+    fn negotiate_hdr_falls_back_to_rgb10a2() {
+        let caps = make_caps(vec![
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Rgb10a2Unorm,
+        ]);
+        let (surface, render, is_hdr) = negotiate_hdr_surface_format(&caps);
+        assert_eq!(surface, wgpu::TextureFormat::Rgb10a2Unorm);
+        assert_eq!(render, wgpu::TextureFormat::Rgb10a2Unorm);
+        assert!(is_hdr);
+    }
+
+    #[cfg(feature = "hdr")]
+    #[test]
+    fn negotiate_hdr_falls_back_to_srgb() {
+        let caps = make_caps(vec![
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ]);
+        let (surface, render, is_hdr) = negotiate_hdr_surface_format(&caps);
+        assert_eq!(surface, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(render, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert!(!is_hdr);
+    }
+
+    #[cfg(feature = "hdr")]
+    #[test]
+    fn negotiate_hdr_non_srgb_fallback() {
+        // On WebGPU, only non-sRGB formats may be offered
+        let caps = make_caps(vec![
+            wgpu::TextureFormat::Bgra8Unorm,
+        ]);
+        let (surface, render, is_hdr) = negotiate_hdr_surface_format(&caps);
+        assert_eq!(surface, wgpu::TextureFormat::Bgra8Unorm);
+        // render_format gets sRGB suffix added
+        assert_eq!(render, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert!(!is_hdr);
+    }
+
+    #[cfg(feature = "hdr")]
+    #[test]
+    fn negotiate_hdr_rgba16float_only() {
+        let caps = make_caps(vec![
+            wgpu::TextureFormat::Rgba16Float,
+        ]);
+        let (surface, render, is_hdr) = negotiate_hdr_surface_format(&caps);
+        assert_eq!(surface, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(render, wgpu::TextureFormat::Rgba16Float);
+        assert!(is_hdr);
     }
 }

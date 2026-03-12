@@ -209,8 +209,14 @@ pub struct Renderer<'window> {
     surface: wgpu::Surface<'window>,
     surface_config: wgpu::SurfaceConfiguration,
     surface_caps: wgpu::SurfaceCapabilities,
-    /// Format used for render pass views (always sRGB for correct gamma).
+    /// Format used for render pass views (sRGB for SDR, Rgba16Float/Rgb10a2Unorm for HDR).
     render_format: wgpu::TextureFormat,
+
+    /// Whether the swapchain surface is HDR-capable.
+    /// When true, the tone mapping pass outputs to an HDR surface and
+    /// the display handles extended dynamic range.
+    #[cfg(feature = "hdr")]
+    hdr_surface: bool,
 
     // Delegate all rendering to Compositor
     compositor: Compositor,
@@ -243,14 +249,18 @@ pub struct Renderer<'window> {
     a11y_bridge: Option<crate::a11y::AccessibilityBridge>,
 
     /// HDR intermediate render target (Rgba16Float).
-    /// All compositor rendering goes here, then a final blit copies to the swapchain.
+    /// All compositor rendering goes here, then tone mapping writes to the swapchain.
     #[cfg(feature = "hdr")]
     hdr_intermediate: crate::backend::render_targets::RenderTarget,
 
-    /// Blit pipeline configured for the swapchain surface format.
-    /// Used to copy the HDR intermediate to the swapchain.
+    /// Tone mapping pipeline for HDR → display conversion.
+    /// Replaces the plain blit with exposure + tone mapping.
     #[cfg(feature = "hdr")]
-    hdr_output_blit: crate::backend::pipelines::BlitPipeline,
+    hdr_tonemap: crate::backend::pipelines::TonemapPipeline,
+
+    /// HDR rendering configuration (exposure, operator, peak luminance).
+    #[cfg(feature = "hdr")]
+    hdr_config: crate::api::HdrConfig,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -355,6 +365,22 @@ impl<'window> Renderer<'window> {
 
         // Configure the surface
         let surface_caps = surface.get_capabilities(&adapter);
+
+        // When HDR is enabled, negotiate the best HDR-capable surface format.
+        // Falls back to sRGB if no HDR format is available.
+        #[cfg(feature = "hdr")]
+        let (surface_format, render_format, hdr_surface) = {
+            let result = crate::backend::render_targets::negotiate_hdr_surface_format(&surface_caps);
+            tracing::info!(
+                surface_format = ?result.0,
+                hdr = result.2,
+                "HDR surface negotiation: {:?} (HDR: {})",
+                result.0, result.2,
+            );
+            result
+        };
+
+        #[cfg(not(feature = "hdr"))]
         let surface_format = surface_caps
             .formats
             .iter()
@@ -366,6 +392,8 @@ impl<'window> Renderer<'window> {
         // On native, the surface format is typically already sRGB (e.g. Bgra8UnormSrgb).
         // On web, WebGPU only offers non-sRGB formats (e.g. Bgra8Unorm),
         // so we add the sRGB variant as a view format and render to that.
+        // When HDR: render_format is already set by negotiate_hdr_surface_format.
+        #[cfg(not(feature = "hdr"))]
         let render_format = surface_format.add_srgb_suffix();
 
         // Select the best available present mode
@@ -414,8 +442,7 @@ impl<'window> Renderer<'window> {
         // Create texture manager
         let textures = TextureManager::new(&device);
 
-        // HDR: create Rgba16Float intermediate target and a blit pipeline
-        // configured for the swapchain surface format (for the final copy).
+        // HDR: create Rgba16Float intermediate target and tone mapping pipeline.
         #[cfg(feature = "hdr")]
         let hdr_intermediate = crate::backend::render_targets::RenderTarget::new(
             &device,
@@ -425,7 +452,18 @@ impl<'window> Renderer<'window> {
             Some("Lumina HDR Intermediate"),
         );
         #[cfg(feature = "hdr")]
-        let hdr_output_blit = crate::backend::pipelines::BlitPipeline::new(&device, render_format);
+        let hdr_tonemap = crate::backend::pipelines::TonemapPipeline::new(&device, render_format);
+        #[cfg(feature = "hdr")]
+        let hdr_config = if hdr_surface {
+            // HDR swapchain detected — default to Passthrough so HDR values
+            // reach the display. The user can switch to ACES/Reinhard if desired.
+            crate::api::HdrConfig {
+                operator: crate::api::ToneMapOperator::Passthrough,
+                ..Default::default()
+            }
+        } else {
+            crate::api::HdrConfig::default()
+        };
 
         Ok(Self {
             instance,
@@ -436,6 +474,8 @@ impl<'window> Renderer<'window> {
             surface_config,
             surface_caps,
             render_format,
+            #[cfg(feature = "hdr")]
+            hdr_surface,
             compositor,
             textures,
             presentation_mode,
@@ -449,7 +489,9 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "hdr")]
             hdr_intermediate,
             #[cfg(feature = "hdr")]
-            hdr_output_blit,
+            hdr_tonemap,
+            #[cfg(feature = "hdr")]
+            hdr_config,
         })
     }
 
@@ -482,6 +524,78 @@ impl<'window> Renderer<'window> {
                     Some("Lumina HDR Intermediate"),
                 );
             }
+        }
+    }
+
+    /// Sets the HDR rendering configuration.
+    ///
+    /// Controls exposure, tone mapping operator, and display peak luminance.
+    /// Takes effect on the next frame.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use lumina::{HdrConfig, ToneMapOperator};
+    ///
+    /// renderer.set_hdr_config(HdrConfig {
+    ///     operator: ToneMapOperator::AcesFilmic,
+    ///     exposure_ev: 0.5,
+    ///     max_nits: 80.0,
+    /// });
+    /// ```
+    #[cfg(feature = "hdr")]
+    pub fn set_hdr_config(&mut self, config: crate::api::HdrConfig) {
+        self.hdr_config = config;
+    }
+
+    /// Returns the current HDR rendering configuration.
+    #[cfg(feature = "hdr")]
+    #[inline]
+    pub fn hdr_config(&self) -> &crate::api::HdrConfig {
+        &self.hdr_config
+    }
+
+    /// Returns true if the current surface supports HDR output.
+    ///
+    /// When true, the swapchain uses an HDR-capable format (e.g. `Rgba16Float`
+    /// for macOS EDR, `Rgb10a2Unorm` for HDR10) and values > 1.0 can produce
+    /// brighter-than-SDR-white output on HDR displays.
+    ///
+    /// When false, the swapchain is standard 8-bit sRGB and all values are
+    /// clamped to `[0, 1]`.
+    #[cfg(feature = "hdr")]
+    #[inline]
+    pub fn supports_hdr(&self) -> bool {
+        self.hdr_surface
+    }
+
+    /// Returns the active surface format.
+    ///
+    /// This is the format of the swapchain texture. Common values:
+    /// - `Bgra8UnormSrgb` — standard SDR
+    /// - `Rgba16Float` — HDR (macOS EDR, Windows scRGB)
+    /// - `Rgb10a2Unorm` — HDR10
+    #[cfg(feature = "hdr")]
+    #[inline]
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.surface_config.format
+    }
+
+    /// Returns the display's estimated peak luminance in nits.
+    ///
+    /// Falls back to 80.0 (SDR reference white) if unknown. Currently
+    /// wgpu does not expose display luminance, so this returns 80.0 for
+    /// SDR surfaces and a conservative 400.0 for HDR surfaces.
+    ///
+    /// For accurate values, query the OS display API directly and pass
+    /// the result to [`HdrConfig::max_nits`](crate::api::HdrConfig).
+    #[cfg(feature = "hdr")]
+    #[inline]
+    pub fn peak_luminance_nits(&self) -> f32 {
+        if self.hdr_surface {
+            400.0 // Conservative HDR estimate
+        } else {
+            80.0 // SDR reference white
         }
     }
 
@@ -2385,26 +2499,25 @@ impl<'r, 'window> Frame<'r, 'window> {
             )?;
         }
 
-        // HDR: blit the Rgba16Float intermediate to the sRGB swapchain surface.
-        // The hardware applies linear→sRGB gamma and clamps to [0,1] automatically.
-        // In Phase 2, this becomes the tone-mapping pass.
+        // HDR: tone-map the Rgba16Float intermediate to the sRGB swapchain surface.
+        // Applies exposure adjustment and tone mapping operator (ACES/Reinhard/Passthrough).
+        // The hardware then applies linear→sRGB gamma automatically.
         #[cfg(feature = "hdr")]
         {
-            use crate::backend::pipelines::BlitCopyParams;
-            self.renderer.hdr_output_blit.encode_copy_isolated(
+            use crate::backend::pipelines::{TonemapParams, TonemapUniforms};
+            let config = &self.renderer.hdr_config;
+            self.renderer.hdr_tonemap.encode(
                 &mut encoder,
-                &self.renderer.queue,
                 &self.renderer.device,
-                &BlitCopyParams {
+                &TonemapParams {
                     source: &self.renderer.hdr_intermediate.view,
                     target: &self.view,
-                    source_rect: None,
-                    tint: [1.0, 1.0, 1.0, 1.0],
-                    scissor_rect: None,
-                    corner_radii: [0.0; 4],
-                    clear: true,
-                    viewport_width: self.renderer.surface_config.width,
-                    viewport_height: self.renderer.surface_config.height,
+                    uniforms: TonemapUniforms {
+                        exposure: config.exposure_ev,
+                        tone_op: config.operator.to_u32(),
+                        max_nits: config.max_nits,
+                        output_color_space: 0, // sRGB
+                    },
                 },
             );
         }
