@@ -241,6 +241,16 @@ pub struct Renderer<'window> {
     // On WASM, accessibility is handled via WebAccessibilityBridge at the app level.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     a11y_bridge: Option<crate::a11y::AccessibilityBridge>,
+
+    /// HDR intermediate render target (Rgba16Float).
+    /// All compositor rendering goes here, then a final blit copies to the swapchain.
+    #[cfg(feature = "hdr")]
+    hdr_intermediate: crate::backend::render_targets::RenderTarget,
+
+    /// Blit pipeline configured for the swapchain surface format.
+    /// Used to copy the HDR intermediate to the swapchain.
+    #[cfg(feature = "hdr")]
+    hdr_output_blit: crate::backend::pipelines::BlitPipeline,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -392,7 +402,10 @@ impl<'window> Renderer<'window> {
             builder = builder.with_feedback();
         }
 
-        let mut compositor = builder.build(device.clone(), queue.clone(), render_format)?;
+        // When HDR is enabled, the compositor uses Rgba16Float for all internal
+        // rendering. A final blit copies the HDR intermediate to the swapchain.
+        let compositor_fmt = crate::backend::render_targets::compositor_format(render_format);
+        let mut compositor = builder.build(device.clone(), queue.clone(), compositor_fmt)?;
 
         // Enable automatic occlusion culling by default
         // This automatically skips rendering quads that are fully hidden behind opaque quads
@@ -400,6 +413,19 @@ impl<'window> Renderer<'window> {
 
         // Create texture manager
         let textures = TextureManager::new(&device);
+
+        // HDR: create Rgba16Float intermediate target and a blit pipeline
+        // configured for the swapchain surface format (for the final copy).
+        #[cfg(feature = "hdr")]
+        let hdr_intermediate = crate::backend::render_targets::RenderTarget::new(
+            &device,
+            width,
+            height,
+            wgpu::TextureFormat::Rgba16Float,
+            Some("Lumina HDR Intermediate"),
+        );
+        #[cfg(feature = "hdr")]
+        let hdr_output_blit = crate::backend::pipelines::BlitPipeline::new(&device, render_format);
 
         Ok(Self {
             instance,
@@ -420,6 +446,10 @@ impl<'window> Renderer<'window> {
             window: None,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             a11y_bridge: None,
+            #[cfg(feature = "hdr")]
+            hdr_intermediate,
+            #[cfg(feature = "hdr")]
+            hdr_output_blit,
         })
     }
 
@@ -440,6 +470,18 @@ impl<'window> Renderer<'window> {
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
             self.compositor.resize(&self.device, width, height);
+
+            // Recreate HDR intermediate at new size
+            #[cfg(feature = "hdr")]
+            {
+                self.hdr_intermediate = crate::backend::render_targets::RenderTarget::new(
+                    &self.device,
+                    width,
+                    height,
+                    wgpu::TextureFormat::Rgba16Float,
+                    Some("Lumina HDR Intermediate"),
+                );
+            }
         }
     }
 
@@ -2268,6 +2310,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Use internal cursor if none explicitly set (late-latching)
         let cursor = self.cursor.unwrap_or(&self.renderer.cursor);
 
+        // Determine output target: HDR intermediate (when hdr enabled) or swapchain view.
+        // When HDR is enabled, all compositor rendering goes to the Rgba16Float intermediate,
+        // then a final blit copies to the sRGB swapchain surface.
+        #[cfg(feature = "hdr")]
+        let output_view = &self.renderer.hdr_intermediate.view;
+        #[cfg(not(feature = "hdr"))]
+        let output_view = &self.view;
+
         // Check if we're using clipped rendering (for Overflow::Hidden support)
         #[cfg(feature = "text")]
         if let Some(ref groups) = self.clipped_groups {
@@ -2280,7 +2330,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             };
             self.renderer.compositor.render_clipped_quads(
                 &mut encoder,
-                &self.view,
+                output_view,
                 groups,
                 Some(clear),
                 self.time,
@@ -2293,7 +2343,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 &self.renderer.queue,
                 AutoBackdropRequest {
                     encoder: &mut encoder,
-                    output: &self.view,
+                    output: output_view,
                     quads,
                     clear_color: self.clear_color,
                     time: self.time,
@@ -2312,7 +2362,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 &self.renderer.queue,
                 AutoBackdropRequest {
                     encoder: &mut encoder,
-                    output: &self.view,
+                    output: output_view,
                     quads,
                     clear_color: self.clear_color,
                     time: self.time,
@@ -2330,9 +2380,33 @@ impl<'r, 'window> Frame<'r, 'window> {
                 &mut encoder,
                 &self.renderer.device,
                 &self.renderer.queue,
-                &self.view,
+                output_view,
                 instances,
             )?;
+        }
+
+        // HDR: blit the Rgba16Float intermediate to the sRGB swapchain surface.
+        // The hardware applies linear→sRGB gamma and clamps to [0,1] automatically.
+        // In Phase 2, this becomes the tone-mapping pass.
+        #[cfg(feature = "hdr")]
+        {
+            use crate::backend::pipelines::BlitCopyParams;
+            self.renderer.hdr_output_blit.encode_copy_isolated(
+                &mut encoder,
+                &self.renderer.queue,
+                &self.renderer.device,
+                &BlitCopyParams {
+                    source: &self.renderer.hdr_intermediate.view,
+                    target: &self.view,
+                    source_rect: None,
+                    tint: [1.0, 1.0, 1.0, 1.0],
+                    scissor_rect: None,
+                    corner_radii: [0.0; 4],
+                    clear: true,
+                    viewport_width: self.renderer.surface_config.width,
+                    viewport_height: self.renderer.surface_config.height,
+                },
+            );
         }
 
         // Submit and present

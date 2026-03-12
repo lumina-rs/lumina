@@ -424,6 +424,26 @@ impl Default for TexturePool {
 // Render Targets
 // ============================================================================
 
+/// Returns the compositor's intermediate texture format.
+///
+/// When the `hdr` feature is enabled, this returns `Rgba16Float` so that
+/// HDR values (> 1.0) survive blending and compositing in the intermediate
+/// buffer. A final tone-mapping or blit pass converts to the display format.
+///
+/// When `hdr` is disabled, this returns the surface format unchanged.
+#[inline]
+pub fn compositor_format(surface_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    #[cfg(feature = "hdr")]
+    {
+        let _ = surface_format;
+        wgpu::TextureFormat::Rgba16Float
+    }
+    #[cfg(not(feature = "hdr"))]
+    {
+        surface_format
+    }
+}
+
 /// A render target with its associated texture and view.
 pub struct RenderTarget {
     /// The underlying texture
