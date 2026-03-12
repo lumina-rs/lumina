@@ -1,12 +1,12 @@
 # HDR Rendering Implementation Plan
 
-> **Status:** NOT STARTED — `hdr` feature flag declared in Cargo.toml but ungated. **HIGH PRIORITY.**
+> **Status:** Phase 1 COMPLETE (branch `hdr-rendering`). Phases 2-5 NOT STARTED.
 >
 > **Prerequisite:** None (all work is additive behind feature flag)
 >
 > **Primary consumer:** lumina-builder canvas (HDR image preview, color authoring)
 >
-> **Foundations in place:** `Color` type already stores f32 linear sRGB (values > 1.0 representable), sRGB↔linear conversions exist in shaders, `Rgba16Float` textures proven for normals. The pipeline just clamps everything to [0,1] and presents through 8-bit sRGB.
+> **What's done:** Rgba16Float intermediate buffer behind `hdr` feature flag. All compositor pipelines and render targets use Rgba16Float internally. Removed 6 redundant fragment output clamps from blit.wgsl and material.wgsl. HDR intermediate + final blit to sRGB swapchain in Renderer. Resize handling. All 2077 unit tests pass with both `hdr` on and off. Zero cost when feature is disabled.
 
 ---
 
@@ -65,24 +65,23 @@ content on the canvas at full range, and tone-map at the final output stage.
 
 ## Implementation Phases
 
-### Phase 1: HDR Intermediate Buffer
+### Phase 1: HDR Intermediate Buffer — COMPLETE
 
 **Goal:** Composite in Rgba16Float internally so HDR values survive blending, even
 if the final output is still SDR.
 
-**Changes:**
+**Implementation (commit `eb304de` on `hdr-rendering`):**
 
 | File | Change |
 |------|--------|
-| `src/backend/renderer.rs` | Gate intermediate texture format on `#[cfg(feature = "hdr")]` — use `Rgba16Float` instead of `Rgba8UnormSrgb` for the compositor's render targets |
-| `src/backend/render_targets.rs` | Add `hdr_format()` helper that returns `Rgba16Float` when the feature is enabled |
-| `src/backend/shaders/material.wgsl` | Remove the final `clamp(..., 0.0, 1.0)` calls at lines 1331, 1350, 1428 when rendering to float targets — clamp only in the tone-map pass |
+| `src/backend/render_targets.rs` | Added `compositor_format()` — returns `Rgba16Float` when `hdr` feature is on, surface format otherwise |
+| `src/backend/renderer.rs` | Compositor initialized with `compositor_format()`. Added `hdr_intermediate` (Rgba16Float render target) and `hdr_output_blit` (BlitPipeline with surface format). `Frame::present()` routes all rendering to intermediate, then blits to swapchain. Resize recreates intermediate. |
+| `src/backend/shaders/blit.wgsl` | Removed 3 redundant output clamps (`fs_copy`, `fs_composite`, `fs_masked_blit`) — unconditional, hardware auto-clamps on 8-bit targets |
+| `src/backend/shaders/material.wgsl` | Removed 3 redundant output clamps (`fs_material`, `fs_copy`, `fs_material_temporal`) — same rationale |
 
-**Key decision:** The intermediate buffer is always Rgba16Float when `hdr` is enabled,
-regardless of whether the display supports HDR. This preserves precision for
-tone mapping.
-
-**Effort:** 4-6 hours
+**Architecture:** All pipelines render to the Rgba16Float intermediate. A final blit copies
+intermediate → sRGB swapchain (hardware applies linear→sRGB gamma and clamps automatically).
+This final blit becomes the tone-mapping pass insertion point in Phase 2.
 
 ---
 
