@@ -173,6 +173,8 @@ struct ManagedTexture {
     height: u32,
     /// Number of mip levels (1 = no mipmaps)
     mip_levels: u32,
+    /// GPU texture format (Rgba8UnormSrgb for SDR, Rgba16Float for HDR)
+    format: wgpu::TextureFormat,
 }
 
 impl TextureManager {
@@ -433,6 +435,7 @@ impl TextureManager {
                 width,
                 height,
                 mip_levels,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
             },
         );
         self.bind_groups.insert(id, bind_group);
@@ -660,7 +663,8 @@ impl TextureManager {
         let tex = self.textures.get(&id.0)
             .ok_or(TextureError::InvalidId(id))?;
 
-        let expected = (tex.width * tex.height * 4) as usize;
+        let bpp = format_bytes_per_pixel(tex.format);
+        let expected = (tex.width * tex.height * bpp) as usize;
         if pixels.len() != expected {
             return Err(TextureError::SizeMismatch {
                 expected,
@@ -678,7 +682,7 @@ impl TextureManager {
             pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(tex.width * 4),
+                bytes_per_row: Some(tex.width * bpp),
                 rows_per_image: Some(tex.height),
             },
             wgpu::Extent3d {
@@ -688,8 +692,9 @@ impl TextureManager {
             },
         );
 
-        // Regenerate mipmaps if the texture has them
-        if tex.mip_levels > 1 {
+        // Regenerate mipmaps if the texture has them (Rgba8 SDR only;
+        // HDR mipmaps require f32→f16 conversion not available from raw bytes)
+        if tex.mip_levels > 1 && tex.format == wgpu::TextureFormat::Rgba8UnormSrgb {
             generate_mipmaps(queue, &tex.texture, tex.width, tex.height, pixels, tex.mip_levels);
         }
 
@@ -741,7 +746,8 @@ impl TextureManager {
             });
         }
 
-        let expected = (width * height * 4) as usize;
+        let bpp = format_bytes_per_pixel(tex.format);
+        let expected = (width * height * bpp) as usize;
         if pixels.len() != expected {
             return Err(TextureError::SizeMismatch {
                 expected,
@@ -759,7 +765,7 @@ impl TextureManager {
             pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width * 4),
+                bytes_per_row: Some(width * bpp),
                 rows_per_image: Some(height),
             },
             wgpu::Extent3d {
@@ -837,6 +843,7 @@ impl TextureManager {
 
         let mip_levels = old_tex.mip_levels;
         let use_mipmaps = mip_levels > 1;
+        let format = old_tex.format;
 
         // Recalculate mip levels for new size if mipmaps were enabled
         let new_mip_levels = if use_mipmaps {
@@ -845,7 +852,7 @@ impl TextureManager {
             1
         };
 
-        // Create new texture with new dimensions
+        // Create new texture with new dimensions (preserving original format)
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Resized Texture"),
             size: wgpu::Extent3d {
@@ -856,7 +863,7 @@ impl TextureManager {
             mip_level_count: new_mip_levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -891,6 +898,7 @@ impl TextureManager {
             width: new_width,
             height: new_height,
             mip_levels: new_mip_levels,
+            format,
         });
         self.bind_groups.insert(id.0, bind_group);
 
@@ -925,6 +933,16 @@ pub struct TextureInfo {
 /// Calculates the number of mip levels for a texture.
 fn calculate_mip_levels(width: u32, height: u32) -> u32 {
     (width.max(height) as f32).log2().floor() as u32 + 1
+}
+
+/// Returns bytes per pixel for uncompressed texture formats.
+///
+/// Used for size calculations in update/upload operations.
+fn format_bytes_per_pixel(format: wgpu::TextureFormat) -> u32 {
+    match format {
+        wgpu::TextureFormat::Rgba16Float => 8,
+        _ => 4,
+    }
 }
 
 /// Generates mipmaps for a texture using CPU-side image resizing.
@@ -1725,6 +1743,7 @@ impl TextureManager {
                 width,
                 height,
                 mip_levels: 1,
+                format: format.wgpu_format(),
             },
         );
         self.bind_groups.insert(id, bind_group);
@@ -1844,6 +1863,298 @@ impl TextureStagingBuffer {
     /// Returns (width, height) of the staging buffer.
     pub fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+}
+
+// =============================================================================
+// HDR IMAGE LOADING (Rgba16Float)
+// =============================================================================
+
+/// Converts f32 pixel data to f16 (half-precision) bytes for GPU upload.
+///
+/// Each f32 value is converted to IEEE 754 half-precision via the `half` crate.
+/// The resulting bytes are in little-endian order, matching wgpu's expected layout
+/// for `Rgba16Float` textures.
+#[cfg(feature = "hdr")]
+fn f32_to_f16_bytes(data: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(data.len() * 2);
+    for &val in data {
+        bytes.extend_from_slice(&half::f16::from_f32(val).to_le_bytes());
+    }
+    bytes
+}
+
+/// Generates mipmaps for a Rgba16Float texture using CPU-side float image resizing.
+///
+/// Operates entirely in f32 space to avoid banding artifacts in dark gradients,
+/// converting to f16 only for the GPU upload of each mip level.
+#[cfg(feature = "hdr")]
+fn generate_mipmaps_f16(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    base_f32: &[f32],
+    mip_levels: u32,
+) {
+    use image::{ImageBuffer, Rgba, imageops::FilterType};
+
+    let Some(mut current) = ImageBuffer::<Rgba<f32>, Vec<f32>>::from_raw(
+        width, height, base_f32.to_vec(),
+    ) else {
+        return; // Invalid pixel data, skip mipmap generation
+    };
+
+    for level in 1..mip_levels {
+        let new_width = (current.width() / 2).max(1);
+        let new_height = (current.height() / 2).max(1);
+
+        current = image::imageops::resize(&current, new_width, new_height, FilterType::Lanczos3);
+
+        let f16_bytes = f32_to_f16_bytes(current.as_raw());
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &f16_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(new_width * 8), // 4 channels × 2 bytes per f16
+                rows_per_image: Some(new_height),
+            },
+            wgpu::Extent3d {
+                width: new_width,
+                height: new_height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
+#[cfg(feature = "hdr")]
+impl TextureManager {
+    /// Loads an HDR image (.hdr Radiance RGBE format) into a Rgba16Float texture.
+    ///
+    /// The image is decoded to linear f32 RGBA, then converted to f16 for GPU upload.
+    /// HDR values > 1.0 are preserved — they flow through the Rgba16Float compositor
+    /// intermediate and are tone-mapped at the final output stage.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `queue` - The WGPU queue for texture uploads
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bytes` - Radiance HDR (.hdr) image data
+    /// * `label` - Optional debug label for the texture
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the image data is not valid HDR format.
+    pub fn load_hdr(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        bytes: &[u8],
+        label: Option<&str>,
+    ) -> Result<TextureId, TextureError> {
+        self.load_hdr_with_options(
+            device, queue, bind_group_layout, bytes, label, TextureOptions::default(),
+        )
+    }
+
+    /// Loads an HDR image with options (mipmapping, etc.).
+    ///
+    /// Enable mipmaps for HDR images that will be displayed at varying sizes.
+    /// Mipmap generation operates in f32 space before converting to f16,
+    /// avoiding banding artifacts in dark gradients.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the image data is not valid HDR format.
+    pub fn load_hdr_with_options(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        bytes: &[u8],
+        label: Option<&str>,
+        options: TextureOptions,
+    ) -> Result<TextureId, TextureError> {
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Hdr)
+            .map_err(|e| TextureError::Decode(format!("HDR decode error: {e}")))?;
+        let rgba32f = img.to_rgba32f();
+        let (width, height) = rgba32f.dimensions();
+        Ok(self.load_float_image(
+            device, queue, bind_group_layout, width, height, rgba32f.as_raw(), label, options,
+        ))
+    }
+
+    /// Loads an OpenEXR image into a Rgba16Float texture.
+    ///
+    /// The image is decoded to linear f32 RGBA, then converted to f16 for GPU upload.
+    /// OpenEXR supports arbitrary float ranges, multi-channel data, and deep images —
+    /// this method extracts the primary RGBA channels.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - The WGPU device
+    /// * `queue` - The WGPU queue for texture uploads
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bytes` - OpenEXR (.exr) image data
+    /// * `label` - Optional debug label for the texture
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the image data is not valid OpenEXR format.
+    pub fn load_exr(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        bytes: &[u8],
+        label: Option<&str>,
+    ) -> Result<TextureId, TextureError> {
+        self.load_exr_with_options(
+            device, queue, bind_group_layout, bytes, label, TextureOptions::default(),
+        )
+    }
+
+    /// Loads an OpenEXR image with options (mipmapping, etc.).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the image data is not valid OpenEXR format.
+    pub fn load_exr_with_options(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        bytes: &[u8],
+        label: Option<&str>,
+        options: TextureOptions,
+    ) -> Result<TextureId, TextureError> {
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::OpenExr)
+            .map_err(|e| TextureError::Decode(format!("OpenEXR decode error: {e}")))?;
+        let rgba32f = img.to_rgba32f();
+        let (width, height) = rgba32f.dimensions();
+        Ok(self.load_float_image(
+            device, queue, bind_group_layout, width, height, rgba32f.as_raw(), label, options,
+        ))
+    }
+
+    /// Internal: creates a Rgba16Float texture from f32 pixel data.
+    ///
+    /// Shared implementation for `load_hdr` and `load_exr`. Converts f32 RGBA
+    /// to f16 for GPU upload and optionally generates mipmaps in float space.
+    #[allow(clippy::too_many_arguments)]
+    fn load_float_image(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        width: u32,
+        height: u32,
+        rgba_f32: &[f32],
+        label: Option<&str>,
+        options: TextureOptions,
+    ) -> TextureId {
+        tracing::debug!(width, height, label, "Loading HDR texture (Rgba16Float)");
+
+        let mip_levels = if options.mipmaps {
+            calculate_mip_levels(width, height)
+        } else {
+            1
+        };
+
+        // Convert f32 to f16 bytes for GPU upload
+        let f16_bytes = f32_to_f16_bytes(rgba_f32);
+
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        // Write base mip level
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &f16_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 8), // 4 channels × 2 bytes per f16
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        // Generate mipmaps in float space if requested
+        if options.mipmaps && mip_levels > 1 {
+            generate_mipmaps_f16(queue, &texture, width, height, rgba_f32, mip_levels);
+        }
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let sampler = if options.mipmaps {
+            &self.mipmap_sampler
+        } else {
+            &self.sampler
+        };
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("HDR Texture Bind Group"),
+            layout: bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+
+        let id = self.next_id;
+        self.next_id += 1;
+
+        self.textures.insert(
+            id,
+            ManagedTexture {
+                texture,
+                view,
+                width,
+                height,
+                mip_levels,
+                format: wgpu::TextureFormat::Rgba16Float,
+            },
+        );
+        self.bind_groups.insert(id, bind_group);
+
+        TextureId(id)
     }
 }
 
@@ -2135,6 +2446,125 @@ mod tests {
             assert!(a > 0 && a < 255, "Should have semi-transparent alpha, got {a}");
             // After un-premultiply, red should be closer to 255 than the premultiplied value
             assert!(r > 200, "Un-premultiplied red should be near 255, got {r}");
+        }
+    }
+
+    // ==================== Format Bytes Per Pixel Tests ====================
+
+    #[test]
+    fn format_bpp_rgba8() {
+        assert_eq!(format_bytes_per_pixel(wgpu::TextureFormat::Rgba8UnormSrgb), 4);
+        assert_eq!(format_bytes_per_pixel(wgpu::TextureFormat::Rgba8Unorm), 4);
+    }
+
+    #[test]
+    fn format_bpp_rgba16float() {
+        assert_eq!(format_bytes_per_pixel(wgpu::TextureFormat::Rgba16Float), 8);
+    }
+
+    // ==================== HDR Image Loading Tests ====================
+
+    #[cfg(feature = "hdr")]
+    mod hdr_tests {
+        use super::*;
+
+        #[test]
+        fn f32_to_f16_round_trip_zero() {
+            let input = [0.0f32; 4];
+            let bytes = f32_to_f16_bytes(&input);
+            assert_eq!(bytes.len(), 8); // 4 values × 2 bytes
+            // All bytes should be zero for 0.0
+            assert!(bytes.iter().all(|&b| b == 0));
+        }
+
+        #[test]
+        fn f32_to_f16_round_trip_one() {
+            let input = [1.0f32; 4];
+            let bytes = f32_to_f16_bytes(&input);
+            assert_eq!(bytes.len(), 8);
+            // f16 representation of 1.0 is 0x3C00 (little-endian: [0x00, 0x3C])
+            for chunk in bytes.chunks_exact(2) {
+                assert_eq!(chunk, [0x00, 0x3C]);
+            }
+        }
+
+        #[test]
+        fn f32_to_f16_preserves_hdr_values() {
+            // Values > 1.0 should be preserved (not clamped)
+            let input = [2.0f32, 5.0, 10.0, 1.0];
+            let bytes = f32_to_f16_bytes(&input);
+            assert_eq!(bytes.len(), 8);
+            // Convert back to f32 to verify
+            let r = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
+            let g = half::f16::from_le_bytes([bytes[2], bytes[3]]).to_f32();
+            let b = half::f16::from_le_bytes([bytes[4], bytes[5]]).to_f32();
+            let a = half::f16::from_le_bytes([bytes[6], bytes[7]]).to_f32();
+            assert!((r - 2.0).abs() < 0.01, "r={r}");
+            assert!((g - 5.0).abs() < 0.01, "g={g}");
+            assert!((b - 10.0).abs() < 0.1, "b={b}");
+            assert!((a - 1.0).abs() < 0.001, "a={a}");
+        }
+
+        #[test]
+        fn f32_to_f16_negative_values() {
+            // Negative values can occur in extended color spaces
+            let input = [-0.5f32, 0.0, 0.5, 1.0];
+            let bytes = f32_to_f16_bytes(&input);
+            let r = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
+            assert!((r - (-0.5)).abs() < 0.001, "r={r}");
+        }
+
+        #[test]
+        fn f32_to_f16_output_size() {
+            // 2×2 RGBA image = 16 f32 values = 32 bytes of f16
+            let input = vec![0.5f32; 16];
+            let bytes = f32_to_f16_bytes(&input);
+            assert_eq!(bytes.len(), 32);
+        }
+
+        #[test]
+        fn f32_to_f16_precision_small_values() {
+            // Small values matter for dark gradients — verify precision
+            let input = [0.001f32, 0.01, 0.1, 1.0];
+            let bytes = f32_to_f16_bytes(&input);
+            let r = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
+            let g = half::f16::from_le_bytes([bytes[2], bytes[3]]).to_f32();
+            // f16 has ~3 decimal digits of precision
+            assert!((r - 0.001).abs() < 0.0005, "r={r}");
+            assert!((g - 0.01).abs() < 0.001, "g={g}");
+        }
+
+        #[test]
+        fn f32_to_f16_very_large_values() {
+            // f16 max is ~65504. Values above clamp to infinity.
+            let input = [100.0f32, 1000.0, 65504.0, 1.0];
+            let bytes = f32_to_f16_bytes(&input);
+            let r = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
+            let g = half::f16::from_le_bytes([bytes[2], bytes[3]]).to_f32();
+            let b = half::f16::from_le_bytes([bytes[4], bytes[5]]).to_f32();
+            assert!((r - 100.0).abs() < 1.0, "r={r}");
+            assert!((g - 1000.0).abs() < 2.0, "g={g}");
+            assert!((b - 65504.0).abs() < 1.0, "b={b}");
+        }
+
+        #[test]
+        fn load_hdr_invalid_data() {
+            // Attempting to load non-HDR data should return a Decode error
+            let result = image::load_from_memory_with_format(
+                b"not valid hdr data",
+                image::ImageFormat::Hdr,
+            );
+            assert!(result.is_err());
+        }
+
+        #[test]
+        fn load_exr_invalid_data() {
+            // Attempting to load non-EXR data should return a Decode error
+            let result = image::load_from_memory_with_format(
+                b"not valid exr data",
+                image::ImageFormat::OpenExr,
+            );
+            assert!(result.is_err());
         }
     }
 }

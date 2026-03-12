@@ -1,12 +1,12 @@
 # HDR Rendering Implementation Plan
 
-> **Status:** Phases 1-3 COMPLETE (branch `hdr-rendering`). Phases 4-5 NOT STARTED.
+> **Status:** Phases 1-4 COMPLETE (branch `hdr-rendering`). Phase 5 NOT STARTED.
 >
 > **Prerequisite:** None (all work is additive behind feature flag)
 >
 > **Primary consumer:** lumina-builder canvas (HDR image preview, color authoring)
 >
-> **What's done:** Phase 1: Rgba16Float intermediate buffer. Phase 2: Tone mapping pass (ACES/Reinhard/Passthrough). Phase 3: HDR swapchain negotiation — auto-selects Rgba16Float > Rgb10a2Unorm > sRGB fallback. Defaults to Passthrough on HDR surfaces so values > 1.0 reach the display (macOS EDR, Windows scRGB). Public API: `supports_hdr()`, `surface_format()`, `peak_luminance_nits()`. All 2109 tests pass with `hdr` on; 2077 pass with `hdr` off. WASM compiles cleanly.
+> **What's done:** Phase 1: Rgba16Float intermediate buffer. Phase 2: Tone mapping pass (ACES/Reinhard/Passthrough). Phase 3: HDR swapchain negotiation — auto-selects Rgba16Float > Rgb10a2Unorm > sRGB fallback. Phase 4: HDR image loading — `load_hdr()`/`load_exr()` decode via `image` crate, convert f32→f16, upload to Rgba16Float textures with float-space mipmaps. All 2120 tests pass with `hdr` on; 2079 pass with `hdr` off.
 
 ---
 
@@ -134,60 +134,25 @@ This final blit becomes the tone-mapping pass insertion point in Phase 2.
 
 ---
 
-### Phase 4: HDR Image Loading
+### Phase 4: HDR Image Loading — COMPLETE
 
 **Goal:** Load `.hdr` (Radiance RGBE) and `.exr` (OpenEXR) images into Rgba16Float textures.
 
-**Changes:**
+**Implementation:**
 
 | File | Change |
 |------|--------|
-| `Cargo.toml` | Add `image` features: `"hdr"`, `"openexr"` behind the `hdr` cargo feature |
-| `src/backend/textures.rs` | Add `load_hdr()` / `load_exr()` that create `Rgba16Float` textures instead of `Rgba8UnormSrgb` |
+| `Cargo.toml` | Added `half` dependency (optional). `hdr` feature now enables `image/hdr`, `image/exr`, and `dep:half`. |
+| `src/backend/textures.rs` | Added `load_hdr()` / `load_exr()` (with `_with_options` variants) that decode via `image` crate, convert f32→f16 via `half` crate, and create `Rgba16Float` GPU textures. Added `generate_mipmaps_f16()` for float-space mipmap generation. Added `format` field to `ManagedTexture` so `update()`/`update_region()`/`resize()` handle both SDR and HDR textures correctly. 9 new unit tests covering f16 conversion, precision, HDR values, and error handling. |
 
-**Cargo.toml change:**
+**Key design decisions:**
 
-```toml
-[dependencies]
-image = { version = "0.25.9", default-features = false, features = ["png"] }
-
-[features]
-hdr = ["image/hdr", "image/openexr"]
-```
-
-**API:**
-
-```rust
-impl TextureStore {
-    /// Loads an HDR image (.hdr Radiance format) into a Rgba16Float texture.
-    /// Returns the texture handle and dimensions.
-    #[cfg(feature = "hdr")]
-    pub fn load_hdr(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
-        bytes: &[u8],
-        label: &str,
-    ) -> Result<TextureHandle, TextureError> { ... }
-
-    /// Loads an OpenEXR image into a Rgba16Float texture.
-    #[cfg(feature = "hdr")]
-    pub fn load_exr(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
-        bytes: &[u8],
-        label: &str,
-    ) -> Result<TextureHandle, TextureError> { ... }
-}
-```
-
-**Texture format:**
-- HDR images decode to `Vec<f32>` (4 channels) via the `image` crate
-- Written to `Rgba16Float` GPU texture (f16 is sufficient for display, saves VRAM vs f32)
-- Mipmaps generated in float space to avoid banding in dark gradients
+| Decision | Choice | Rationale |
+|----------|--------|-----------|
+| f32→f16 conversion | `half` crate | Already a transitive dep (via naga). Pure Rust, WASM-compatible, correct IEEE 754 half-float. |
+| Internal storage | `ManagedTexture.format` field | Allows `update()`, `update_region()`, and `resize()` to handle both SDR (4 bpp) and HDR (8 bpp) textures transparently. |
+| Mipmap regeneration on update | SDR only | `update()` can't regenerate HDR mipmaps from raw f16 bytes without converting back to f32. HDR textures are typically static assets; mipmap regeneration on update is unnecessary. |
+| API consistency | Same pattern as `load_png`/`load_png_with_options` | Simple version (no options) and version with `TextureOptions` for mipmaps. |
 
 **Effort:** 4-6 hours
 
@@ -242,7 +207,7 @@ need (relative brightness control) without architectural cost.
 | 1 | Rgba16Float intermediate | 4-6h | — | COMPLETE |
 | 2 | Tone mapping pass | 6-8h | Phase 1 | COMPLETE |
 | 3 | HDR swapchain negotiation | 4-6h | Phase 2 | COMPLETE |
-| 4 | HDR image loading (.hdr, .exr) | 4-6h | Phase 1 | Not started |
+| 4 | HDR image loading (.hdr, .exr) | 4-6h | Phase 1 | COMPLETE |
 | 5 | HDR-aware View API | 4-6h | Phase 1, 2 | Not started |
 | **Total** | | **22-32h** | | |
 

@@ -59,8 +59,11 @@ thiserror = "2.0.17"
 # Cross-platform time (re-exports std::time on native, browser Performance.now() on WASM)
 web-time = "1.1"
 
-# Image loading for textures (PNG only by default)
+# Image loading for textures (PNG only by default; HDR/EXR codecs behind `hdr` feature)
 image = { version = "0.25.9", default-features = false, features = ["png"] }
+
+# Half-precision float for HDR texture uploads (f32→f16 conversion)
+half = { version = "2", optional = true, default-features = false }
 
 # SVG rasterization (optional, behind `svg` feature flag)
 # Pure Rust — works on native and WASM. Adds ~2-3MB to WASM binary.
@@ -179,7 +182,8 @@ platform-trait = []
 # Testing utilities for golden image comparison (used by integration tests)
 testing = []
 # Enable HDR composition with Rgba16Float textures for OLED displays
-hdr = []
+# Enables HDR/EXR image loading and f32→f16 texture conversion
+hdr = ["image/hdr", "image/exr", "dep:half"]
 # Enable additional debug overlays and validation
 debug-overlay = []
 
