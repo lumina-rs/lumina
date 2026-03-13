@@ -479,21 +479,21 @@ trunk serve
 
 ## Contributing
 
-Lumina is designed for community ownership. Clear module boundaries enable independent work, and the project is structured for eventual foundation stewardship.
+Lumina is designed for community ownership. Clear module boundaries and strict feature gating enable independent work, and the project is structured for eventual foundation stewardship.
 
-### Code Standards
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide, including:
+
+- **Feature gating discipline** — every dependency is `optional`, every module has a flag, and minimal builds must keep compiling. Users who don't opt in don't pay — not in binary size, not in compile time.
+- **AI contributions** — welcome, with clear standards for documentation, code clarity, and golden image tests. The tool doesn't matter; the output quality does.
+- **Platform vendor contributions** — the feature gate architecture lets organizations like Apple, Google, KDE, or System76 contribute platform-specific features (frame pacing, color extraction, display server backends) independently and maintain them on their own timeline, without affecting other users or requiring universal consensus.
+
+### Quick Reference
 
 - `#![deny(unsafe_code)]` in public API
 - `#![warn(missing_docs)]` for all public items
 - Pure logic in `math/` for GPU-free testing
 - All changes must maintain test coverage
-
-### Good First Issues
-
-- Improve error messages in compositor
-- Add more unit tests to math module
-- Documentation improvements
-- Example applications
+- Visual changes require golden image tests
 
 ## Dependencies
 
