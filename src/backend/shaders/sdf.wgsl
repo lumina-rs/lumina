@@ -552,13 +552,21 @@ fn sd_arc(
     // Point is within arc if its angle <= half_sweep
     // Equivalently: q projected onto perpendicular of arc_dir is on the inside
 
-    // Cross product: q.x * (-cc) - (-q.y) * sc = -q.x*cc - q.y*sc
-    // If this is <= 0, point is within the angular span
-    let cross_val = q.x * (-cc) + q.y * sc;
+    // Angular boundary test: adapted from IQ's arc SDF.
+    // For arc centered on -Y with boundary at half_sweep:
+    //   outside iff cc * q.x + sc * q.y > 0
+    // This is cross(arc_dir, q) mapped from IQ's +Y-centered coordinate system.
+    // Verified: at q = arc_dir * R, cross_val = cc*sc*R + sc*(-cc)*R = 0 (boundary).
+    let cross_val = q.x * cc + q.y * sc;
 
     if cross_val <= 0.0 {
-        // Within angular span: distance is purely radial
-        return abs(dist_from_center - mid_r) - half_thickness;
+        // Within angular span: distance is the MAX of radial and angular constraints.
+        // The arc is the intersection of the annular ring and the angular wedge;
+        // cross_val is the signed distance to the angular boundary (negative = inside).
+        // Without the max, the SDF jumps from negative (radial) to 0 (cap) at the
+        // angular boundary, causing visible hairline artifacts at arc endpoints.
+        let radial_dist = abs(dist_from_center - mid_r) - half_thickness;
+        return max(radial_dist, cross_val);
     } else {
         // Outside angular span: distance to the nearest arc endpoint
         // The endpoint (in rotated, mirrored space) is at arc_dir * radius

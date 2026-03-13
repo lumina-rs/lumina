@@ -9,9 +9,11 @@
 //! - Animation events and callbacks
 //! - 3D to 2D projection for game UI
 //! - Quaternion math for 3D rotations
+//! - SDF functions (Rust mirrors of WGSL shaders for correctness testing)
 
 pub mod animation_events;
 mod blur;
+pub mod sdf;
 pub mod keyframe;
 pub mod projection;
 pub mod quaternion;
