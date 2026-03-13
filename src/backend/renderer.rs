@@ -504,6 +504,19 @@ impl<'window> Renderer<'window> {
         self.window = Some(window);
     }
 
+    /// Returns the window's content origin in screen coordinates plus size and scale.
+    ///
+    /// Returns `(content_x, content_y, width, height, scale_factor)` where the
+    /// position is the top-left of the content area (below the title bar) in
+    /// physical screen coordinates. Returns `None` if no window is set.
+    pub fn window_content_origin(&self) -> Option<(i32, i32, u32, u32, f64)> {
+        let window = self.window.as_ref()?;
+        let pos = window.inner_position().ok()?;
+        let size = window.inner_size();
+        let scale = window.scale_factor();
+        Some((pos.x, pos.y, size.width, size.height, scale))
+    }
+
     /// Resizes the rendering surface.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {

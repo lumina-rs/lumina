@@ -161,6 +161,8 @@ pub enum InspectorCommand {
     },
     /// Request a full tree snapshot.
     RequestSnapshot,
+    /// Request window position and size info.
+    RequestWindowInfo,
 }
 
 impl ViewTree {
