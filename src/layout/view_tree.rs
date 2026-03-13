@@ -157,6 +157,8 @@ pub struct ViewTree {
     /// When set, `compute_layout_with_text` automatically discovers overlays
     /// via `query_user_data` and creates corresponding layers.
     pub(super) overlay_resolver: Option<Box<dyn OverlayResolver>>,
+    /// Keys of overlays managed by the resolver (so cleanup doesn't remove manual overlays).
+    resolver_overlay_keys: HashSet<String>,
 }
 
 impl ViewTree {
@@ -204,6 +206,7 @@ impl ViewTree {
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,
+            resolver_overlay_keys: HashSet::new(),
         };
         tree.build_layout_tree()?;
         Ok(tree)
@@ -435,16 +438,26 @@ impl ViewTree {
             // Put resolver back
             self.overlay_resolver = Some(resolver);
 
-            // Track which overlays are still active
+            // Track which overlays are still active from the resolver
             let active_keys: HashSet<String> = layers.iter().map(|l| l.key.clone()).collect();
 
-            // Remove stale overlays (those no longer returned by resolver)
-            self.overlays.retain(|o| active_keys.contains(&o.key));
+            // Remove stale resolver-managed overlays (preserve manually-set ones)
+            self.overlays.retain(|o| {
+                active_keys.contains(&o.key) || !self.resolver_overlay_keys.contains(&o.key)
+            });
+
+            // Update the set of resolver-managed keys
+            self.resolver_overlay_keys = active_keys;
 
             // Add/update active overlays
             for layer in layers {
                 self.set_overlay(layer);
             }
+        }
+
+        // 3. Layout all overlay trees (ensures manually-set overlays get text measurement)
+        for overlay in &mut self.overlays {
+            overlay.tree.compute_layout_with_text_internal(width, height, text_measurer)?;
         }
 
         Ok(())
