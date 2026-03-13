@@ -1,188 +1,23 @@
 //! GPU compute tests for SDF functions.
 //!
-//! These tests evaluate the real WGSL `sd_arc` function on the GPU and compare
-//! results against the Rust reference in `math::sdf`. This catches two things:
+//! These tests evaluate the real WGSL SDF functions on the GPU and compare
+//! results against the Rust references in `math::sdf`. This catches two things:
 //!
 //! 1. **Drift** — if someone edits the WGSL but forgets to update the Rust reference
 //! 2. **Platform bugs** — shader compiler differences between Vulkan/Metal/WebGPU
 //!
 //! The Rust reference + its unit tests catch algorithm bugs (boundary correctness,
-//! continuity, inside/outside). This GPU test ensures the shipped shader matches.
+//! continuity, inside/outside). These GPU tests ensure the shipped shaders match.
 
 use lumina::math::sdf as reference;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
-/// Arc parameters for a single test case.
-/// All individual f32 fields — no vec2/vec3 in storage buffers (WGSL alignment differs).
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ArcTestCase {
-    point_x: f32,
-    point_y: f32,
-    start_angle: f32,
-    sweep_angle: f32,
-    inner_r: f32,
-    outer_r: f32,
-    _pad: [f32; 2],
-}
+// ============================================================================
+// Shared GPU infrastructure
+// ============================================================================
 
-/// Result from the compute shader (4 bytes, no padding needed).
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct SdfResult {
-    value: f32,
-}
-
-fn point_on_arc(angle: f32, radius: f32) -> [f32; 2] {
-    [angle.sin() * radius, -angle.cos() * radius]
-}
-
-/// Build a list of test cases that exercise all the interesting arc configurations.
-fn build_test_cases() -> Vec<ArcTestCase> {
-    let mut cases = Vec::new();
-
-    let mut add = |p: [f32; 2], start: f32, sweep: f32, inner: f32, outer: f32| {
-        cases.push(ArcTestCase {
-            point_x: p[0],
-            point_y: p[1],
-            start_angle: start,
-            sweep_angle: sweep,
-            inner_r: inner,
-            outer_r: outer,
-            _pad: [0.0; 2],
-        });
-    };
-
-    // Boundary points
-    add(point_on_arc(FRAC_PI_4, 50.0), 0.0, FRAC_PI_2, 0.0, 50.0); // outer radius
-    add(point_on_arc(FRAC_PI_4, 37.5), 0.0, FRAC_PI_2, 37.5, 50.0); // inner radius
-    add(point_on_arc(0.0, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0); // cap start
-    add(point_on_arc(FRAC_PI_2, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0); // cap end
-
-    // Inside points
-    add(point_on_arc(FRAC_PI_4, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0); // center of pie
-    add(point_on_arc(FRAC_PI_2, 43.75), 0.0, 3.0 * FRAC_PI_2, 37.5, 50.0); // inside 270° ring
-    add(point_on_arc(100.0_f32.to_radians(), 40.0), 0.0, 270.0_f32.to_radians(), 30.0, 50.0);
-
-    // Outside points
-    add(point_on_arc(135.0_f32.to_radians(), 25.0), 0.0, FRAC_PI_2, 0.0, 50.0); // past sweep
-    add(point_on_arc(315.0_f32.to_radians(), 25.0), 0.0, FRAC_PI_2, 0.0, 50.0); // before start
-    add(point_on_arc(FRAC_PI_4, 80.0), 0.0, FRAC_PI_2, 0.0, 50.0); // beyond outer
-    add(point_on_arc(FRAC_PI_4, 10.0), 0.0, FRAC_PI_2, 37.5, 50.0); // in hole
-    add([0.0, 0.0], 0.0, FRAC_PI_2, 37.5, 50.0); // origin
-
-    // Angular boundaries at various sweep sizes
-    for sweep_deg in [30.0_f32, 90.0, 180.0, 270.0, 350.0] {
-        let sweep = sweep_deg.to_radians();
-        let inner = if sweep_deg > 150.0 { 37.5 } else { 0.0 };
-        let mid_r = (inner + 50.0) / 2.0;
-        // Just inside end boundary
-        add(point_on_arc(sweep - 2.0_f32.to_radians(), mid_r), 0.0, sweep, inner, 50.0);
-        // Just outside end boundary
-        add(point_on_arc(sweep + 5.0_f32.to_radians(), mid_r), 0.0, sweep, inner, 50.0);
-    }
-
-    // Full circle
-    add([0.0, 0.0], 0.0, TAU, 37.5, 50.0);
-    add([0.0, -43.75], 0.0, TAU, 37.5, 50.0);
-
-    // Non-zero start
-    add(point_on_arc(135.0_f32.to_radians(), 25.0), FRAC_PI_2, FRAC_PI_2, 0.0, 50.0);
-    add(point_on_arc(45.0_f32.to_radians(), 25.0), FRAC_PI_2, FRAC_PI_2, 0.0, 50.0);
-
-    cases
-}
-
-/// Extract the `sd_arc` function from sdf.wgsl source.
-fn extract_sd_arc(wgsl_source: &str) -> String {
-    // Find the function start
-    let fn_start = wgsl_source
-        .find("fn sd_arc(")
-        .expect("sd_arc function not found in sdf.wgsl");
-
-    // Find the matching closing brace by counting braces
-    let from_fn = &wgsl_source[fn_start..];
-    let mut depth = 0;
-    let mut fn_end = 0;
-    for (i, ch) in from_fn.char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    fn_end = i + 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(fn_end > 0, "Could not find end of sd_arc function");
-
-    from_fn[..fn_end].to_string()
-}
-
-/// Build a compute shader that evaluates sd_arc at test points.
-fn build_compute_shader(sd_arc_source: &str, num_cases: u32) -> String {
-    // Use individual f32 fields only — never vec2/vec3 in storage buffers (WGSL alignment).
-    format!(
-        r#"
-struct ArcTestCase {{
-    point_x: f32,
-    point_y: f32,
-    start_angle: f32,
-    sweep_angle: f32,
-    inner_r: f32,
-    outer_r: f32,
-    _pad0: f32,
-    _pad1: f32,
-}};
-
-@group(0) @binding(0)
-var<storage, read> cases: array<ArcTestCase>;
-
-@group(0) @binding(1)
-var<storage, read_write> results: array<f32>;
-
-{sd_arc_source}
-
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
-    let idx = gid.x;
-    if idx >= {num_cases}u {{
-        return;
-    }}
-    let c = cases[idx];
-    results[idx] = sd_arc(vec2<f32>(c.point_x, c.point_y), c.start_angle, c.sweep_angle, c.inner_r, c.outer_r);
-}}
-"#
-    )
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_sd_arc_matches_reference() {
-    // 1. Build test cases and compute reference values
-    let cases = build_test_cases();
-    let reference_values: Vec<f32> = cases
-        .iter()
-        .map(|c| {
-            reference::sd_arc(
-                [c.point_x, c.point_y],
-                c.start_angle,
-                c.sweep_angle,
-                c.inner_r,
-                c.outer_r,
-            )
-        })
-        .collect();
-
-    // 2. Extract sd_arc from the real WGSL and build compute shader
-    let sdf_wgsl = include_str!("../../src/backend/shaders/sdf.wgsl");
-    let sd_arc_fn = extract_sd_arc(sdf_wgsl);
-    let shader_source = build_compute_shader(&sd_arc_fn, cases.len() as u32);
-
-    // 3. GPU setup
+/// Get a GPU device and queue for compute tests.
+fn gpu_device() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
@@ -190,22 +25,28 @@ fn gpu_sd_arc_matches_reference() {
     }))
     .expect("No GPU adapter available");
 
-    let (device, queue) = pollster::block_on(adapter.request_device(
-        &wgpu::DeviceDescriptor {
-            label: Some("SDF compute test"),
-            ..Default::default()
-        },
-    ))
-    .expect("Failed to create device");
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("SDF compute test"),
+        ..Default::default()
+    }))
+    .expect("Failed to create device")
+}
 
-    // 4. Create shader module
+/// Run a compute shader with f32 input cases and f32 output results.
+/// Returns the GPU-computed results.
+fn run_compute<T: bytemuck::Pod>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    shader_source: &str,
+    cases: &[T],
+    num_results: usize,
+) -> Vec<f32> {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("sd_arc compute test"),
+        label: Some("sdf compute test"),
         source: wgpu::ShaderSource::Wgsl(shader_source.into()),
     });
 
-    // 5. Create buffers
-    let cases_bytes = bytemuck::cast_slice::<ArcTestCase, u8>(&cases);
+    let cases_bytes = bytemuck::cast_slice::<T, u8>(cases);
     let input_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("test cases"),
         size: cases_bytes.len() as u64,
@@ -214,7 +55,7 @@ fn gpu_sd_arc_matches_reference() {
     });
     queue.write_buffer(&input_buffer, 0, cases_bytes);
 
-    let result_size = (cases.len() * std::mem::size_of::<f32>()) as u64;
+    let result_size = (num_results * std::mem::size_of::<f32>()) as u64;
     let output_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("sdf results"),
         size: result_size,
@@ -229,7 +70,6 @@ fn gpu_sd_arc_matches_reference() {
         mapped_at_creation: false,
     });
 
-    // 6. Create pipeline
     let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sdf compute"),
         entries: &[
@@ -263,7 +103,7 @@ fn gpu_sd_arc_matches_reference() {
     });
 
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("sd_arc test"),
+        label: Some("sdf test"),
         layout: Some(&pipeline_layout),
         module: &module,
         entry_point: Some("main"),
@@ -286,19 +126,17 @@ fn gpu_sd_arc_matches_reference() {
         ],
     });
 
-    // 7. Dispatch
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        let workgroups = (cases.len() as u32 + 63) / 64;
+        let workgroups = (num_results as u32 + 63) / 64;
         pass.dispatch_workgroups(workgroups, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, result_size);
     queue.submit(std::iter::once(encoder.finish()));
 
-    // 8. Read back
     let buffer_slice = staging_buffer.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     buffer_slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -310,10 +148,47 @@ fn gpu_sd_arc_matches_reference() {
         .expect("buffer map failed");
 
     let data = buffer_slice.get_mapped_range();
-    let gpu_results: &[f32] = bytemuck::cast_slice(&data);
+    let results: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&data).to_vec();
+    drop(data);
+    staging_buffer.unmap();
 
-    // 9. Compare GPU vs Rust reference
-    let tolerance = 0.01; // Allow small float differences between CPU and GPU
+    results
+}
+
+/// Extract a named function from WGSL source by brace-matching.
+fn extract_fn(wgsl_source: &str, fn_name: &str) -> String {
+    let needle = format!("fn {fn_name}(");
+    let fn_start = wgsl_source
+        .find(&needle)
+        .unwrap_or_else(|| panic!("{fn_name} not found in sdf.wgsl"));
+
+    let from_fn = &wgsl_source[fn_start..];
+    let mut depth = 0;
+    let mut fn_end = 0;
+    for (i, ch) in from_fn.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    fn_end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(fn_end > 0, "Could not find end of {fn_name}");
+    from_fn[..fn_end].to_string()
+}
+
+/// Assert GPU results match Rust reference within tolerance.
+fn assert_gpu_matches(
+    sdf_name: &str,
+    gpu_results: &[f32],
+    reference_values: &[f32],
+    tolerance: f32,
+) {
     let mut mismatches = Vec::new();
     for (i, (&gpu, &expected)) in gpu_results.iter().zip(reference_values.iter()).enumerate() {
         let diff = (gpu - expected).abs();
@@ -323,15 +198,446 @@ fn gpu_sd_arc_matches_reference() {
             ));
         }
     }
-
-    drop(data);
-    staging_buffer.unmap();
-
     assert!(
         mismatches.is_empty(),
-        "GPU sd_arc diverges from Rust reference ({} of {} cases):\n{}",
+        "GPU {sdf_name} diverges from Rust reference ({} of {} cases):\n{}",
         mismatches.len(),
-        cases.len(),
+        reference_values.len(),
         mismatches.join("\n")
     );
+}
+
+static SDF_WGSL: &str = include_str!("../../src/backend/shaders/sdf.wgsl");
+
+// ============================================================================
+// sd_arc
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ArcCase {
+    point_x: f32,
+    point_y: f32,
+    start_angle: f32,
+    sweep_angle: f32,
+    inner_r: f32,
+    outer_r: f32,
+    _pad: [f32; 2],
+}
+
+fn point_on_arc(angle: f32, radius: f32) -> [f32; 2] {
+    [angle.sin() * radius, -angle.cos() * radius]
+}
+
+fn build_arc_cases() -> (Vec<ArcCase>, Vec<f32>) {
+    let mut cases = Vec::new();
+    let mut add = |p: [f32; 2], start: f32, sweep: f32, inner: f32, outer: f32| {
+        cases.push(ArcCase {
+            point_x: p[0],
+            point_y: p[1],
+            start_angle: start,
+            sweep_angle: sweep,
+            inner_r: inner,
+            outer_r: outer,
+            _pad: [0.0; 2],
+        });
+    };
+
+    // Boundary, inside, outside, angular boundaries, full circle, non-zero start
+    add(point_on_arc(FRAC_PI_4, 50.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+    add(point_on_arc(FRAC_PI_4, 37.5), 0.0, FRAC_PI_2, 37.5, 50.0);
+    add(point_on_arc(0.0, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+    add(point_on_arc(FRAC_PI_2, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+    add(point_on_arc(FRAC_PI_4, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+    add(point_on_arc(FRAC_PI_2, 43.75), 0.0, 3.0 * FRAC_PI_2, 37.5, 50.0);
+    add(point_on_arc(100.0_f32.to_radians(), 40.0), 0.0, 270.0_f32.to_radians(), 30.0, 50.0);
+    add(point_on_arc(135.0_f32.to_radians(), 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+    add(point_on_arc(315.0_f32.to_radians(), 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+    add(point_on_arc(FRAC_PI_4, 80.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+    add(point_on_arc(FRAC_PI_4, 10.0), 0.0, FRAC_PI_2, 37.5, 50.0);
+    add([0.0, 0.0], 0.0, FRAC_PI_2, 37.5, 50.0);
+    for sweep_deg in [30.0_f32, 90.0, 180.0, 270.0, 350.0] {
+        let sweep = sweep_deg.to_radians();
+        let inner = if sweep_deg > 150.0 { 37.5 } else { 0.0 };
+        let mid_r = (inner + 50.0) / 2.0;
+        add(point_on_arc(sweep - 2.0_f32.to_radians(), mid_r), 0.0, sweep, inner, 50.0);
+        add(point_on_arc(sweep + 5.0_f32.to_radians(), mid_r), 0.0, sweep, inner, 50.0);
+    }
+    add([0.0, 0.0], 0.0, TAU, 37.5, 50.0);
+    add([0.0, -43.75], 0.0, TAU, 37.5, 50.0);
+    add(point_on_arc(135.0_f32.to_radians(), 25.0), FRAC_PI_2, FRAC_PI_2, 0.0, 50.0);
+    add(point_on_arc(45.0_f32.to_radians(), 25.0), FRAC_PI_2, FRAC_PI_2, 0.0, 50.0);
+
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| reference::sd_arc([c.point_x, c.point_y], c.start_angle, c.sweep_angle, c.inner_r, c.outer_r))
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_sd_arc_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_arc_cases();
+    let fns = extract_fn(SDF_WGSL, "sd_arc");
+    let shader = format!(
+        r#"
+struct ArcCase {{ point_x: f32, point_y: f32, start_angle: f32, sweep_angle: f32, inner_r: f32, outer_r: f32, _p0: f32, _p1: f32, }};
+@group(0) @binding(0) var<storage, read> cases: array<ArcCase>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fns}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    results[i] = sd_arc(vec2<f32>(c.point_x, c.point_y), c.start_angle, c.sweep_angle, c.inner_r, c.outer_r);
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    assert_gpu_matches("sd_arc", &gpu, &refs, 0.01);
+}
+
+// ============================================================================
+// sd_rounded_box
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct RoundedBoxCase {
+    px: f32,
+    py: f32,
+    bx: f32,
+    by: f32,
+    r0: f32,
+    r1: f32,
+    r2: f32,
+    r3: f32,
+}
+
+fn build_rounded_box_cases() -> (Vec<RoundedBoxCase>, Vec<f32>) {
+    let mut cases = Vec::new();
+    let mut add = |p: [f32; 2], b: [f32; 2], r: [f32; 4]| {
+        cases.push(RoundedBoxCase {
+            px: p[0], py: p[1], bx: b[0], by: b[1],
+            r0: r[0], r1: r[1], r2: r[2], r3: r[3],
+        });
+    };
+
+    let b = [50.0, 30.0];
+    let r_uniform = [10.0; 4];
+
+    // Center (inside)
+    add([0.0, 0.0], b, r_uniform);
+    // Edge midpoints (boundary)
+    add([50.0, 0.0], b, r_uniform);   // right
+    add([-50.0, 0.0], b, r_uniform);  // left
+    add([0.0, 30.0], b, r_uniform);   // bottom
+    add([0.0, -30.0], b, r_uniform);  // top
+    // Well outside
+    add([80.0, 0.0], b, r_uniform);
+    add([0.0, 60.0], b, r_uniform);
+    // Zero radii (sharp box)
+    add([0.0, 0.0], b, [0.0; 4]);
+    add([50.0, 0.0], b, [0.0; 4]);
+    add([50.0, 30.0], b, [0.0; 4]); // corner
+    // Per-corner different radii
+    add([0.0, 0.0], b, [5.0, 10.0, 15.0, 20.0]);
+    add([45.0, 0.0], b, [5.0, 10.0, 15.0, 20.0]);
+    // Square box
+    add([0.0, 0.0], [40.0, 40.0], [20.0; 4]);
+    add([40.0, 0.0], [40.0, 40.0], [20.0; 4]);
+
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| reference::sd_rounded_box([c.px, c.py], [c.bx, c.by], [c.r0, c.r1, c.r2, c.r3]))
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_sd_rounded_box_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_rounded_box_cases();
+    let fns = extract_fn(SDF_WGSL, "sd_rounded_box");
+    let shader = format!(
+        r#"
+struct Case {{ px: f32, py: f32, bx: f32, by: f32, r0: f32, r1: f32, r2: f32, r3: f32, }};
+@group(0) @binding(0) var<storage, read> cases: array<Case>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fns}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    results[i] = sd_rounded_box(vec2<f32>(c.px, c.py), vec2<f32>(c.bx, c.by), vec4<f32>(c.r0, c.r1, c.r2, c.r3));
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    assert_gpu_matches("sd_rounded_box", &gpu, &refs, 0.01);
+}
+
+// ============================================================================
+// sd_rounded_box_smooth
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SmoothBoxCase {
+    px: f32,
+    py: f32,
+    bx: f32,
+    by: f32,
+    r0: f32,
+    r1: f32,
+    r2: f32,
+    r3: f32,
+    smoothing: f32,
+    _pad: [f32; 3],
+}
+
+fn build_smooth_box_cases() -> (Vec<SmoothBoxCase>, Vec<f32>) {
+    let mut cases = Vec::new();
+    let mut add = |p: [f32; 2], b: [f32; 2], r: [f32; 4], s: f32| {
+        cases.push(SmoothBoxCase {
+            px: p[0], py: p[1], bx: b[0], by: b[1],
+            r0: r[0], r1: r[1], r2: r[2], r3: r[3],
+            smoothing: s,
+            _pad: [0.0; 3],
+        });
+    };
+
+    let b = [50.0, 30.0];
+    let r = [10.0; 4];
+
+    // smoothing=0 should match sd_rounded_box
+    add([0.0, 0.0], b, r, 0.0);
+    add([50.0, 0.0], b, r, 0.0);
+    add([80.0, 0.0], b, r, 0.0);
+
+    // smoothing=0.6 (squircle, pure superellipse path)
+    add([0.0, 0.0], b, r, 0.6);
+    add([50.0, 0.0], b, r, 0.6);
+    add([80.0, 0.0], b, r, 0.6);
+    add([0.0, 30.0], b, r, 0.6);
+
+    // smoothing=1.0 (full superellipse)
+    add([0.0, 0.0], b, r, 1.0);
+    add([50.0, 0.0], b, r, 1.0);
+    add([80.0, 0.0], b, r, 1.0);
+
+    // smoothing=0.3 (blend path)
+    add([0.0, 0.0], b, r, 0.3);
+    add([50.0, 0.0], b, r, 0.3);
+
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| {
+            reference::sd_rounded_box_smooth(
+                [c.px, c.py],
+                [c.bx, c.by],
+                [c.r0, c.r1, c.r2, c.r3],
+                c.smoothing,
+            )
+        })
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_sd_rounded_box_smooth_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_smooth_box_cases();
+    // sd_rounded_box_smooth calls sd_rounded_box, so extract both
+    let fn_rb = extract_fn(SDF_WGSL, "sd_rounded_box");
+    let fn_rbs = extract_fn(SDF_WGSL, "sd_rounded_box_smooth");
+    let shader = format!(
+        r#"
+struct Case {{ px: f32, py: f32, bx: f32, by: f32, r0: f32, r1: f32, r2: f32, r3: f32, smoothing: f32, _p0: f32, _p1: f32, _p2: f32, }};
+@group(0) @binding(0) var<storage, read> cases: array<Case>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fn_rb}
+{fn_rbs}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    results[i] = sd_rounded_box_smooth(vec2<f32>(c.px, c.py), vec2<f32>(c.bx, c.by), vec4<f32>(c.r0, c.r1, c.r2, c.r3), c.smoothing);
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    assert_gpu_matches("sd_rounded_box_smooth", &gpu, &refs, 0.05);
+}
+
+// ============================================================================
+// sd_ellipse
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct EllipseCase {
+    px: f32,
+    py: f32,
+    ax: f32,
+    ay: f32,
+}
+
+fn build_ellipse_cases() -> (Vec<EllipseCase>, Vec<f32>) {
+    let mut cases = Vec::new();
+    let mut add = |p: [f32; 2], ab: [f32; 2]| {
+        cases.push(EllipseCase { px: p[0], py: p[1], ax: ab[0], ay: ab[1] });
+    };
+
+    // Circle (equal axes)
+    add([0.0, 0.0], [50.0, 50.0]);     // center
+    add([50.0, 0.0], [50.0, 50.0]);    // boundary right
+    add([0.0, 50.0], [50.0, 50.0]);    // boundary bottom
+    add([80.0, 0.0], [50.0, 50.0]);    // outside
+    add([25.0, 0.0], [50.0, 50.0]);    // inside
+
+    // Wide ellipse
+    add([0.0, 0.0], [80.0, 30.0]);     // center
+    add([80.0, 0.0], [80.0, 30.0]);    // major axis boundary
+    add([0.0, 30.0], [80.0, 30.0]);    // minor axis boundary
+    add([100.0, 0.0], [80.0, 30.0]);   // outside
+
+    // Tall ellipse
+    add([0.0, 0.0], [20.0, 60.0]);
+    add([20.0, 0.0], [20.0, 60.0]);
+    add([0.0, 60.0], [20.0, 60.0]);
+
+    // Degenerate
+    add([10.0, 0.0], [0.0, 50.0]);
+
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| reference::sd_ellipse([c.px, c.py], [c.ax, c.ay]))
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_sd_ellipse_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_ellipse_cases();
+    let fns = extract_fn(SDF_WGSL, "sd_ellipse");
+    let shader = format!(
+        r#"
+struct Case {{ px: f32, py: f32, ax: f32, ay: f32, }};
+@group(0) @binding(0) var<storage, read> cases: array<Case>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fns}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    results[i] = sd_ellipse(vec2<f32>(c.px, c.py), vec2<f32>(c.ax, c.ay));
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    assert_gpu_matches("sd_ellipse", &gpu, &refs, 0.01);
+}
+
+// ============================================================================
+// sd_line (includes sd_box_2d dependency)
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LineCase {
+    px: f32,
+    py: f32,
+    sx: f32,
+    sy: f32,
+    ex: f32,
+    ey: f32,
+    half_width: f32,
+    cap_style: i32,
+}
+
+fn build_line_cases() -> (Vec<LineCase>, Vec<f32>) {
+    let mut cases = Vec::new();
+    let mut add = |p: [f32; 2], s: [f32; 2], e: [f32; 2], hw: f32, cap: i32| {
+        cases.push(LineCase {
+            px: p[0], py: p[1], sx: s[0], sy: s[1], ex: e[0], ey: e[1],
+            half_width: hw, cap_style: cap,
+        });
+    };
+
+    let s = [10.0, 50.0];
+    let e = [90.0, 50.0];
+    let hw = 5.0;
+
+    // Round caps (0)
+    add([50.0, 50.0], s, e, hw, 0);   // on line center
+    add([50.0, 55.0], s, e, hw, 0);   // at boundary perpendicular
+    add([50.0, 60.0], s, e, hw, 0);   // outside perpendicular
+    add([10.0, 45.0], s, e, hw, 0);   // at boundary near start cap
+    add([5.0, 50.0], s, e, hw, 0);    // in round cap region
+    add([3.0, 50.0], s, e, hw, 0);    // outside start, but within round cap
+
+    // Square caps (1)
+    add([50.0, 50.0], s, e, hw, 1);   // on line center
+    add([50.0, 55.0], s, e, hw, 1);   // at perpendicular boundary
+    add([50.0, 60.0], s, e, hw, 1);   // outside
+
+    // Flat caps (2)
+    add([50.0, 50.0], s, e, hw, 2);   // on line center
+    add([50.0, 55.0], s, e, hw, 2);   // at boundary
+    add([50.0, 60.0], s, e, hw, 2);   // outside perpendicular
+    add([5.0, 50.0], s, e, hw, 2);    // before start: 1e10
+
+    // Diagonal line
+    add([50.0, 50.0], [0.0, 0.0], [100.0, 100.0], 10.0, 0);
+
+    // Degenerate (zero length)
+    add([5.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0);  // at boundary
+    add([0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0);  // center
+
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| reference::sd_line([c.px, c.py], [c.sx, c.sy], [c.ex, c.ey], c.half_width, c.cap_style))
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_sd_line_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_line_cases();
+    // sd_line calls sd_box_2d for square caps, so extract both
+    let fn_box = extract_fn(SDF_WGSL, "sd_box_2d");
+    let fn_line = extract_fn(SDF_WGSL, "sd_line");
+    let shader = format!(
+        r#"
+struct Case {{ px: f32, py: f32, sx: f32, sy: f32, ex: f32, ey: f32, half_width: f32, cap_style: i32, }};
+@group(0) @binding(0) var<storage, read> cases: array<Case>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fn_box}
+{fn_line}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    results[i] = sd_line(vec2<f32>(c.px, c.py), vec2<f32>(c.sx, c.sy), vec2<f32>(c.ex, c.ey), c.half_width, c.cap_style);
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    // Use higher tolerance for flat cap cases (1e10 values)
+    let tolerance = 0.1;
+    assert_gpu_matches("sd_line", &gpu, &refs, tolerance);
 }

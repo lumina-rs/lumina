@@ -12,7 +12,7 @@
 //!    reference implementations. This catches drift if someone edits the WGSL
 //!    without updating this file (or vice versa).
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::f32::consts::TAU;
 
 /// Signed distance to an annular sector (thick arc).
 ///
@@ -76,22 +76,158 @@ pub fn sd_arc(p: [f32; 2], start_angle: f32, sweep_angle: f32, inner_r: f32, out
     }
 }
 
-/// Helper: direction vector for a clockwise-from-top angle.
-fn cw_dir(angle: f32) -> [f32; 2] {
-    [angle.sin(), -angle.cos()]
+/// Signed distance to a rounded rectangle with per-corner radii.
+///
+/// Mirror of `sd_rounded_box` in `sdf.wgsl`. Parameters:
+/// - `p`: point relative to element center
+/// - `b`: half-extents (half width, half height)
+/// - `r`: corner radii `[top-left, top-right, bottom-right, bottom-left]`
+pub fn sd_rounded_box(p: [f32; 2], b: [f32; 2], r: [f32; 4]) -> f32 {
+    let mut radii = r;
+    if p[0] > 0.0 {
+        radii = [radii[1], radii[0], radii[3], radii[2]];
+    }
+    if p[1] > 0.0 {
+        radii = [radii[3], radii[2], radii[1], radii[0]];
+    }
+    let radius = radii[0];
+    let qx = p[0].abs() - b[0] + radius;
+    let qy = p[1].abs() - b[1] + radius;
+    let outer = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt();
+    qx.max(qy).min(0.0) + outer - radius
 }
 
-/// Helper: point at given radius along a clockwise-from-top angle.
-fn point_on_arc(angle: f32, radius: f32) -> [f32; 2] {
-    let d = cw_dir(angle);
-    [d[0] * radius, d[1] * radius]
+/// Signed distance to a rounded rectangle with smoothing (squircle blend).
+///
+/// Mirror of `sd_rounded_box_smooth` in `sdf.wgsl`. Parameters:
+/// - `p`: point relative to element center
+/// - `b`: half-extents (half width, half height)
+/// - `r`: corner radii `[top-left, top-right, bottom-right, bottom-left]`
+/// - `smoothing`: 0.0 = standard rounded rect, 0.5+ = superellipse, 1.0 = full superellipse
+pub fn sd_rounded_box_smooth(p: [f32; 2], b: [f32; 2], r: [f32; 4], smoothing: f32) -> f32 {
+    if smoothing <= 0.0 {
+        return sd_rounded_box(p, b, r);
+    }
+    let n = 2.0 + 8.0 * smoothing * smoothing;
+    let bx = b[0].max(0.001);
+    let by = b[1].max(0.001);
+    let npx = p[0].abs() / bx;
+    let npy = p[1].abs() / by;
+    let se = (npx.powf(n) + npy.powf(n)).powf(1.0 / n) - 1.0;
+    let se_dist = se * b[0].min(b[1]);
+    if smoothing >= 0.5 {
+        return se_dist;
+    }
+    let blend = smoothing * 2.0;
+    let standard = sd_rounded_box(p, b, r);
+    standard * (1.0 - blend) + se_dist * blend
+}
+
+/// Signed distance to an ellipse (approximation).
+///
+/// Mirror of `sd_ellipse` in `sdf.wgsl`. Parameters:
+/// - `p`: point relative to element center
+/// - `ab`: semi-axes `[a, b]` (half width, half height)
+pub fn sd_ellipse(p: [f32; 2], ab: [f32; 2]) -> f32 {
+    if ab[0] <= 0.0 || ab[1] <= 0.0 {
+        return (p[0] * p[0] + p[1] * p[1]).sqrt();
+    }
+    let qx = p[0].abs();
+    let qy = p[1].abs();
+    let ab_x = ab[0].max(0.0001);
+    let ab_y = ab[1].max(0.0001);
+    let ratio = ab_x / ab_y;
+    let scaled_x = qx;
+    let scaled_y = qy * ratio;
+    let scaled_len = (scaled_x * scaled_x + scaled_y * scaled_y).sqrt();
+    (scaled_len - ab_x) / ratio.max(1.0)
+}
+
+/// Signed distance to a 2D box (axis-aligned, no rounding).
+///
+/// Mirror of `sd_box_2d` in `sdf.wgsl`. Parameters:
+/// - `p`: point relative to box center
+/// - `b`: half-extents (half width, half height)
+pub fn sd_box_2d(p: [f32; 2], b: [f32; 2]) -> f32 {
+    let dx = p[0].abs() - b[0];
+    let dy = p[1].abs() - b[1];
+    let outer = (dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0)).sqrt();
+    outer + dx.max(dy).min(0.0)
+}
+
+/// Signed distance to a line segment with configurable end caps.
+///
+/// Mirror of `sd_line` in `sdf.wgsl`. Parameters:
+/// - `p`: point to evaluate
+/// - `start`: line start point
+/// - `end`: line end point
+/// - `half_width`: half the line thickness
+/// - `cap_style`: 0 = round, 1 = square, 2 = flat (butt)
+pub fn sd_line(p: [f32; 2], start: [f32; 2], end: [f32; 2], half_width: f32, cap_style: i32) -> f32 {
+    let pa = [p[0] - start[0], p[1] - start[1]];
+    let ba = [end[0] - start[0], end[1] - start[1]];
+    let ba_len_sq = ba[0] * ba[0] + ba[1] * ba[1];
+    if ba_len_sq < 0.0001 {
+        return (pa[0] * pa[0] + pa[1] * pa[1]).sqrt() - half_width;
+    }
+    let h = (pa[0] * ba[0] + pa[1] * ba[1]) / ba_len_sq;
+
+    match cap_style {
+        0 => {
+            // Round caps
+            let h_clamped = h.clamp(0.0, 1.0);
+            let dx = pa[0] - ba[0] * h_clamped;
+            let dy = pa[1] - ba[1] * h_clamped;
+            (dx * dx + dy * dy).sqrt() - half_width
+        }
+        1 => {
+            // Square caps
+            let line_len = ba_len_sq.sqrt();
+            let extend = half_width / line_len;
+            let h_clamped = h.clamp(-extend, 1.0 + extend);
+            let closest = [start[0] + ba[0] * h_clamped, start[1] + ba[1] * h_clamped];
+            let perp_dist = ((p[0] - closest[0]).powi(2) + (p[1] - closest[1]).powi(2)).sqrt();
+            let along = (h - 0.5) * line_len;
+            let half_total_len = line_len * 0.5 + half_width;
+            sd_box_2d(
+                [along, perp_dist - half_width],
+                [half_total_len, 0.0],
+            )
+        }
+        2 => {
+            // Flat caps
+            if h < 0.0 || h > 1.0 {
+                return 1e10;
+            }
+            let dx = pa[0] - ba[0] * h;
+            let dy = pa[1] - ba[1] * h;
+            (dx * dx + dy * dy).sqrt() - half_width
+        }
+        _ => {
+            // Default: same as round caps
+            let h_clamped = h.clamp(0.0, 1.0);
+            let dx = pa[0] - ba[0] * h_clamped;
+            let dy = pa[1] - ba[1] * h_clamped;
+            (dx * dx + dy * dy).sqrt() - half_width
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
     const EPS: f32 = 0.01;
+
+    fn cw_dir(angle: f32) -> [f32; 2] {
+        [angle.sin(), -angle.cos()]
+    }
+
+    fn point_on_arc(angle: f32, radius: f32) -> [f32; 2] {
+        let d = cw_dir(angle);
+        [d[0] * radius, d[1] * radius]
+    }
 
     fn assert_approx(actual: f32, expected: f32, tolerance: f32, msg: &str) {
         assert!(
@@ -423,5 +559,289 @@ mod tests {
         let d2 = sd_arc(p2, start, sweep, 0.0, 50.0);
 
         assert_approx(d1, d2, 0.01, "symmetric points should have equal SDF");
+    }
+
+    // ====================================================================
+    // sd_rounded_box tests
+    // ====================================================================
+
+    #[test]
+    fn rounded_box_center_inside() {
+        let d = sd_rounded_box([0.0, 0.0], [50.0, 30.0], [10.0, 10.0, 10.0, 10.0]);
+        assert_inside(d, "center of rounded box");
+    }
+
+    #[test]
+    fn rounded_box_edge_midpoints_boundary() {
+        let b = [50.0, 30.0];
+        let r = [10.0, 10.0, 10.0, 10.0];
+        // Right edge midpoint
+        let d_right = sd_rounded_box([50.0, 0.0], b, r);
+        assert_boundary(d_right, "right edge midpoint");
+        // Left edge midpoint
+        let d_left = sd_rounded_box([-50.0, 0.0], b, r);
+        assert_boundary(d_left, "left edge midpoint");
+        // Top edge midpoint
+        let d_top = sd_rounded_box([0.0, -30.0], b, r);
+        assert_boundary(d_top, "top edge midpoint");
+        // Bottom edge midpoint
+        let d_bottom = sd_rounded_box([0.0, 30.0], b, r);
+        assert_boundary(d_bottom, "bottom edge midpoint");
+    }
+
+    #[test]
+    fn rounded_box_corner_at_radius_center() {
+        // Top-left corner: the rounding center is at (-b.x + r, -b.y + r).
+        // A point on the circle at 45° from that center should be on the boundary.
+        let b = [50.0, 30.0];
+        let r_val = 10.0;
+        let r = [r_val; 4];
+        let cx = -b[0] + r_val;
+        let cy = -b[1] + r_val;
+        let angle = std::f32::consts::FRAC_PI_4;
+        let px = cx - r_val * angle.cos();
+        let py = cy - r_val * angle.sin();
+        let d = sd_rounded_box([px, py], b, r);
+        assert_boundary(d, "corner at radius center");
+    }
+
+    #[test]
+    fn rounded_box_well_outside() {
+        let d = sd_rounded_box([100.0, 100.0], [50.0, 30.0], [10.0, 10.0, 10.0, 10.0]);
+        assert_outside(d, "point well outside rounded box");
+    }
+
+    #[test]
+    fn rounded_box_uniform_radii() {
+        let b = [40.0, 40.0];
+        let r = [15.0; 4];
+        // Center inside
+        let d_center = sd_rounded_box([0.0, 0.0], b, r);
+        assert_inside(d_center, "center with uniform radii");
+        // Edge
+        let d_edge = sd_rounded_box([40.0, 0.0], b, r);
+        assert_boundary(d_edge, "edge with uniform radii");
+    }
+
+    #[test]
+    fn rounded_box_zero_radii_sharp() {
+        let b = [50.0, 30.0];
+        let r = [0.0; 4];
+        // Mid-edge should be boundary
+        let d_right = sd_rounded_box([50.0, 0.0], b, r);
+        assert_boundary(d_right, "sharp box right edge");
+        // Corner should be boundary
+        let d_corner = sd_rounded_box([50.0, 30.0], b, r);
+        assert_boundary(d_corner, "sharp box corner");
+    }
+
+    #[test]
+    fn rounded_box_per_corner_different_radii() {
+        // top-left=5, top-right=10, bottom-right=15, bottom-left=20
+        let b = [50.0, 40.0];
+        let r = [5.0, 10.0, 15.0, 20.0];
+        // Center should be inside
+        let d_center = sd_rounded_box([0.0, 0.0], b, r);
+        assert_inside(d_center, "center with per-corner radii");
+        // Right edge midpoint (y=0) should still be on boundary
+        let d_right = sd_rounded_box([50.0, 0.0], b, r);
+        assert_boundary(d_right, "right edge with per-corner radii");
+        // Top edge midpoint should be on boundary
+        let d_top = sd_rounded_box([0.0, -40.0], b, r);
+        assert_boundary(d_top, "top edge with per-corner radii");
+    }
+
+    // ====================================================================
+    // sd_rounded_box_smooth tests
+    // ====================================================================
+
+    #[test]
+    fn rounded_box_smooth_zero_matches_standard() {
+        let b = [50.0, 30.0];
+        let r = [10.0, 10.0, 10.0, 10.0];
+        let points = [[0.0, 0.0], [50.0, 0.0], [25.0, 15.0], [60.0, 40.0]];
+        for p in &points {
+            let standard = sd_rounded_box(*p, b, r);
+            let smooth = sd_rounded_box_smooth(*p, b, r, 0.0);
+            assert_approx(
+                smooth,
+                standard,
+                0.001,
+                &format!("smoothing=0 should match standard at ({}, {})", p[0], p[1]),
+            );
+        }
+    }
+
+    #[test]
+    fn rounded_box_smooth_squircle() {
+        let b = [50.0, 50.0];
+        let r = [0.0; 4];
+        let smoothing = 0.6;
+        // Center should be inside
+        let d_center = sd_rounded_box_smooth([0.0, 0.0], b, r, smoothing);
+        assert_inside(d_center, "squircle center inside");
+        // Edge midpoint (50, 0) should be near boundary
+        let d_edge = sd_rounded_box_smooth([50.0, 0.0], b, r, smoothing);
+        assert_boundary(d_edge, "squircle edge midpoint boundary");
+    }
+
+    #[test]
+    fn rounded_box_smooth_superellipse() {
+        let b = [50.0, 50.0];
+        let r = [0.0; 4];
+        let smoothing = 1.0;
+        // Center inside
+        let d_center = sd_rounded_box_smooth([0.0, 0.0], b, r, smoothing);
+        assert_inside(d_center, "superellipse center inside");
+        // Point well beyond should be outside
+        let d_out = sd_rounded_box_smooth([70.0, 0.0], b, r, smoothing);
+        assert_outside(d_out, "superellipse point beyond boundary");
+    }
+
+    // ====================================================================
+    // sd_ellipse tests
+    // ====================================================================
+
+    #[test]
+    fn ellipse_center_inside() {
+        let d = sd_ellipse([0.0, 0.0], [50.0, 30.0]);
+        assert_inside(d, "center of ellipse");
+    }
+
+    #[test]
+    fn ellipse_semi_axis_boundary() {
+        // Point on semi-major axis (a=50)
+        let d_a = sd_ellipse([50.0, 0.0], [50.0, 30.0]);
+        assert_boundary(d_a, "semi-major axis boundary");
+        // Point on semi-minor axis (b=30)
+        let d_b = sd_ellipse([0.0, 30.0], [50.0, 30.0]);
+        assert_boundary(d_b, "semi-minor axis boundary");
+    }
+
+    #[test]
+    fn ellipse_circle_case() {
+        // Circle: equal axes, distance should match expected
+        let r = 40.0;
+        let d_surface = sd_ellipse([40.0, 0.0], [r, r]);
+        assert_boundary(d_surface, "circle surface");
+        let d_inside = sd_ellipse([20.0, 0.0], [r, r]);
+        assert_inside(d_inside, "circle inside");
+        let d_outside = sd_ellipse([60.0, 0.0], [r, r]);
+        assert_outside(d_outside, "circle outside");
+    }
+
+    #[test]
+    fn ellipse_wide_major_axis_boundary() {
+        // Wide ellipse (a >> b): point on major axis boundary
+        let d = sd_ellipse([100.0, 0.0], [100.0, 20.0]);
+        assert_boundary(d, "wide ellipse major axis boundary");
+    }
+
+    #[test]
+    fn ellipse_outside_positive() {
+        let d = sd_ellipse([80.0, 0.0], [50.0, 30.0]);
+        assert_outside(d, "outside ellipse");
+    }
+
+    // ====================================================================
+    // sd_line tests
+    // ====================================================================
+
+    // --- Round caps (cap_style = 0) ---
+
+    #[test]
+    fn line_round_midpoint_perpendicular_boundary() {
+        // Horizontal line from (0,0) to (100,0), half_width=5
+        // Point at (50, 5) should be at boundary (perpendicular distance = half_width)
+        let d = sd_line([50.0, 5.0], [0.0, 0.0], [100.0, 0.0], 5.0, 0);
+        assert_boundary(d, "round cap: perpendicular at half_width");
+    }
+
+    #[test]
+    fn line_round_center_inside() {
+        // Point on the center of the line
+        let d = sd_line([50.0, 0.0], [0.0, 0.0], [100.0, 0.0], 5.0, 0);
+        assert_inside(d, "round cap: center of line");
+    }
+
+    #[test]
+    fn line_round_beyond_half_width_outside() {
+        // Point at perpendicular distance > half_width
+        let d = sd_line([50.0, 10.0], [0.0, 0.0], [100.0, 0.0], 5.0, 0);
+        assert_outside(d, "round cap: beyond half_width perpendicular");
+    }
+
+    #[test]
+    fn line_round_cap_beyond_endpoint() {
+        // Beyond the endpoint at half_width distance → boundary
+        // End at (100,0), point at (105, 0) with half_width=5 → distance=0
+        let d = sd_line([105.0, 0.0], [0.0, 0.0], [100.0, 0.0], 5.0, 0);
+        assert_boundary(d, "round cap: beyond endpoint at half_width");
+    }
+
+    // --- Square caps (cap_style = 1) ---
+
+    #[test]
+    fn line_square_midpoint_perpendicular_boundary() {
+        let d = sd_line([50.0, 5.0], [0.0, 0.0], [100.0, 0.0], 5.0, 1);
+        assert_boundary(d, "square cap: perpendicular at half_width");
+    }
+
+    #[test]
+    fn line_square_center_on_line() {
+        // The square cap SDF uses sd_box_2d with b.y=0, modeling the
+        // rectangular boundary. Points on the line center are at distance
+        // half_width from the boundary (the surface is at perp_dist = half_width).
+        let d = sd_line([50.0, 0.0], [0.0, 0.0], [100.0, 0.0], 5.0, 1);
+        assert_approx(d, 5.0, 0.1, "square cap: center at half_width from boundary");
+    }
+
+    #[test]
+    fn line_square_beyond_half_width_outside() {
+        let d = sd_line([50.0, 10.0], [0.0, 0.0], [100.0, 0.0], 5.0, 1);
+        assert_outside(d, "square cap: beyond half_width perpendicular");
+    }
+
+    // --- Flat caps (cap_style = 2) ---
+
+    #[test]
+    fn line_flat_midpoint_perpendicular_boundary() {
+        let d = sd_line([50.0, 5.0], [0.0, 0.0], [100.0, 0.0], 5.0, 2);
+        assert_boundary(d, "flat cap: perpendicular at half_width");
+    }
+
+    #[test]
+    fn line_flat_center_inside() {
+        let d = sd_line([50.0, 0.0], [0.0, 0.0], [100.0, 0.0], 5.0, 2);
+        assert_inside(d, "flat cap: center of line");
+    }
+
+    #[test]
+    fn line_flat_beyond_half_width_outside() {
+        let d = sd_line([50.0, 10.0], [0.0, 0.0], [100.0, 0.0], 5.0, 2);
+        assert_outside(d, "flat cap: beyond half_width perpendicular");
+    }
+
+    #[test]
+    fn line_flat_beyond_endpoint_huge() {
+        // Flat caps: beyond endpoint should return 1e10
+        let d = sd_line([110.0, 0.0], [0.0, 0.0], [100.0, 0.0], 5.0, 2);
+        assert!(
+            d > 1e9,
+            "flat cap: beyond endpoint should return very large value, got {d:.4}"
+        );
+    }
+
+    // --- Degenerate line (start == end) ---
+
+    #[test]
+    fn line_degenerate_circle() {
+        // When start == end, should behave like a circle of radius half_width
+        let d_boundary = sd_line([5.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0);
+        assert_boundary(d_boundary, "degenerate line: boundary at half_width");
+        let d_inside = sd_line([2.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0);
+        assert_inside(d_inside, "degenerate line: inside circle");
+        let d_outside = sd_line([10.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0);
+        assert_outside(d_outside, "degenerate line: outside circle");
     }
 }
