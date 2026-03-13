@@ -1286,6 +1286,7 @@ impl VisualizerApp {
                         time,
                         damage: None,
                         texture: None,
+                    textures: None,
                         backdrop: Some(BackdropRequest {
                             regions: &blur_regions,
                             foreground: &[],
@@ -1307,6 +1308,7 @@ impl VisualizerApp {
                         time,
                         damage: None,
                         texture: None,
+                    textures: None,
                         backdrop: None,
                         cursor: None,
                     },

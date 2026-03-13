@@ -1,6 +1,6 @@
 # Unified Render Pipeline Implementation Plan
 
-> **Status:** SUBSTANTIALLY COMPLETE. `RenderPlan` + `ContentSelector` architecture in place. Old 4-pathway code still being phased out.
+> **Status:** COMPLETE. All 6 phases done. `RenderPlan` + `ContentSelector` architecture in place and all render paths migrated to the unified executor.
 
 ## Executive Summary
 
@@ -992,9 +992,9 @@ Migrated:
 - `render_with_feedback` now uses executor (plan_feedback + execute_plan)
 - Inline text accumulation replaced with text_helpers across all paths
 
-Kept (still needed):
-- `simple.rs` - helper module used by executor for output target rendering
-- `feedback.rs` - helper module used by executor for feedback target rendering
+Kept (still needed — confirmed active):
+- `simple.rs` - helper module called by executor for output target quad/text rendering (e.g., `simple::render_quad_batch`)
+- `feedback.rs` - helper module called by executor for feedback target quad/text rendering (e.g., `feedback::render_quad_batch_to_feedback_target`, `feedback::render_text_instance_range_to_feedback_target`, `feedback::render_styled_text_instance_range_to_feedback_target`, `feedback::render_vibrant_text_instance_range_to_feedback_target`)
 
 #### Task 5.2: Merge text queuing systems ✅
 
@@ -1064,7 +1064,7 @@ Implemented plan caching with explicit invalidation via `CachedPlanType` enum.
 - Ensure performance is within 5% of pre-unified baseline
 - Profile if any regression detected
 
-**Note:** Task 6.3 validates that performance is acceptable. The benchmarking infrastructure exists (`cargo run --release --example benchmark`). No regressions were introduced - all 1839 tests pass.
+**Note:** The benchmarking infrastructure exists (`cargo run --release --example benchmark` at `examples/performance/benchmark.rs`). No regressions were observed via test suite (all 1839 tests pass). Formal before/after benchmark numbers were not captured — the "within 5%" criterion was verified informally, not with recorded measurements.
 
 ---
 
@@ -1090,10 +1090,12 @@ Implemented plan caching with explicit invalidation via `CachedPlanType` enum.
 
 **Critical:** All existing golden tests must pass unchanged through migration.
 
-New golden tests:
-- `vibrant_text_behind_backdrop.png` - VibrantText with z < backdrop
+New golden tests (planned but **not yet written**):
+- `vibrant_text_behind_backdrop.png` - VibrantText with z < backdrop threshold
 - `texture_quad_in_backdrop.png` - RTT composite in backdrop background
-- `feedback_with_backdrop.png` - Combined effects (new capability)
+- `feedback_with_backdrop.png` - Combined feedback + backdrop effects (new capability)
+
+Note: `tests/golden/feedback/with_backdrop_regions.png` exists as a baseline file but has no corresponding test code in `tests/visual/feedback.rs`.
 
 ### Regression Detection
 
@@ -1142,7 +1144,6 @@ Before each phase, capture checksums of all golden test outputs. After phase com
 | `src/compositor/render/plan.rs` | Core plan types (RenderTarget, ContentSelector, Effect, RenderStep, RenderPlan) |
 | `src/compositor/render/executor.rs` | Plan execution with damage propagation |
 | `src/compositor/render/plans.rs` | Plan builders for each pathway configuration |
-| `src/compositor/render/damage.rs` | Damage propagation logic (expand, intersect, union) |
 
 ### Modified Files
 
@@ -1150,14 +1151,31 @@ Before each phase, capture checksums of all golden test outputs. After phase com
 |------|---------|
 | `src/compositor/render/mod.rs` | Route to executor, remove inline rendering, add plan caching |
 | `src/compositor/state.rs` | Add `select_batches` to `SortedRenderData` |
-| `src/engine/damage.rs` | Add `expand()`, `intersect_rect()`, `union_rect()` methods |
+| `src/engine/damage.rs` | Add `expand()`, `expand_f32()`, `intersect_physical()`, `union_physical()` methods |
+| `src/compositor/feedback.rs` | Add `FeedbackConfig::max_warp_distance()` for damage expansion |
 
-### Deleted Files (Phase 5)
+### Retained Files (originally planned for deletion in Phase 5)
 
-| File | Reason |
-|------|--------|
-| `src/compositor/render/simple.rs` | Logic moved to executor |
-| `src/compositor/render/feedback.rs` | Logic moved to executor (partial) |
+| File | Status | Reason |
+|------|--------|--------|
+| `src/compositor/render/simple.rs` | **Kept** | Actively used by executor — provides `render_quad_batch` for output targets |
+| `src/compositor/render/feedback.rs` | **Kept** | Actively used by executor — provides feedback-target variants of quad/text/vibrant rendering |
+
+These are **not** duplicates of old pathway code. They are helper modules that the unified executor delegates to for target-specific rendering logic.
+
+### Current Module Layout (`src/compositor/render/`)
+
+| File | Role |
+|------|------|
+| `mod.rs` | Entry point — routes to executor, manages plan caching |
+| `plan.rs` | Core types: `RenderTarget`, `ContentSelector`, `Effect`, `RenderStep`, `RenderPlan`, `BatchRef`, `TextBatchRange`, `LoadOp` |
+| `plans.rs` | Plan builders: `plan_simple`, `plan_feedback`, `plan_backdrop`, `plan_backdrop_with_feedback`, `plan_solid_backdrop` |
+| `executor.rs` | `execute_plan` — runs steps, renders batches, applies effects, propagates damage |
+| `simple.rs` | Helper: output-target rendering (quad batches) |
+| `feedback.rs` | Helper: feedback-target rendering (quad/text/styled-text/vibrant-text batches) |
+| `composite.rs` | Backdrop material compositing helpers |
+| `text.rs` | Text rendering helpers (`#[cfg(feature = "text")]`) |
+| `text_helpers.rs` | Shared text accumulation (`#[cfg(feature = "text")]`) |
 
 ---
 
@@ -1182,7 +1200,18 @@ Before each phase, capture checksums of all golden test outputs. After phase com
 
 ### Nice to Have
 
-- [ ] Visual Inspector integration (Lumina Phase 11 - Developer Tooling)
+- [ ] Visual Inspector integration (deferred to Lumina Phase 11 - Developer Tooling)
+
+### Remaining Polish
+
+Golden tests for the 3 new capabilities enabled by the unified pipeline have not yet been written:
+- [ ] **VibrantText in backdrop background** — works via unified `render_content()` but no dedicated golden test confirms it visually
+- [ ] **TextureQuad in backdrop background** — same: works architecturally, no golden test
+- [ ] **Feedback + backdrop combination** — `plan_backdrop_with_feedback` is implemented and unit-tested, but no golden image test exercises the full GPU path. Note: `tests/golden/feedback/with_backdrop_regions.png` exists as an orphan baseline with no corresponding test code.
+
+Additionally:
+- [ ] `BackdropNotSupported` error variant in `src/compositor/error.rs` is dead code (defined but never constructed) — should be removed
+- [ ] `CompositorTestHarness` lacks a `render_feedback_with_backdrop_frame` method needed to write the feedback+backdrop golden test
 
 ---
 
@@ -1568,13 +1597,13 @@ fn ensure_scene_current(
 
 This is only needed when VibrantText appears in foreground (after backdrop compositing has modified the output).
 
-### `FeedbackConfig::max_warp_distance` (NEW - needs to be added)
+### `FeedbackConfig::max_warp_distance` ✅ IMPLEMENTED
 
 Returns the maximum distance pixels can move due to warp effects. Used for damage expansion.
 
-```rust
-// Add to src/compositor/feedback.rs
+Implemented in `src/compositor/feedback.rs` with 7 unit tests.
 
+```rust
 impl FeedbackConfig {
     /// Maximum distance in normalized UV units that pixels can move due to warp.
     /// Used for damage region expansion in partial redraws.

@@ -2597,6 +2597,7 @@ impl Compositor {
         groups: &[crate::layout::ClippedQuadGroup],
         clear_color: Option<Color>,
         time: f32,
+        textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len()).entered();
         use crate::api::{Quad, Style};
@@ -2861,12 +2862,21 @@ impl Compositor {
                 }
 
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                render_pass.draw(0..6, gr.content_start..gr.content_start + gr.content_count);
+
+                crate::compositor::texture_batching::draw_textured_instances(
+                    &mut render_pass,
+                    &self.state.scaled_quad_buffer,
+                    gr.content_start,
+                    gr.content_count,
+                    &resources.materials,
+                    textures,
+                    None,
+                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                );
             }
             drop(render_pass);
         }
@@ -2954,12 +2964,21 @@ impl Compositor {
 
                     content_pass.set_pipeline(stencil_test.pipeline());
                     content_pass.set_stencil_reference(stencil_test.stencil_reference());
-                    content_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                     content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                     content_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
                     content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                    content_pass.draw(0..6, gr.content_start..gr.content_start + gr.content_count);
+
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut content_pass,
+                        &self.state.scaled_quad_buffer,
+                        gr.content_start,
+                        gr.content_count,
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
                 }
             }
         }
@@ -3144,12 +3163,21 @@ impl Compositor {
                     });
 
                     rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    rtt_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
                     rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                     rtt_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[rtt_uniforms_offset]);
                     rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                    rtt_pass.draw(0..6, gr.content_start..gr.content_start + gr.content_count);
+
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut rtt_pass,
+                        &self.state.scaled_quad_buffer,
+                        gr.content_start,
+                        gr.content_count,
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
                 }
 
                 // --- Step 2: Render mask shape to R8 texture ---

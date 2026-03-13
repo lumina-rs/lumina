@@ -449,6 +449,7 @@ impl HighRefreshApp {
                 time: 0.0,
                 damage: Some(&damage),
                 texture: None,
+                textures: None,
                 backdrop: None,
             },
         )?;

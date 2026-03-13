@@ -4,14 +4,22 @@
 //! without backdrop blur effects. It handles z-sorted interleaving of quads
 //! and text using the painter's algorithm.
 
+use crate::backend::buffers::QuadInstance;
+use crate::backend::textures::TextureManager;
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
+use crate::compositor::texture_batching;
 use crate::engine::DamageRegion;
 
 /// Renders a batch of quads for the simple render path.
 ///
 /// This is a standalone function that can be called from render_simple to render
 /// a batch of quads at a specific instance range.
+///
+/// When `textures` is `Some`, per-quad texture binding is enabled: the function
+/// scans the instances to find different `texture_id` values and issues separate
+/// draw calls for each texture sub-batch. When `None`, the legacy single-texture
+/// path is used.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_quad_batch(
     resources: &CompositorResources,
@@ -23,6 +31,8 @@ pub(super) fn render_quad_batch(
     frame_uniforms_offset: u32,
     is_first_batch: bool,
     texture: Option<&wgpu::BindGroup>,
+    textures: Option<&TextureManager>,
+    instances: &[QuadInstance],
     damage: Option<DamageRegion>,
     scale: f32,
     width: u32,
@@ -65,15 +75,22 @@ pub(super) fn render_quad_batch(
         }
     }
 
-    let tex_bind_group = texture
-        .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-    render_pass.set_bind_group(0, tex_bind_group, &[]);
     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
     render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
     render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-    render_pass.draw(0..6, start..start + count);
+
+    texture_batching::draw_textured_instances(
+        &mut render_pass,
+        instances,
+        start,
+        count,
+        &resources.materials,
+        textures,
+        texture,
+        resources.sdf_pipeline.dummy_texture_bind_group(),
+    );
 
     Ok(())
 }

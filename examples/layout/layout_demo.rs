@@ -296,6 +296,7 @@ impl App {
                 time: self.start_time.elapsed().as_secs_f32(),
                 damage: None,
                 texture: None,
+                    textures: None,
                 backdrop: None,
                 cursor: None,
             },

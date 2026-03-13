@@ -60,8 +60,10 @@ pub(crate) struct ExecutionContext<'a> {
     pub frame_uniforms_offset: u32,
     /// Clear color for the frame.
     pub clear_color: wgpu::Color,
-    /// Optional texture bind group for textured quads.
+    /// Optional texture bind group for textured quads (legacy single-texture path).
     pub texture: Option<&'a wgpu::BindGroup>,
+    /// Optional texture manager for per-quad texture binding.
+    pub textures: Option<&'a crate::backend::textures::TextureManager>,
     /// Optional damage region for partial redraws.
     ///
     /// When provided, the executor propagates damage through the plan,
@@ -440,6 +442,8 @@ impl Compositor {
                             *count,
                             ctx.frame_uniforms_offset,
                             ctx.texture,
+                            ctx.textures,
+                            &ctx.sorted_data.sorted_quads,
                         )?;
                     } else {
                         // Render to output/scene
@@ -454,6 +458,8 @@ impl Compositor {
                             ctx.frame_uniforms_offset,
                             is_first,
                             ctx.texture,
+                            ctx.textures,
+                            &ctx.sorted_data.sorted_quads,
                             damage,
                             scale,
                             width,

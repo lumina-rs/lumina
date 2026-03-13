@@ -679,6 +679,7 @@ impl ApplicationHandler for GameHudApp {
                             time,
                             damage: None,
                             texture: None,
+                    textures: None,
                             backdrop: Some(BackdropRequest {
                                 regions: &regions,
                                 foreground: &foreground,

@@ -347,6 +347,7 @@ impl App {
                     clear_color,
                     time,
                     texture: None,
+                    textures: None,
                     cursor: None,
                     rtt_composites: None,
                 },

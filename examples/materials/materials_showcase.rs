@@ -538,6 +538,7 @@ impl ApplicationHandler for MaterialsApp {
                             time,
                             damage: Some(&damage),
                             texture: None,
+                    textures: None,
                             backdrop: Some(BackdropRequest {
                                 regions: &[region],
                                 foreground: &foreground,

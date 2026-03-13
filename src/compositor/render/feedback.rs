@@ -22,7 +22,11 @@ pub(super) fn render_quad_batch_to_feedback_target(
     count: u32,
     frame_uniforms_offset: u32,
     texture: Option<&wgpu::BindGroup>,
+    textures: Option<&crate::backend::textures::TextureManager>,
+    instances: &[crate::backend::buffers::QuadInstance],
 ) -> Result<(), CompositorError> {
+    use crate::compositor::texture_batching;
+
     // Target is the opposite of current (we write to B when reading from A)
     let target = if current_buffer == 0 {
         resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
@@ -46,14 +50,22 @@ pub(super) fn render_quad_batch_to_feedback_target(
         occlusion_query_set: None,
     });
 
-    let tex_bind_group = texture.unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-    render_pass.set_bind_group(0, tex_bind_group, &[]);
     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
     render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
     render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-    render_pass.draw(0..6, start..start + count);
+
+    texture_batching::draw_textured_instances(
+        &mut render_pass,
+        instances,
+        start,
+        count,
+        &resources.materials,
+        textures,
+        texture,
+        resources.sdf_pipeline.dummy_texture_bind_group(),
+    );
 
     Ok(())
 }

@@ -2471,6 +2471,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 groups,
                 Some(clear),
                 self.time,
+                Some(&self.renderer.textures),
             )?;
         } else {
             // Use auto-backdrop rendering which automatically detects materials
@@ -2485,6 +2486,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     clear_color: self.clear_color,
                     time: self.time,
                     texture,
+                    textures: Some(&self.renderer.textures),
                     cursor: Some(cursor),
                     rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
                 },
@@ -2504,6 +2506,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     clear_color: self.clear_color,
                     time: self.time,
                     texture,
+                    textures: Some(&self.renderer.textures),
                     cursor: Some(cursor),
                     rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
                 },

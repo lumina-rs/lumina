@@ -55,6 +55,7 @@ mod state;
 mod debug_overlay;
 mod diagnostics;
 mod frame_capture;
+pub(crate) mod texture_batching;
 #[cfg(feature = "text")]
 mod text_builder;
 

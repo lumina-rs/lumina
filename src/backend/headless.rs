@@ -872,6 +872,7 @@ impl HeadlessContext {
                 clear_color,
                 time: 0.0,
                 texture: None,
+                textures: None,
                 cursor: None,
                 rtt_composites: rtt_refs,
             },

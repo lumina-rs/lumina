@@ -3,6 +3,7 @@
 use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::cursors::CursorPosition;
+use crate::backend::textures::TextureManager;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::engine::DamageRegion;
 
@@ -74,8 +75,18 @@ pub struct AutoBackdropRequest<'a> {
     /// Animation time in seconds for animated effects.
     pub time: f32,
 
-    /// Optional texture bind group for textured quads.
+    /// Optional texture bind group for textured quads (legacy single-texture path).
     pub texture: Option<&'a wgpu::BindGroup>,
+
+    /// Optional texture manager for per-quad texture binding.
+    ///
+    /// When provided, the compositor resolves texture bind groups per-quad by
+    /// looking up each instance's material `texture_id` in this manager. This
+    /// enables different quads to use different textures in the same draw.
+    ///
+    /// Pass `None` if no quads use textures (the common case), which avoids
+    /// the overhead of texture batching.
+    pub textures: Option<&'a TextureManager>,
 
     /// Optional cursor position for cursor-relative lighting effects.
     ///
@@ -158,10 +169,17 @@ pub struct RenderRequest<'a> {
     /// the damaged region. Pass `None` to redraw the full viewport.
     pub damage: Option<&'a DamageRegion>,
 
-    /// Optional texture bind group for textured quads.
+    /// Optional texture bind group for textured quads (legacy single-texture path).
     ///
     /// Pass `None` to use the default dummy texture.
     pub texture: Option<&'a wgpu::BindGroup>,
+
+    /// Optional texture manager for per-quad texture binding.
+    ///
+    /// When provided, the compositor resolves texture bind groups per-quad by
+    /// looking up each instance's material `texture_id`. Pass `None` when no
+    /// quads use textures.
+    pub textures: Option<&'a TextureManager>,
 
     /// Optional backdrop blur configuration.
     ///
@@ -270,8 +288,11 @@ pub struct InstanceRenderRequest<'a> {
     /// Optional damage region for partial redraws.
     pub damage: Option<&'a DamageRegion>,
 
-    /// Optional texture bind group for textured quads.
+    /// Optional texture bind group for textured quads (legacy single-texture path).
     pub texture: Option<&'a wgpu::BindGroup>,
+
+    /// Optional texture manager for per-quad texture binding.
+    pub textures: Option<&'a TextureManager>,
 
     /// Optional backdrop blur configuration with pre-converted foreground.
     pub backdrop: Option<InstanceBackdropRequest<'a>>,

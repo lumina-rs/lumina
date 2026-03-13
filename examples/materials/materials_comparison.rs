@@ -527,6 +527,7 @@ impl ApplicationHandler for ComparisonApp {
                             time,
                             damage: Some(&damage),
                             texture: None,
+                    textures: None,
                             backdrop: Some(BackdropRequest {
                                 regions: &regions,
                                 foreground: &foreground,

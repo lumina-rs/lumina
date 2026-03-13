@@ -1156,6 +1156,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                         clear_color,
                         time,
                         texture: None,
+                        textures: None,
                         cursor: None,
                         rtt_composites: None,
                     },

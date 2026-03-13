@@ -59,6 +59,7 @@ impl Compositor {
         time: f32,
         damage: Option<&crate::engine::DamageRegion>,
         texture: Option<&wgpu::BindGroup>,
+        textures: Option<&crate::backend::textures::TextureManager>,
         backdrop: Option<(&[crate::compositor::backdrop::BackdropRegion], &[QuadInstance])>,
         cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
@@ -110,6 +111,7 @@ impl Compositor {
                 time,
                 damage,
                 texture,
+                textures,
                 backdrop: Some(BackdropRequest {
                     regions,
                     foreground: empty_foreground,
@@ -128,6 +130,7 @@ impl Compositor {
             time,
             damage,
             texture,
+            textures,
             backdrop: None,
             cursor,
         };
@@ -275,6 +278,7 @@ impl Compositor {
             request.time,
             request.damage,
             request.texture,
+            request.textures,
             backdrop,
             None, // InstanceRenderRequest doesn't support cursor yet
         )
@@ -444,6 +448,7 @@ impl Compositor {
                 request.time,
                 None,
                 request.texture,
+                request.textures,
                 None,
                 request.cursor,
             );
@@ -460,6 +465,7 @@ impl Compositor {
             request.time,
             None,
             request.texture,
+            request.textures,
             Some((&backdrop_regions, &foreground_quads)),
             request.cursor,
         )
@@ -650,6 +656,7 @@ impl Compositor {
                 frame_uniforms_offset,
                 clear_color: request.clear_color,
                 texture: request.texture,
+                textures: request.textures,
                 damage: request.damage.copied(),
                 blit_source_rects: Vec::new(), // No backdrop regions in simple path
                 composite_physical_rects: Vec::new(),
@@ -706,16 +713,24 @@ impl Compositor {
             }
 
             if count > 0 {
-                let tex_bind_group = request
-                    .texture
-                    .unwrap_or_else(|| resources.sdf_pipeline.dummy_texture_bind_group());
+                use crate::compositor::texture_batching;
+
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, tex_bind_group, &[]);
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                render_pass.draw(0..6, 0..count as u32);
+
+                texture_batching::draw_textured_instances(
+                    &mut render_pass,
+                    instances,
+                    0,
+                    count as u32,
+                    &resources.materials,
+                    request.textures,
+                    request.texture,
+                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                );
             }
         }
 
@@ -919,6 +934,7 @@ impl Compositor {
             frame_uniforms_offset,
             clear_color: request.clear_color,
             texture: request.texture,
+            textures: request.textures,
             damage: request.damage.copied(),
             blit_source_rects: Vec::new(), // No backdrop regions in feedback path
             composite_physical_rects: Vec::new(),
@@ -1302,6 +1318,7 @@ impl Compositor {
             frame_uniforms_offset,
             clear_color: request.clear_color,
             texture: request.texture,
+            textures: request.textures,
             damage: request.damage.copied(),
             blit_source_rects,
             composite_physical_rects,
@@ -1542,6 +1559,7 @@ impl Compositor {
             frame_uniforms_offset,
             clear_color: request.clear_color,
             texture: request.texture,
+            textures: request.textures,
             damage: request.damage.copied(),
             blit_source_rects: Vec::new(), // No blur operations in solid backdrop path
             composite_physical_rects: Vec::new(),

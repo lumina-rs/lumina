@@ -206,6 +206,7 @@ impl CompositorTestHarness {
                 time: 0.0,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: None,
             },
         )?;
@@ -248,6 +249,7 @@ impl CompositorTestHarness {
                 time: 0.0,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: Some(InstanceBackdropRequest { regions, foreground }),
             },
         )?;
@@ -377,6 +379,7 @@ impl CompositorTestHarness {
             groups,
             Some(clear),
             0.0,
+            None,
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
@@ -444,6 +447,7 @@ impl CompositorTestHarness {
                 clear_color,
                 time,
                 texture: None,
+                textures: None,
                 cursor: None,
                 rtt_composites: None,
             },
@@ -519,6 +523,7 @@ impl CompositorTestHarness {
                 time: 0.0,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: None,
             },
         )?;
