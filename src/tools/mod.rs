@@ -108,7 +108,10 @@ mod style_format;
 mod timeline_overlay;
 
 pub use hot_reload::{HotReloadError, HotReloader};
-pub use inspector::{Inspector, InspectorConfig, InspectorData, InspectorOverlay};
+pub use inspector::{
+    A11yInspectorData, Inspector, InspectorConfig, InspectorData, InspectorOverlay,
+    TextInspectorData,
+};
 pub use inspector_protocol::{InspectorCommand, InspectorEvent, WidgetSnapshot};
 pub use physics_recorder::{
     PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo, SpringSnapshot,

@@ -1201,12 +1201,12 @@ impl ViewTree {
 
     /// Gets the padding values for a view by its ID.
     pub fn get_padding(&self, view_id: ViewId) -> Option<[f32; 4]> {
-        self.get_style_for_view(view_id).map(|style| style.padding)
+        self.get_style(view_id).map(|style| style.padding)
     }
 
     /// Gets the margin values for a view by its ID.
     pub fn get_margin(&self, view_id: ViewId) -> Option<[f32; 4]> {
-        self.get_style_for_view(view_id).map(|style| style.margin)
+        self.get_style(view_id).map(|style| style.margin)
     }
 
     /// Gets the computed padding from Taffy's layout for a view.
@@ -1233,8 +1233,9 @@ impl ViewTree {
         ])
     }
 
-    fn get_style_for_view(&self, target_id: ViewId) -> Option<&crate::api::Style> {
-        self.find_view_recursive(&self.root, target_id)
+    /// Returns the style for a view by its ID.
+    pub fn get_style(&self, view_id: ViewId) -> Option<&crate::api::Style> {
+        self.find_view_recursive(&self.root, view_id)
             .map(|v| &v.style)
     }
 
@@ -1250,6 +1251,25 @@ impl ViewTree {
             }
         }
 
+        None
+    }
+
+    /// Finds the parent view of a given view ID.
+    ///
+    /// Returns the parent's ViewId, or `None` if the view is the root or not found.
+    pub fn find_parent(&self, target_id: ViewId) -> Option<ViewId> {
+        self.find_parent_recursive(&self.root, target_id)
+    }
+
+    fn find_parent_recursive(&self, view: &View, target_id: ViewId) -> Option<ViewId> {
+        for child in &view.children {
+            if child.id() == target_id {
+                return Some(view.id());
+            }
+            if let Some(parent_id) = self.find_parent_recursive(child, target_id) {
+                return Some(parent_id);
+            }
+        }
         None
     }
 

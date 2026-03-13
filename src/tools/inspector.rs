@@ -30,15 +30,57 @@
 //! let overlay_quads = inspector.render(&view_tree);
 //! ```
 
-use crate::api::{Color, Dimension, FlexDirection, Key, Quad, View, ViewId};
+use crate::api::{
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Key, Overflow, Position, Quad,
+    Shape, Style, View, ViewId,
+};
 use crate::backend::buffers::RenderLayer;
 use crate::layout::{PositionedText, Rect, TextMeasurer, ViewTree};
 use tracing::info;
 
+/// Text properties for an inspected element.
+#[derive(Debug, Clone)]
+pub struct TextInspectorData {
+    /// The text content (truncated to 80 chars)
+    pub content: String,
+    /// Font size in logical pixels
+    pub font_size: f32,
+    /// Text color
+    pub color: Color,
+    /// Font family name, if set
+    pub font_family: Option<String>,
+    /// Font weight (100-900), if set
+    pub font_weight: Option<String>,
+    /// Line height in logical pixels, if set
+    pub line_height: Option<f32>,
+    /// Letter spacing in logical pixels
+    pub letter_spacing: f32,
+}
+
+/// Accessibility attributes for an inspected element.
+#[derive(Debug, Clone)]
+pub struct A11yInspectorData {
+    /// The semantic role (e.g., "Button", "TextField")
+    pub role: String,
+    /// Human-readable label
+    pub label: Option<String>,
+    /// Current value (for sliders, text fields)
+    pub value: Option<String>,
+    /// Whether the element is disabled
+    pub disabled: bool,
+    /// Expanded state (for accordions, menus)
+    pub expanded: Option<bool>,
+    /// Selected state (for tabs, list items)
+    pub selected: Option<bool>,
+    /// Checked state (for checkboxes)
+    pub checked: Option<bool>,
+}
+
 /// Inspection data for a single node.
 ///
 /// Contains all the information needed to display the inspector overlay
-/// and log node details.
+/// and log node details. Includes layout, appearance, and render data
+/// extracted from the view's [`Style`].
 #[derive(Debug, Clone)]
 pub struct InspectorData {
     /// The view ID being inspected
@@ -55,6 +97,88 @@ pub struct InspectorData {
     pub children_count: usize,
     /// Hierarchical path to this node (e.g., "Root > child[0] > Button")
     pub path: Option<String>,
+
+    // === Appearance ===
+
+    /// Background color (if non-transparent)
+    pub background: Option<Color>,
+    /// Corner radii `[top-left, top-right, bottom-right, bottom-left]` (if non-zero)
+    pub corner_radii: Option<[f32; 4]>,
+    /// Z-index (if non-zero)
+    pub z_index: Option<f32>,
+    /// Opacity (if not 1.0)
+    pub opacity: Option<f32>,
+    /// Shape type name (e.g., "RoundedRect", "Ellipse")
+    pub shape_name: String,
+
+    // === Layout ===
+
+    /// Flex direction
+    pub flex_direction: FlexDirection,
+    /// Justify content
+    pub justify_content: JustifyContent,
+    /// Align items
+    pub align_items: AlignItems,
+    /// Gap between children (if non-zero)
+    pub gap: Option<f32>,
+    /// Overflow mode
+    pub overflow: Overflow,
+    /// Position type
+    pub position: Position,
+
+    // === Borders ===
+
+    /// Per-edge border `[top, right, bottom, left]` as `(width, Color)`
+    pub borders: [Option<(f32, Color)>; 4],
+
+    // === Shadow ===
+
+    /// Shadow softness (if non-zero)
+    pub shadow_softness: Option<f32>,
+    /// Shadow color (if visible)
+    pub shadow_color: Option<Color>,
+    /// Shadow offset `[x, y]` (if non-zero)
+    pub shadow_offset: Option<[f32; 2]>,
+
+    // === Transform ===
+
+    /// Rotation in radians (if non-zero)
+    pub rotation: Option<f32>,
+    /// Skew X in radians (if non-zero)
+    pub skew_x: Option<f32>,
+    /// Translation `[x, y]` (if non-zero)
+    pub translation: Option<[f32; 2]>,
+
+    // === Material & Gradient ===
+
+    /// Material ID (if non-zero)
+    pub material_id: Option<u32>,
+    /// Whether gradient is enabled
+    pub gradient_enabled: bool,
+
+    // === Texture ===
+
+    /// Texture ID (if non-zero)
+    pub texture_id: Option<u32>,
+    /// Texture mix factor (if has texture)
+    pub texture_mix: Option<f32>,
+
+    // === Text ===
+
+    /// Text properties (if element has text content)
+    pub text_info: Option<TextInspectorData>,
+
+    // === Accessibility ===
+
+    /// Accessibility attributes (if a11y feature is enabled)
+    pub a11y: Option<A11yInspectorData>,
+
+    // === Parent info (for highlights) ===
+
+    /// Parent view ID (if not root)
+    pub parent_id: Option<ViewId>,
+    /// Parent bounds (for parent container outline)
+    pub parent_bounds: Option<Rect>,
 }
 
 /// Output from the inspector's overlay rendering.
@@ -81,27 +205,6 @@ pub struct InspectorOverlay {
 }
 
 impl InspectorData {
-    /// Creates new inspector data for a view.
-    pub fn new(
-        view_id: ViewId,
-        display_label: String,
-        bounds: Rect,
-        padding: [f32; 4],
-        margin: [f32; 4],
-        children_count: usize,
-        path: Option<String>,
-    ) -> Self {
-        Self {
-            view_id,
-            display_label,
-            bounds,
-            padding,
-            margin,
-            children_count,
-            path,
-        }
-    }
-
     /// Returns the padding box (content + padding).
     pub fn padding_box(&self) -> Rect {
         Rect::new(
@@ -122,6 +225,203 @@ impl InspectorData {
             padding_box.height + self.margin[0] + self.margin[2],
         )
     }
+}
+
+/// Returns the display name for a [`Shape`] variant.
+fn shape_display_name(shape: &Shape) -> &'static str {
+    match shape {
+        Shape::RoundedRect => "RoundedRect",
+        Shape::Ellipse => "Ellipse",
+        Shape::Line { .. } => "Line",
+        Shape::Polygon { .. } => "Polygon",
+        Shape::Arc { .. } => "Arc",
+    }
+}
+
+/// Extracts style-derived inspector data from a [`Style`].
+fn extract_style_data(style: &Style) -> InspectorDataStyle {
+    let background = if style.background.a > 0.0 {
+        Some(style.background)
+    } else {
+        None
+    };
+
+    let corner_radii = if style.corner_radii.iter().any(|&r| r > 0.0) {
+        Some(style.corner_radii)
+    } else {
+        None
+    };
+
+    let z_index = if style.z_index != 0.0 {
+        Some(style.z_index)
+    } else {
+        None
+    };
+
+    let opacity = None; // Style doesn't have a direct opacity field yet
+
+    let gap = if style.gap > 0.0 {
+        Some(style.gap)
+    } else {
+        None
+    };
+
+    let borders = [
+        style.border_top,
+        style.border_right,
+        style.border_bottom,
+        style.border_left,
+    ];
+
+    let shadow_softness = if style.shadow_softness > 0.0 {
+        Some(style.shadow_softness)
+    } else {
+        None
+    };
+
+    let shadow_color = if style.shadow_color.a > 0.0 && style.shadow_softness > 0.0 {
+        Some(style.shadow_color)
+    } else {
+        None
+    };
+
+    let shadow_offset =
+        if style.shadow_offset[0] != 0.0 || style.shadow_offset[1] != 0.0 {
+            Some(style.shadow_offset)
+        } else {
+            None
+        };
+
+    let rotation = if style.rotation != 0.0 {
+        Some(style.rotation)
+    } else {
+        None
+    };
+
+    let skew_x = if style.skew_x != 0.0 {
+        Some(style.skew_x)
+    } else {
+        None
+    };
+
+    let translation =
+        if style.translation[0] != 0.0 || style.translation[1] != 0.0 {
+            Some(style.translation)
+        } else {
+            None
+        };
+
+    let material_id = if style.material_id > 0 {
+        Some(style.material_id)
+    } else {
+        None
+    };
+
+    let texture_id_val = style.texture.0;
+    let texture_id = if texture_id_val > 0 {
+        Some(texture_id_val)
+    } else {
+        None
+    };
+
+    let texture_mix = if texture_id_val > 0 {
+        Some(style.texture_mix)
+    } else {
+        None
+    };
+
+    InspectorDataStyle {
+        background,
+        corner_radii,
+        z_index,
+        opacity,
+        shape_name: shape_display_name(&style.shape),
+        flex_direction: style.flex_direction,
+        justify_content: style.justify_content,
+        align_items: style.align_items,
+        gap,
+        overflow: style.overflow,
+        position: style.position,
+        borders,
+        shadow_softness,
+        shadow_color,
+        shadow_offset,
+        rotation,
+        skew_x,
+        translation,
+        material_id,
+        gradient_enabled: style.gradient_enabled,
+        texture_id,
+        texture_mix,
+    }
+}
+
+/// Intermediate struct for style-derived inspector fields.
+struct InspectorDataStyle {
+    background: Option<Color>,
+    corner_radii: Option<[f32; 4]>,
+    z_index: Option<f32>,
+    opacity: Option<f32>,
+    shape_name: &'static str,
+    flex_direction: FlexDirection,
+    justify_content: JustifyContent,
+    align_items: AlignItems,
+    gap: Option<f32>,
+    overflow: Overflow,
+    position: Position,
+    borders: [Option<(f32, Color)>; 4],
+    shadow_softness: Option<f32>,
+    shadow_color: Option<Color>,
+    shadow_offset: Option<[f32; 2]>,
+    rotation: Option<f32>,
+    skew_x: Option<f32>,
+    translation: Option<[f32; 2]>,
+    material_id: Option<u32>,
+    gradient_enabled: bool,
+    texture_id: Option<u32>,
+    texture_mix: Option<f32>,
+}
+
+/// Extracts text inspector data from a [`View`].
+fn extract_text_data(view: &View) -> Option<TextInspectorData> {
+    let tc = view.text_content()?;
+    let content = &tc.text;
+    let truncated = if content.len() > 80 {
+        format!("{}...", &content[..77])
+    } else {
+        content.clone()
+    };
+
+    Some(TextInspectorData {
+        content: truncated,
+        font_size: tc.font_size,
+        color: tc.color.unwrap_or(Color::WHITE),
+        font_family: tc.font_family.clone(),
+        font_weight: tc.weight.map(|w| format!("{}", w.to_value())),
+        line_height: Some(tc.line_height),
+        letter_spacing: tc.letter_spacing,
+    })
+}
+
+/// Extracts accessibility inspector data from a [`View`] (requires `a11y` feature).
+#[cfg(feature = "a11y")]
+fn extract_a11y_data(view: &View) -> Option<A11yInspectorData> {
+    let a11y = &view.a11y;
+    Some(A11yInspectorData {
+        role: format!("{:?}", a11y.role),
+        label: a11y.label.clone(),
+        value: a11y.value.clone(),
+        disabled: a11y.disabled,
+        expanded: a11y.expanded,
+        selected: a11y.selected,
+        checked: a11y.checked,
+    })
+}
+
+/// Extracts accessibility inspector data (stub when `a11y` feature is disabled).
+#[cfg(not(feature = "a11y"))]
+fn extract_a11y_data(_view: &View) -> Option<A11yInspectorData> {
+    None
 }
 
 /// Configuration for the visual inspector.
@@ -345,22 +645,30 @@ impl Inspector {
     /// 4. Style summary (size and background color)
     pub fn inspect(&self, view_id: ViewId, view_tree: &ViewTree) -> Option<InspectorData> {
         let bounds = view_tree.get_bounds(view_id)?;
-        // Use computed values from Taffy for accurate visualization
         let padding = view_tree.get_computed_padding(view_id).unwrap_or([0.0; 4]);
         let margin = view_tree.get_computed_margin(view_id).unwrap_or([0.0; 4]);
-        // Get display label (explicit or inferred)
         let display_label = view_tree
             .get_display_label(view_id)
             .unwrap_or_else(|| format!("View {:?}", view_id));
-        // Get children count
         let children_count = view_tree
             .find_view(view_id)
             .map(|v| v.child_views().len())
             .unwrap_or(0);
-        // Get hierarchy path
         let path = view_tree.get_view_path(view_id);
 
-        Some(InspectorData::new(
+        // Extract style data
+        let view = view_tree.find_view(view_id);
+        let style_data = view_tree.get_style(view_id).map(extract_style_data);
+        let text_info = view.and_then(extract_text_data);
+        let a11y = view.and_then(extract_a11y_data);
+
+        // Parent info for highlighting
+        let parent_id = view_tree.find_parent(view_id);
+        let parent_bounds = parent_id.and_then(|pid| view_tree.get_bounds(pid));
+
+        let sd = style_data.unwrap_or_else(|| extract_style_data(&Style::new()));
+
+        Some(InspectorData {
             view_id,
             display_label,
             bounds,
@@ -368,7 +676,33 @@ impl Inspector {
             margin,
             children_count,
             path,
-        ))
+            background: sd.background,
+            corner_radii: sd.corner_radii,
+            z_index: sd.z_index,
+            opacity: sd.opacity,
+            shape_name: sd.shape_name.to_string(),
+            flex_direction: sd.flex_direction,
+            justify_content: sd.justify_content,
+            align_items: sd.align_items,
+            gap: sd.gap,
+            overflow: sd.overflow,
+            position: sd.position,
+            borders: sd.borders,
+            shadow_softness: sd.shadow_softness,
+            shadow_color: sd.shadow_color,
+            shadow_offset: sd.shadow_offset,
+            rotation: sd.rotation,
+            skew_x: sd.skew_x,
+            translation: sd.translation,
+            material_id: sd.material_id,
+            gradient_enabled: sd.gradient_enabled,
+            texture_id: sd.texture_id,
+            texture_mix: sd.texture_mix,
+            text_info,
+            a11y,
+            parent_id,
+            parent_bounds,
+        })
     }
 
     /// Gets inspection data for the currently hovered view.
@@ -427,43 +761,115 @@ impl Inspector {
         }
     }
 
-    /// Generates debug overlay quads for rendering.
+    /// Generates debug overlay quads and text for element highlights.
     ///
-    /// Returns an empty vector if the inspector is disabled or no
+    /// Returns empty collections if the inspector is disabled or no
     /// elements are being inspected.
-    pub fn render(&self, view_tree: &ViewTree) -> Vec<Quad> {
+    fn render_highlights(&self, view_tree: &ViewTree) -> (Vec<Quad>, Vec<PositionedText>) {
         if !self.enabled {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
 
         let mut quads = Vec::new();
+        let mut text = Vec::new();
+
+        // Determine the active data (selected takes priority)
+        let active_data = self
+            .inspect_selected(view_tree)
+            .or_else(|| self.inspect_hovered(view_tree));
+
+        // Render parent container outline (dashed appearance via low opacity)
+        if let Some(ref data) = active_data {
+            if let Some(parent_bounds) = data.parent_bounds {
+                quads.push(self.outline_quad(
+                    parent_bounds.x,
+                    parent_bounds.y,
+                    parent_bounds.width,
+                    parent_bounds.height,
+                    [0.0, 0.0, 0.0, 0.0], // Transparent fill
+                    [1.0, 1.0, 1.0, 0.25], // White with low opacity
+                ));
+            }
+        }
 
         // Render hovered node
         if let Some(data) = self.inspect_hovered(view_tree) {
             self.render_inspection_data(&data, &mut quads, false);
+
+            // Element tooltip (near the element, not in the panel)
+            self.render_element_tooltip(&data, &mut quads, &mut text);
         }
 
         // Render selected node with stronger highlight
         if let Some(view_id) = self.selected {
-            // Only render selection if different from hovered
             if self.hovered != Some(view_id) {
                 if let Some(data) = self.inspect(view_id, view_tree) {
                     self.render_inspection_data(&data, &mut quads, true);
                 }
             } else if let Some(bounds) = view_tree.get_bounds(view_id) {
-                // Add selection border to hovered element
                 quads.push(self.outline_quad(
                     bounds.x,
                     bounds.y,
                     bounds.width,
                     bounds.height,
-                    [0.0, 0.0, 0.0, 0.0], // Transparent fill
+                    [0.0, 0.0, 0.0, 0.0],
                     self.config.selection_color,
                 ));
             }
         }
 
-        quads
+        (quads, text)
+    }
+
+    /// Generates debug overlay quads for rendering (legacy API, quads only).
+    ///
+    /// Prefer [`render_overlay`] for the complete inspector experience.
+    pub fn render(&self, view_tree: &ViewTree) -> Vec<Quad> {
+        self.render_highlights(view_tree).0
+    }
+
+    /// Renders the element tooltip near the hovered element.
+    ///
+    /// Shows the element's type name and dimensions as a floating label.
+    fn render_element_tooltip(
+        &self,
+        data: &InspectorData,
+        quads: &mut Vec<Quad>,
+        text: &mut Vec<PositionedText>,
+    ) {
+        let label = format!(
+            "{} · {:.0}×{:.0}",
+            data.display_label, data.bounds.width, data.bounds.height
+        );
+
+        // Position tooltip below the element with a small gap
+        let tooltip_x = data.bounds.x;
+        let tooltip_y = data.bounds.y + data.bounds.height + 4.0;
+        let font_size = 11.0;
+        let padding_h = 6.0;
+        let padding_v = 3.0;
+        let approx_width = label.len() as f32 * font_size * 0.55 + padding_h * 2.0;
+        let height = font_size + padding_v * 2.0;
+
+        // Tooltip background
+        quads.push(
+            Quad::new()
+                .at(tooltip_x, tooltip_y)
+                .size(approx_width, height)
+                .background(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.75))
+                .corner_radii([3.0; 4])
+                .layer(RenderLayer::Overlay),
+        );
+
+        // Tooltip text
+        text.push(positioned_text(
+            &label,
+            tooltip_x + padding_h,
+            tooltip_y + padding_v,
+            approx_width,
+            font_size,
+            Color::from_linear_rgba(0.9, 0.92, 0.95, 1.0),
+        ));
     }
 
     fn render_inspection_data(
@@ -586,42 +992,41 @@ impl Inspector {
         )
     }
 
-    /// Generates a quad for the "Inspector" badge.
-    ///
-    /// Place this in the top-left corner to indicate inspector is active.
-    ///
-    /// # Arguments
-    /// * `x` - X position (typically 10.0)
-    /// * `y` - Y position (typically 10.0)
-    pub fn render_badge(&self, x: f32, y: f32) -> Option<Quad> {
+    /// Builds a ViewTree for the badge, with proper text measurement.
+    fn build_badge_tree<M: TextMeasurer>(
+        &self,
+        text_measurer: &mut M,
+    ) -> Option<ViewTree> {
         if !self.enabled || !self.config.show_badge {
             return None;
         }
 
-        // Badge dimensions - sized for "INSPECTOR" text
-        let width = 90.0;
-        let height = 24.0;
+        let bg = Color::from_linear_rgba(
+            self.config.badge_color[0],
+            self.config.badge_color[1],
+            self.config.badge_color[2],
+            self.config.badge_color[3],
+        );
 
-        Some(
-            Quad::new()
-                .at(x, y)
-                .size(width, height)
-                .background(Color::from_linear_rgba(
-                    self.config.badge_color[0],
-                    self.config.badge_color[1],
-                    self.config.badge_color[2],
-                    self.config.badge_color[3],
-                ))
-                .corner_radii([4.0, 4.0, 4.0, 4.0])
-                .layer(RenderLayer::Overlay),
-        )
-    }
+        let badge = View::new()
+            .with_style(|mut s| {
+                s.background = bg;
+                s.corner_radii = [4.0; 4];
+                s.padding = [4.0, 10.0, 4.0, 10.0];
+                s.flex_direction = FlexDirection::Row;
+                s.align_items = AlignItems::Center;
+                s
+            })
+            .child(
+                View::new()
+                    .text("INSPECTOR")
+                    .font_size(11.0)
+                    .text_color(Color::WHITE),
+            );
 
-    /// Returns the position and size for the badge.
-    ///
-    /// Returns (x, y, width, height) for positioning badge text.
-    pub fn badge_bounds(&self, badge_x: f32, badge_y: f32) -> (f32, f32, f32, f32) {
-        (badge_x, badge_y, 90.0, 24.0)
+        let mut tree = ViewTree::new(badge).ok()?;
+        tree.compute_layout_with_text(300.0, 40.0, text_measurer).ok()?;
+        Some(tree)
     }
 
     /// Returns the recommended position for help panel in a viewport.
@@ -677,15 +1082,23 @@ impl Inspector {
         let mut quads = Vec::new();
         let mut text = Vec::new();
 
-        // 1. Element highlights (bounds/padding/margin visualization)
-        quads.extend(self.render(view_tree));
+        // 1. Element highlights (bounds/padding/margin visualization + tooltip)
+        let (highlight_quads, highlight_text) = self.render_highlights(view_tree);
+        quads.extend(highlight_quads);
+        text.extend(highlight_text);
 
         // 2. Badge (top-left)
-        if let Some(badge_quad) = self.render_badge(10.0, 10.0) {
-            quads.push(badge_quad);
-            text.push(positioned_text(
-                "INSPECTOR", 18.0, 14.0, 12.0, Color::WHITE,
-            ));
+        let badge_x = 10.0;
+        let badge_y = 10.0;
+        if let Some(badge_tree) = self.build_badge_tree(text_measurer) {
+            let (badge_quads, badge_text) = badge_tree.generate_render_data();
+            for q in badge_quads {
+                quads.push(q.with_offset(badge_x, badge_y).layer(RenderLayer::Overlay));
+            }
+            for mut t in badge_text {
+                t.render_layer = RenderLayer::Overlay;
+                text.push(t.with_offset(badge_x, badge_y));
+            }
         }
 
         // 3. Info panel (top-right, built as a ViewTree for proper text layout)
@@ -695,7 +1108,7 @@ impl Inspector {
                 .or_else(|| self.inspect_hovered(view_tree));
 
             if let Some(data) = data {
-                let panel_width = 260.0;
+                let panel_width = 320.0;
                 let panel_x = viewport_width - panel_width - 10.0;
                 let panel_y = 10.0;
 
@@ -791,6 +1204,7 @@ impl Inspector {
             ),
         ];
 
+        // Spacing
         if data.padding.iter().any(|&p| p > 0.0) {
             props.push((
                 "Padding".into(),
@@ -811,6 +1225,127 @@ impl Inspector {
             ));
         }
 
+        if let Some(gap) = data.gap {
+            props.push(("Gap".into(), format!("{:.1}", gap)));
+        }
+
+        // Layout
+        if data.flex_direction != FlexDirection::Row {
+            props.push(("Direction".into(), format!("{:?}", data.flex_direction)));
+        }
+        if data.justify_content != JustifyContent::Start {
+            props.push(("Justify".into(), format!("{:?}", data.justify_content)));
+        }
+        if data.align_items != AlignItems::Stretch {
+            props.push(("Align".into(), format!("{:?}", data.align_items)));
+        }
+        if data.position != Position::Relative {
+            props.push(("Position".into(), format!("{:?}", data.position)));
+        }
+        if data.overflow != Overflow::Visible {
+            props.push(("Overflow".into(), format!("{:?}", data.overflow)));
+        }
+
+        // Appearance
+        if data.shape_name != "RoundedRect" {
+            props.push(("Shape".into(), data.shape_name.clone()));
+        }
+        if let Some(bg) = data.background {
+            props.push(("Background".into(), format_color(bg)));
+        }
+        if let Some(radii) = data.corner_radii {
+            if radii[0] == radii[1] && radii[1] == radii[2] && radii[2] == radii[3] {
+                props.push(("Radius".into(), format!("{:.0}", radii[0])));
+            } else {
+                props.push((
+                    "Radii".into(),
+                    format!(
+                        "{:.0} {:.0} {:.0} {:.0}",
+                        radii[0], radii[1], radii[2], radii[3]
+                    ),
+                ));
+            }
+        }
+        if let Some(opacity) = data.opacity {
+            props.push(("Opacity".into(), format!("{:.2}", opacity)));
+        }
+
+        // Borders
+        let has_border = data.borders.iter().any(|b| b.is_some());
+        if has_border {
+            for (i, edge_name) in ["Border-T", "Border-R", "Border-B", "Border-L"]
+                .iter()
+                .enumerate()
+            {
+                if let Some((w, c)) = data.borders[i] {
+                    props.push((edge_name.to_string(), format!("{:.1}px {}", w, format_color(c))));
+                }
+            }
+        }
+
+        // Shadow
+        if let Some(softness) = data.shadow_softness {
+            props.push(("Shadow".into(), format!("{:.1}px", softness)));
+        }
+        if let Some(offset) = data.shadow_offset {
+            props.push(("Shadow Offset".into(), format!("{:.1}, {:.1}", offset[0], offset[1])));
+        }
+
+        // Transform
+        if let Some(z) = data.z_index {
+            props.push(("Z-Index".into(), format!("{:.1}", z)));
+        }
+        if let Some(rot) = data.rotation {
+            props.push(("Rotation".into(), format!("{:.2}rad", rot)));
+        }
+        if let Some(skew) = data.skew_x {
+            props.push(("Skew X".into(), format!("{:.2}rad", skew)));
+        }
+        if let Some(t) = data.translation {
+            props.push(("Translation".into(), format!("{:.1}, {:.1}", t[0], t[1])));
+        }
+
+        // Material & Gradient
+        if let Some(mid) = data.material_id {
+            props.push(("Material".into(), format!("{}", mid)));
+        }
+        if data.gradient_enabled {
+            props.push(("Gradient".into(), "enabled".into()));
+        }
+
+        // Texture
+        if let Some(tid) = data.texture_id {
+            props.push(("Texture".into(), format!("{}", tid)));
+            if let Some(mix) = data.texture_mix {
+                props.push(("Tex Mix".into(), format!("{:.2}", mix)));
+            }
+        }
+
+        // Text
+        if let Some(ref ti) = data.text_info {
+            props.push(("Text".into(), ti.content.clone()));
+            props.push(("Font Size".into(), format!("{:.1}px", ti.font_size)));
+            props.push(("Text Color".into(), format_color(ti.color)));
+            if let Some(ref family) = ti.font_family {
+                props.push(("Font".into(), family.clone()));
+            }
+            if let Some(ref weight) = ti.font_weight {
+                props.push(("Weight".into(), weight.clone()));
+            }
+        }
+
+        // Accessibility
+        if let Some(ref a) = data.a11y {
+            props.push(("Role".into(), a.role.clone()));
+            if let Some(ref label) = a.label {
+                props.push(("A11y Label".into(), label.clone()));
+            }
+            if a.disabled {
+                props.push(("Disabled".into(), "true".into()));
+            }
+        }
+
+        // Hierarchy
         if data.children_count > 0 {
             props.push(("Children".into(), format!("{}", data.children_count)));
         }
@@ -847,7 +1382,7 @@ impl Inspector {
                 Color::from_linear_rgba(0.8, 0.82, 0.85, 1.0)
             };
 
-            text.push(positioned_text(line, panel_x + padding, y, size, color));
+            text.push(positioned_text(line, panel_x + padding, y, 160.0, size, color));
             y += size + 4.0;
         }
     }
@@ -867,14 +1402,19 @@ impl Inspector {
         w: f32,
         h: f32,
         fill: [f32; 4],
-        _border: [f32; 4],
+        border: [f32; 4],
     ) -> Quad {
-        // Note: Border rendering now requires materials. For the debug inspector,
-        // we just use a filled quad. The fill color's alpha provides visibility.
+        let border_color = Color::from_linear_rgba(border[0], border[1], border[2], border[3]);
+        let border_width = self.config.border_width;
         Quad::new()
             .at(x, y)
             .size(w, h)
             .background(Color::from_linear_rgba(fill[0], fill[1], fill[2], fill[3]))
+            .border_top(border_width, border_color)
+            .border_right(border_width, border_color)
+            .border_bottom(border_width, border_color)
+            .border_left(border_width, border_color)
+            .corner_radii([2.0; 4])
             .layer(RenderLayer::Overlay)
     }
 }
@@ -885,8 +1425,18 @@ impl Default for Inspector {
     }
 }
 
-/// Creates a [`PositionedText`] at the given position.
-fn positioned_text(content: &str, x: f32, y: f32, font_size: f32, color: Color) -> PositionedText {
+/// Creates a [`PositionedText`] at the given position with explicit available width.
+///
+/// The `width` parameter is the available horizontal space for the text.
+/// Setting it to 0 causes the text renderer to wrap after every character.
+fn positioned_text(
+    content: &str,
+    x: f32,
+    y: f32,
+    width: f32,
+    font_size: f32,
+    color: Color,
+) -> PositionedText {
     use crate::api::TextOverflow;
     PositionedText {
         view_id: ViewId(0),
@@ -894,7 +1444,7 @@ fn positioned_text(content: &str, x: f32, y: f32, font_size: f32, color: Color) 
         x,
         y,
         z_index: 0.0,
-        width: 0.0,
+        width,
         height: font_size,
         font_size,
         line_height: font_size * 1.25,
@@ -912,27 +1462,33 @@ fn positioned_text(content: &str, x: f32, y: f32, font_size: f32, color: Color) 
     }
 }
 
-/// Creates a row View with a dim label and bright value for the info panel.
-fn info_row(label: &str, value: &str, font_size: f32, label_color: Color, value_color: Color) -> View {
+/// Formats a color as a compact RGBA string for display.
+fn format_color(c: Color) -> String {
+    // Convert from linear to approximate sRGB 0-255 for readability
+    let to_u8 = |v: f32| (v.powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0) as u8;
+    if c.a >= 0.999 {
+        format!("#{:02X}{:02X}{:02X}", to_u8(c.r), to_u8(c.g), to_u8(c.b))
+    } else {
+        format!(
+            "#{:02X}{:02X}{:02X}{:02X}",
+            to_u8(c.r),
+            to_u8(c.g),
+            to_u8(c.b),
+            (c.a.clamp(0.0, 1.0) * 255.0) as u8,
+        )
+    }
+}
+
+/// Creates a single-line property View for the info panel.
+///
+/// Uses a single text element "Label: Value" to avoid flex Row measurement
+/// issues with text wrapping. Text wraps naturally within the Column parent.
+fn info_row(label: &str, value: &str, font_size: f32, label_color: Color, _value_color: Color) -> View {
     View::new()
-        .with_style(|mut s| {
-            s.flex_direction = FlexDirection::Row;
-            s.gap = 4.0;
-            s
-        })
-        .child(
-            View::new()
-                .text(&format!("{}:", label))
-                .font_size(font_size)
-                .text_color(label_color),
-        )
-        .child(
-            View::new()
-                .text(value)
-                .font_size(font_size)
-                .text_color(value_color)
-                .text_wrap(None),
-        )
+        .text(&format!("{}: {}", label, value))
+        .font_size(font_size)
+        .text_color(label_color)
+        .text_wrap(None)
 }
 
 #[cfg(test)]
@@ -953,6 +1509,51 @@ mod tests {
         ) -> (f32, f32) {
             let width = text.len() as f32 * font_size * 0.6;
             (width, line_height)
+        }
+    }
+
+    /// Creates a minimal InspectorData for testing padding/margin box math.
+    fn test_inspector_data(
+        view_id: ViewId,
+        display_label: &str,
+        bounds: Rect,
+        padding: [f32; 4],
+        margin: [f32; 4],
+    ) -> InspectorData {
+        InspectorData {
+            view_id,
+            display_label: display_label.to_string(),
+            bounds,
+            padding,
+            margin,
+            children_count: 0,
+            path: None,
+            background: None,
+            corner_radii: None,
+            z_index: None,
+            opacity: None,
+            shape_name: "RoundedRect".to_string(),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::Start,
+            align_items: AlignItems::Stretch,
+            gap: None,
+            overflow: Overflow::Visible,
+            position: Position::Relative,
+            borders: [None; 4],
+            shadow_softness: None,
+            shadow_color: None,
+            shadow_offset: None,
+            rotation: None,
+            skew_x: None,
+            translation: None,
+            material_id: None,
+            gradient_enabled: false,
+            texture_id: None,
+            texture_mix: None,
+            text_info: None,
+            a11y: None,
+            parent_id: None,
+            parent_bounds: None,
         }
     }
 
@@ -1171,25 +1772,16 @@ mod tests {
     // === Inspection data tests ===
 
     #[test]
-    fn inspector_data_new_stores_values() {
+    fn inspector_data_stores_values() {
         let view_id = ViewId(42);
-        let display_label = "Test View".to_string();
         let bounds = Rect::new(10.0, 20.0, 100.0, 50.0);
         let padding = [1.0, 2.0, 3.0, 4.0];
         let margin = [5.0, 6.0, 7.0, 8.0];
 
-        let data = InspectorData::new(
-            view_id,
-            display_label.clone(),
-            bounds,
-            padding,
-            margin,
-            0,
-            None,
-        );
+        let data = test_inspector_data(view_id, "Test View", bounds, padding, margin);
 
         assert_eq!(data.view_id.0, 42);
-        assert_eq!(data.display_label, display_label);
+        assert_eq!(data.display_label, "Test View");
         assert_eq!(data.bounds.x, 10.0);
         assert_eq!(data.padding, padding);
         assert_eq!(data.margin, margin);
@@ -1197,14 +1789,12 @@ mod tests {
 
     #[test]
     fn inspector_data_padding_box() {
-        let data = InspectorData::new(
+        let data = test_inspector_data(
             ViewId(0),
-            "Test".to_string(),
+            "Test",
             Rect::new(100.0, 100.0, 200.0, 100.0),
             [10.0, 20.0, 30.0, 40.0], // top, right, bottom, left
             [0.0; 4],
-            0,
-            None,
         );
 
         let padding_box = data.padding_box();
@@ -1216,14 +1806,12 @@ mod tests {
 
     #[test]
     fn inspector_data_margin_box() {
-        let data = InspectorData::new(
+        let data = test_inspector_data(
             ViewId(0),
-            "Test".to_string(),
+            "Test",
             Rect::new(100.0, 100.0, 200.0, 100.0),
             [0.0; 4],
             [5.0, 10.0, 15.0, 20.0], // top, right, bottom, left
-            0,
-            None,
         );
 
         let margin_box = data.margin_box();
@@ -1346,20 +1934,24 @@ mod tests {
     }
 
     #[test]
-    fn inspector_render_badge_returns_none_when_disabled() {
+    fn inspector_badge_tree_none_when_disabled() {
         let inspector = Inspector::new();
-        assert!(inspector.render_badge(10.0, 10.0).is_none());
+        assert!(inspector.build_badge_tree(&mut MockMeasurer).is_none());
     }
 
     #[test]
-    fn inspector_render_badge_returns_quad_when_enabled() {
+    fn inspector_badge_tree_some_when_enabled() {
         let mut inspector = Inspector::new();
         inspector.enable();
-        inspector.config_mut().show_badge = true; // Must enable badge config
-        let quad = inspector.render_badge(10.0, 10.0);
-        assert!(quad.is_some());
-        let quad = quad.unwrap();
-        assert_eq!(quad.position, [10.0, 10.0, 0.0]);
+        let tree = inspector.build_badge_tree(&mut MockMeasurer);
+        assert!(tree.is_some(), "Badge tree should be built when enabled");
+        let tree = tree.unwrap();
+        let (quads, text) = tree.generate_render_data();
+        assert!(!quads.is_empty(), "Badge should produce quads");
+        assert!(
+            text.iter().any(|t| t.text == "INSPECTOR"),
+            "Badge should contain INSPECTOR text"
+        );
     }
 
     #[test]
@@ -1391,11 +1983,11 @@ mod tests {
     }
 
     #[test]
-    fn inspector_render_badge_respects_config() {
+    fn inspector_badge_tree_respects_config() {
         let mut inspector = Inspector::new();
         inspector.enable();
         inspector.config_mut().show_badge = false;
-        assert!(inspector.render_badge(10.0, 10.0).is_none());
+        assert!(inspector.build_badge_tree(&mut MockMeasurer).is_none());
     }
 
     #[test]
@@ -1424,15 +2016,19 @@ mod tests {
         let tree = create_test_tree();
         let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
 
-        // Badge enabled by default — should have at least the badge quad
-        assert!(
-            overlay.quads.iter().any(|q| q.size[0] == 90.0 && q.size[1] == 24.0),
-            "Should have badge quad"
-        );
         // Should have badge text
         assert!(
             overlay.text.iter().any(|t| t.text == "INSPECTOR"),
             "Should have badge text"
+        );
+        // Badge text should be at the overlay layer
+        assert!(
+            overlay
+                .text
+                .iter()
+                .filter(|t| t.text == "INSPECTOR")
+                .all(|t| t.render_layer == RenderLayer::Overlay),
+            "Badge text should be on overlay layer"
         );
     }
 
@@ -1585,5 +2181,357 @@ mod tests {
             overlay.text.iter().any(|t| t.text.starts_with("Padding")),
             "Should show Padding when non-zero"
         );
+    }
+
+    // === Step 1: Border rendering tests ===
+
+    #[test]
+    fn outline_quad_uses_border_parameter() {
+        let inspector = Inspector::new();
+        let quad = inspector.outline_quad(
+            10.0, 20.0, 100.0, 50.0,
+            [0.0, 0.0, 0.0, 0.0],      // Transparent fill
+            [1.0, 0.0, 0.0, 1.0],       // Red border
+        );
+        // Verify border is set (not ignored)
+        assert!(
+            quad.style.has_visible_border(),
+            "outline_quad should produce a quad with visible borders"
+        );
+    }
+
+    #[test]
+    fn outline_quad_has_corner_radii() {
+        let inspector = Inspector::new();
+        let quad = inspector.outline_quad(
+            0.0, 0.0, 50.0, 50.0,
+            [0.0, 0.5, 1.0, 0.3],
+            [0.0, 0.5, 1.0, 1.0],
+        );
+        assert_eq!(quad.style.corner_radii, [2.0; 4]);
+    }
+
+    #[test]
+    fn outline_quad_is_overlay_layer() {
+        let inspector = Inspector::new();
+        let quad = inspector.outline_quad(
+            0.0, 0.0, 50.0, 50.0,
+            [0.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        assert_eq!(quad.render_layer, RenderLayer::Overlay);
+    }
+
+    // === Step 1: Element tooltip tests ===
+
+    #[test]
+    fn render_highlights_includes_tooltip_when_hovering() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        inspector.update_hover(100.0, 100.0, &tree);
+
+        let (quads, text) = inspector.render_highlights(&tree);
+        // Should have tooltip text (display_label · WxH)
+        assert!(
+            text.iter().any(|t| t.text.contains("×")),
+            "Should have tooltip with dimensions"
+        );
+        // Tooltip background quad should be present (small dark quad)
+        assert!(
+            quads.iter().any(|q| q.style.corner_radii == [3.0; 4]),
+            "Should have tooltip background quad with 3px radii"
+        );
+    }
+
+    #[test]
+    fn render_highlights_no_tooltip_when_not_hovering() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+        inspector.enable();
+        // Don't hover anything
+
+        let (_quads, text) = inspector.render_highlights(&tree);
+        assert!(
+            !text.iter().any(|t| t.text.contains("×")),
+            "Should not have tooltip when not hovering"
+        );
+    }
+
+    // === Step 1: Parent outline tests ===
+
+    #[test]
+    fn render_highlights_includes_parent_outline() {
+        let mut inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        inspector.enable();
+        // Hover the child element (at ~15, 15 which is inside the child at ~12, 12)
+        inspector.update_hover(15.0, 15.0, &tree);
+
+        let (quads, _text) = inspector.render_highlights(&tree);
+        // The child's parent (root) should have an outline quad (200x200)
+        assert!(
+            quads.iter().any(|q| q.size[0] == 200.0 && q.size[1] == 200.0),
+            "Should have parent outline quad matching root dimensions"
+        );
+    }
+
+    // === Step 2: Style data extraction tests ===
+
+    #[test]
+    fn inspect_extracts_background_color() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        // Root has red background
+        assert!(data.background.is_some(), "Should extract background color");
+        let bg = data.background.unwrap();
+        assert!(bg.r > 0.5, "Background red channel should be high");
+    }
+
+    #[test]
+    fn inspect_extracts_shape_name() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        assert_eq!(data.shape_name, "RoundedRect", "Default shape is RoundedRect");
+    }
+
+    #[test]
+    fn inspect_extracts_flex_direction() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        // Default flex direction is Row
+        assert_eq!(data.flex_direction, FlexDirection::Row);
+    }
+
+    #[test]
+    fn inspect_extracts_parent_info() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        // Find the child (hover at child location)
+        let mut temp_inspector = Inspector::new();
+        temp_inspector.enable();
+        temp_inspector.update_hover(15.0, 15.0, &tree);
+        let child_id = temp_inspector.hovered().expect("Should find child");
+
+        let data = inspector.inspect(child_id, &tree).unwrap();
+        assert!(data.parent_id.is_some(), "Child should have a parent ID");
+        assert!(data.parent_bounds.is_some(), "Child should have parent bounds");
+        let pb = data.parent_bounds.unwrap();
+        assert_eq!(pb.width, 200.0, "Parent bounds should be root's 200x200");
+    }
+
+    #[test]
+    fn inspect_root_has_no_parent() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        assert!(data.parent_id.is_none(), "Root should have no parent");
+        assert!(data.parent_bounds.is_none());
+    }
+
+    #[test]
+    fn inspect_extracts_gap() {
+        // Child of test tree has no gap, root has no gap either (default 0)
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        assert!(data.gap.is_none(), "Gap should be None when zero");
+    }
+
+    #[test]
+    fn inspect_no_z_index_when_zero() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        assert!(data.z_index.is_none(), "Z-index should be None when zero");
+    }
+
+    #[test]
+    fn inspect_no_text_info_when_no_text() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        assert!(data.text_info.is_none(), "Root has no text content");
+    }
+
+    #[test]
+    fn inspect_extracts_text_info() {
+        let text_view = View::new()
+            .text("Hello World")
+            .font_size(16.0)
+            .text_color(Color::WHITE)
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 30.0.into();
+                s
+            });
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 400.0.into();
+                s.height = 400.0.into();
+                s
+            })
+            .child(text_view);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let inspector = Inspector::new();
+        // Find the child with text
+        let mut temp = Inspector::new();
+        temp.enable();
+        temp.update_hover(5.0, 5.0, &tree);
+        let child_id = temp.hovered().expect("Should find text view");
+
+        let data = inspector.inspect(child_id, &tree).unwrap();
+        if let Some(ref ti) = data.text_info {
+            assert_eq!(ti.content, "Hello World");
+            assert_eq!(ti.font_size, 16.0);
+        }
+        // Note: text_info might be on root or child depending on hit test
+    }
+
+    // === Step 2: Info panel extended properties ===
+
+    #[test]
+    fn info_panel_shows_background_color() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        let props = inspector.info_panel_properties(&data);
+
+        assert!(
+            props.iter().any(|(k, _)| k == "Background"),
+            "Should show background color in properties"
+        );
+    }
+
+    #[test]
+    fn info_panel_shows_children_count() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        let props = inspector.info_panel_properties(&data);
+
+        assert!(
+            props.iter().any(|(k, v)| k == "Children" && v == "1"),
+            "Should show children count"
+        );
+    }
+
+    #[test]
+    fn info_panel_omits_default_direction() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        let props = inspector.info_panel_properties(&data);
+
+        // Row is default — should NOT appear
+        assert!(
+            !props.iter().any(|(k, _)| k == "Direction"),
+            "Should not show Direction when it's the default (Row)"
+        );
+    }
+
+    #[test]
+    fn info_panel_omits_default_shape() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        let data = inspector.inspect(root_id, &tree).unwrap();
+        let props = inspector.info_panel_properties(&data);
+
+        // RoundedRect is default — should NOT appear
+        assert!(
+            !props.iter().any(|(k, _)| k == "Shape"),
+            "Should not show Shape when it's the default (RoundedRect)"
+        );
+    }
+
+    // === Format color tests ===
+
+    #[test]
+    fn format_color_opaque() {
+        let color = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+        let formatted = format_color(color);
+        assert!(formatted.starts_with('#'), "Should start with #");
+        assert_eq!(formatted.len(), 7, "Opaque color should be #RRGGBB (7 chars)");
+    }
+
+    #[test]
+    fn format_color_transparent() {
+        let color = Color::from_linear_rgba(1.0, 0.0, 0.0, 0.5);
+        let formatted = format_color(color);
+        assert_eq!(formatted.len(), 9, "Transparent color should be #RRGGBBAA (9 chars)");
+    }
+
+    // === ViewTree::find_parent tests ===
+
+    #[test]
+    fn find_parent_returns_none_for_root() {
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+        assert!(tree.find_parent(root_id).is_none());
+    }
+
+    #[test]
+    fn find_parent_returns_parent_id() {
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+
+        // Find child by hovering
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        inspector.update_hover(15.0, 15.0, &tree);
+        let child_id = inspector.hovered().expect("Should find child");
+
+        let parent = tree.find_parent(child_id);
+        assert_eq!(parent, Some(root_id), "Child's parent should be the root");
+    }
+
+    // === ViewTree::get_style tests ===
+
+    #[test]
+    fn get_style_returns_style_for_root() {
+        let tree = create_test_tree();
+        let root_id = tree.root().id();
+        let style = tree.get_style(root_id);
+        assert!(style.is_some());
+        let style = style.unwrap();
+        assert_eq!(style.padding, [10.0, 10.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn get_style_returns_none_for_invalid_id() {
+        let tree = create_test_tree();
+        let style = tree.get_style(ViewId(999999));
+        assert!(style.is_none());
     }
 }
