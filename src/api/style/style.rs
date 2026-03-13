@@ -234,6 +234,8 @@ pub struct Style {
     pub gradient_angle: f32,
     /// Whether gradient is enabled. When false, uses solid background color.
     pub gradient_enabled: bool,
+    /// Whether the simple gradient is conic (angular sweep) rather than linear.
+    pub gradient_conic: bool,
     /// Advanced gradient ID into GradientBuffer.
     ///
     /// When non-zero, overrides the simple 2-color gradient with a multi-stop
@@ -458,6 +460,7 @@ impl Style {
             gradient_end: Color::TRANSPARENT,
             gradient_angle: 0.0,
             gradient_enabled: false,
+            gradient_conic: false,
             advanced_gradient_id: 0,
             // Material defaults
             texture: TextureId::NONE,
@@ -1525,6 +1528,7 @@ impl Style {
         self.gradient_start = start;
         self.gradient_end = end;
         self.gradient_enabled = true;
+        self.gradient_conic = false;
         self
     }
 
@@ -1549,6 +1553,30 @@ impl Style {
     #[inline]
     pub fn gradient_angle_degrees(mut self, degrees: f32) -> Self {
         self.gradient_angle = degrees * std::f32::consts::PI / 180.0;
+        self
+    }
+
+    /// Sets a conic (angular/sweep) gradient from `start` to `end`.
+    ///
+    /// The gradient sweeps angularly around the element center. Use
+    /// `gradient_angle()` to offset the starting position (default: top).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Color};
+    ///
+    /// // Spinner trail: transparent → blue sweeping from top
+    /// Style::new()
+    ///     .conic_gradient(Color::TRANSPARENT, Color::from_hex(0x007AFF))
+    ///     .size(24.0, 24.0);
+    /// ```
+    #[inline]
+    pub const fn conic_gradient(mut self, start: Color, end: Color) -> Self {
+        self.gradient_start = start;
+        self.gradient_end = end;
+        self.gradient_enabled = true;
+        self.gradient_conic = true;
         self
     }
 

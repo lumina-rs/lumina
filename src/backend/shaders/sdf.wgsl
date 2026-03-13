@@ -41,7 +41,8 @@ struct QuadMaterial {
     gradient_end: vec4<f32>,
     gradient_angle: f32,
     gradient_id: u32,  // 0 = use simple gradient above, >0 = index into gradient buffer
-    _pad3a: f32, _pad3b: f32,
+    gradient_type: f32, // 0.0 = linear, 1.0 = conic
+    _pad3b: f32,
 
     // Style transforms
     skew_x: f32,
@@ -882,6 +883,14 @@ fn compute_gradient_t(local_uv: vec2<f32>, angle: f32) -> f32 {
     return clamp(dot(normalized_uv, direction), 0.0, 1.0);
 }
 
+fn compute_conic_gradient_t(local_uv: vec2<f32>, start_angle: f32) -> f32 {
+    // atan2(x, -y) gives clockwise angle from top (12 o'clock) in [-PI, PI]
+    let angle = atan2(local_uv.x, -local_uv.y);
+    // Offset by start_angle, normalize to [0, 1]
+    let TAU = 6.283185307;
+    return fract((angle - start_angle) / TAU + 0.5);
+}
+
 // Blend source over destination (standard Porter-Duff)
 fn blend_over(dst: vec4<f32>, src: vec4<f32>) -> vec4<f32> {
     let out_a = src.a + dst.a * (1.0 - src.a);
@@ -1514,9 +1523,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let gradient_color = gradient_evaluate(grad, in.local_pos, in.size);
         fill_color = blend_over(fill_color, gradient_color);
     } else if mat.gradient_start.a > 0.0 || mat.gradient_end.a > 0.0 {
-        // Simple 2-color gradient (backward compatible)
+        // Simple 2-color gradient
         let local_uv = in.local_pos / in.size; // Normalize to [-0.5, 0.5]
-        let grad_t = compute_gradient_t(local_uv, mat.gradient_angle);
+        var grad_t: f32;
+        if mat.gradient_type > 0.5 {
+            grad_t = compute_conic_gradient_t(local_uv, mat.gradient_angle);
+        } else {
+            grad_t = compute_gradient_t(local_uv, mat.gradient_angle);
+        }
         let gradient_color = mix(mat.gradient_start, mat.gradient_end, grad_t);
         fill_color = blend_over(fill_color, gradient_color);
     }

@@ -264,8 +264,14 @@ pub struct QuadMaterial {
     ///
     /// Set to 0 to use the simple 2-color gradient above.
     pub gradient_id: u32,
+    /// Simple gradient type: `0.0` = linear (default), `1.0` = conic.
+    ///
+    /// Conic gradients sweep angularly around the element center, interpolating
+    /// from `gradient_start` to `gradient_end` over a full rotation. Use
+    /// `gradient_angle` to offset the starting position.
+    pub gradient_type: f32,
     /// Padding for GPU alignment.
-    pub _pad3: [f32; 2],
+    pub _pad3: f32,
 
     // === Style Transforms ===
     /// Horizontal and vertical skew factors [x, y].
@@ -504,7 +510,8 @@ impl QuadMaterial {
         gradient_end: [0.0, 0.0, 0.0, 0.0],
         gradient_angle: 0.0,
         gradient_id: 0,
-        _pad3: [0.0; 2],
+        gradient_type: 0.0,
+        _pad3: 0.0,
         skew: [0.0, 0.0],
         distortion: 0.0,
         _pad4: 0.0,
@@ -610,6 +617,7 @@ impl QuadMaterial {
         }
         self.gradient_angle.to_bits().hash(&mut hasher);
         self.gradient_id.hash(&mut hasher);
+        self.gradient_type.to_bits().hash(&mut hasher);
         for v in &self.skew {
             v.to_bits().hash(&mut hasher);
         }
@@ -760,7 +768,25 @@ impl Material {
         self.inner.gradient_start = start.into();
         self.inner.gradient_end = end.into();
         self.inner.gradient_angle = angle_degrees.to_radians();
-        self.inner.gradient_id = 0; // Ensure simple gradient is used
+        self.inner.gradient_type = 0.0;
+        self.inner.gradient_id = 0;
+        self
+    }
+
+    /// Sets a simple 2-color conic (angular/sweep) gradient.
+    ///
+    /// The gradient sweeps angularly around the element center, interpolating
+    /// from `start` to `end` over a full rotation. Use `start_angle_degrees`
+    /// to offset the starting position (0 = top/12 o'clock, 90 = right).
+    ///
+    /// For multi-stop conic gradients with Oklab interpolation, use
+    /// [`advanced_gradient()`](Self::advanced_gradient) with [`Gradient::conic()`](crate::Gradient::conic).
+    pub fn conic_gradient(mut self, start: Color, end: Color, start_angle_degrees: f32) -> Self {
+        self.inner.gradient_start = start.into();
+        self.inner.gradient_end = end.into();
+        self.inner.gradient_angle = start_angle_degrees.to_radians();
+        self.inner.gradient_type = 1.0;
+        self.inner.gradient_id = 0;
         self
     }
 
@@ -2068,10 +2094,11 @@ mod tests {
         // Row 6: gradient_end (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, gradient_end), 96);
 
-        // Row 7: gradient_angle + gradient_id + _pad3 (16 bytes)
+        // Row 7: gradient_angle + gradient_id + gradient_type + _pad3 (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, gradient_angle), 112);
         assert_eq!(offset_of!(QuadMaterial, gradient_id), 116);
-        assert_eq!(offset_of!(QuadMaterial, _pad3), 120);
+        assert_eq!(offset_of!(QuadMaterial, gradient_type), 120);
+        assert_eq!(offset_of!(QuadMaterial, _pad3), 124);
 
         // Row 8: skew + distortion + _pad4 (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, skew), 128);

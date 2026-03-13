@@ -463,6 +463,12 @@ fn generate_animated_quads_recursive(
     // Compute effective style with animations applied (using external state)
     let mut effective_style = tree.compute_effective_style(view, state);
 
+    // Apply post-layout translation offset (from style overrides like selected_style)
+    let tx = effective_style.translation[0] * scale;
+    let ty = effective_style.translation[1] * scale;
+    let x = x + tx;
+    let y = y + ty;
+
     // Apply render transform to style
     effective_style.background.a *= opacity_mult;
     apply_opacity_to_borders(&mut effective_style, opacity_mult);
@@ -519,10 +525,11 @@ fn generate_animated_quads_recursive(
     }
 
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
+    // Translation cascades to children (like CSS transform: translate)
     let (child_x, child_y) = tree
         .get_scroll_offset_current(view.id())
-        .map(|(scroll_x, scroll_y)| (base_x + scroll_x, base_y + scroll_y))
-        .unwrap_or((base_x, base_y));
+        .map(|(scroll_x, scroll_y)| (base_x + tx + scroll_x, base_y + ty + scroll_y))
+        .unwrap_or((base_x + tx, base_y + ty));
 
     // Recurse into children with accumulated z (using base coordinates for layout)
     for child in &view.children {
@@ -632,6 +639,12 @@ fn generate_animated_clipped_quads_recursive(
 
     // Compute effective style with animations applied (using external state)
     let mut effective_style = tree.compute_effective_style(view, state);
+
+    // Apply post-layout translation offset (from style overrides like selected_style)
+    let tx = effective_style.translation[0] * scale;
+    let ty = effective_style.translation[1] * scale;
+    let x = x + tx;
+    let y = y + ty;
 
     // Apply render transform to style
     effective_style.background.a *= opacity_mult;
@@ -752,11 +765,12 @@ fn generate_animated_clipped_quads_recursive(
     };
 
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
+    // Translation cascades to children (like CSS transform: translate)
     // Interpolate between prev and current for smooth scrolling
     let (child_x, child_y) = tree
         .get_scroll_offset_interpolated(view.id(), alpha)
-        .map(|(scroll_x, scroll_y)| (base_x + scroll_x, base_y + scroll_y))
-        .unwrap_or((base_x, base_y));
+        .map(|(scroll_x, scroll_y)| (base_x + tx + scroll_x, base_y + ty + scroll_y))
+        .unwrap_or((base_x + tx, base_y + ty));
 
     // Recurse into children with accumulated z and potentially new clip rect
     for child in &view.children {
@@ -1001,6 +1015,8 @@ fn inject_interaction_effects(
         if style.gradient_enabled {
             if style.advanced_gradient_id > 0 {
                 m = m.advanced_gradient(style.advanced_gradient_id);
+            } else if style.gradient_conic {
+                m = m.conic_gradient(style.gradient_start, style.gradient_end, style.gradient_angle.to_degrees());
             } else {
                 m = m.gradient(style.gradient_start, style.gradient_end, style.gradient_angle.to_degrees());
             }
