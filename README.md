@@ -7,9 +7,11 @@
 
 ---
 
-GPU rendering, text shaping, layout, accessibility, visual effects — every UI framework solves these problems from scratch. Each team rebuilds the same hard infrastructure independently, and the result is that the hardest parts of UI get the least attention.
+Most software today ships a web browser to draw its interface. Slack, Discord, VS Code, Spotify, every game launcher — underneath, it's Chromium rendering HTML. Not because a browser engine is the right tool for a settings panel or a chat window, but because the native alternatives failed. Qt is massive and GPL-encumbered. GTK is Linux-centric. Win32 and Cocoa are platform-locked. The path of least resistance became embedding a 200MB browser runtime to put some buttons on screen.
 
-Lumina is the shared foundation. A compositor layer where the rendering is correct, the text is native, the accessibility works, and the visual output is deterministic — so framework authors can focus on what makes their projects unique.
+This happened because the hardest part of UI — GPU rendering, text shaping, visual effects, accessibility — was never properly solved as shared infrastructure. Every toolkit, every framework, every platform rebuilt these problems from scratch. The rendering layer that everyone needs was the layer nobody could reuse.
+
+Lumina is that missing layer. A GPU-accelerated compositor where the rendering is correct, the text is native, the effects are real, the accessibility works, and the output is deterministic across every platform — so frameworks and applications can stop embedding browsers and start building native UI again.
 
 | Property | What it means |
 |----------|---------------|
@@ -518,12 +520,12 @@ Dual-licensed under MIT and Apache 2.0. Use whichever suits your project.
 
 ## The Vision
 
-The Rust ecosystem proved that systems programming doesn't have to mean sacrificing safety or ergonomics. Lumina extends that proof to rendering.
+Software shouldn't need a web browser to draw its interface. The industry settled for Electron and CEF because the native rendering layer was never solved well enough to share. Lumina is that solution — type-safe rendering infrastructure that makes native UI viable on every platform again.
 
 Linux users, in particular, have long deserved better. The platform that championed open source and developer freedom shouldn't have to settle for second-class visual tooling. With projects like COSMIC proving what's possible, and the broader Rust UI community pushing forward every day, the pieces are coming together.
 
-Lumina is our contribution — type-safe rendering infrastructure, designed to be shared, focused on getting the hard parts right so others can build amazing things on top.
+Lumina is our contribution — focused on getting the hard parts right so others can build amazing things on top.
 
 ---
 
-*Type-safe rendering infrastructure. From state to pixel, the compiler has your back.*
+*Native rendering infrastructure. No browser required. From state to pixel, the compiler has your back.*
