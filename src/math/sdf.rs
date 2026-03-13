@@ -213,6 +213,80 @@ pub fn sd_line(p: [f32; 2], start: [f32; 2], end: [f32; 2], half_width: f32, cap
     }
 }
 
+/// Signed distance to a general polygon (winding number based).
+///
+/// Mirror of `sd_polygon_general` in `sdf.wgsl`. Parameters:
+/// - `p`: point relative to polygon center
+/// - `v`: slice of vertex positions (max 24 in the WGSL version)
+/// - `n`: number of active vertices (must be >= 3)
+pub fn sd_polygon_general(p: [f32; 2], v: &[[f32; 2]], n: usize) -> f32 {
+    if n < 3 {
+        return 1e10;
+    }
+
+    // Distance to closest edge (squared)
+    let dx0 = p[0] - v[0][0];
+    let dy0 = p[1] - v[0][1];
+    let mut d = dx0 * dx0 + dy0 * dy0;
+
+    // Winding number sign
+    let mut s = 1.0_f32;
+
+    let mut j = n - 1;
+    for i in 0..n {
+        // Edge from v[j] to v[i]
+        let ex = v[j][0] - v[i][0];
+        let ey = v[j][1] - v[i][1];
+        let wx = p[0] - v[i][0];
+        let wy = p[1] - v[i][1];
+
+        // Distance to edge segment
+        let dot_we = wx * ex + wy * ey;
+        let dot_ee = ex * ex + ey * ey;
+        let t = (dot_we / dot_ee).clamp(0.0, 1.0);
+        let bx = wx - ex * t;
+        let by = wy - ey * t;
+        d = d.min(bx * bx + by * by);
+
+        // Winding number contribution
+        let c0 = p[1] >= v[i][1];
+        let c1 = p[1] < v[j][1];
+        let c2 = ex * wy > ey * wx;
+        if (c0 && c1 && c2) || (!c0 && !c1 && !c2) {
+            s = -s;
+        }
+
+        j = i;
+    }
+
+    s * d.sqrt()
+}
+
+/// Signed distance to a polygon with per-vertex corner rounding.
+///
+/// Mirror of `sd_polygon_rounded` in `sdf.wgsl`. Parameters:
+/// - `p`: point relative to polygon center
+/// - `v`: slice of vertex positions
+/// - `r`: slice of per-vertex radii
+/// - `n`: number of active vertices
+pub fn sd_polygon_rounded(p: [f32; 2], v: &[[f32; 2]], r: &[f32], n: usize) -> f32 {
+    let mut base_dist = sd_polygon_general(p, v, n);
+
+    for i in 0..n {
+        if r[i] > 0.0 {
+            let dx = p[0] - v[i][0];
+            let dy = p[1] - v[i][1];
+            let to_vertex = (dx * dx + dy * dy).sqrt();
+            if to_vertex < r[i] * 2.0 {
+                let corner_dist = to_vertex - r[i];
+                base_dist = base_dist.max(corner_dist * 0.5);
+            }
+        }
+    }
+
+    base_dist
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,5 +917,187 @@ mod tests {
         assert_inside(d_inside, "degenerate line: inside circle");
         let d_outside = sd_line([10.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0);
         assert_outside(d_outside, "degenerate line: outside circle");
+    }
+
+    // ====================================================================
+    // sd_polygon_general tests
+    // ====================================================================
+
+    fn triangle() -> Vec<[f32; 2]> {
+        vec![[0.0, -50.0], [43.3, 25.0], [-43.3, 25.0]]
+    }
+
+    fn square_verts() -> Vec<[f32; 2]> {
+        vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]]
+    }
+
+    fn hexagon() -> Vec<[f32; 2]> {
+        (0..6)
+            .map(|i| {
+                let angle = i as f32 * TAU / 6.0 - FRAC_PI_2;
+                [50.0 * angle.cos(), 50.0 * angle.sin()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn polygon_triangle_center_inside() {
+        let v = triangle();
+        let d = sd_polygon_general([0.0, 0.0], &v, 3);
+        assert_inside(d, "triangle center");
+    }
+
+    #[test]
+    fn polygon_triangle_vertex_boundary() {
+        let v = triangle();
+        let d = sd_polygon_general([0.0, -50.0], &v, 3);
+        assert_boundary(d, "triangle vertex");
+    }
+
+    #[test]
+    fn polygon_triangle_edge_midpoint_boundary() {
+        let v = triangle();
+        // Midpoint of edge v0→v1
+        let mx = (v[0][0] + v[1][0]) / 2.0;
+        let my = (v[0][1] + v[1][1]) / 2.0;
+        let d = sd_polygon_general([mx, my], &v, 3);
+        assert_boundary(d, "triangle edge midpoint");
+    }
+
+    #[test]
+    fn polygon_triangle_outside() {
+        let v = triangle();
+        let d = sd_polygon_general([100.0, 0.0], &v, 3);
+        assert_outside(d, "triangle outside");
+    }
+
+    #[test]
+    fn polygon_square_center_inside() {
+        let v = square_verts();
+        let d = sd_polygon_general([0.0, 0.0], &v, 4);
+        assert_inside(d, "square center");
+    }
+
+    #[test]
+    fn polygon_square_edge_boundary() {
+        let v = square_verts();
+        let d = sd_polygon_general([50.0, 0.0], &v, 4);
+        assert_boundary(d, "square right edge");
+    }
+
+    #[test]
+    fn polygon_square_corner_boundary() {
+        let v = square_verts();
+        let d = sd_polygon_general([50.0, 50.0], &v, 4);
+        assert_boundary(d, "square corner");
+    }
+
+    #[test]
+    fn polygon_square_outside() {
+        let v = square_verts();
+        let d = sd_polygon_general([80.0, 0.0], &v, 4);
+        assert_outside(d, "square outside");
+    }
+
+    #[test]
+    fn polygon_hexagon_center_inside() {
+        let v = hexagon();
+        let d = sd_polygon_general([0.0, 0.0], &v, 6);
+        assert_inside(d, "hexagon center");
+    }
+
+    #[test]
+    fn polygon_hexagon_vertex_boundary() {
+        let v = hexagon();
+        let d = sd_polygon_general(v[0], &v, 6);
+        assert_boundary(d, "hexagon vertex");
+    }
+
+    #[test]
+    fn polygon_hexagon_outside() {
+        let v = hexagon();
+        let d = sd_polygon_general([80.0, 0.0], &v, 6);
+        assert_outside(d, "hexagon outside");
+    }
+
+    #[test]
+    fn polygon_degenerate_n_less_than_3() {
+        let v = vec![[0.0, 0.0], [10.0, 0.0]];
+        let d = sd_polygon_general([5.0, 0.0], &v, 2);
+        assert!(d > 1e9, "n<3 should return very large value, got {d}");
+    }
+
+    #[test]
+    fn polygon_winding_sign_inside_outside() {
+        // A point inside a convex polygon should be negative regardless of winding
+        let v_ccw = square_verts();
+        let d_in = sd_polygon_general([0.0, 0.0], &v_ccw, 4);
+        assert_inside(d_in, "inside CCW square");
+        let d_out = sd_polygon_general([80.0, 0.0], &v_ccw, 4);
+        assert_outside(d_out, "outside CCW square");
+
+        // CW winding
+        let v_cw: Vec<[f32; 2]> = v_ccw.iter().rev().copied().collect();
+        let d_in_cw = sd_polygon_general([0.0, 0.0], &v_cw, 4);
+        assert_inside(d_in_cw, "inside CW square");
+        let d_out_cw = sd_polygon_general([80.0, 0.0], &v_cw, 4);
+        assert_outside(d_out_cw, "outside CW square");
+    }
+
+    // ====================================================================
+    // sd_polygon_rounded tests
+    // ====================================================================
+
+    #[test]
+    fn polygon_rounded_zero_radii_matches_general() {
+        let v = triangle();
+        let r = vec![0.0; 3];
+        let points = [[0.0, 0.0], [100.0, 0.0]];
+        for p in &points {
+            let general = sd_polygon_general(*p, &v, 3);
+            let rounded = sd_polygon_rounded(*p, &v, &r, 3);
+            assert_approx(
+                rounded,
+                general,
+                0.001,
+                &format!("zero radii at ({}, {})", p[0], p[1]),
+            );
+        }
+    }
+
+    #[test]
+    fn polygon_rounded_corner_pushes_outward() {
+        let v = square_verts();
+        let r = vec![10.0; 4];
+        // Near a corner, rounding should make the distance >= general
+        let near_corner = [48.0, 48.0];
+        let general = sd_polygon_general(near_corner, &v, 4);
+        let rounded = sd_polygon_rounded(near_corner, &v, &r, 4);
+        assert!(
+            rounded >= general - 0.01,
+            "rounded >= general near corner: general={general:.4}, rounded={rounded:.4}"
+        );
+    }
+
+    #[test]
+    fn polygon_rounded_edge_midpoint_unaffected() {
+        let v = square_verts();
+        let r = vec![10.0; 4];
+        // Edge midpoint far from corners should be unaffected
+        let edge_mid = [50.0, 0.0];
+        let general = sd_polygon_general(edge_mid, &v, 4);
+        let rounded = sd_polygon_rounded(edge_mid, &v, &r, 4);
+        assert_approx(
+            rounded, general, 0.1,
+            "edge midpoint unaffected by rounding",
+        );
+    }
+
+    #[test]
+    fn polygon_rounded_center_inside() {
+        let v = square_verts();
+        let r = vec![15.0; 4];
+        let d = sd_polygon_rounded([0.0, 0.0], &v, &r, 4);
+        assert_inside(d, "rounded square center");
     }
 }

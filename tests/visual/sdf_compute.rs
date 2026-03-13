@@ -641,3 +641,218 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let tolerance = 0.1;
     assert_gpu_matches("sd_line", &gpu, &refs, tolerance);
 }
+
+// ============================================================================
+// sd_polygon_general
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PolygonCase {
+    px: f32,
+    py: f32,
+    n: i32,
+    _pad: f32,
+    verts: [f32; 48], // 24 vertices * 2 components (flat)
+}
+
+fn make_polygon_case(p: [f32; 2], vertices: &[[f32; 2]], n: usize) -> PolygonCase {
+    let mut verts = [0.0f32; 48];
+    for (i, v) in vertices.iter().enumerate().take(24) {
+        verts[i * 2] = v[0];
+        verts[i * 2 + 1] = v[1];
+    }
+    PolygonCase {
+        px: p[0],
+        py: p[1],
+        n: n as i32,
+        _pad: 0.0,
+        verts,
+    }
+}
+
+fn build_polygon_cases() -> (Vec<PolygonCase>, Vec<f32>) {
+    let triangle: Vec<[f32; 2]> = vec![[0.0, -50.0], [43.3, 25.0], [-43.3, 25.0]];
+    let square: Vec<[f32; 2]> = vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
+    let hexagon: Vec<[f32; 2]> = (0..6)
+        .map(|i| {
+            let angle = i as f32 * TAU / 6.0 - FRAC_PI_2;
+            [50.0 * angle.cos(), 50.0 * angle.sin()]
+        })
+        .collect();
+
+    let mut cases = Vec::new();
+
+    // Triangle
+    cases.push(make_polygon_case([0.0, 0.0], &triangle, 3)); // center inside
+    cases.push(make_polygon_case([0.0, -50.0], &triangle, 3)); // vertex boundary
+    let mx = (triangle[0][0] + triangle[1][0]) / 2.0;
+    let my = (triangle[0][1] + triangle[1][1]) / 2.0;
+    cases.push(make_polygon_case([mx, my], &triangle, 3)); // edge midpoint
+    cases.push(make_polygon_case([100.0, 0.0], &triangle, 3)); // outside
+
+    // Square
+    cases.push(make_polygon_case([0.0, 0.0], &square, 4)); // center
+    cases.push(make_polygon_case([50.0, 0.0], &square, 4)); // edge boundary
+    cases.push(make_polygon_case([50.0, 50.0], &square, 4)); // corner
+    cases.push(make_polygon_case([80.0, 0.0], &square, 4)); // outside
+    cases.push(make_polygon_case([25.0, 25.0], &square, 4)); // inside
+
+    // Hexagon
+    cases.push(make_polygon_case([0.0, 0.0], &hexagon, 6)); // center
+    cases.push(make_polygon_case(hexagon[0], &hexagon, 6)); // vertex
+    cases.push(make_polygon_case([80.0, 0.0], &hexagon, 6)); // outside
+
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| {
+            let mut v = Vec::new();
+            for i in 0..c.n as usize {
+                v.push([c.verts[i * 2], c.verts[i * 2 + 1]]);
+            }
+            reference::sd_polygon_general([c.px, c.py], &v, c.n as usize)
+        })
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_sd_polygon_general_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_polygon_cases();
+    let fns = extract_fn(SDF_WGSL, "sd_polygon_general");
+    let shader = format!(
+        r#"
+struct PolygonCase {{ px: f32, py: f32, n: i32, _pad: f32, verts: array<f32, 48>, }};
+@group(0) @binding(0) var<storage, read> cases: array<PolygonCase>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fns}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    var v: array<vec2<f32>, 24>;
+    for (var j = 0u; j < 24u; j++) {{
+        v[j] = vec2<f32>(c.verts[j * 2u], c.verts[j * 2u + 1u]);
+    }}
+    results[i] = sd_polygon_general(vec2<f32>(c.px, c.py), v, c.n);
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    assert_gpu_matches("sd_polygon_general", &gpu, &refs, 0.01);
+}
+
+// ============================================================================
+// sd_polygon_rounded
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PolygonRoundedCase {
+    px: f32,
+    py: f32,
+    n: i32,
+    _pad: f32,
+    verts: [f32; 48],
+    radii: [f32; 24],
+}
+
+fn make_polygon_rounded_case(
+    p: [f32; 2],
+    vertices: &[[f32; 2]],
+    radii: &[f32],
+    n: usize,
+) -> PolygonRoundedCase {
+    let mut verts = [0.0f32; 48];
+    let mut r = [0.0f32; 24];
+    for (i, v) in vertices.iter().enumerate().take(24) {
+        verts[i * 2] = v[0];
+        verts[i * 2 + 1] = v[1];
+    }
+    for (i, &rv) in radii.iter().enumerate().take(24) {
+        r[i] = rv;
+    }
+    PolygonRoundedCase {
+        px: p[0],
+        py: p[1],
+        n: n as i32,
+        _pad: 0.0,
+        verts,
+        radii: r,
+    }
+}
+
+fn build_polygon_rounded_cases() -> (Vec<PolygonRoundedCase>, Vec<f32>) {
+    let square: Vec<[f32; 2]> = vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
+    let triangle: Vec<[f32; 2]> = vec![[0.0, -50.0], [43.3, 25.0], [-43.3, 25.0]];
+
+    let mut cases = Vec::new();
+
+    // Zero radii (should match sd_polygon_general)
+    cases.push(make_polygon_rounded_case([0.0, 0.0], &square, &[0.0; 4], 4));
+    cases.push(make_polygon_rounded_case([50.0, 0.0], &square, &[0.0; 4], 4));
+    cases.push(make_polygon_rounded_case([80.0, 0.0], &square, &[0.0; 4], 4));
+
+    // With rounding
+    cases.push(make_polygon_rounded_case([0.0, 0.0], &square, &[10.0; 4], 4)); // center
+    cases.push(make_polygon_rounded_case([50.0, 0.0], &square, &[10.0; 4], 4)); // edge mid
+    cases.push(make_polygon_rounded_case([48.0, 48.0], &square, &[10.0; 4], 4)); // near corner
+    cases.push(make_polygon_rounded_case([80.0, 0.0], &square, &[10.0; 4], 4)); // outside
+
+    // Triangle with rounding
+    cases.push(make_polygon_rounded_case([0.0, 0.0], &triangle, &[8.0; 3], 3));
+    cases.push(make_polygon_rounded_case([0.0, -50.0], &triangle, &[8.0; 3], 3)); // vertex
+
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| {
+            let mut v = Vec::new();
+            let mut r = Vec::new();
+            for i in 0..c.n as usize {
+                v.push([c.verts[i * 2], c.verts[i * 2 + 1]]);
+                r.push(c.radii[i]);
+            }
+            reference::sd_polygon_rounded([c.px, c.py], &v, &r, c.n as usize)
+        })
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_sd_polygon_rounded_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_polygon_rounded_cases();
+    // sd_polygon_rounded calls sd_polygon_general, so extract both
+    let fn_pg = extract_fn(SDF_WGSL, "sd_polygon_general");
+    let fn_pr = extract_fn(SDF_WGSL, "sd_polygon_rounded");
+    let shader = format!(
+        r#"
+struct Case {{ px: f32, py: f32, n: i32, _pad: f32, verts: array<f32, 48>, radii: array<f32, 24>, }};
+@group(0) @binding(0) var<storage, read> cases: array<Case>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fn_pg}
+{fn_pr}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    var v: array<vec2<f32>, 24>;
+    for (var j = 0u; j < 24u; j++) {{
+        v[j] = vec2<f32>(c.verts[j * 2u], c.verts[j * 2u + 1u]);
+    }}
+    var r: array<f32, 24>;
+    for (var j = 0u; j < 24u; j++) {{
+        r[j] = c.radii[j];
+    }}
+    results[i] = sd_polygon_rounded(vec2<f32>(c.px, c.py), v, r, c.n);
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    assert_gpu_matches("sd_polygon_rounded", &gpu, &refs, 0.01);
+}
