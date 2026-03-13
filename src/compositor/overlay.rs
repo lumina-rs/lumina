@@ -134,6 +134,7 @@ impl OverlayCompositor {
             quads,
             Some(Color::TRANSPARENT),
             time,
+            None,
         )?;
         Ok(&self.ui_view)
     }

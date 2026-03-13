@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use crate::backend::buffers::QuadInstance;
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
+use crate::backend::textures::TextureManager;
 use crate::compositor::{Compositor, CompositorBuilder, RttComposite};
 use crate::layout::InteractionContext;
 #[cfg(feature = "text")]
@@ -156,6 +157,7 @@ pub struct HeadlessContext {
     device: std::sync::Arc<wgpu::Device>,
     queue: std::sync::Arc<wgpu::Queue>,
     compositor: Compositor,
+    textures: TextureManager,
     render_target: RenderTarget,
     width: u32,
     height: u32,
@@ -249,11 +251,14 @@ impl HeadlessContext {
         }
 
         let compositor = builder.build(device.clone(), queue.clone(), config.format)?;
+        let textures = TextureManager::new(&device);
+        tracing::debug!(width = config.width, height = config.height, "Headless TextureManager created");
 
         Ok(Self {
             device,
             queue,
             compositor,
+            textures,
             render_target,
             width: config.width,
             height: config.height,
@@ -317,6 +322,7 @@ impl HeadlessContext {
             instances,
             clear,
             time,
+            Some(&self.textures),
         ) {
             tracing::error!(error = %e, "Headless render failed");
         }
@@ -552,6 +558,49 @@ impl HeadlessContext {
         self.compositor.texture_bind_group_layout()
     }
 
+    /// Returns a reference to the texture manager.
+    ///
+    /// Use this for passing textures to rendering methods or inspecting
+    /// loaded textures.
+    pub fn textures(&self) -> &TextureManager {
+        &self.textures
+    }
+
+    /// Loads an SVG image as a GPU texture.
+    ///
+    /// Rasterizes the SVG at the given `width` × `height` (logical pixels),
+    /// scaled by `scale_factor` for HiDPI. Returns a [`TextureId`] for use
+    /// in materials and template rendering.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let icon_id = ctx.load_svg_texture(svg_bytes, 16, 16, 2.0, Some("icon"))?
+    ///     .expect("SVG rasterization failed");
+    /// ```
+    #[cfg(feature = "svg")]
+    pub fn load_svg_texture(
+        &mut self,
+        svg_data: &[u8],
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+        label: Option<&str>,
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
+        tracing::debug!(width, height, scale_factor, label, "HeadlessContext loading SVG texture");
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(self.textures.load_svg(
+            &self.device,
+            &self.queue,
+            layout,
+            svg_data,
+            width,
+            height,
+            scale_factor,
+            label,
+        ))
+    }
+
     /// Clears the render target to a solid color.
     pub fn clear(&mut self, color: wgpu::Color) {
         let mut encoder = self
@@ -682,6 +731,7 @@ impl HeadlessContext {
             &rtt_composites,
             clear,
             0.0,
+            Some(&self.textures),
         ) {
             tracing::error!(error = %e, "Headless ViewTree render failed");
         }
@@ -872,7 +922,7 @@ impl HeadlessContext {
                 clear_color,
                 time: 0.0,
                 texture: None,
-                textures: None,
+                textures: Some(&self.textures),
                 cursor: None,
                 rtt_composites: rtt_refs,
             },

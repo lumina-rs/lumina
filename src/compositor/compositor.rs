@@ -1615,6 +1615,7 @@ impl Compositor {
         quads: &[QuadInstance],
         clear_color: Option<Color>,
         time: f32,
+        textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_to_view", quads = quads.len()).entered();
         let (width, height) = self.state.physical_size;
@@ -1980,6 +1981,7 @@ impl Compositor {
                             frame_uniforms_offset,
                             [width as f32, height as f32],
                             first_batch,
+                            textures,
                         )?;
                         first_batch = false;
                     }
@@ -2179,6 +2181,7 @@ impl Compositor {
         rtt_composites: &[RttComposite],
         clear_color: Option<Color>,
         time: f32,
+        textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_to_view_with_rtt", quads = quads.len(), rtt_composites = rtt_composites.len()).entered();
         // Inject RTT composites as TextureQuad batches into the sorted render data
@@ -2188,7 +2191,7 @@ impl Compositor {
         }
 
         // Render using the standard method (which will pick up pending_rtt_composites)
-        self.render_to_view(encoder, target, quads, clear_color, time)
+        self.render_to_view(encoder, target, quads, clear_color, time, textures)
     }
 
     /// Renders a range of quads to a view (helper for render_to_view unified batching).
@@ -2204,6 +2207,7 @@ impl Compositor {
         frame_uniforms_offset: u32,
         viewport_size: [f32; 2],
         is_first: bool,
+        textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         if count == 0 {
             return Ok(());
@@ -2244,12 +2248,21 @@ impl Compositor {
         );
 
         render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-        render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
         render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
         render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
         render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
+
+        crate::compositor::texture_batching::draw_textured_instances(
+            &mut render_pass,
+            &self.state.scaled_quad_buffer,
+            start,
+            count,
+            &resources.materials,
+            textures,
+            None,
+            resources.sdf_pipeline.dummy_texture_bind_group(),
+        );
 
         Ok(())
     }
@@ -3277,7 +3290,7 @@ impl Compositor {
             label: Some("Lumina Overlay Encoder"),
         });
 
-        self.render_to_view(&mut encoder, target, quads, clear_color, time)?;
+        self.render_to_view(&mut encoder, target, quads, clear_color, time, None)?;
 
         queue.submit(std::iter::once(encoder.finish()));
 
@@ -4000,6 +4013,7 @@ impl Compositor {
                         frame_uniforms_offset,
                         [width as f32, height as f32],
                         first_batch,
+                        None, // No textures for RTT sub-rendering
                     )?;
                     first_batch = false;
                 }
