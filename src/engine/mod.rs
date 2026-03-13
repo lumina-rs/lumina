@@ -353,7 +353,9 @@ impl Engine {
     #[inline]
     pub fn tick_animations(&self, state: &mut crate::layout::InteractionContext) -> bool {
         let dt = self.tick_rate.as_secs_f32();
-        state.update_animations(dt)
+        let timers_active = state.tick_timers(dt);
+        let animations_active = state.update_animations(dt);
+        timers_active || animations_active
     }
 }
 
