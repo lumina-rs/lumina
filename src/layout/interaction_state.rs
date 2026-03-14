@@ -94,6 +94,14 @@ pub struct InteractionContext {
 
     /// Timer manager for deferred callbacks (hover delays, auto-dismiss, etc.).
     timers: TimerManager,
+
+    /// View currently under a valid drag hover (by stable key).
+    /// Set when a drag operation is active and the cursor is over a valid drop target.
+    drag_over: Option<Cow<'static, str>>,
+
+    /// Cursor override during drag operations.
+    /// When set, this takes precedence over the view's cursor style.
+    cursor_override: Option<crate::api::CursorStyle>,
 }
 
 impl Default for InteractionContext {
@@ -121,6 +129,8 @@ impl InteractionContext {
             ripples: HashMap::new(),
             reveals: HashMap::new(),
             timers: TimerManager::new(),
+            drag_over: None,
+            cursor_override: None,
         }
     }
 
@@ -136,6 +146,8 @@ impl InteractionContext {
         self.ripples.clear();
         self.reveals.clear();
         self.timers.clear();
+        self.drag_over = None;
+        self.cursor_override = None;
     }
 
     // =========================================================================
@@ -248,6 +260,53 @@ impl InteractionContext {
         self.pressed
             .iter()
             .filter_map(|key| tree.find_view_by_key(key))
+    }
+
+    // =========================================================================
+    // Drag Over State
+    // =========================================================================
+
+    /// Sets the view currently under a valid drag hover.
+    ///
+    /// Called by the drag system when the cursor enters/leaves a valid drop target
+    /// during an active drag operation. Pass `None` to clear.
+    pub fn set_drag_over(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
+        self.drag_over = key.map(Into::into);
+    }
+
+    /// Returns the stable key of the view under drag hover, if any.
+    #[must_use]
+    pub fn drag_over(&self) -> Option<&str> {
+        self.drag_over.as_deref()
+    }
+
+    /// Checks if a view is currently under drag hover.
+    #[must_use]
+    pub fn is_drag_over(&self, key: &str) -> bool {
+        self.drag_over.as_deref() == Some(key)
+    }
+
+    // =========================================================================
+    // Cursor Override
+    // =========================================================================
+
+    /// Sets a cursor override that takes precedence over the hovered view's cursor.
+    ///
+    /// Used during drag operations to show `Grabbing`, `NoDrop`, `Copy`, etc.
+    /// Pass `None` to clear the override and restore normal cursor behavior.
+    pub fn set_cursor(&mut self, cursor: crate::api::CursorStyle) {
+        self.cursor_override = Some(cursor);
+    }
+
+    /// Clears any cursor override.
+    pub fn clear_cursor_override(&mut self) {
+        self.cursor_override = None;
+    }
+
+    /// Returns the cursor override, if any.
+    #[must_use]
+    pub fn cursor_override(&self) -> Option<crate::api::CursorStyle> {
+        self.cursor_override
     }
 
     // =========================================================================

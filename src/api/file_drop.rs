@@ -1,16 +1,19 @@
-//! Drag and drop support for file handling.
+//! OS-level file drop handling.
 //!
-//! This module provides a state machine for handling file drag and drop operations
-//! from the operating system. It integrates with winit's drag and drop events.
+//! This module provides a state machine for handling file drag-and-drop operations
+//! from the operating system (e.g., dragging files from the desktop into the app window).
+//! It integrates with winit's drag and drop events.
+//!
+//! For internal view-to-view drag and drop, see [`super::drag`].
 //!
 //! # Example
 //!
 //! ```rust
-//! use lumina::{DragDropHandler, DragState};
+//! use lumina::{FileDropHandler, FileDropState};
 //! use std::path::PathBuf;
 //!
 //! // Create a handler that accepts image files
-//! let mut handler = DragDropHandler::new()
+//! let mut handler = FileDropHandler::new()
 //!     .accept_extensions(&["png", "jpg", "jpeg", "gif"]);
 //!
 //! // In your event loop, forward winit drag events:
@@ -41,7 +44,7 @@ pub type FileFilter = Box<dyn Fn(&PathBuf) -> bool + Send + Sync>;
 /// - `Dropped` -> `None` (after files are taken via `take_dropped()`)
 #[derive(Debug, Clone)]
 #[derive(Default)]
-pub enum DragState {
+pub enum FileDropState {
     /// No drag operation in progress.
     #[default]
     None,
@@ -61,7 +64,7 @@ pub enum DragState {
     },
 }
 
-impl DragState {
+impl FileDropState {
     /// Check if this is the `None` state.
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
@@ -107,14 +110,14 @@ impl DragState {
 /// You can filter which files are accepted:
 ///
 /// ```rust
-/// use lumina::DragDropHandler;
+/// use lumina::FileDropHandler;
 ///
 /// // Accept only specific extensions
-/// let handler = DragDropHandler::new()
+/// let handler = FileDropHandler::new()
 ///     .accept_extensions(&["png", "jpg"]);
 ///
 /// // Or use a custom filter
-/// let handler = DragDropHandler::new()
+/// let handler = FileDropHandler::new()
 ///     .filter(|path| {
 ///         path.file_name()
 ///             .and_then(|n| n.to_str())
@@ -122,16 +125,16 @@ impl DragState {
 ///             .unwrap_or(false)
 ///     });
 /// ```
-pub struct DragDropHandler {
-    state: DragState,
+pub struct FileDropHandler {
+    state: FileDropState,
     accept_filter: Option<FileFilter>,
 }
 
-impl DragDropHandler {
+impl FileDropHandler {
     /// Create a new drag and drop handler that accepts all files.
     pub fn new() -> Self {
         Self {
-            state: DragState::None,
+            state: FileDropState::None,
             accept_filter: None,
         }
     }
@@ -154,9 +157,9 @@ impl DragDropHandler {
     /// # Example
     ///
     /// ```rust
-    /// use lumina::DragDropHandler;
+    /// use lumina::FileDropHandler;
     ///
-    /// let handler = DragDropHandler::new()
+    /// let handler = FileDropHandler::new()
     ///     .accept_extensions(&["png", "jpg", "jpeg", "gif"]);
     /// ```
     pub fn accept_extensions(self, extensions: &[&'static str]) -> Self {
@@ -186,7 +189,7 @@ impl DragDropHandler {
     pub fn on_hover(&mut self, x: f32, y: f32, paths: Vec<PathBuf>) {
         let filtered = self.filter_paths(paths);
         if !filtered.is_empty() {
-            self.state = DragState::Hovering {
+            self.state = FileDropState::Hovering {
                 position: (x, y),
                 paths: filtered,
             };
@@ -197,7 +200,7 @@ impl DragDropHandler {
     ///
     /// Typically connected to `WindowEvent::HoveredFileCancelled` from winit.
     pub fn on_leave(&mut self) {
-        self.state = DragState::None;
+        self.state = FileDropState::None;
     }
 
     /// Called when files are dropped on the window.
@@ -206,7 +209,7 @@ impl DragDropHandler {
     pub fn on_drop(&mut self, x: f32, y: f32, paths: Vec<PathBuf>) {
         let filtered = self.filter_paths(paths);
         if !filtered.is_empty() {
-            self.state = DragState::Dropped {
+            self.state = FileDropState::Dropped {
                 position: (x, y),
                 paths: filtered,
             };
@@ -215,11 +218,11 @@ impl DragDropHandler {
 
     /// Reset to the None state.
     pub fn reset(&mut self) {
-        self.state = DragState::None;
+        self.state = FileDropState::None;
     }
 
     /// Get the current drag state.
-    pub fn state(&self) -> &DragState {
+    pub fn state(&self) -> &FileDropState {
         &self.state
     }
 
@@ -227,9 +230,9 @@ impl DragDropHandler {
     ///
     /// Returns the drop position and paths if files were dropped.
     pub fn take_dropped(&mut self) -> Option<(f32, f32, Vec<PathBuf>)> {
-        if let DragState::Dropped { position, paths } = &self.state {
+        if let FileDropState::Dropped { position, paths } = &self.state {
             let result = Some((position.0, position.1, paths.clone()));
-            self.state = DragState::None;
+            self.state = FileDropState::None;
             result
         } else {
             None
@@ -248,7 +251,7 @@ impl DragDropHandler {
 
     /// Get the current hover position, if hovering.
     pub fn hover_position(&self) -> Option<(f32, f32)> {
-        if let DragState::Hovering { position, .. } = &self.state {
+        if let FileDropState::Hovering { position, .. } = &self.state {
             Some(*position)
         } else {
             None
@@ -257,7 +260,7 @@ impl DragDropHandler {
 
     /// Get the paths currently being hovered, if any.
     pub fn hover_paths(&self) -> Option<&[PathBuf]> {
-        if let DragState::Hovering { paths, .. } = &self.state {
+        if let FileDropState::Hovering { paths, .. } = &self.state {
             Some(paths)
         } else {
             None
@@ -268,7 +271,7 @@ impl DragDropHandler {
     ///
     /// Useful for implementing drop zone highlighting.
     pub fn is_hovering_at(&self, x: f32, y: f32, width: f32, height: f32) -> bool {
-        if let DragState::Hovering { position, .. } = &self.state {
+        if let FileDropState::Hovering { position, .. } = &self.state {
             position.0 >= x
                 && position.0 < x + width
                 && position.1 >= y
@@ -286,15 +289,15 @@ impl DragDropHandler {
     }
 }
 
-impl Default for DragDropHandler {
+impl Default for FileDropHandler {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl std::fmt::Debug for DragDropHandler {
+impl std::fmt::Debug for FileDropHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DragDropHandler")
+        f.debug_struct("FileDropHandler")
             .field("state", &self.state)
             .field("has_filter", &self.accept_filter.is_some())
             .finish()
@@ -306,11 +309,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    // DragState tests
+    // FileDropState tests
 
     #[test]
     fn test_drag_state_none_default() {
-        let state = DragState::default();
+        let state = FileDropState::default();
         assert!(state.is_none());
         assert!(!state.is_hovering());
         assert!(!state.is_dropped());
@@ -318,14 +321,14 @@ mod tests {
 
     #[test]
     fn test_drag_state_none_has_no_position() {
-        let state = DragState::None;
+        let state = FileDropState::None;
         assert!(state.position().is_none());
         assert!(state.paths().is_none());
     }
 
     #[test]
     fn test_drag_state_hovering() {
-        let state = DragState::Hovering {
+        let state = FileDropState::Hovering {
             position: (100.0, 200.0),
             paths: vec![PathBuf::from("/test/file.txt")],
         };
@@ -338,7 +341,7 @@ mod tests {
 
     #[test]
     fn test_drag_state_dropped() {
-        let state = DragState::Dropped {
+        let state = FileDropState::Dropped {
             position: (150.0, 250.0),
             paths: vec![
                 PathBuf::from("/test/file1.txt"),
@@ -352,11 +355,11 @@ mod tests {
         assert_eq!(state.paths().unwrap().len(), 2);
     }
 
-    // DragDropHandler tests
+    // FileDropHandler tests
 
     #[test]
     fn test_handler_new() {
-        let handler = DragDropHandler::new();
+        let handler = FileDropHandler::new();
         assert!(handler.state().is_none());
         assert!(!handler.is_hovering());
         assert!(!handler.is_dropped());
@@ -364,13 +367,13 @@ mod tests {
 
     #[test]
     fn test_handler_default() {
-        let handler = DragDropHandler::default();
+        let handler = FileDropHandler::default();
         assert!(handler.state().is_none());
     }
 
     #[test]
     fn test_handler_on_hover() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
         handler.on_hover(50.0, 75.0, vec![PathBuf::from("/test/file.txt")]);
 
         assert!(handler.is_hovering());
@@ -380,7 +383,7 @@ mod tests {
 
     #[test]
     fn test_handler_on_leave() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
         handler.on_hover(50.0, 75.0, vec![PathBuf::from("/test/file.txt")]);
         assert!(handler.is_hovering());
 
@@ -391,7 +394,7 @@ mod tests {
 
     #[test]
     fn test_handler_on_drop() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
         handler.on_drop(100.0, 150.0, vec![PathBuf::from("/test/file.txt")]);
 
         assert!(handler.is_dropped());
@@ -400,7 +403,7 @@ mod tests {
 
     #[test]
     fn test_handler_take_dropped() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
         handler.on_drop(
             100.0,
             150.0,
@@ -424,7 +427,7 @@ mod tests {
 
     #[test]
     fn test_handler_take_dropped_when_not_dropped() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
         handler.on_hover(50.0, 75.0, vec![PathBuf::from("/test/file.txt")]);
 
         assert!(handler.take_dropped().is_none());
@@ -432,7 +435,7 @@ mod tests {
 
     #[test]
     fn test_handler_reset() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
         handler.on_drop(100.0, 150.0, vec![PathBuf::from("/test/file.txt")]);
         assert!(handler.is_dropped());
 
@@ -442,7 +445,7 @@ mod tests {
 
     #[test]
     fn test_handler_is_hovering_at() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
 
         // Not hovering initially
         assert!(!handler.is_hovering_at(0.0, 0.0, 100.0, 100.0));
@@ -463,7 +466,7 @@ mod tests {
 
     #[test]
     fn test_handler_filter_all_accepted() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
         handler.on_hover(
             50.0,
             75.0,
@@ -479,7 +482,7 @@ mod tests {
 
     #[test]
     fn test_handler_accept_extensions() {
-        let mut handler = DragDropHandler::new().accept_extensions(&["png", "jpg"]);
+        let mut handler = FileDropHandler::new().accept_extensions(&["png", "jpg"]);
 
         handler.on_hover(
             50.0,
@@ -502,7 +505,7 @@ mod tests {
 
     #[test]
     fn test_handler_accept_extensions_case_insensitive() {
-        let mut handler = DragDropHandler::new().accept_extensions(&["png"]);
+        let mut handler = FileDropHandler::new().accept_extensions(&["png"]);
 
         handler.on_hover(
             50.0,
@@ -520,7 +523,7 @@ mod tests {
     #[test]
     fn test_handler_filter_custom() {
         let mut handler =
-            DragDropHandler::new().filter(|path| path.to_string_lossy().contains("keep"));
+            FileDropHandler::new().filter(|path| path.to_string_lossy().contains("keep"));
 
         handler.on_hover(
             50.0,
@@ -539,7 +542,7 @@ mod tests {
 
     #[test]
     fn test_handler_filter_rejects_all() {
-        let mut handler = DragDropHandler::new().accept_extensions(&["nonexistent"]);
+        let mut handler = FileDropHandler::new().accept_extensions(&["nonexistent"]);
 
         handler.on_hover(
             50.0,
@@ -556,7 +559,7 @@ mod tests {
 
     #[test]
     fn test_handler_filter_applies_to_drop() {
-        let mut handler = DragDropHandler::new().accept_extensions(&["png"]);
+        let mut handler = FileDropHandler::new().accept_extensions(&["png"]);
 
         handler.on_drop(
             100.0,
@@ -577,7 +580,7 @@ mod tests {
 
     #[test]
     fn test_handler_empty_paths_not_accepted() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
 
         handler.on_hover(50.0, 75.0, vec![]);
         assert!(handler.state().is_none());
@@ -590,16 +593,16 @@ mod tests {
 
     #[test]
     fn test_handler_debug() {
-        let handler = DragDropHandler::new();
+        let handler = FileDropHandler::new();
         let debug_str = format!("{:?}", handler);
-        assert!(debug_str.contains("DragDropHandler"));
+        assert!(debug_str.contains("FileDropHandler"));
         assert!(debug_str.contains("state"));
         assert!(debug_str.contains("has_filter"));
     }
 
     #[test]
     fn test_handler_debug_with_filter() {
-        let handler = DragDropHandler::new().accept_extensions(&["png"]);
+        let handler = FileDropHandler::new().accept_extensions(&["png"]);
         let debug_str = format!("{:?}", handler);
         assert!(debug_str.contains("has_filter"));
     }
@@ -608,7 +611,7 @@ mod tests {
 
     #[test]
     fn test_state_transitions() {
-        let mut handler = DragDropHandler::new();
+        let mut handler = FileDropHandler::new();
 
         // None -> Hovering
         assert!(handler.state().is_none());

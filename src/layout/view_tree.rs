@@ -109,6 +109,8 @@ pub struct ViewTree {
     pub(super) pointer_down_time: Instant,
     /// View that has captured all pointer events (for drag operations)
     pub(super) captured_view: Option<ViewId>,
+    /// Active drag-and-drop interaction, if any.
+    pub(super) drag_interaction: Option<super::drag::DragInteraction>,
     /// Bitmask of currently held mouse buttons (bit 0 = left, 1 = right, 2 = middle)
     pub(super) buttons_down: u8,
 
@@ -186,6 +188,7 @@ impl ViewTree {
             pointer_down_view: None,
             pointer_down_time: now,
             captured_view: None,
+            drag_interaction: None,
             buttons_down: 0,
             // Render transform
             render_transform: None,
@@ -290,13 +293,25 @@ impl ViewTree {
     ///
     /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
     pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
-        // Preserve captured_view and pointer_down_view by key across rebuilds
+        // Preserve captured_view, pointer_down_view, and drag_interaction by key across rebuilds
         let old_key_to_id = std::mem::take(&mut self.key_to_id);
         let old_captured_key = self
             .captured_view
             .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
         let old_down_key = self
             .pointer_down_view
+            .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
+
+        // Build a ViewId remap closure for drag interaction
+        // We need to save old→key mappings before clearing
+        let drag_source_key = self
+            .drag_interaction
+            .as_ref()
+            .and_then(|di| Self::find_key_for_id(&old_key_to_id, di.source_id()));
+        let drag_target_key = self
+            .drag_interaction
+            .as_ref()
+            .and_then(|di| di.current_target_id())
             .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
 
         // Clear transient state (ViewIds are about to become invalid)
@@ -317,6 +332,33 @@ impl ViewTree {
             && let Some(&new_id) = self.key_to_id.get(key)
         {
             self.pointer_down_view = Some(new_id);
+        }
+
+        // Remap ViewIds in the active drag interaction
+        if let Some(ref mut drag) = self.drag_interaction {
+            let new_key_to_id = &self.key_to_id;
+            let source_key = drag_source_key.clone();
+            let target_key = drag_target_key.clone();
+            drag.remap_view_ids(|old_id| {
+                // Try source first
+                if let Some(ref key) = source_key {
+                    if let Some(&new_id) = new_key_to_id.get(key) {
+                        if Self::find_key_for_id(&old_key_to_id, old_id).as_ref() == Some(key) {
+                            return Some(new_id);
+                        }
+                    }
+                }
+                // Try target
+                if let Some(ref key) = target_key {
+                    if let Some(&new_id) = new_key_to_id.get(key) {
+                        if Self::find_key_for_id(&old_key_to_id, old_id).as_ref() == Some(key) {
+                            return Some(new_id);
+                        }
+                    }
+                }
+                // View disappeared
+                None
+            });
         }
 
         Ok(())
@@ -1665,6 +1707,15 @@ impl ViewTree {
             if let Some(disabled) = &interactive.disabled {
                 style = style.apply_override(disabled, anim_state.disabled.position());
             }
+        }
+
+        // Apply drag_over_style when a valid drag is hovering over this drop target
+        if let Some(key) = view.get_key()
+            && state.is_drag_over(key)
+            && let Some(dc) = view.drag_config()
+            && let Some(ref drag_over_style) = dc.drag_over_style
+        {
+            style = style.apply_override(drag_over_style, 1.0);
         }
 
         style

@@ -2863,3 +2863,699 @@ fn view_alpha_mask_convenience_method() {
     assert_eq!(view.style.alpha_mask, Some(Shape::Ellipse));
     assert!((view.style.alpha_mask_feather - 6.0).abs() < f32::EPSILON);
 }
+
+// ==========================================================================
+// Drag and Drop Integration Tests
+// ==========================================================================
+
+mod drag_drop_tests {
+    use super::*;
+    use crate::api::drag::{accepts, DragData, DragState};
+    use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
+    use crate::api::shortcuts::Key;
+    use crate::api::StyleOverride;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn make_pointer_event(x: f32, y: f32) -> PointerEvent {
+        PointerEvent {
+            x,
+            y,
+            local_x: x,
+            local_y: y,
+            button: 0,
+            click_count: 1,
+            pointer_type: PointerType::Mouse,
+            modifiers: Modifiers::default(),
+            buttons_down: 1,
+            view_width: 0.0,
+            view_height: 0.0,
+            parent_width: 0.0,
+            parent_height: 0.0,
+        }
+    }
+
+    fn build_drag_test_tree() -> (ViewTree, InteractionContext) {
+        // Layout:
+        // [0,0 - 200,100]  Container (row)
+        //   [0,0 - 100,100]   Source (draggable)
+        //   [100,0 - 200,100]  Target (drop target)
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            });
+
+        let target = View::new()
+            .key("target")
+            .drop_target(accepts::<u32>())
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s
+            });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 100.0.into();
+                s.flex_direction = crate::api::FlexDirection::Row;
+                s
+            })
+            .children([source, target]);
+
+        let mut tree = ViewTree::new(root).expect("failed to create view tree");
+        tree.compute_layout(200.0, 100.0).unwrap();
+        let state = InteractionContext::new();
+        (tree, state)
+    }
+
+    #[test]
+    fn drag_phase_idle_by_default() {
+        let (tree, _state) = build_drag_test_tree();
+        assert_eq!(tree.drag_phase(), DragState::Idle);
+    }
+
+    #[test]
+    fn pointer_down_on_draggable_starts_pending() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Pointer down on source (50, 50 is center of source)
+        let event = make_pointer_event(50.0, 50.0);
+        tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
+
+        assert_eq!(tree.drag_phase(), DragState::Pending);
+        assert!(tree.captured_view.is_some());
+    }
+
+    #[test]
+    fn small_move_stays_pending() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        // Move 2px — below 5px threshold
+        tree.handle_pointer_event(&mut state, make_pointer_event(52.0, 50.0), PointerEventKind::Move);
+
+        assert_eq!(tree.drag_phase(), DragState::Pending);
+    }
+
+    #[test]
+    fn move_past_threshold_activates() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        // Move 6px — past threshold
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+
+        assert_eq!(tree.drag_phase(), DragState::Active);
+    }
+
+    #[test]
+    fn move_over_target_sets_drag_over() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Start drag
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+
+        // Move over target (center at 150, 50)
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+
+        assert!(state.is_drag_over("target"));
+    }
+
+    #[test]
+    fn move_off_target_clears_drag_over() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Start drag and enter target
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        assert!(state.is_drag_over("target"));
+
+        // Move back to source area (but source is the captured view, so no drop target)
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Move);
+
+        assert!(state.drag_over().is_none());
+    }
+
+    #[test]
+    fn drop_on_valid_target_fires_callback() {
+        let dropped = Rc::new(Cell::new(false));
+        let dropped_value = Rc::new(Cell::new(0u32));
+        let dropped_clone = dropped.clone();
+        let value_clone = dropped_value.clone();
+
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let target = View::new()
+            .key("target")
+            .drop_target(accepts::<u32>())
+            .on_drop(move |data, _x, _y| {
+                dropped_clone.set(true);
+                if let Some(v) = data.get::<u32>() {
+                    value_clone.set(*v);
+                }
+                EventResult::Consume
+            })
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 100.0.into();
+                s.flex_direction = crate::api::FlexDirection::Row;
+                s
+            })
+            .children([source, target]);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Drag from source to target and release
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Up);
+
+        assert!(dropped.get());
+        assert_eq!(dropped_value.get(), 42);
+        assert_eq!(tree.drag_phase(), DragState::Idle);
+    }
+
+    #[test]
+    fn drop_on_empty_area_cancels() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Start drag
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+
+        // Move outside both views and release
+        tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Up);
+
+        assert_eq!(tree.drag_phase(), DragState::Idle);
+        assert!(tree.captured_view.is_none());
+    }
+
+    #[test]
+    fn escape_cancels_active_drag() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Start drag
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        assert_eq!(tree.drag_phase(), DragState::Active);
+
+        // Press escape
+        let key_event = crate::api::KeyEvent::Down {
+            key: Key::Escape,
+            modifiers: Modifiers::default(),
+        };
+        tree.handle_key_event(&mut state, key_event);
+
+        assert_eq!(tree.drag_phase(), DragState::Idle);
+        assert!(tree.captured_view.is_none());
+    }
+
+    #[test]
+    fn escape_clears_drag_over() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Start drag and enter target
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        assert!(state.is_drag_over("target"));
+
+        // Escape
+        let key_event = crate::api::KeyEvent::Down {
+            key: Key::Escape,
+            modifiers: Modifiers::default(),
+        };
+        tree.handle_key_event(&mut state, key_event);
+
+        assert!(state.drag_over().is_none());
+    }
+
+    #[test]
+    fn wrong_type_target_not_accepted() {
+        // Source drags u32, target only accepts String
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let target = View::new()
+            .key("target")
+            .drop_target(accepts::<String>())
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 100.0.into();
+                s.flex_direction = crate::api::FlexDirection::Row;
+                s
+            })
+            .children([source, target]);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Drag over the incompatible target
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+
+        // Target should NOT be in drag_over state since it doesn't accept u32
+        assert!(state.drag_over().is_none());
+    }
+
+    #[test]
+    fn on_drag_enter_and_leave_callbacks() {
+        let entered = Rc::new(Cell::new(false));
+        let left = Rc::new(Cell::new(false));
+        let entered_clone = entered.clone();
+        let left_clone = left.clone();
+
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let target = View::new()
+            .key("target")
+            .drop_target(accepts::<u32>())
+            .on_drag_enter(move |_data| {
+                entered_clone.set(true);
+                EventResult::Consume
+            })
+            .on_drag_leave(move || {
+                left_clone.set(true);
+                EventResult::Consume
+            })
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 100.0.into();
+                s.flex_direction = crate::api::FlexDirection::Row;
+                s
+            })
+            .children([source, target]);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Start drag
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+
+        // Enter target
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        assert!(entered.get());
+        assert!(!left.get());
+
+        // Leave target (move outside)
+        tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
+        assert!(left.get());
+    }
+
+    #[test]
+    fn on_drag_start_callback() {
+        let started = Rc::new(Cell::new(false));
+        let started_clone = started.clone();
+
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .on_drag_start(move |_data| {
+                started_clone.set(true);
+                EventResult::Consume
+            })
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            })
+            .child(source);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(100.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Pointer down
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        assert!(!started.get());
+
+        // Move past threshold — should fire on_drag_start
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        assert!(started.get());
+    }
+
+    #[test]
+    fn pointer_up_during_pending_cancels_silently() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Pointer down
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        assert_eq!(tree.drag_phase(), DragState::Pending);
+
+        // Pointer up without moving past threshold
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Up);
+
+        assert_eq!(tree.drag_phase(), DragState::Idle);
+        assert!(tree.captured_view.is_none());
+    }
+
+    #[test]
+    fn cursor_override_during_drag() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        assert!(state.cursor_override().is_none());
+
+        // Start drag
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+
+        // Cursor should be overridden during drag
+        assert!(state.cursor_override().is_some());
+
+        // Cancel drag
+        let key_event = crate::api::KeyEvent::Down {
+            key: Key::Escape,
+            modifiers: Modifiers::default(),
+        };
+        tree.handle_key_event(&mut state, key_event);
+
+        // Cursor override should be cleared
+        assert!(state.cursor_override().is_none());
+    }
+
+    #[test]
+    fn drag_over_style_applied_in_effective_style() {
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let target_bg = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+        let drag_over_bg = Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0);
+
+        let target = View::new()
+            .key("target")
+            .drop_target(accepts::<u32>())
+            .drag_over_style(StyleOverride::new().background(drag_over_bg))
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = target_bg;
+                s
+            });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 100.0.into();
+                s.flex_direction = crate::api::FlexDirection::Row;
+                s
+            })
+            .children([source, target]);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Find the target view before drag
+        let target_id = tree.find_view_by_key("target").unwrap();
+        let target_view = tree.find_view(target_id).unwrap();
+
+        // Before drag: effective style has original background
+        let style_before = tree.compute_effective_style(target_view, &state);
+        assert_eq!(style_before.background, target_bg);
+
+        // Start drag and move over target
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+
+        // During drag-over: effective style should have drag_over background
+        let target_view = tree.find_view(target_id).unwrap();
+        let style_during = tree.compute_effective_style(target_view, &state);
+        assert_eq!(style_during.background, drag_over_bg);
+
+        // Move off target
+        tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
+
+        // After leaving: back to original
+        let target_view = tree.find_view(target_id).unwrap();
+        let style_after = tree.compute_effective_style(target_view, &state);
+        assert_eq!(style_after.background, target_bg);
+    }
+
+    #[test]
+    fn cannot_drop_on_self() {
+        // A view that is both a drag source AND a drop target should not accept
+        // drops from itself.
+        let view = View::new()
+            .key("both")
+            .draggable(DragData::new(42u32))
+            .drop_target(accepts::<u32>())
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            })
+            .child(view);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(100.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Start drag
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+
+        // Move back over the same view
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Move);
+
+        // Should NOT be drag_over because you can't drop on yourself
+        assert!(state.drag_over().is_none());
+    }
+
+    #[test]
+    fn view_builder_draggable() {
+        let view = View::new().draggable(DragData::new(42u32));
+        assert!(view.drag.is_some());
+        assert!(view.drag.as_ref().unwrap().source.is_some());
+    }
+
+    #[test]
+    fn view_builder_drop_target() {
+        let view = View::new().drop_target(accepts::<u32>());
+        assert!(view.drag.is_some());
+        assert!(view.drag.as_ref().unwrap().target.is_some());
+    }
+
+    #[test]
+    fn view_builder_drag_threshold() {
+        let view = View::new()
+            .draggable(DragData::new(42u32))
+            .drag_threshold(10.0);
+        let source = view.drag.as_ref().unwrap().source.as_ref().unwrap();
+        assert_eq!(source.threshold, 10.0);
+    }
+
+    #[test]
+    fn view_builder_drag_over_style() {
+        let view = View::new()
+            .drop_target(accepts::<u32>())
+            .drag_over_style(StyleOverride::new().background(Color::RED));
+        assert!(view.drag.as_ref().unwrap().drag_over_style.is_some());
+    }
+
+    #[test]
+    fn draggable_view_is_interactive() {
+        let view = View::new().draggable(DragData::new(42u32));
+        assert!(view.is_interactive());
+    }
+
+    #[test]
+    fn drop_target_view_is_interactive() {
+        let view = View::new().drop_target(accepts::<u32>());
+        assert!(view.is_interactive());
+    }
+
+    #[test]
+    fn custom_threshold_integration() {
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .drag_threshold(20.0)
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            });
+
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s
+            })
+            .child(source);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(100.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+
+        // Move 15px — below 20px threshold
+        tree.handle_pointer_event(&mut state, make_pointer_event(65.0, 50.0), PointerEventKind::Move);
+        assert_eq!(tree.drag_phase(), DragState::Pending);
+
+        // Move 21px — above threshold
+        tree.handle_pointer_event(&mut state, make_pointer_event(71.0, 50.0), PointerEventKind::Move);
+        assert_eq!(tree.drag_phase(), DragState::Active);
+    }
+
+    #[test]
+    fn interaction_context_drag_over_methods() {
+        let mut ctx = InteractionContext::new();
+
+        assert!(ctx.drag_over().is_none());
+        assert!(!ctx.is_drag_over("foo"));
+
+        ctx.set_drag_over(Some("foo"));
+        assert_eq!(ctx.drag_over(), Some("foo"));
+        assert!(ctx.is_drag_over("foo"));
+        assert!(!ctx.is_drag_over("bar"));
+
+        ctx.set_drag_over(None::<&str>);
+        assert!(ctx.drag_over().is_none());
+    }
+
+    #[test]
+    fn interaction_context_cursor_override_methods() {
+        let mut ctx = InteractionContext::new();
+
+        assert!(ctx.cursor_override().is_none());
+
+        ctx.set_cursor(crate::api::CursorStyle::Grabbing);
+        assert_eq!(ctx.cursor_override(), Some(crate::api::CursorStyle::Grabbing));
+
+        ctx.clear_cursor_override();
+        assert!(ctx.cursor_override().is_none());
+    }
+
+    #[test]
+    fn drag_survives_set_root_rebuild() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Start drag and activate
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        assert_eq!(tree.drag_phase(), DragState::Active);
+
+        // Rebuild the tree (simulating reactive UI rebuild)
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            });
+        let target = View::new()
+            .key("target")
+            .drop_target(accepts::<u32>())
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s
+            });
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 100.0.into();
+                s.flex_direction = crate::api::FlexDirection::Row;
+                s
+            })
+            .children([source, target]);
+
+        tree.set_root(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+
+        // Drag should still be active
+        assert_eq!(tree.drag_phase(), DragState::Active);
+        assert!(tree.captured_view.is_some());
+
+        // Should still be able to move over target and drop
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        assert!(state.is_drag_over("target"));
+
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Up);
+        assert_eq!(tree.drag_phase(), DragState::Idle);
+    }
+}
