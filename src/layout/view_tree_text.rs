@@ -549,3 +549,467 @@ fn generate_clipped_text_recursive(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::StyleOverride;
+    use crate::api::{Style, View};
+    use crate::layout::view_tree::ViewTree;
+    use crate::layout::TextMeasurer;
+
+    struct MockMeasurer;
+
+    impl TextMeasurer for MockMeasurer {
+        fn measure_text(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            line_height: f32,
+            _max_width: Option<f32>,
+        ) -> (f32, f32) {
+            let width = text.len() as f32 * font_size * 0.6;
+            (width, line_height)
+        }
+    }
+
+    fn make_tree_with_text(
+        root: View,
+        viewport_w: f32,
+        viewport_h: f32,
+    ) -> ViewTree {
+        let mut tree = ViewTree::new(root).expect("tree creation");
+        let mut measurer = MockMeasurer;
+        tree.compute_layout_with_text(viewport_w, viewport_h, &mut measurer)
+            .unwrap();
+        tree
+    }
+
+    // === Basic behavior ===
+
+    #[test]
+    fn empty_tree_returns_empty_vec() {
+        // A view with no text should produce no text items
+        let root = View::new().style(Style::new().width(100.0).height(100.0));
+        let tree = make_tree_with_text(root, 100.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn empty_string_produces_no_text() {
+        let root = View::new()
+            .style(Style::new().width(100.0).height(50.0))
+            .text("")
+            .font_size(16.0);
+        let tree = make_tree_with_text(root, 100.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn single_view_with_text() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0);
+        let root_id = root.id();
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].view_id, root_id);
+        assert_eq!(items[0].text, "Hello");
+        assert_eq!(items[0].font_size, 16.0);
+    }
+
+    #[test]
+    fn multiple_children_with_text() {
+        let child1 = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("A")
+            .font_size(14.0);
+        let child2 = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("B")
+            .font_size(14.0);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).column())
+            .child(child1)
+            .child(child2);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 2);
+    }
+
+    // === Text alignment ===
+
+    #[test]
+    fn text_align_start() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_align(TextAlign::Start);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // Start alignment: x = content_x = 0 (no padding)
+        assert!((items[0].x - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_align_center() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_align(TextAlign::Center);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // "Hi" = 2 chars * 16 * 0.6 = 19.2 width
+        // Center: x = (200 - 19.2) / 2 = 90.4
+        let expected = (200.0 - 19.2) / 2.0;
+        assert!((items[0].x - expected).abs() < 0.1);
+    }
+
+    #[test]
+    fn text_align_end() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_align(TextAlign::End);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // End: x = 200 - 19.2 = 180.8
+        let text_width = 2.0 * 16.0 * 0.6;
+        let expected = 200.0 - text_width;
+        assert!((items[0].x - expected).abs() < 0.1);
+    }
+
+    // === Vertical alignment ===
+
+    #[test]
+    fn text_valign_top() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .text("Hi")
+            .font_size(16.0)
+            .line_height(20.0)
+            .text_valign(TextValign::Top);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert!((items[0].y - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_valign_center() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .text("Hi")
+            .font_size(16.0)
+            .line_height(20.0)
+            .text_valign(TextValign::Center);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // Center: y = (100 - 20) / 2 = 40
+        assert!((items[0].y - 40.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn text_valign_bottom() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .text("Hi")
+            .font_size(16.0)
+            .line_height(20.0)
+            .text_valign(TextValign::Bottom);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // Bottom: y = 100 - 20 = 80
+        assert!((items[0].y - 80.0).abs() < 0.1);
+    }
+
+    // === Z-index accumulation ===
+
+    #[test]
+    fn z_index_from_parent() {
+        let child = View::new()
+            .style(Style::new().width(50.0).height(30.0))
+            .text("Hi")
+            .font_size(14.0);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).z_index(10.0))
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert!((items[0].z_index - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn z_index_accumulates_through_hierarchy() {
+        let grandchild = View::new()
+            .style(Style::new().width(50.0).height(30.0).z_index(3.0))
+            .text("Hi")
+            .font_size(14.0);
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0).z_index(5.0))
+            .child(grandchild);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).z_index(2.0))
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // 2.0 + 5.0 + 3.0 = 10.0
+        assert!((items[0].z_index - 10.0).abs() < 0.001);
+    }
+
+    // === Text overflow modes ===
+
+    #[test]
+    fn text_overflow_wrap_no_clip_bounds() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].clip_bounds.is_none());
+    }
+
+    #[test]
+    fn text_overflow_clip_has_clip_bounds() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0)
+            .text_overflow(TextOverflow::Clip);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].clip_bounds.is_some());
+        let clip = items[0].clip_bounds.unwrap();
+        // Clip bounds = content area (no padding)
+        assert!((clip[2] - 200.0).abs() < 0.1); // width
+        assert!((clip[3] - 50.0).abs() < 0.1); // height
+    }
+
+    #[test]
+    fn text_overflow_ellipsis_has_clip_bounds() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0)
+            .text_overflow(TextOverflow::Ellipsis);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].clip_bounds.is_some());
+    }
+
+    // === Text color ===
+
+    #[test]
+    fn text_color_explicit() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_color(Color::RED);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert!((items[0].color[0] - Color::RED.r).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_color_defaults_to_black() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hi")
+            .font_size(16.0);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // BLACK = r:0, g:0, b:0, a:1
+        assert!((items[0].color[0] - 0.0).abs() < 0.001);
+        assert!((items[0].color[1] - 0.0).abs() < 0.001);
+        assert!((items[0].color[2] - 0.0).abs() < 0.001);
+        assert!((items[0].color[3] - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_color_inherited_from_parent_style() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("Hi")
+            .font_size(14.0);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).text_color(Color::GREEN))
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert!((items[0].color[1] - Color::GREEN.g).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_color_explicit_overrides_inherited() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("Hi")
+            .font_size(14.0)
+            .text_color(Color::BLUE);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).text_color(Color::RED))
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // Child's explicit BLUE should win over parent's RED
+        assert!((items[0].color[2] - Color::BLUE.b).abs() < 0.001);
+    }
+
+    // === Padding affects content area ===
+
+    #[test]
+    fn padding_offsets_text_position() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).padding(20.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_valign(TextValign::Top);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // With 20px padding on all sides, content starts at (20, 20)
+        assert!((items[0].x - 20.0).abs() < 0.1);
+        assert!((items[0].y - 20.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn padding_reduces_content_width_for_center_alignment() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0).padding(20.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_align(TextAlign::Center);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // Content width = 200 - 40 = 160
+        // text_width = 2 * 16 * 0.6 = 19.2
+        // x = 20 + (160 - 19.2) / 2 = 20 + 70.4 = 90.4
+        let expected = 20.0 + (160.0 - 19.2) / 2.0;
+        assert!((items[0].x - expected).abs() < 0.1);
+    }
+
+    // === Clipped text generation ===
+
+    #[test]
+    fn clipped_text_no_overflow_hidden() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        // No overflow hidden parent → no inherited clip
+        assert!(items[0].clip_bounds.is_none());
+    }
+
+    #[test]
+    fn clipped_text_with_overflow_hidden_parent() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("Hello")
+            .font_size(14.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).overflow(Overflow::Hidden))
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        // Overflow::Hidden on parent → clip bounds set
+        assert!(items[0].clip_bounds.is_some());
+        let clip = items[0].clip_bounds.unwrap();
+        assert!((clip[2] - 200.0).abs() < 0.1); // parent width
+        assert!((clip[3] - 100.0).abs() < 0.1); // parent height
+    }
+
+    // === Hover style text color override ===
+
+    #[test]
+    fn hover_style_text_color_override() {
+        use super::super::interaction_state::InteractionContext;
+
+        let child = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(40.0).background(Color::BLUE))
+            .hover_style(StyleOverride::new().text_color(Color::RED))
+            .text("Click")
+            .font_size(14.0);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .child(child);
+        let mut tree = make_tree_with_text(root, 200.0, 100.0);
+
+        let mut ctx = InteractionContext::new();
+        ctx.init_animations_from_tree(&tree, crate::api::Transition::default());
+        ctx.set_hovered(Some("btn"));
+        // Advance animations so hover spring reaches ~1.0
+        for _ in 0..60 {
+            ctx.update_animations(1.0 / 60.0);
+        }
+
+        let items = generate_positioned_text(&tree, Some(&ctx), true);
+        assert_eq!(items.len(), 1);
+        // Hovered text color should be close to RED
+        assert!(items[0].color[0] > 0.5, "red channel should be high when hovered");
+    }
+
+    // === Parent and child both have text ===
+
+    #[test]
+    fn parent_and_child_both_have_text() {
+        let child = View::new()
+            .style(Style::new().width(80.0).height(30.0))
+            .text("child")
+            .font_size(14.0);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .text("parent")
+            .font_size(16.0)
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 2);
+    }
+
+    // === Overflow mode preserved in output ===
+
+    #[test]
+    fn overflow_mode_preserved_in_positioned_text() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0)
+            .text_overflow(TextOverflow::Ellipsis);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0].overflow, TextOverflow::Ellipsis));
+    }
+}

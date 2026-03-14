@@ -402,3 +402,342 @@ pub fn lerp_array<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] 
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Color, Style};
+
+    // === lerp_f32 tests ===
+
+    #[test]
+    fn lerp_f32_at_zero() {
+        assert_eq!(lerp_f32(10.0, 20.0, 0.0), 10.0);
+    }
+
+    #[test]
+    fn lerp_f32_at_one() {
+        assert_eq!(lerp_f32(10.0, 20.0, 1.0), 20.0);
+    }
+
+    #[test]
+    fn lerp_f32_at_half() {
+        assert_eq!(lerp_f32(10.0, 20.0, 0.5), 15.0);
+    }
+
+    #[test]
+    fn lerp_f32_negative_values() {
+        assert_eq!(lerp_f32(-10.0, 10.0, 0.5), 0.0);
+    }
+
+    #[test]
+    fn lerp_f32_same_values() {
+        assert_eq!(lerp_f32(5.0, 5.0, 0.7), 5.0);
+    }
+
+    // === lerp_array tests ===
+
+    #[test]
+    fn lerp_array_2() {
+        let result = lerp_array([0.0, 10.0], [10.0, 20.0], 0.5);
+        assert_eq!(result, [5.0, 15.0]);
+    }
+
+    #[test]
+    fn lerp_array_4_at_zero() {
+        let a = [1.0, 2.0, 3.0, 4.0];
+        let b = [10.0, 20.0, 30.0, 40.0];
+        assert_eq!(lerp_array(a, b, 0.0), a);
+    }
+
+    #[test]
+    fn lerp_array_4_at_one() {
+        let a = [1.0, 2.0, 3.0, 4.0];
+        let b = [10.0, 20.0, 30.0, 40.0];
+        assert_eq!(lerp_array(a, b, 1.0), b);
+    }
+
+    #[test]
+    fn lerp_array_3() {
+        let result = lerp_array([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 0.25);
+        assert_eq!(result, [0.25, 0.25, 0.25]);
+    }
+
+    // === Individual builder method tests (uncovered properties) ===
+
+    #[test]
+    fn border_width_alone() {
+        let so = StyleOverride::new().border_width(3.0);
+        assert_eq!(so.border_width, Some(3.0));
+        assert!(so.border_color.is_none());
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn border_color_alone() {
+        let so = StyleOverride::new().border_color(Color::RED);
+        assert_eq!(so.border_color, Some(Color::RED));
+        assert!(so.border_width.is_none());
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn shadow_softness_alone() {
+        let so = StyleOverride::new().shadow_softness(8.0);
+        assert_eq!(so.shadow_softness, Some(8.0));
+        assert!(so.shadow_color.is_none());
+        assert!(so.shadow_offset.is_none());
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn shadow_color_alone() {
+        let so = StyleOverride::new().shadow_color(Color::BLACK);
+        assert_eq!(so.shadow_color, Some(Color::BLACK));
+        assert!(so.shadow_softness.is_none());
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn shadow_offset_alone() {
+        let so = StyleOverride::new().shadow_offset([4.0, 4.0]);
+        assert_eq!(so.shadow_offset, Some([4.0, 4.0]));
+        assert!(so.shadow_softness.is_none());
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn corner_radii_non_uniform() {
+        let so = StyleOverride::new().corner_radii([1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(so.corner_radii, Some([1.0, 2.0, 3.0, 4.0]));
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn scale_3d_non_uniform() {
+        let so = StyleOverride::new().scale_3d(1.0, 2.0, 0.5);
+        assert_eq!(so.scale_3d, Some([1.0, 2.0, 0.5]));
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn rotation_radians() {
+        let so = StyleOverride::new().rotation(std::f32::consts::PI);
+        assert_eq!(so.rotation, Some(std::f32::consts::PI));
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn backdrop_blur_builder() {
+        let so = StyleOverride::new().backdrop_blur(10.0);
+        assert_eq!(so.backdrop_blur, Some(10.0));
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn outline_width_alone() {
+        let so = StyleOverride::new().outline_width(2.0);
+        assert_eq!(so.outline_width, Some(2.0));
+        assert!(so.outline_color.is_none());
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn outline_color_alone() {
+        let so = StyleOverride::new().outline_color(Color::BLUE);
+        assert_eq!(so.outline_color, Some(Color::BLUE));
+        assert!(so.outline_width.is_none());
+        assert!(!so.is_empty());
+    }
+
+    #[test]
+    fn outline_offset_builder() {
+        let so = StyleOverride::new().outline_offset(4.0);
+        assert_eq!(so.outline_offset, Some(4.0));
+        assert!(!so.is_empty());
+    }
+
+    // === is_empty edge cases ===
+
+    #[test]
+    fn is_empty_each_single_property() {
+        // Every single field should make is_empty false
+        assert!(!StyleOverride::new().background(Color::RED).is_empty());
+        assert!(!StyleOverride::new().border_width(1.0).is_empty());
+        assert!(!StyleOverride::new().border_color(Color::RED).is_empty());
+        assert!(!StyleOverride::new().shadow_softness(1.0).is_empty());
+        assert!(!StyleOverride::new().shadow_color(Color::RED).is_empty());
+        assert!(!StyleOverride::new().shadow_offset([1.0, 1.0]).is_empty());
+        assert!(!StyleOverride::new().corner_radius(1.0).is_empty());
+        assert!(!StyleOverride::new().scale(1.0).is_empty());
+        assert!(!StyleOverride::new().rotation(1.0).is_empty());
+        assert!(!StyleOverride::new().skew(1.0).is_empty());
+        assert!(!StyleOverride::new().translation(1.0, 1.0).is_empty());
+        assert!(!StyleOverride::new().text_color(Color::RED).is_empty());
+        assert!(!StyleOverride::new().brightness(0.1).is_empty());
+        assert!(!StyleOverride::new().saturation(0.5).is_empty());
+        assert!(!StyleOverride::new().opacity(0.5).is_empty());
+        assert!(!StyleOverride::new().backdrop_blur(5.0).is_empty());
+        assert!(!StyleOverride::new().outline_width(1.0).is_empty());
+        assert!(!StyleOverride::new().outline_color(Color::RED).is_empty());
+        assert!(!StyleOverride::new().outline_offset(1.0).is_empty());
+    }
+
+    // === apply_override tests for uncovered paths ===
+
+    #[test]
+    fn apply_override_at_t_zero_matches_base() {
+        let base = Style::new()
+            .background(Color::RED)
+            .corner_radius(8.0);
+        let so = StyleOverride::new()
+            .background(Color::BLUE)
+            .corner_radius(16.0)
+            .scale(0.5)
+            .opacity(0.5);
+        let result = base.apply_override(&so, 0.0);
+        assert_eq!(result.background, base.background);
+        assert_eq!(result.corner_radii, base.corner_radii);
+        assert_eq!(result.scale_3d, base.scale_3d);
+    }
+
+    #[test]
+    fn apply_override_at_t_half_is_midpoint() {
+        let base = Style::new().corner_radius(0.0);
+        let so = StyleOverride::new().corner_radius(20.0);
+        let result = base.apply_override(&so, 0.5);
+        for r in result.corner_radii {
+            assert!((r - 10.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn apply_override_corner_radii_non_uniform() {
+        let base = Style::new().corner_radius(0.0);
+        let so = StyleOverride::new().corner_radii([4.0, 8.0, 12.0, 16.0]);
+        let result = base.apply_override(&so, 1.0);
+        assert!((result.corner_radii[0] - 4.0).abs() < 0.001);
+        assert!((result.corner_radii[1] - 8.0).abs() < 0.001);
+        assert!((result.corner_radii[2] - 12.0).abs() < 0.001);
+        assert!((result.corner_radii[3] - 16.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_opacity() {
+        let base = Style::new().background(Color::new(1.0, 0.0, 0.0, 1.0));
+        let so = StyleOverride::new().opacity(0.5);
+        let result = base.apply_override(&so, 1.0);
+        // opacity multiplies alpha: 1.0 * 0.5 = 0.5
+        assert!((result.background.a - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_opacity_at_half_t() {
+        let base = Style::new().background(Color::new(1.0, 0.0, 0.0, 1.0));
+        let so = StyleOverride::new().opacity(0.0);
+        // target_alpha = 1.0 * 0.0 = 0.0, lerp(1.0, 0.0, 0.5) = 0.5
+        let result = base.apply_override(&so, 0.5);
+        assert!((result.background.a - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_backdrop_blur_enables_backdrop() {
+        let base = Style::new(); // backdrop = false
+        let so = StyleOverride::new().backdrop_blur(10.0);
+        let result = base.apply_override(&so, 1.0);
+        assert!(result.backdrop);
+        assert!((result.backdrop_blur - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_backdrop_blur_at_zero_stays_disabled() {
+        let base = Style::new();
+        let so = StyleOverride::new().backdrop_blur(10.0);
+        let result = base.apply_override(&so, 0.0);
+        // lerp(0.0, 10.0, 0.0) = 0.0, so backdrop should stay disabled
+        assert!(!result.backdrop);
+    }
+
+    #[test]
+    fn apply_override_outline_properties() {
+        let base = Style::new();
+        let so = StyleOverride::new()
+            .outline_width(3.0)
+            .outline_color(Color::BLUE)
+            .outline_offset(2.0);
+        let result = base.apply_override(&so, 1.0);
+        assert!((result.outline_width - 3.0).abs() < 0.001);
+        assert!((result.outline_offset - 2.0).abs() < 0.001);
+        // Outline color should be Blue (lerp from default transparent)
+        assert!((result.outline_color.b - Color::BLUE.b).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_border_width_alone() {
+        let base = Style::new();
+        let so = StyleOverride::new().border_width(4.0);
+        let result = base.apply_override(&so, 1.0);
+        // All edges should have width 4.0
+        assert!((result.border_top.unwrap().0 - 4.0).abs() < 0.001);
+        assert!((result.border_right.unwrap().0 - 4.0).abs() < 0.001);
+        assert!((result.border_bottom.unwrap().0 - 4.0).abs() < 0.001);
+        assert!((result.border_left.unwrap().0 - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_border_color_alone() {
+        let base = Style::new().border(2.0, Color::BLACK);
+        let so = StyleOverride::new().border_color(Color::RED);
+        let result = base.apply_override(&so, 1.0);
+        // Width preserved, color changed
+        assert!((result.border_top.unwrap().0 - 2.0).abs() < 0.001);
+        let c = result.border_top.unwrap().1;
+        assert!((c.r - Color::RED.r).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_shadow_individual_properties() {
+        let base = Style::new();
+        let so = StyleOverride::new()
+            .shadow_softness(12.0)
+            .shadow_color(Color::RED)
+            .shadow_offset([5.0, 5.0]);
+        let result = base.apply_override(&so, 1.0);
+        assert!((result.shadow_softness - 12.0).abs() < 0.001);
+        assert!((result.shadow_offset[0] - 5.0).abs() < 0.001);
+        assert!((result.shadow_offset[1] - 5.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_scale_3d_non_uniform() {
+        let base = Style::new();
+        let so = StyleOverride::new().scale_3d(2.0, 0.5, 1.0);
+        let result = base.apply_override(&so, 1.0);
+        assert!((result.scale_3d[0] - 2.0).abs() < 0.001);
+        assert!((result.scale_3d[1] - 0.5).abs() < 0.001);
+        assert!((result.scale_3d[2] - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_partial_leaves_others_unchanged() {
+        let base = Style::new()
+            .background(Color::RED)
+            .corner_radius(8.0);
+        let so = StyleOverride::new().corner_radius(16.0);
+        let result = base.apply_override(&so, 1.0);
+        // Background unchanged
+        assert_eq!(result.background, base.background);
+        // Corner radii changed
+        for r in result.corner_radii {
+            assert!((r - 16.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn apply_override_rotation_radians() {
+        let base = Style::new();
+        let so = StyleOverride::new().rotation(std::f32::consts::FRAC_PI_2);
+        let result = base.apply_override(&so, 1.0);
+        assert!((result.rotation - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+    }
+}

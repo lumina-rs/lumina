@@ -50,10 +50,7 @@ pub(super) fn composite_region_standard(
     };
 
     // Check if material effects are needed
-    let has_material_effects = (config.vibrancy - 1.0).abs() > 0.001
-        || config.brightness.abs() > 0.001
-        || config.noise_intensity > 0.001
-        || config.displacement_shape > 0;
+    let has_material_effects = config.has_material_effects();
 
     let (width, height) = physical_size;
 

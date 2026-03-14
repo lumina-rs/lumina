@@ -850,6 +850,18 @@ impl BackdropConfig {
         self.reduced_transparency
     }
 
+    /// Returns whether this configuration requires the material composite pipeline.
+    ///
+    /// Material effects include non-default vibrancy, brightness, noise, or displacement.
+    /// When false, a simple blit is sufficient for compositing.
+    #[inline]
+    pub fn has_material_effects(&self) -> bool {
+        (self.vibrancy - 1.0).abs() > 0.001
+            || self.brightness.abs() > 0.001
+            || self.noise_intensity > 0.001
+            || self.displacement_shape > 0
+    }
+
     /// Returns the pipelines required to render this backdrop configuration.
     ///
     /// This derives requirements from actual configuration values:
@@ -1385,5 +1397,134 @@ mod tests {
         let config = BackdropConfig::default();
         assert!(config.adaptive.is_none());
         assert!(!config.uses_adaptive());
+    }
+
+    // ========================================================================
+    // has_material_effects Tests
+    // ========================================================================
+
+    #[test]
+    fn has_material_effects_default_is_false() {
+        let config = BackdropConfig {
+            vibrancy: 1.0,
+            brightness: 0.0,
+            noise_intensity: 0.0,
+            displacement_shape: 0,
+            ..Default::default()
+        };
+        assert!(!config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_vibrancy_above_threshold() {
+        let config = BackdropConfig {
+            vibrancy: 1.5,
+            ..Default::default()
+        };
+        assert!(config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_vibrancy_within_epsilon() {
+        let config = BackdropConfig {
+            vibrancy: 1.0005,
+            brightness: 0.0,
+            noise_intensity: 0.0,
+            displacement_shape: 0,
+            ..Default::default()
+        };
+        assert!(!config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_brightness_positive() {
+        let config = BackdropConfig {
+            vibrancy: 1.0,
+            brightness: 0.1,
+            noise_intensity: 0.0,
+            displacement_shape: 0,
+            ..Default::default()
+        };
+        assert!(config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_brightness_negative() {
+        let config = BackdropConfig {
+            vibrancy: 1.0,
+            brightness: -0.1,
+            noise_intensity: 0.0,
+            displacement_shape: 0,
+            ..Default::default()
+        };
+        assert!(config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_brightness_within_epsilon() {
+        let config = BackdropConfig {
+            vibrancy: 1.0,
+            brightness: 0.0005,
+            noise_intensity: 0.0,
+            displacement_shape: 0,
+            ..Default::default()
+        };
+        assert!(!config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_noise() {
+        let config = BackdropConfig {
+            vibrancy: 1.0,
+            brightness: 0.0,
+            noise_intensity: 0.05,
+            displacement_shape: 0,
+            ..Default::default()
+        };
+        assert!(config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_noise_within_epsilon() {
+        let config = BackdropConfig {
+            vibrancy: 1.0,
+            brightness: 0.0,
+            noise_intensity: 0.0005,
+            displacement_shape: 0,
+            ..Default::default()
+        };
+        assert!(!config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_displacement() {
+        let config = BackdropConfig {
+            vibrancy: 1.0,
+            brightness: 0.0,
+            noise_intensity: 0.0,
+            displacement_shape: 1,
+            ..Default::default()
+        };
+        assert!(config.has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_frosted_glass() {
+        assert!(BackdropConfig::frosted_glass().has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_vibrant_dark() {
+        assert!(BackdropConfig::vibrant_dark().has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_ultra_thin() {
+        assert!(BackdropConfig::ultra_thin().has_material_effects());
+    }
+
+    #[test]
+    fn has_material_effects_thick() {
+        assert!(BackdropConfig::thick().has_material_effects());
     }
 }

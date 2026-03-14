@@ -7,8 +7,8 @@
 
 | Metric | Count |
 |--------|-------|
-| **Unit tests** | 2,384 passing, 0 failing, 3 ignored |
-| **Unit tests (with dev-tools)** | ~2,577 passing, 0 failing, 3 ignored |
+| **Unit tests** | 2,459 passing, 0 failing, 15 ignored |
+| **Unit tests (with dev-tools)** | ~2,652 passing, 0 failing, 15 ignored |
 | **Integration test files** | 27 (compile, 25 GPU tests ignored in CI) |
 | **Total source lines** | ~105k |
 | **Total source files** | ~140 |
@@ -48,15 +48,15 @@ These are the **highest-priority gaps**, sorted by size:
 | ~~`layout/view_tree_events.rs`~~ | ~~872~~ | ~~**HIGH**~~ — **COVERED** (60 tests) |
 | `backend/headless.rs` | 736 | MEDIUM — test infrastructure itself |
 | ~~`layout/view_tree_render.rs`~~ | ~~719~~ | ~~**HIGH**~~ — **COVERED** (30 tests) |
-| `layout/view_tree_text.rs` | 452 | MEDIUM — text layout in view tree |
-| `api/style/style_override.rs` | 404 | MEDIUM — style override application |
+| ~~`layout/view_tree_text.rs`~~ | ~~452~~ | ~~MEDIUM~~ — **COVERED** (26 tests) |
+| ~~`api/style/style_override.rs`~~ | ~~404~~ | ~~MEDIUM~~ — **COVERED** (36 tests + 17 existing in style_tests.rs) |
 | `layout/view_tree_winit.rs` | 358 | LOW — winit event translation |
 | `web/ime.rs` | 345 | LOW — wasm32-only |
-| `compositor/render/feedback.rs` | 283 | MEDIUM — feedback blur rendering |
+| `compositor/render/feedback.rs` | 283 | LOW — pure GPU plumbing, covered by integration tests |
 | ~~`layout/view_tree_hit_test.rs`~~ | ~~282~~ | ~~MEDIUM~~ — **COVERED** (26 tests) |
-| `compositor/render/composite.rs` | 267 | MEDIUM — composite render pass |
+| ~~`compositor/render/composite.rs`~~ | ~~267~~ | ~~MEDIUM~~ — **COVERED** (13 tests for extracted `has_material_effects()`) |
 | `api/style/enums.rs` | 223 | LOW — enum definitions |
-| `compositor/overlay.rs` | 222 | MEDIUM — overlay rendering |
+| ~~`compositor/overlay.rs`~~ | ~~222~~ | ~~MEDIUM~~ — **COVERED** (12 GPU tests) |
 | `compositor/render/text_helpers.rs` | 193 | LOW — helper functions |
 | `api/color.rs` | 145 | LOW — color utilities |
 | `layout/tree_helpers.rs` | 137 | LOW — helper functions |
@@ -86,17 +86,17 @@ All integration tests compile and pass. Failing unit test fixed.
 
 6. ~~**Add tests for `layout/view_tree_hit_test.rs`**~~ — **DONE.** 26 tests added covering: node_at (root, outside, deepest child, pointer_events), get_bounds, find_interactive_ancestor (self, parent, none, unknown), find_scrollable_ancestor (self, parent, none), scrollable_view_at, interactive_view_at (direct, bubbling, outside), interactive_key_at, for_each_view (count, depth-first order), view_contains_recursive.
 
-### P2 — Cover medium-risk untested code
+### P2 — Cover medium-risk untested code — DONE
 
-7. **Add tests for `api/style/style_override.rs`** (404 lines) — Style override logic is tested indirectly via `style_tests.rs` but has no dedicated unit tests for edge cases (partial overrides, chaining, reset behavior).
+7. ~~**Add tests for `api/style/style_override.rs`**~~ — **DONE.** 36 unit tests added covering: lerp_f32 (5 tests), lerp_array (4 tests), individual builder methods for all uncovered properties (border_width/color alone, shadow_softness/color/offset alone, corner_radii non-uniform, scale_3d non-uniform, rotation radians, backdrop_blur, outline_width/color/offset), is_empty edge cases (all 19 fields), and apply_override paths (t=0/0.5/1 interpolation, backdrop_blur enable/disable, opacity, corner_radii, outline properties, border width/color alone, shadow individual, scale_3d non-uniform, partial override).
 
-8. **Add tests for `compositor/render/feedback.rs`** (283 lines) — Feedback blur rendering path.
+8. ~~**Add tests for `compositor/render/feedback.rs`**~~ — **NOT APPLICABLE.** Analysis confirmed all 4 functions are pure GPU render pass plumbing (buffer selection, pipeline setup, draw calls). No extractable pure logic — covered by integration tests through CompositorTestHarness.
 
-9. **Add tests for `compositor/render/composite.rs`** (267 lines) — Composite render pass orchestration.
+9. ~~**Add tests for `compositor/render/composite.rs`**~~ — **DONE.** Extracted `has_material_effects()` method on `BackdropConfig` (was inline in composite.rs), added 13 unit tests in config.rs covering: default false, vibrancy above/within epsilon, brightness positive/negative/within epsilon, noise above/within epsilon, displacement shape, and all 4 presets (frosted_glass, vibrant_dark, ultra_thin, thick).
 
-10. **Add tests for `compositor/overlay.rs`** (222 lines) — Overlay rendering logic.
+10. ~~**Add tests for `compositor/overlay.rs`**~~ — **DONE.** 12 GPU-backed tests added (ignored in CI, pass with GPU): new/size/resize/resize-noop/resize-new-texture/scale-factor-default/set-scale-factor/compositor-accessors/texture-dimensions/render-empty/render-with-encoder/multiple-resizes.
 
-11. **Add tests for `layout/view_tree_text.rs`** (452 lines) — Text measurement and layout within the view tree.
+11. ~~**Add tests for `layout/view_tree_text.rs`**~~ — **DONE.** 26 unit tests added covering: basic behavior (empty tree, empty string, single view, multiple children), horizontal alignment (Start/Center/End), vertical alignment (Top/Center/Bottom), z-index accumulation (parent, grandchild), text overflow modes (Wrap/Clip/Ellipsis with clip_bounds), text color (explicit, default BLACK, inherited from parent, explicit overrides inherited), padding (offsets position, reduces content width), clipped text (no overflow hidden, overflow hidden parent), hover style text color override with InteractionContext, parent+child both with text, overflow mode preservation.
 
 ### P3 — CI and infrastructure
 
