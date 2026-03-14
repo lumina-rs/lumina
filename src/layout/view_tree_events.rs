@@ -378,6 +378,30 @@ impl ViewTree {
         }
         state.set_focus_visible(false);
 
+        // Check for drag source — start a pending drag interaction
+        if event.button == 0 {
+            let has_drag_source = self
+                .find_view_recursive(&self.root, view_id)
+                .and_then(|v| v.drag_config())
+                .and_then(|dc| dc.source.as_ref())
+                .is_some();
+
+            if has_drag_source {
+                // Extract drag data and threshold from the view
+                let view = self.find_view_recursive(&self.root, view_id).unwrap();
+                let drag_config = view.drag_config().unwrap();
+                let source = drag_config.source.as_ref().unwrap();
+                let data = source.data.clone();
+                let threshold = source.threshold;
+
+                self.drag_interaction = Some(super::drag::DragInteraction::new(
+                    view_id, data, event.x, event.y, threshold,
+                ));
+                self.captured_view = Some(view_id);
+                return true;
+            }
+        }
+
         if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event) {
             return self.handle_result(result, view_id);
         }
@@ -390,6 +414,11 @@ impl ViewTree {
         view_id: ViewId,
         mut event: PointerEvent,
     ) -> bool {
+        // If a drag interaction is active, handle the drop/cancel
+        if self.drag_interaction.is_some() {
+            return self.handle_drag_up(state, event.x, event.y);
+        }
+
         let was_captured = self.captured_view.is_some();
 
         // Clear pressed state for the view that was pressed
@@ -462,6 +491,11 @@ impl ViewTree {
         view_id: ViewId,
         event: PointerEvent,
     ) -> bool {
+        // If a drag interaction is active, drive the state machine instead of normal move handling
+        if self.drag_interaction.is_some() {
+            return self.handle_drag_move(state, event.x, event.y);
+        }
+
         self.update_hover(state, event.x, event.y, &event);
 
         // Update reveal highlight for views with reveal enabled
@@ -597,6 +631,13 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: KeyEvent,
     ) -> bool {
+        // Escape during drag cancels the drag
+        if let KeyEvent::Down { key: Key::Escape, .. } = &event {
+            if self.drag_interaction.is_some() {
+                return self.handle_drag_escape(state);
+            }
+        }
+
         // Tab navigation
         if let KeyEvent::Down {
             key: Key::Tab,
@@ -986,5 +1027,215 @@ impl ViewTree {
     /// Sets the maximum distance for multi-click detection.
     pub fn set_double_click_distance(&mut self, distance: f32) {
         self.double_click_distance = distance;
+    }
+
+    // ==========================================================================
+    // Drag and Drop (Public API)
+    // ==========================================================================
+
+    /// Returns the current phase of the drag-and-drop system.
+    ///
+    /// Framework authors can use this to query whether a drag is in progress
+    /// and show appropriate UI (e.g., a drag preview overlay).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::DragPhase;
+    ///
+    /// if tree.drag_phase() == DragPhase::Active {
+    ///     // Show drag preview overlay
+    /// }
+    /// ```
+    pub fn drag_phase(&self) -> crate::api::drag::DragPhase {
+        self.drag_interaction
+            .as_ref()
+            .map(|di| di.phase())
+            .unwrap_or_default()
+    }
+
+    // ==========================================================================
+    // Drag and Drop (Internal Handlers)
+    // ==========================================================================
+
+    /// Finds the valid drop target under the cursor, if any.
+    ///
+    /// Performs hit testing, then walks up to the nearest interactive ancestor,
+    /// and checks if it has a `DropTarget` that accepts the current drag payload.
+    fn find_drop_target_at(&self, x: f32, y: f32) -> Option<ViewId> {
+        let drag = self.drag_interaction.as_ref()?;
+        let data = drag.data();
+
+        // Hit test to find the view under the cursor
+        let hit_id = self.interactive_view_at(x, y)?;
+
+        // Don't allow dropping on the drag source itself
+        if hit_id == drag.source_id() {
+            return None;
+        }
+
+        // Check if this view has a DropTarget that accepts the payload
+        let view = self.find_view_recursive(&self.root, hit_id)?;
+        let drag_config = view.drag_config()?;
+        let target = drag_config.target.as_ref()?;
+        if (target.accepts)(data) {
+            Some(hit_id)
+        } else {
+            None
+        }
+    }
+
+    /// Handle pointer move during a drag operation.
+    fn handle_drag_move(
+        &mut self,
+        state: &mut super::InteractionContext,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        // Find valid drop target under cursor
+        let target = self.find_drop_target_at(x, y);
+
+        // Drive the state machine (take and put back to satisfy borrow checker)
+        let mut drag = self.drag_interaction.take().unwrap();
+        let actions = drag.handle_move(x, y, target);
+        self.drag_interaction = Some(drag);
+
+        // Execute actions
+        self.execute_drag_actions(state, actions);
+        true
+    }
+
+    /// Handle pointer up during a drag operation.
+    fn handle_drag_up(
+        &mut self,
+        state: &mut super::InteractionContext,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        let drag = self.drag_interaction.take().unwrap();
+        let actions = drag.handle_up(x, y);
+        self.execute_drag_actions(state, actions);
+
+        // Clean up
+        self.drag_interaction = None;
+        self.captured_view = None;
+        self.pointer_down_view = None;
+
+        // Clear pressed state on the source
+        // (pressed was set in handle_pointer_down before the drag was created)
+        state.clear_pressed();
+        true
+    }
+
+    /// Handle Escape key during a drag operation.
+    fn handle_drag_escape(
+        &mut self,
+        state: &mut super::InteractionContext,
+    ) -> bool {
+        let drag = self.drag_interaction.take().unwrap();
+        let actions = drag.handle_escape();
+        self.execute_drag_actions(state, actions);
+
+        // Clean up
+        self.drag_interaction = None;
+        self.captured_view = None;
+        self.pointer_down_view = None;
+        state.clear_pressed();
+        true
+    }
+
+    /// Execute a batch of DragActions produced by the state machine.
+    fn execute_drag_actions(
+        &self,
+        state: &mut super::InteractionContext,
+        actions: Vec<super::drag::DragAction>,
+    ) {
+        use super::drag::DragAction;
+
+        for action in actions {
+            match action {
+
+                DragAction::Activated { source_id, .. } => {
+                    // Fire on_drag_start callback on the source view
+                    if let Some(view) = self.find_view_recursive(&self.root, source_id) {
+                        if let Some(dc) = view.drag_config() {
+                            if let Some(ref handler) = dc.on_drag_start {
+                                if let Some(source) = &dc.source {
+                                    let _ = handler(&source.data);
+                                }
+                            }
+                        }
+                    }
+                    // Cursor change to Grabbing is handled by the cursor system
+                    // via the interaction state — the source view's cursor will
+                    // remain as set, but the framework can override via CursorStyle.
+                    state.set_cursor(crate::api::CursorStyle::Grabbing);
+                }
+
+                DragAction::Moved { over_target, .. } => {
+                    // Update cursor based on whether we're over a valid target
+                    if over_target.is_some() {
+                        state.set_cursor(crate::api::CursorStyle::Grabbing);
+                    } else {
+                        state.set_cursor(crate::api::CursorStyle::NoDrop);
+                    }
+                }
+
+                DragAction::EnteredTarget { target_id } => {
+                    // Set drag_over state
+                    if let Some(view) = self.find_view_recursive(&self.root, target_id) {
+                        if let Some(key) = view.get_key() {
+                            state.set_drag_over(Some(key.to_owned()));
+                        }
+
+                        // Fire on_drag_enter callback
+                        if let Some(dc) = view.drag_config() {
+                            if let Some(ref handler) = dc.on_drag_enter {
+                                if let Some(drag) = &self.drag_interaction {
+                                    let _ = handler(drag.data());
+                                }
+                            }
+                        }
+                    }
+                }
+
+                DragAction::LeftTarget { target_id } => {
+                    // Clear drag_over state
+                    state.set_drag_over(None::<&str>);
+
+                    // Fire on_drag_leave callback
+                    if let Some(view) = self.find_view_recursive(&self.root, target_id) {
+                        if let Some(dc) = view.drag_config() {
+                            if let Some(ref handler) = dc.on_drag_leave {
+                                let _ = handler();
+                            }
+                        }
+                    }
+                }
+
+                DragAction::Dropped { target_id, data, x, y } => {
+                    // Clear drag_over state
+                    state.set_drag_over(None::<&str>);
+
+                    // Fire on_drop callback on the target
+                    if let Some(view) = self.find_view_recursive(&self.root, target_id) {
+                        if let Some(dc) = view.drag_config() {
+                            if let Some(ref handler) = dc.on_drop {
+                                let _ = handler(data, x, y);
+                            }
+                        }
+                    }
+
+                    // Restore cursor
+                    state.clear_cursor_override();
+                }
+
+                DragAction::Cancelled => {
+                    // Clear drag_over state and restore cursor
+                    state.set_drag_over(None::<&str>);
+                    state.clear_cursor_override();
+                }
+            }
+        }
     }
 }

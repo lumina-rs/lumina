@@ -289,6 +289,11 @@ pub struct View {
     /// User-defined extension data. Lumina does not interpret this.
     /// Libraries like lumina-ui use this to attach component-specific metadata.
     pub(crate) user_data: Option<Box<dyn Any>>,
+
+    // === Drag and Drop ===
+    /// Drag-and-drop configuration (None for most views to save memory).
+    /// Contains drag source and/or drop target registrations.
+    pub(crate) drag: Option<Box<crate::api::drag::DragConfig>>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -313,6 +318,7 @@ impl View {
             focus_group: None,
             focusable: None,
             user_data: None,
+            drag: None,
         }
     }
 
@@ -615,7 +621,7 @@ impl View {
     /// (clicks on child elements bubble up to the nearest interactive ancestor).
     #[inline]
     pub fn is_interactive(&self) -> bool {
-        self.interactive.is_some() || self.handlers.is_some() || self.user_data.is_some()
+        self.interactive.is_some() || self.handlers.is_some() || self.user_data.is_some() || self.drag.is_some()
     }
 
     /// Returns true if this view has a scroll handler.
@@ -1679,6 +1685,161 @@ impl View {
     #[inline]
     pub fn get_user_data<T: 'static>(&self) -> Option<&T> {
         self.user_data.as_ref()?.downcast_ref()
+    }
+
+    // === Drag and Drop ===
+
+    /// Lazily initializes and returns a mutable reference to the drag config.
+    fn ensure_drag_config(&mut self) -> &mut crate::api::drag::DragConfig {
+        self.drag.get_or_insert_with(|| Box::new(crate::api::drag::DragConfig::new()))
+    }
+
+    /// Marks this view as a drag source with the given payload.
+    ///
+    /// When the user presses and drags on this view (past a 5px threshold),
+    /// a drag operation starts carrying the provided [`DragData`].
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{View, DragData};
+    ///
+    /// View::new()
+    ///     .text("Drag me")
+    ///     .draggable(DragData::new(WidgetId(42)))
+    /// ```
+    #[inline]
+    pub fn draggable(mut self, data: crate::api::drag::DragData) -> Self {
+        self.ensure_drag_config().source = Some(crate::api::drag::DragSource {
+            data,
+            threshold: crate::api::drag::DEFAULT_DRAG_THRESHOLD,
+        });
+        self
+    }
+
+    /// Sets a custom drag threshold in logical pixels (default: 5.0).
+    ///
+    /// The pointer must move at least this far from the press point before
+    /// the drag activates. Higher values prevent accidental drags; lower
+    /// values make drags more responsive.
+    ///
+    /// Only meaningful on views that also have [`draggable()`](Self::draggable).
+    #[inline]
+    pub fn drag_threshold(mut self, pixels: f32) -> Self {
+        if let Some(source) = self.ensure_drag_config().source.as_mut() {
+            source.threshold = pixels;
+        }
+        self
+    }
+
+    /// Marks this view as a drop target that accepts drags matching the predicate.
+    ///
+    /// Use [`accepts::<T>()`](crate::api::drag::accepts) for simple type-based filtering,
+    /// or provide a custom closure for advanced acceptance logic.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{View, EventResult};
+    /// use lumina::drag::accepts;
+    ///
+    /// View::new()
+    ///     .text("Drop here")
+    ///     .drop_target(accepts::<WidgetId>())
+    ///     .on_drop(|data, x, y| {
+    ///         println!("Dropped at ({}, {})", x, y);
+    ///         EventResult::Consume
+    ///     })
+    /// ```
+    #[inline]
+    pub fn drop_target<F: Fn(&crate::api::drag::DragData) -> bool + 'static>(
+        mut self,
+        accepts: F,
+    ) -> Self {
+        self.ensure_drag_config().target = Some(crate::api::drag::DropTarget {
+            accepts: Box::new(accepts),
+        });
+        self
+    }
+
+    /// Sets the style override applied when a valid drag hovers over this drop target.
+    ///
+    /// Works like [`hover_style()`](Self::hover_style) but only activates during
+    /// a drag-and-drop operation when the cursor is over this drop target and
+    /// the payload passes the acceptance predicate.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{View, StyleOverride, Color};
+    /// use lumina::drag::accepts;
+    ///
+    /// View::new()
+    ///     .drop_target(accepts::<WidgetId>())
+    ///     .drag_over_style(StyleOverride::new()
+    ///         .border_color(Color::from_hex(0x3B82F6))
+    ///         .background(Color::from_hex(0x3B82F6).with_alpha(0.1)))
+    /// ```
+    #[inline]
+    pub fn drag_over_style(mut self, style: StyleOverride) -> Self {
+        self.ensure_drag_config().drag_over_style = Some(style);
+        self
+    }
+
+    /// Callback invoked when a drag operation starts from this source.
+    ///
+    /// Called after the pointer moves past the drag threshold.
+    /// Return [`EventResult::Consume`] to proceed or
+    /// [`EventResult::Propagate`] to cancel the drag.
+    #[inline]
+    pub fn on_drag_start<F: Fn(&crate::api::drag::DragData) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_drag_config().on_drag_start = Some(Box::new(handler));
+        self
+    }
+
+    /// Callback invoked when a payload is dropped on this target.
+    ///
+    /// Receives the [`DragData`] payload and the drop position in window coordinates.
+    /// Return [`EventResult::Consume`] to accept the drop.
+    #[inline]
+    pub fn on_drop<F: Fn(crate::api::drag::DragData, f32, f32) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_drag_config().on_drop = Some(Box::new(handler));
+        self
+    }
+
+    /// Callback invoked when a drag enters this drop target's bounds.
+    ///
+    /// Use this for custom enter effects beyond what
+    /// [`drag_over_style()`](Self::drag_over_style) provides.
+    #[inline]
+    pub fn on_drag_enter<F: Fn(&crate::api::drag::DragData) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_drag_config().on_drag_enter = Some(Box::new(handler));
+        self
+    }
+
+    /// Callback invoked when a drag leaves this drop target's bounds.
+    ///
+    /// Pair with [`on_drag_enter()`](Self::on_drag_enter) to clean up
+    /// custom enter effects.
+    #[inline]
+    pub fn on_drag_leave<F: Fn() -> EventResult + 'static>(mut self, handler: F) -> Self {
+        self.ensure_drag_config().on_drag_leave = Some(Box::new(handler));
+        self
+    }
+
+    /// Returns the drag configuration, if any.
+    #[inline]
+    pub(crate) fn drag_config(&self) -> Option<&crate::api::drag::DragConfig> {
+        self.drag.as_deref()
     }
 }
 

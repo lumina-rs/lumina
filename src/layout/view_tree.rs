@@ -109,6 +109,8 @@ pub struct ViewTree {
     pub(super) pointer_down_time: Instant,
     /// View that has captured all pointer events (for drag operations)
     pub(super) captured_view: Option<ViewId>,
+    /// Active drag-and-drop interaction, if any.
+    pub(super) drag_interaction: Option<super::drag::DragInteraction>,
     /// Bitmask of currently held mouse buttons (bit 0 = left, 1 = right, 2 = middle)
     pub(super) buttons_down: u8,
 
@@ -186,6 +188,7 @@ impl ViewTree {
             pointer_down_view: None,
             pointer_down_time: now,
             captured_view: None,
+            drag_interaction: None,
             buttons_down: 0,
             // Render transform
             render_transform: None,
@@ -1665,6 +1668,15 @@ impl ViewTree {
             if let Some(disabled) = &interactive.disabled {
                 style = style.apply_override(disabled, anim_state.disabled.position());
             }
+        }
+
+        // Apply drag_over_style when a valid drag is hovering over this drop target
+        if let Some(key) = view.get_key()
+            && state.is_drag_over(key)
+            && let Some(dc) = view.drag_config()
+            && let Some(ref drag_over_style) = dc.drag_over_style
+        {
+            style = style.apply_override(drag_over_style, 1.0);
         }
 
         style

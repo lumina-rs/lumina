@@ -32,6 +32,7 @@
 //! ```
 
 mod animation;
+mod drag;
 mod focus;
 mod interaction_state;
 mod overlay;
