@@ -3506,4 +3506,56 @@ mod drag_drop_tests {
         ctx.clear_cursor_override();
         assert!(ctx.cursor_override().is_none());
     }
+
+    #[test]
+    fn drag_survives_set_root_rebuild() {
+        let (mut tree, mut state) = build_drag_test_tree();
+
+        // Start drag and activate
+        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        assert_eq!(tree.drag_phase(), DragState::Active);
+
+        // Rebuild the tree (simulating reactive UI rebuild)
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+                s
+            });
+        let target = View::new()
+            .key("target")
+            .drop_target(accepts::<u32>())
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s
+            });
+        let root = View::new()
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 100.0.into();
+                s.flex_direction = crate::api::FlexDirection::Row;
+                s
+            })
+            .children([source, target]);
+
+        tree.set_root(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+
+        // Drag should still be active
+        assert_eq!(tree.drag_phase(), DragState::Active);
+        assert!(tree.captured_view.is_some());
+
+        // Should still be able to move over target and drop
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        assert!(state.is_drag_over("target"));
+
+        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Up);
+        assert_eq!(tree.drag_phase(), DragState::Idle);
+    }
 }

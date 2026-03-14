@@ -293,13 +293,25 @@ impl ViewTree {
     ///
     /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
     pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
-        // Preserve captured_view and pointer_down_view by key across rebuilds
+        // Preserve captured_view, pointer_down_view, and drag_interaction by key across rebuilds
         let old_key_to_id = std::mem::take(&mut self.key_to_id);
         let old_captured_key = self
             .captured_view
             .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
         let old_down_key = self
             .pointer_down_view
+            .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
+
+        // Build a ViewId remap closure for drag interaction
+        // We need to save old→key mappings before clearing
+        let drag_source_key = self
+            .drag_interaction
+            .as_ref()
+            .and_then(|di| Self::find_key_for_id(&old_key_to_id, di.source_id()));
+        let drag_target_key = self
+            .drag_interaction
+            .as_ref()
+            .and_then(|di| di.current_target_id())
             .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
 
         // Clear transient state (ViewIds are about to become invalid)
@@ -320,6 +332,33 @@ impl ViewTree {
             && let Some(&new_id) = self.key_to_id.get(key)
         {
             self.pointer_down_view = Some(new_id);
+        }
+
+        // Remap ViewIds in the active drag interaction
+        if let Some(ref mut drag) = self.drag_interaction {
+            let new_key_to_id = &self.key_to_id;
+            let source_key = drag_source_key.clone();
+            let target_key = drag_target_key.clone();
+            drag.remap_view_ids(|old_id| {
+                // Try source first
+                if let Some(ref key) = source_key {
+                    if let Some(&new_id) = new_key_to_id.get(key) {
+                        if Self::find_key_for_id(&old_key_to_id, old_id).as_ref() == Some(key) {
+                            return Some(new_id);
+                        }
+                    }
+                }
+                // Try target
+                if let Some(ref key) = target_key {
+                    if let Some(&new_id) = new_key_to_id.get(key) {
+                        if Self::find_key_for_id(&old_key_to_id, old_id).as_ref() == Some(key) {
+                            return Some(new_id);
+                        }
+                    }
+                }
+                // View disappeared
+                None
+            });
         }
 
         Ok(())

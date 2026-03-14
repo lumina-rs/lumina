@@ -149,6 +149,30 @@ impl DragInteraction {
         self.current_target
     }
 
+    /// Returns the current drop target ViewId, if any.
+    pub(crate) fn current_target_id(&self) -> Option<ViewId> {
+        self.current_target
+    }
+
+    /// Remaps ViewIds after a tree rebuild.
+    ///
+    /// Called by `ViewTree::set_root()` to keep the drag interaction valid
+    /// when the view tree is rebuilt. `remap` returns the new ViewId for a
+    /// given old ViewId, or `None` if the view no longer exists.
+    pub(crate) fn remap_view_ids(&mut self, mut remap: impl FnMut(ViewId) -> Option<ViewId>) {
+        if let Some(new_id) = remap(self.source_id) {
+            self.source_id = new_id;
+        }
+        // If source disappeared, the drag is orphaned but still functional
+        // (it holds its own DragData clone). We keep it alive.
+
+        if let Some(target_id) = self.current_target {
+            self.current_target = remap(target_id);
+            // If target disappeared mid-hover, clear it — the next pointer
+            // move will re-discover targets via hit testing.
+        }
+    }
+
     /// Handle a pointer move event.
     ///
     /// `target_under_cursor` is the result of calling `interactive_view_at(x, y)`
