@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::api::{Color, Style, View};
+use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
 use crate::layout::InteractionContext;
 use std::time::Duration;
 
@@ -1637,9 +1638,168 @@ fn view_tree_view_by_key_finds_nested_keyed_view() {
     assert_eq!(bounds.height, 30.0);
 }
 
-// State preservation tests removed - interaction state is now managed externally
-// via InteractionContext, which persists across ViewTree rebuilds automatically
-// since it's keyed by stable strings, not ViewIds.
+// === set_root State Preservation Tests ===
+//
+// InteractionContext (hover, focus, pressed, selected) is keyed by stable strings
+// and lives outside ViewTree, so it survives rebuilds automatically.
+//
+// But ViewTree owns several ViewId-keyed fields that must be remapped by key
+// in set_root(). These tests verify that remapping works correctly.
+
+#[test]
+fn captured_view_survives_set_root() {
+    // A view capturing pointer events should keep capture across rebuild
+    let view = View::new()
+        .key("capturer")
+        .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(view);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(100.0, 100.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Pointer down captures
+    let event = PointerEvent {
+        x: 50.0, y: 50.0, local_x: 50.0, local_y: 50.0,
+        button: 0, click_count: 1, pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(), buttons_down: 1,
+        view_width: 0.0, view_height: 0.0, parent_width: 0.0, parent_height: 0.0,
+    };
+    tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
+    assert!(tree.captured_view.is_some());
+
+    let old_captured = tree.captured_view;
+
+    // Rebuild with same structure
+    let view2 = View::new()
+        .key("capturer")
+        .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+        .style(Style::new().width(100.0).height(100.0));
+    let root2 = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(view2);
+    tree.set_root(root2).unwrap();
+
+    // Capture should be preserved (new ViewId, same key)
+    assert!(tree.captured_view.is_some());
+    // ViewId changed (new views have new IDs) but capture is still active
+    assert_ne!(tree.captured_view, old_captured);
+}
+
+#[test]
+fn pointer_down_view_survives_set_root() {
+    // pointer_down_view tracks which view received the initial press (for click detection)
+    let view = View::new()
+        .key("button")
+        .on_click(|_| EventResult::Consume)
+        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(view);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(100.0, 100.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Pointer down sets pointer_down_view
+    let event = PointerEvent {
+        x: 50.0, y: 50.0, local_x: 50.0, local_y: 50.0,
+        button: 0, click_count: 1, pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(), buttons_down: 1,
+        view_width: 0.0, view_height: 0.0, parent_width: 0.0, parent_height: 0.0,
+    };
+    tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
+    assert!(tree.pointer_down_view.is_some());
+
+    // Rebuild
+    let view2 = View::new()
+        .key("button")
+        .on_click(|_| EventResult::Consume)
+        .style(Style::new().width(100.0).height(100.0));
+    let root2 = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(view2);
+    tree.set_root(root2).unwrap();
+
+    // pointer_down_view should be preserved
+    assert!(tree.pointer_down_view.is_some());
+}
+
+#[test]
+fn scroll_offsets_survive_set_root() {
+    let scrollable = View::new()
+        .key("scroller")
+        .style(Style::new().width(200.0).height(100.0));
+    let root = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(scrollable);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(200.0, 200.0).unwrap();
+
+    // Set a scroll offset on the view
+    let scroller_id = tree.find_view_by_key("scroller").unwrap();
+    tree.set_scroll_offset(scroller_id, 0.0, 50.0);
+    assert_eq!(tree.scroll_offset(scroller_id), Some((0.0, 50.0)));
+
+    // Rebuild
+    let scrollable2 = View::new()
+        .key("scroller")
+        .style(Style::new().width(200.0).height(100.0));
+    let root2 = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(scrollable2);
+    tree.set_root(root2).unwrap();
+
+    // Scroll offset should be preserved under the new ViewId
+    let new_scroller_id = tree.find_view_by_key("scroller").unwrap();
+    assert_ne!(new_scroller_id, scroller_id); // ViewId changed
+    assert_eq!(tree.scroll_offset(new_scroller_id), Some((0.0, 50.0)));
+}
+
+#[test]
+fn removed_view_state_cleaned_up_on_set_root() {
+    // If a keyed view disappears during rebuild, its state should not persist
+    let view = View::new()
+        .key("ephemeral")
+        .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(view);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(100.0, 100.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Capture pointer on the ephemeral view
+    let event = PointerEvent {
+        x: 50.0, y: 50.0, local_x: 50.0, local_y: 50.0,
+        button: 0, click_count: 1, pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(), buttons_down: 1,
+        view_width: 0.0, view_height: 0.0, parent_width: 0.0, parent_height: 0.0,
+    };
+    tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
+    assert!(tree.captured_view.is_some());
+
+    // Also set a scroll offset
+    let eph_id = tree.find_view_by_key("ephemeral").unwrap();
+    tree.set_scroll_offset(eph_id, 10.0, 20.0);
+
+    // Rebuild WITHOUT the ephemeral view
+    let root2 = View::new()
+        .style(Style::new().width(100.0).height(100.0));
+    tree.set_root(root2).unwrap();
+
+    // State should be gone — the view no longer exists
+    assert!(tree.captured_view.is_none());
+    assert!(tree.pointer_down_view.is_none());
+    // Scroll offset for the old ViewId should not exist
+    assert!(tree.scroll_offset(eph_id).is_none());
+}
 
 #[test]
 fn view_tree_multiple_keys_in_hierarchy() {

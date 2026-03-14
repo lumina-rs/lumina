@@ -302,62 +302,54 @@ impl ViewTree {
             .pointer_down_view
             .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
 
-        // Build a ViewId remap closure for drag interaction
-        // We need to save old→key mappings before clearing
-        let drag_source_key = self
-            .drag_interaction
-            .as_ref()
-            .and_then(|di| Self::find_key_for_id(&old_key_to_id, di.source_id()));
-        let drag_target_key = self
-            .drag_interaction
-            .as_ref()
-            .and_then(|di| di.current_target_id())
-            .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
+        // Save scroll offsets keyed by stable key before clearing
+        let old_scroll_offsets: Vec<_> = self
+            .scroll_offsets
+            .iter()
+            .filter_map(|(id, offset)| {
+                let key = Self::find_key_for_id(&old_key_to_id, *id)?;
+                Some((key, *offset))
+            })
+            .collect();
 
         // Clear transient state (ViewIds are about to become invalid)
         self.captured_view = None;
         self.pointer_down_view = None;
+        self.scroll_offsets.clear();
 
         // Rebuild with new root
         self.root = root;
         self.build_layout_tree()?;
 
-        // Restore by key
+        // Restore captured_view by key
         if let Some(ref key) = old_captured_key
             && let Some(&new_id) = self.key_to_id.get(key)
         {
             self.captured_view = Some(new_id);
         }
+
+        // Restore pointer_down_view by key
         if let Some(ref key) = old_down_key
             && let Some(&new_id) = self.key_to_id.get(key)
         {
             self.pointer_down_view = Some(new_id);
         }
 
+        // Restore scroll offsets by key
+        for (key, offset) in old_scroll_offsets {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.scroll_offsets.insert(new_id, offset);
+            }
+        }
+
         // Remap ViewIds in the active drag interaction
         if let Some(ref mut drag) = self.drag_interaction {
             let new_key_to_id = &self.key_to_id;
-            let source_key = drag_source_key.clone();
-            let target_key = drag_target_key.clone();
             drag.remap_view_ids(|old_id| {
-                // Try source first
-                if let Some(ref key) = source_key {
-                    if let Some(&new_id) = new_key_to_id.get(key) {
-                        if Self::find_key_for_id(&old_key_to_id, old_id).as_ref() == Some(key) {
-                            return Some(new_id);
-                        }
-                    }
-                }
-                // Try target
-                if let Some(ref key) = target_key {
-                    if let Some(&new_id) = new_key_to_id.get(key) {
-                        if Self::find_key_for_id(&old_key_to_id, old_id).as_ref() == Some(key) {
-                            return Some(new_id);
-                        }
-                    }
-                }
-                // View disappeared
-                None
+                // Look up the old ViewId's key, then find the new ViewId for that key
+                let key = Self::find_key_for_id(&old_key_to_id, old_id)?;
+                let &new_id = new_key_to_id.get(&key)?;
+                Some(new_id)
             });
         }
 
