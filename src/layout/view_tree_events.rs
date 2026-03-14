@@ -1029,6 +1029,16 @@ impl ViewTree {
         self.double_click_distance = distance;
     }
 
+    /// Returns whether the specified view is considered focusable.
+    ///
+    /// Exposed for testing.
+    #[cfg(test)]
+    pub(super) fn is_focusable(&self, view_id: ViewId) -> bool {
+        self.find_view_recursive(&self.root, view_id)
+            .map(|v| self.is_view_focusable(v))
+            .unwrap_or(false)
+    }
+
     // ==========================================================================
     // Drag and Drop (Public API)
     // ==========================================================================
@@ -1237,5 +1247,1417 @@ impl ViewTree {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+    use crate::api::shortcuts::Key;
+    use crate::api::{Color, Style, View};
+    use crate::layout::InteractionContext;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// Helper to create a PointerEvent at (x, y) with button 0.
+    fn pointer_event(x: f32, y: f32) -> PointerEvent {
+        PointerEvent {
+            x,
+            y,
+            local_x: 0.0,
+            local_y: 0.0,
+            button: 0,
+            click_count: 1,
+            pointer_type: PointerType::Mouse,
+            modifiers: Modifiers::default(),
+            buttons_down: 0,
+            view_width: 0.0,
+            view_height: 0.0,
+            parent_width: 0.0,
+            parent_height: 0.0,
+        }
+    }
+
+    /// Helper to create a PointerEvent with a specific button.
+    fn pointer_event_button(x: f32, y: f32, button: u8) -> PointerEvent {
+        PointerEvent {
+            button,
+            ..pointer_event(x, y)
+        }
+    }
+
+    /// Build a simple tree with a single interactive child centered at known coords.
+    fn tree_with_button(key: &'static str) -> (super::ViewTree, crate::api::ViewId) {
+        let btn = View::new()
+            .key(key)
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+        let btn_id = btn.id();
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        (tree, btn_id)
+    }
+
+    // ======================================================================
+    // dispatch_click
+    // ======================================================================
+
+    #[test]
+    fn dispatch_click_calls_on_click_handler() {
+        let clicked = Arc::new(AtomicBool::new(false));
+        let clicked_clone = clicked.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move |_| {
+                clicked_clone.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let consumed = tree.dispatch_click(btn_id);
+        assert!(consumed);
+        assert!(clicked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn dispatch_click_returns_false_without_handler() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0));
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let consumed = tree.dispatch_click(btn_id);
+        assert!(!consumed);
+    }
+
+    #[test]
+    fn dispatch_click_uses_keyboard_pointer_type() {
+        let was_keyboard = Arc::new(AtomicBool::new(false));
+        let was_keyboard_clone = was_keyboard.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move |e| {
+                was_keyboard_clone.store(
+                    matches!(e.pointer_type, PointerType::Keyboard),
+                    Ordering::SeqCst,
+                );
+                EventResult::Consume
+            });
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        tree.dispatch_click(btn_id);
+        assert!(was_keyboard.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // compute_click_count
+    // ======================================================================
+
+    #[test]
+    fn compute_click_count_single_click() {
+        let (mut tree, _) = tree_with_button("btn");
+        let count = tree.compute_click_count(50.0, 25.0);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn compute_click_count_double_click() {
+        let (mut tree, _) = tree_with_button("btn");
+        tree.set_double_click_interval(Duration::from_secs(1));
+        tree.set_double_click_distance(10.0);
+
+        let _first = tree.compute_click_count(50.0, 25.0);
+        let second = tree.compute_click_count(50.0, 25.0);
+        assert_eq!(second, 2);
+    }
+
+    #[test]
+    fn compute_click_count_triple_click() {
+        let (mut tree, _) = tree_with_button("btn");
+        tree.set_double_click_interval(Duration::from_secs(1));
+        tree.set_double_click_distance(10.0);
+
+        tree.compute_click_count(50.0, 25.0);
+        tree.compute_click_count(50.0, 25.0);
+        let third = tree.compute_click_count(50.0, 25.0);
+        assert_eq!(third, 3);
+    }
+
+    #[test]
+    fn compute_click_count_caps_at_three() {
+        let (mut tree, _) = tree_with_button("btn");
+        tree.set_double_click_interval(Duration::from_secs(1));
+        tree.set_double_click_distance(10.0);
+
+        tree.compute_click_count(50.0, 25.0);
+        tree.compute_click_count(50.0, 25.0);
+        tree.compute_click_count(50.0, 25.0);
+        let fourth = tree.compute_click_count(50.0, 25.0);
+        assert_eq!(fourth, 3); // capped at 3
+    }
+
+    #[test]
+    fn compute_click_count_resets_on_distance() {
+        let (mut tree, _) = tree_with_button("btn");
+        tree.set_double_click_interval(Duration::from_secs(1));
+        tree.set_double_click_distance(4.0);
+
+        tree.compute_click_count(50.0, 25.0);
+        // Far away — should reset
+        let second = tree.compute_click_count(100.0, 100.0);
+        assert_eq!(second, 1);
+    }
+
+    // ======================================================================
+    // handle_result
+    // ======================================================================
+
+    #[test]
+    fn handle_result_propagate_returns_false() {
+        let (mut tree, btn_id) = tree_with_button("btn");
+        let result = tree.handle_result(EventResult::Propagate, btn_id);
+        assert!(!result);
+        assert!(tree.captured().is_none());
+    }
+
+    #[test]
+    fn handle_result_consume_returns_true() {
+        let (mut tree, btn_id) = tree_with_button("btn");
+        let result = tree.handle_result(EventResult::Consume, btn_id);
+        assert!(result);
+        assert!(tree.captured().is_none());
+    }
+
+    #[test]
+    fn handle_result_consume_and_capture_captures_view() {
+        let (mut tree, btn_id) = tree_with_button("btn");
+        let result = tree.handle_result(EventResult::ConsumeAndCapture, btn_id);
+        assert!(result);
+        assert_eq!(tree.captured(), Some(btn_id));
+    }
+
+    #[test]
+    fn handle_result_release_clears_capture() {
+        let (mut tree, btn_id) = tree_with_button("btn");
+        tree.capture_pointer(btn_id);
+        assert_eq!(tree.captured(), Some(btn_id));
+
+        let result = tree.handle_result(EventResult::Release, btn_id);
+        assert!(result);
+        assert!(tree.captured().is_none());
+    }
+
+    // ======================================================================
+    // handle_pointer_event — pointer routing
+    // ======================================================================
+
+    #[test]
+    fn pointer_down_sets_pressed_state() {
+        let (mut tree, _) = tree_with_button("btn");
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert!(state.is_pressed("btn"));
+    }
+
+    #[test]
+    fn pointer_up_clears_pressed_state() {
+        let (mut tree, _) = tree_with_button("btn");
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert!(state.is_pressed("btn"));
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+        assert!(!state.is_pressed("btn"));
+    }
+
+    #[test]
+    fn pointer_down_sets_focus() {
+        let (mut tree, _) = tree_with_button("btn");
+        let mut state = InteractionContext::new();
+
+        assert!(state.focused().is_none());
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert_eq!(state.focused(), Some("btn"));
+    }
+
+    #[test]
+    fn pointer_down_clears_focus_visible() {
+        let (mut tree, _) = tree_with_button("btn");
+        let mut state = InteractionContext::new();
+        state.set_focus_visible(true);
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert!(!state.is_focus_visible());
+    }
+
+    #[test]
+    fn pointer_event_routes_to_captured_view() {
+        let captured_flag = Arc::new(AtomicBool::new(false));
+        let flag = captured_flag.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_move(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // Capture to btn, then move outside its bounds
+        tree.capture_pointer(btn_id);
+        let mut state = InteractionContext::new();
+        tree.handle_pointer_event(&mut state, pointer_event(350.0, 250.0), PointerEventKind::Move);
+
+        assert!(captured_flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn pointer_miss_returns_false() {
+        let (mut tree, _) = tree_with_button("btn");
+        let mut state = InteractionContext::new();
+
+        // Click far outside any view
+        let handled = tree.handle_pointer_event(
+            &mut state,
+            pointer_event(399.0, 299.0),
+            PointerEventKind::Down,
+        );
+        // The root is 400x300, so (399, 299) hits root but root has no handler
+        // so we get false
+        assert!(!handled);
+    }
+
+    // ======================================================================
+    // hover / mouse enter / mouse leave
+    // ======================================================================
+
+    #[test]
+    fn pointer_move_sets_hover() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        assert!(state.hovered().is_none());
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Move);
+        assert_eq!(state.hovered(), Some("btn"));
+    }
+
+    #[test]
+    fn pointer_move_clears_hover_on_leave() {
+        let (mut tree, _) = tree_with_button("btn");
+        let mut state = InteractionContext::new();
+
+        // Move over the button
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Move);
+        assert_eq!(state.hovered(), Some("btn"));
+
+        // Move away from the button (but still within root)
+        tree.handle_pointer_event(&mut state, pointer_event(350.0, 250.0), PointerEventKind::Move);
+        assert!(state.hovered().is_none());
+    }
+
+    #[test]
+    fn mouse_enter_handler_fires_on_hover() {
+        let entered = Arc::new(AtomicBool::new(false));
+        let entered_clone = entered.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .on_mouse_enter(move |_| {
+                entered_clone.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Move);
+        assert!(entered.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn mouse_leave_handler_fires_on_unhover() {
+        let left = Arc::new(AtomicBool::new(false));
+        let left_clone = left.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .on_mouse_leave(move |_| {
+                left_clone.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Hover the button
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Move);
+        assert!(!left.load(Ordering::SeqCst));
+
+        // Leave the button
+        tree.handle_pointer_event(&mut state, pointer_event(350.0, 250.0), PointerEventKind::Move);
+        assert!(left.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // on_click with pointer up after pointer down
+    // ======================================================================
+
+    #[test]
+    fn click_fires_on_pointer_up_at_same_view() {
+        let clicked = Arc::new(AtomicBool::new(false));
+        let flag = clicked.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+        assert!(clicked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn click_does_not_fire_if_pointer_up_on_different_view() {
+        let clicked = Arc::new(AtomicBool::new(false));
+        let flag = clicked.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Down on button
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        // Up on root (outside button)
+        tree.handle_pointer_event(&mut state, pointer_event(350.0, 250.0), PointerEventKind::Up);
+        assert!(!clicked.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // on_double_click
+    // ======================================================================
+
+    #[test]
+    fn double_click_handler_fires_on_double_click() {
+        let double_clicked = Arc::new(AtomicBool::new(false));
+        let flag = double_clicked.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .on_double_click(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        tree.set_double_click_interval(Duration::from_secs(1));
+        let mut state = InteractionContext::new();
+
+        // First click
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+
+        // Second click (double)
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+
+        assert!(double_clicked.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // on_context_menu
+    // ======================================================================
+
+    #[test]
+    fn context_menu_fires_on_right_click() {
+        let ctx_fired = Arc::new(AtomicBool::new(false));
+        let flag = ctx_fired.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .on_context_menu(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Right-click: down and up with button 1
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event_button(50.0, 25.0, 1),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event_button(50.0, 25.0, 1),
+            PointerEventKind::Up,
+        );
+
+        assert!(ctx_fired.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // on_pointer_down / on_pointer_up
+    // ======================================================================
+
+    #[test]
+    fn pointer_down_handler_called() {
+        let down_fired = Arc::new(AtomicBool::new(false));
+        let flag = down_fired.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_down(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert!(down_fired.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn pointer_up_handler_called() {
+        let up_fired = Arc::new(AtomicBool::new(false));
+        let flag = up_fired.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_up(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+        assert!(up_fired.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // change_focus / on_focus / on_blur callbacks
+    // ======================================================================
+
+    #[test]
+    fn focus_change_fires_on_focus_callback() {
+        let focused = Arc::new(AtomicBool::new(false));
+        let flag = focused.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .on_focus(move || {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Click to focus
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert!(focused.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn focus_change_fires_on_blur_callback() {
+        let blurred = Arc::new(AtomicBool::new(false));
+        let blur_flag = blurred.clone();
+
+        let btn1 = View::new()
+            .key("btn1")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .on_blur(move || {
+                blur_flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let btn2 = View::new()
+            .key("btn2")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .children(vec![btn1, btn2]);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Focus btn1 (at x=0..100)
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+        assert!(!blurred.load(Ordering::SeqCst));
+
+        // Focus btn2 (at x=100..200) — should blur btn1
+        tree.handle_pointer_event(&mut state, pointer_event(150.0, 25.0), PointerEventKind::Down);
+        assert!(blurred.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // handle_scroll_event
+    // ======================================================================
+
+    #[test]
+    fn scroll_event_dispatched_to_handler() {
+        let scrolled = Arc::new(AtomicBool::new(false));
+        let flag = scrolled.clone();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0))
+            .on_scroll(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        let scroll = ScrollEvent {
+            x: 100.0,
+            y: 100.0,
+            delta_x: 0.0,
+            delta_y: 10.0,
+            precise: false,
+            modifiers: Modifiers::default(),
+        };
+
+        let handled = tree.handle_scroll_event(&mut state, scroll);
+        assert!(handled);
+        assert!(scrolled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn scroll_event_bubbles_to_scrollable_parent() {
+        let scrolled = Arc::new(AtomicBool::new(false));
+        let flag = scrolled.clone();
+
+        let child = View::new()
+            .key("child")
+            .style(Style::new().width(100.0).height(100.0))
+            .on_click(|_| EventResult::Consume);
+
+        let parent = View::new()
+            .key("parent")
+            .style(Style::new().width(200.0).height(200.0))
+            .on_scroll(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            })
+            .child(child);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(parent);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Scroll over child — should bubble to parent
+        let scroll = ScrollEvent {
+            x: 50.0,
+            y: 50.0,
+            delta_x: 0.0,
+            delta_y: 10.0,
+            precise: false,
+            modifiers: Modifiers::default(),
+        };
+        let handled = tree.handle_scroll_event(&mut state, scroll);
+        assert!(handled);
+        assert!(scrolled.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // handle_key_event — Tab navigation
+    // ======================================================================
+
+    #[test]
+    fn tab_key_moves_focus_forward() {
+        let btn1 = View::new()
+            .key("btn1")
+            .tab_index(1)
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+        let btn2 = View::new()
+            .key("btn2")
+            .tab_index(2)
+            .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .children(vec![btn1, btn2]);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab should focus btn1
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn1"));
+
+        // Tab again should focus btn2
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn2"));
+    }
+
+    #[test]
+    fn shift_tab_moves_focus_backward() {
+        let btn1 = View::new()
+            .key("btn1")
+            .tab_index(1)
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+        let btn2 = View::new()
+            .key("btn2")
+            .tab_index(2)
+            .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .children(vec![btn1, btn2]);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab to btn1
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn1"));
+
+        // Tab to btn2
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn2"));
+
+        // Shift+Tab back to btn1
+        let shift = Modifiers { shift: true, ..Default::default() };
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, shift));
+        assert_eq!(state.focused(), Some("btn1"));
+    }
+
+    #[test]
+    fn tab_sets_focus_visible() {
+        let (mut tree, _) = tree_with_button("btn");
+        let mut state = InteractionContext::new();
+
+        assert!(!state.is_focus_visible());
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert!(state.is_focus_visible());
+    }
+
+    // ======================================================================
+    // handle_key_event — Space/Enter activation
+    // ======================================================================
+
+    #[test]
+    fn space_on_focused_triggers_click() {
+        let clicked = Arc::new(AtomicBool::new(false));
+        let flag = clicked.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab to focus btn
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn"));
+
+        // Space activates
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Space, Modifiers::default()));
+        assert!(clicked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn enter_on_focused_triggers_click() {
+        let clicked = Arc::new(AtomicBool::new(false));
+        let flag = clicked.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab to focus btn
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+
+        // Enter activates
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Enter, Modifiers::default()));
+        assert!(clicked.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // handle_key_event — key_down / key_up dispatch
+    // ======================================================================
+
+    #[test]
+    fn key_down_dispatched_to_focused_view() {
+        let key_count = Arc::new(AtomicU32::new(0));
+        let counter = key_count.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .on_key_down(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab to focus, then press a key
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::A, Modifiers::default()));
+
+        assert_eq!(key_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn key_up_dispatched_to_focused_view() {
+        let key_up_fired = Arc::new(AtomicBool::new(false));
+        let flag = key_up_fired.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .on_key_up(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab to focus, then key up
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        tree.handle_key_event(&mut state, KeyEvent::up(Key::A, Modifiers::default()));
+
+        assert!(key_up_fired.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn key_event_not_handled_without_focus() {
+        let (mut tree, _) = tree_with_button("btn");
+        let mut state = InteractionContext::new();
+
+        // No focus — key event should not be handled
+        let handled = tree.handle_key_event(
+            &mut state,
+            KeyEvent::down(Key::A, Modifiers::default()),
+        );
+        assert!(!handled);
+    }
+
+    // ======================================================================
+    // handle_key_event — Arrow key navigation in focus groups
+    // ======================================================================
+
+    #[test]
+    fn arrow_keys_navigate_within_focus_group() {
+        let btn1 = View::new()
+            .key("btn1")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .focus_group("nav");
+        let btn2 = View::new()
+            .key("btn2")
+            .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
+            .on_click(|_| EventResult::Consume)
+            .focus_group("nav");
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .children(vec![btn1, btn2]);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab to focus btn1
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn1"));
+
+        // Right arrow should move to btn2 (btn2 is to the right)
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Right, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn2"));
+
+        // Left arrow should move back to btn1
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Left, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn1"));
+    }
+
+    #[test]
+    fn arrow_keys_do_nothing_without_focus_group() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab to focus btn
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert_eq!(state.focused(), Some("btn"));
+
+        // Arrow key shouldn't change focus (no focus group)
+        let handled = tree.handle_key_event(
+            &mut state,
+            KeyEvent::down(Key::Right, Modifiers::default()),
+        );
+        assert!(!handled);
+        assert_eq!(state.focused(), Some("btn"));
+    }
+
+    // ======================================================================
+    // is_view_focusable
+    // ======================================================================
+
+    #[test]
+    fn view_with_on_click_is_focusable() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        assert!(tree.is_focusable(btn_id));
+    }
+
+    #[test]
+    fn view_with_on_focus_is_focusable() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_focus(|| EventResult::Consume);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        assert!(tree.is_focusable(btn_id));
+    }
+
+    #[test]
+    fn view_with_on_key_down_is_focusable() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_key_down(|_| EventResult::Consume);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        assert!(tree.is_focusable(btn_id));
+    }
+
+    #[test]
+    fn plain_view_is_not_focusable() {
+        let plain = View::new()
+            .style(Style::new().width(100.0).height(50.0));
+        let plain_id = plain.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(plain);
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        assert!(!tree.is_focusable(plain_id));
+    }
+
+    #[test]
+    fn focusable_false_overrides_handlers() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .focusable(false);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        assert!(!tree.is_focusable(btn_id));
+    }
+
+    #[test]
+    fn focusable_true_overrides_no_handlers() {
+        let btn = View::new()
+            .style(Style::new().width(100.0).height(50.0))
+            .focusable(true);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        assert!(tree.is_focusable(btn_id));
+    }
+
+    // ======================================================================
+    // cursor_for_view
+    // ======================================================================
+
+    #[test]
+    fn cursor_for_view_returns_default() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0));
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        let cursor = tree.cursor_for_view(btn_id);
+        assert_eq!(cursor, crate::api::CursorStyle::Default);
+    }
+
+    #[test]
+    fn cursor_for_view_returns_custom() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0).cursor(crate::api::CursorStyle::Pointer));
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        let cursor = tree.cursor_for_view(btn_id);
+        assert_eq!(cursor, crate::api::CursorStyle::Pointer);
+    }
+
+    #[test]
+    fn cursor_for_unknown_view_returns_default() {
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0));
+        let tree = super::ViewTree::new(root).expect("tree");
+
+        let cursor = tree.cursor_for_view(ViewId(999999));
+        assert_eq!(cursor, crate::api::CursorStyle::Default);
+    }
+
+    // ======================================================================
+    // capture / release pointer
+    // ======================================================================
+
+    #[test]
+    fn capture_and_release_pointer() {
+        let (mut tree, btn_id) = tree_with_button("btn");
+
+        assert!(tree.captured().is_none());
+
+        tree.capture_pointer(btn_id);
+        assert_eq!(tree.captured(), Some(btn_id));
+
+        tree.release_pointer();
+        assert!(tree.captured().is_none());
+    }
+
+    // ======================================================================
+    // set_double_click_interval / set_double_click_distance
+    // ======================================================================
+
+    #[test]
+    fn set_double_click_interval_changes_detection() {
+        let (mut tree, _) = tree_with_button("btn");
+        tree.set_double_click_interval(Duration::from_millis(50));
+
+        tree.compute_click_count(50.0, 25.0);
+        std::thread::sleep(Duration::from_millis(60));
+        // Should reset because interval expired
+        let count = tree.compute_click_count(50.0, 25.0);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn set_double_click_distance_changes_detection() {
+        let (mut tree, _) = tree_with_button("btn");
+        tree.set_double_click_interval(Duration::from_secs(1));
+        tree.set_double_click_distance(2.0); // Very tight
+
+        tree.compute_click_count(50.0, 25.0);
+        // 3px away — should reset with distance=2.0
+        let count = tree.compute_click_count(53.0, 25.0);
+        assert_eq!(count, 1);
+    }
+
+    // ======================================================================
+    // focus_next wrapping
+    // ======================================================================
+
+    #[test]
+    fn focus_next_wraps_around() {
+        let btn1 = View::new()
+            .key("btn1")
+            .tab_index(1)
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+        let btn2 = View::new()
+            .key("btn2")
+            .tab_index(2)
+            .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .children(vec![btn1, btn2]);
+
+        let tree = super::ViewTree::new(root).expect("tree");
+        let mut state = InteractionContext::new();
+
+        // Focus btn2
+        state.set_focused(Some("btn2"));
+
+        // Next should wrap to btn1
+        let next = tree.focus_next(&state, false);
+        assert!(next.is_some());
+
+        // Verify it wrapped — get the view and check its key
+        let next_id = next.unwrap();
+        let next_view = tree.find_view_recursive(tree.root(), next_id);
+        assert!(next_view.is_some());
+        assert_eq!(next_view.unwrap().get_key(), Some("btn1"));
+    }
+
+    #[test]
+    fn focus_next_reverse_wraps_around() {
+        let btn1 = View::new()
+            .key("btn1")
+            .tab_index(1)
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+        let btn2 = View::new()
+            .key("btn2")
+            .tab_index(2)
+            .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .children(vec![btn1, btn2]);
+
+        let tree = super::ViewTree::new(root).expect("tree");
+        let mut state = InteractionContext::new();
+
+        // Focus btn1, then reverse — should wrap to btn2
+        state.set_focused(Some("btn1"));
+        let prev = tree.focus_next(&state, true);
+        assert!(prev.is_some());
+        let prev_id = prev.unwrap();
+        let prev_view = tree.find_view_recursive(tree.root(), prev_id);
+        assert!(prev_view.is_some());
+        assert_eq!(prev_view.unwrap().get_key(), Some("btn2"));
+    }
+
+    // ======================================================================
+    // local coordinates in handler
+    // ======================================================================
+
+    #[test]
+    fn handler_receives_correct_local_coordinates() {
+        let local = Arc::new(std::sync::Mutex::new((0.0f32, 0.0f32)));
+        let local_clone = local.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move |e| {
+                *local_clone.lock().unwrap() = (e.local_x, e.local_y);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0).padding(20.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Button is at (20, 20) due to padding. Click at (50, 35).
+        // local_x should be 50-20=30, local_y should be 35-20=15
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 35.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 35.0), PointerEventKind::Up);
+
+        let (lx, ly) = *local.lock().unwrap();
+        assert!((lx - 30.0).abs() < 0.1, "local_x should be ~30.0, got {lx}");
+        assert!((ly - 15.0).abs() < 0.1, "local_y should be ~15.0, got {ly}");
+    }
+
+    // ======================================================================
+    // ConsumeAndCapture from handler
+    // ======================================================================
+
+    #[test]
+    fn pointer_down_with_consume_and_capture_sets_capture() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert_eq!(tree.captured(), Some(btn_id));
+    }
+
+    #[test]
+    fn pointer_up_release_clears_capture() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_up(|_| EventResult::Release);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert_eq!(tree.captured(), Some(btn_id));
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+        assert!(tree.captured().is_none());
+    }
+
+    // ======================================================================
+    // Char events dispatched as key_down
+    // ======================================================================
+
+    #[test]
+    fn char_event_dispatched_to_focused_view() {
+        let char_received = Arc::new(AtomicBool::new(false));
+        let flag = char_received.clone();
+
+        let input = View::new()
+            .key("input")
+            .style(Style::new().width(200.0).height(30.0))
+            .on_click(|_| EventResult::Consume)
+            .on_key_down(move |e| {
+                if matches!(e, KeyEvent::Char { .. }) {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(input);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Tab to focus
+        tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+
+        // Type a character
+        tree.handle_key_event(&mut state, KeyEvent::char('x', Modifiers::default()));
+        assert!(char_received.load(Ordering::SeqCst));
     }
 }

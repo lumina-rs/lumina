@@ -1187,4 +1187,453 @@ mod tests {
         assert!(!inject_interaction_effects(&mut style, &view, &state));
         assert!(style.inline_material.is_none());
     }
+
+    // ======================================================================
+    // intersect_clip_rects
+    // ======================================================================
+
+    #[test]
+    fn intersect_clip_rects_none_returns_new() {
+        let result = intersect_clip_rects(None, [10.0, 20.0, 100.0, 50.0]);
+        assert_eq!(result, [10.0, 20.0, 100.0, 50.0]);
+    }
+
+    #[test]
+    fn intersect_clip_rects_overlapping() {
+        let current = Some([0.0, 0.0, 100.0, 100.0]);
+        let result = intersect_clip_rects(current, [50.0, 50.0, 100.0, 100.0]);
+        assert_eq!(result, [50.0, 50.0, 50.0, 50.0]);
+    }
+
+    #[test]
+    fn intersect_clip_rects_no_overlap() {
+        let current = Some([0.0, 0.0, 50.0, 50.0]);
+        let result = intersect_clip_rects(current, [100.0, 100.0, 50.0, 50.0]);
+        assert_eq!(result[2], 0.0); // width = 0
+        assert_eq!(result[3], 0.0); // height = 0
+    }
+
+    #[test]
+    fn intersect_clip_rects_contained() {
+        let current = Some([0.0, 0.0, 200.0, 200.0]);
+        let result = intersect_clip_rects(current, [50.0, 50.0, 50.0, 50.0]);
+        assert_eq!(result, [50.0, 50.0, 50.0, 50.0]);
+    }
+
+    // ======================================================================
+    // clip_shapes_match
+    // ======================================================================
+
+    #[test]
+    fn clip_shapes_match_both_empty() {
+        assert!(clip_shapes_match(&[], &[]));
+    }
+
+    #[test]
+    fn clip_shapes_match_different_lengths() {
+        let a = vec![ClipRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            depth: 1,
+        }];
+        assert!(!clip_shapes_match(&a, &[]));
+    }
+
+    #[test]
+    fn clip_shapes_match_same() {
+        let a = vec![ClipRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [10.0, 20.0, 100.0, 50.0],
+            corner_radii: [8.0; 4],
+            depth: 1,
+        }];
+        let b = vec![ClipRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [10.0, 20.0, 100.0, 50.0],
+            corner_radii: [8.0; 4],
+            depth: 1,
+        }];
+        assert!(clip_shapes_match(&a, &b));
+    }
+
+    #[test]
+    fn clip_shapes_match_different_bounds() {
+        let a = vec![ClipRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            depth: 1,
+        }];
+        let b = vec![ClipRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [10.0, 10.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            depth: 1,
+        }];
+        assert!(!clip_shapes_match(&a, &b));
+    }
+
+    // ======================================================================
+    // alpha_masks_match
+    // ======================================================================
+
+    #[test]
+    fn alpha_masks_match_both_none() {
+        assert!(alpha_masks_match(&None, &None));
+    }
+
+    #[test]
+    fn alpha_masks_match_one_none() {
+        let a = Some(AlphaMaskRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            feather: 5.0,
+        });
+        assert!(!alpha_masks_match(&a, &None));
+        assert!(!alpha_masks_match(&None, &a));
+    }
+
+    #[test]
+    fn alpha_masks_match_same() {
+        let a = Some(AlphaMaskRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            feather: 5.0,
+        });
+        let b = Some(AlphaMaskRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            feather: 5.0,
+        });
+        assert!(alpha_masks_match(&a, &b));
+    }
+
+    #[test]
+    fn alpha_masks_match_different_feather() {
+        let a = Some(AlphaMaskRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            feather: 5.0,
+        });
+        let b = Some(AlphaMaskRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            feather: 10.0,
+        });
+        assert!(!alpha_masks_match(&a, &b));
+    }
+
+    // ======================================================================
+    // add_quad_to_group
+    // ======================================================================
+
+    #[test]
+    fn add_quad_creates_new_group() {
+        let mut groups = Vec::new();
+        let quad = Quad {
+            position: [0.0, 0.0, 0.0],
+            size: [100.0, 50.0],
+            style: Style::new().background(Color::RED),
+            render_layer: Default::default(),
+        };
+        add_quad_to_group(&mut groups, None, vec![], None, quad);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].quads.len(), 1);
+    }
+
+    #[test]
+    fn add_quad_appends_to_matching_group() {
+        let mut groups = Vec::new();
+        let quad1 = Quad {
+            position: [0.0, 0.0, 0.0],
+            size: [100.0, 50.0],
+            style: Style::new().background(Color::RED),
+            render_layer: Default::default(),
+        };
+        let quad2 = Quad {
+            position: [10.0, 10.0, 0.0],
+            size: [50.0, 50.0],
+            style: Style::new().background(Color::BLUE),
+            render_layer: Default::default(),
+        };
+        add_quad_to_group(&mut groups, None, vec![], None, quad1);
+        add_quad_to_group(&mut groups, None, vec![], None, quad2);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].quads.len(), 2);
+    }
+
+    #[test]
+    fn add_quad_different_clip_creates_separate_groups() {
+        let mut groups = Vec::new();
+        let quad1 = Quad {
+            position: [0.0, 0.0, 0.0],
+            size: [100.0, 50.0],
+            style: Style::new().background(Color::RED),
+            render_layer: Default::default(),
+        };
+        let quad2 = Quad {
+            position: [10.0, 10.0, 0.0],
+            size: [50.0, 50.0],
+            style: Style::new().background(Color::BLUE),
+            render_layer: Default::default(),
+        };
+        add_quad_to_group(&mut groups, None, vec![], None, quad1);
+        add_quad_to_group(&mut groups, Some([0.0, 0.0, 100.0, 100.0]), vec![], None, quad2);
+        assert_eq!(groups.len(), 2);
+    }
+
+    // ======================================================================
+    // merge_clip_groups
+    // ======================================================================
+
+    #[test]
+    fn merge_groups_no_duplicates() {
+        let groups = vec![
+            ClippedQuadGroup {
+                clip_rect: None,
+                clip_shapes: vec![],
+                alpha_mask: None,
+                quads: vec![Quad {
+                    position: [0.0, 0.0, 0.0],
+                    size: [100.0, 50.0],
+                    style: Style::new().background(Color::RED),
+                    render_layer: Default::default(),
+                }],
+            },
+            ClippedQuadGroup {
+                clip_rect: Some([0.0, 0.0, 100.0, 100.0]),
+                clip_shapes: vec![],
+                alpha_mask: None,
+                quads: vec![Quad {
+                    position: [10.0, 10.0, 0.0],
+                    size: [50.0, 50.0],
+                    style: Style::new().background(Color::BLUE),
+                    render_layer: Default::default(),
+                }],
+            },
+        ];
+        let merged = merge_clip_groups(groups);
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn merge_groups_combines_duplicates() {
+        let groups = vec![
+            ClippedQuadGroup {
+                clip_rect: None,
+                clip_shapes: vec![],
+                alpha_mask: None,
+                quads: vec![Quad {
+                    position: [0.0, 0.0, 0.0],
+                    size: [100.0, 50.0],
+                    style: Style::new().background(Color::RED),
+                    render_layer: Default::default(),
+                }],
+            },
+            ClippedQuadGroup {
+                clip_rect: None,
+                clip_shapes: vec![],
+                alpha_mask: None,
+                quads: vec![Quad {
+                    position: [10.0, 10.0, 0.0],
+                    size: [50.0, 50.0],
+                    style: Style::new().background(Color::BLUE),
+                    render_layer: Default::default(),
+                }],
+            },
+        ];
+        let merged = merge_clip_groups(groups);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].quads.len(), 2);
+    }
+
+    // ======================================================================
+    // per_edge_border_quads
+    // ======================================================================
+
+    #[test]
+    fn per_edge_border_returns_empty_for_uniform_border() {
+        let style = Style::new().border(2.0, Color::RED);
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0);
+        assert!(quads.is_empty());
+    }
+
+    #[test]
+    fn per_edge_border_returns_empty_for_no_borders() {
+        let style = Style::new();
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0);
+        assert!(quads.is_empty());
+    }
+
+    #[test]
+    fn per_edge_border_generates_quads_for_mixed_borders() {
+        let mut style = Style::new();
+        style.border_top = Some((2.0, Color::RED));
+        style.border_bottom = Some((3.0, Color::BLUE));
+
+        let quads = per_edge_border_quads(&style, 10.0, 20.0, 100.0, 80.0, 0.0, 1.0);
+        assert_eq!(quads.len(), 2);
+
+        // Top border: at (10, 20), width=100, height=2
+        assert_eq!(quads[0].position[0], 10.0);
+        assert_eq!(quads[0].position[1], 20.0);
+        assert_eq!(quads[0].size, [100.0, 2.0]);
+
+        // Bottom border: at (10, 20+80-3=97), width=100, height=3
+        assert_eq!(quads[1].position[0], 10.0);
+        assert_eq!(quads[1].position[1], 97.0);
+        assert_eq!(quads[1].size, [100.0, 3.0]);
+    }
+
+    #[test]
+    fn per_edge_border_applies_opacity() {
+        let mut style = Style::new();
+        style.border_left = Some((4.0, Color::RED));
+
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 0.5);
+        assert_eq!(quads.len(), 1);
+        assert!((quads[0].style.background.a - 0.5).abs() < 0.01);
+    }
+
+    // ======================================================================
+    // apply_opacity_to_borders
+    // ======================================================================
+
+    #[test]
+    fn apply_opacity_to_borders_scales_alpha() {
+        let mut style = Style::new();
+        style.border_top = Some((2.0, Color::RED));
+        style.border_right = Some((2.0, Color::BLUE));
+
+        apply_opacity_to_borders(&mut style, 0.5);
+
+        assert!((style.border_top.unwrap().1.a - 0.5).abs() < 0.01);
+        assert!((style.border_right.unwrap().1.a - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn apply_opacity_to_borders_no_borders_no_crash() {
+        let mut style = Style::new();
+        apply_opacity_to_borders(&mut style, 0.5); // Should not panic
+    }
+
+    // ======================================================================
+    // generate_quads (through ViewTree API)
+    // ======================================================================
+
+    #[test]
+    fn generate_quads_child_inherits_parent_z() {
+        let child = View::new().with_style(|s| {
+            s.width(50.0).height(50.0).background(Color::RED).z_index(1.0)
+        });
+        let parent = View::new().with_style(|s| {
+            s.width(200.0).height(200.0).background(Color::BLUE).z_index(10.0)
+        }).child(child);
+
+        let mut tree = super::ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = tree.generate_quads();
+        assert_eq!(quads.len(), 2);
+
+        // Parent z=10, child z=10+1=11
+        // After sorting: parent (z=10) first, then child (z=11)
+        assert_eq!(quads[0].position[2], 10.0);
+        assert_eq!(quads[1].position[2], 11.0);
+    }
+
+    #[test]
+    fn generate_quads_no_quad_for_transparent_view() {
+        let view = View::new().with_style(|s| s.width(100.0).height(100.0));
+        let mut tree = super::ViewTree::new(view).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = tree.generate_quads();
+        assert!(quads.is_empty());
+    }
+
+    #[test]
+    fn generate_quads_outline_renders_behind() {
+        let view = View::new().with_style(|s| {
+            s.width(100.0).height(100.0).background(Color::WHITE).outline(2.0, Color::BLUE)
+        });
+        let mut tree = super::ViewTree::new(view).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = tree.generate_quads();
+        assert_eq!(quads.len(), 2);
+
+        // After z-sort: main quad at z=0.0, outline at z=0.001
+        // Outline quad should be second (higher z = renders on top in z-buffer)
+        assert!(quads[1].position[2] > quads[0].position[2]);
+    }
+
+    #[test]
+    fn generate_clipped_quads_overflow_hidden_clips_children() {
+        let child = View::new().with_style(|s| {
+            s.width(200.0).height(200.0).background(Color::RED)
+        });
+        let parent = View::new().with_style(|mut s| {
+            s.width = 100.0.into();
+            s.height = 100.0.into();
+            s.background = Color::BLUE;
+            s.overflow = crate::api::Overflow::Hidden;
+            s
+        }).child(child);
+
+        let mut tree = super::ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let groups = tree.generate_clipped_quads();
+
+        // Parent is unclipped, child gets clip_rect from parent's overflow:hidden
+        let clipped_groups: Vec<_> = groups.iter().filter(|g| g.clip_rect.is_some()).collect();
+        assert!(!clipped_groups.is_empty());
+        assert_eq!(clipped_groups[0].clip_rect, Some([0.0, 0.0, 100.0, 100.0]));
+    }
+
+    // ======================================================================
+    // generate_outline_quad
+    // ======================================================================
+
+    #[test]
+    fn outline_quad_expanded_by_offset() {
+        let mut quads = Vec::new();
+        let style = Style::new().outline(3.0, Color::BLUE).outline_offset(5.0);
+
+        generate_outline_quad(&style, 10.0, 20.0, 100.0, 50.0, 0.0, 1.0, 1.0, &mut quads);
+        assert_eq!(quads.len(), 1);
+
+        let total_offset = 5.0 + 3.0 / 2.0; // offset + width/2 = 6.5
+        let (outline_z, outline) = &quads[0];
+        assert!(*outline_z > 0.0);
+        assert!((outline.position[0] - (10.0 - total_offset)).abs() < 0.01);
+        assert!((outline.position[1] - (20.0 - total_offset)).abs() < 0.01);
+        assert!((outline.size[0] - (100.0 + total_offset * 2.0)).abs() < 0.01);
+        assert!((outline.size[1] - (50.0 + total_offset * 2.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn outline_quad_not_generated_for_zero_width() {
+        let mut quads = Vec::new();
+        let style = Style::new();
+
+        generate_outline_quad(&style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, &mut quads);
+        assert!(quads.is_empty());
+    }
+
+    #[test]
+    fn outline_quad_not_generated_for_transparent_color() {
+        let mut quads = Vec::new();
+        let style = Style::new().outline(2.0, Color::TRANSPARENT);
+
+        generate_outline_quad(&style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, &mut quads);
+        assert!(quads.is_empty());
+    }
 }

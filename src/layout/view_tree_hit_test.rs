@@ -280,3 +280,442 @@ where
         for_each_view_recursive(child, f);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::events::EventResult;
+    use crate::api::{Color, Style, View};
+
+    // ======================================================================
+    // node_at
+    // ======================================================================
+
+    #[test]
+    fn node_at_finds_root() {
+        let root = View::new().style(Style::new().width(200.0).height(200.0));
+        let root_id = root.id();
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert_eq!(node_at(&tree, 100.0, 100.0), Some(root_id));
+    }
+
+    #[test]
+    fn node_at_returns_none_outside() {
+        let root = View::new().style(Style::new().width(100.0).height(100.0));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert!(node_at(&tree, 200.0, 200.0).is_none());
+    }
+
+    #[test]
+    fn node_at_finds_deepest_child() {
+        let grandchild = View::new().style(Style::new().width(30.0).height(30.0));
+        let grandchild_id = grandchild.id();
+
+        let child = View::new()
+            .style(Style::new().width(60.0).height(60.0))
+            .child(grandchild);
+
+        let root = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // (15, 15) should be inside grandchild
+        assert_eq!(node_at(&tree, 15.0, 15.0), Some(grandchild_id));
+    }
+
+    #[test]
+    fn node_at_respects_pointer_events_false() {
+        let overlay = View::new().with_style(|mut s| {
+            s.width = 100.0.into();
+            s.height = 100.0.into();
+            s.pointer_events = false;
+            s
+        });
+
+        let root = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .child(overlay);
+
+        let root_id = root.id();
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // Click in the overlay area — overlay has pointer_events=false,
+        // so we should get root (it still has pointer_events=true by default)
+        assert_eq!(node_at(&tree, 50.0, 50.0), Some(root_id));
+    }
+
+    #[test]
+    fn node_at_pointer_events_false_children_still_hit() {
+        let child = View::new()
+            .style(Style::new().width(30.0).height(30.0));
+        let child_id = child.id();
+
+        let container = View::new().with_style(|mut s| {
+            s.width = 100.0.into();
+            s.height = 100.0.into();
+            s.pointer_events = false;
+            s
+        }).child(child);
+
+        let root = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .child(container);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // Child still has pointer_events=true, so it should be hit
+        assert_eq!(node_at(&tree, 15.0, 15.0), Some(child_id));
+    }
+
+    // ======================================================================
+    // get_bounds
+    // ======================================================================
+
+    #[test]
+    fn get_bounds_returns_correct_rect() {
+        let child = View::new().style(Style::new().width(80.0).height(40.0));
+        let child_id = child.id();
+
+        let root = View::new()
+            .style(Style::new().width(200.0).height(200.0).padding(10.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let bounds = get_bounds(&tree, child_id).unwrap();
+        assert_eq!(bounds.x, 10.0);
+        assert_eq!(bounds.y, 10.0);
+        assert_eq!(bounds.width, 80.0);
+        assert_eq!(bounds.height, 40.0);
+    }
+
+    #[test]
+    fn get_bounds_returns_none_for_unknown_id() {
+        let root = View::new().style(Style::new().width(100.0).height(100.0));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert!(get_bounds(&tree, ViewId(999999)).is_none());
+    }
+
+    // ======================================================================
+    // find_interactive_ancestor
+    // ======================================================================
+
+    #[test]
+    fn find_interactive_ancestor_self_interactive() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        assert_eq!(find_interactive_ancestor(&root, btn_id), Some(btn_id));
+    }
+
+    #[test]
+    fn find_interactive_ancestor_returns_parent() {
+        let label = View::new()
+            .style(Style::new().width(80.0).height(20.0));
+        let label_id = label.id();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .child(label);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        // Label is not interactive, but parent btn is
+        assert_eq!(find_interactive_ancestor(&root, label_id), Some(btn_id));
+    }
+
+    #[test]
+    fn find_interactive_ancestor_none_when_no_interactive() {
+        let plain = View::new()
+            .style(Style::new().width(100.0).height(50.0));
+        let plain_id = plain.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(plain);
+
+        assert!(find_interactive_ancestor(&root, plain_id).is_none());
+    }
+
+    #[test]
+    fn find_interactive_ancestor_returns_none_for_unknown_id() {
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0));
+
+        assert!(find_interactive_ancestor(&root, ViewId(999999)).is_none());
+    }
+
+    // ======================================================================
+    // find_scrollable_ancestor
+    // ======================================================================
+
+    #[test]
+    fn find_scrollable_ancestor_self_scrollable() {
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0))
+            .on_scroll(|_| EventResult::Consume);
+        let scroller_id = scroller.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        assert_eq!(
+            find_scrollable_ancestor(&root, scroller_id),
+            Some(scroller_id)
+        );
+    }
+
+    #[test]
+    fn find_scrollable_ancestor_returns_parent() {
+        let item = View::new()
+            .style(Style::new().width(100.0).height(30.0));
+        let item_id = item.id();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0))
+            .on_scroll(|_| EventResult::Consume)
+            .child(item);
+        let scroller_id = scroller.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        assert_eq!(
+            find_scrollable_ancestor(&root, item_id),
+            Some(scroller_id)
+        );
+    }
+
+    #[test]
+    fn find_scrollable_ancestor_none_when_no_scrollable() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0));
+        let child_id = child.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(child);
+
+        assert!(find_scrollable_ancestor(&root, child_id).is_none());
+    }
+
+    // ======================================================================
+    // scrollable_view_at
+    // ======================================================================
+
+    #[test]
+    fn scrollable_view_at_finds_scroller() {
+        let item = View::new()
+            .style(Style::new().width(100.0).height(30.0));
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0))
+            .on_scroll(|_| EventResult::Consume)
+            .child(item);
+        let scroller_id = scroller.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // Click on item (within scroller) — should find scroller
+        assert_eq!(scrollable_view_at(&tree, 50.0, 15.0), Some(scroller_id));
+    }
+
+    #[test]
+    fn scrollable_view_at_returns_none_without_scroller() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0));
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert!(scrollable_view_at(&tree, 50.0, 25.0).is_none());
+    }
+
+    // ======================================================================
+    // interactive_view_at
+    // ======================================================================
+
+    #[test]
+    fn interactive_view_at_finds_button() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert_eq!(interactive_view_at(&tree, 50.0, 25.0), Some(btn_id));
+    }
+
+    #[test]
+    fn interactive_view_at_bubbles_to_parent_button() {
+        let label = View::new()
+            .style(Style::new().width(80.0).height(20.0));
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume)
+            .child(label);
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // Click on label area — should bubble to btn
+        assert_eq!(interactive_view_at(&tree, 40.0, 10.0), Some(btn_id));
+    }
+
+    #[test]
+    fn interactive_view_at_returns_none_outside() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert!(interactive_view_at(&tree, 500.0, 500.0).is_none());
+    }
+
+    // ======================================================================
+    // interactive_key_at
+    // ======================================================================
+
+    #[test]
+    fn interactive_key_at_returns_key() {
+        let btn = View::new()
+            .key("my_btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|_| EventResult::Consume);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert_eq!(interactive_key_at(&tree, 50.0, 25.0), Some("my_btn"));
+    }
+
+    #[test]
+    fn interactive_key_at_returns_none_no_hit() {
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0));
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert!(interactive_key_at(&tree, 500.0, 500.0).is_none());
+    }
+
+    // ======================================================================
+    // for_each_view
+    // ======================================================================
+
+    #[test]
+    fn for_each_view_visits_all() {
+        let grandchild = View::new();
+        let child1 = View::new().child(grandchild);
+        let child2 = View::new();
+        let root = View::new().children(vec![child1, child2]);
+
+        let mut count = 0;
+        for_each_view(&root, |_| count += 1);
+        assert_eq!(count, 4); // root + child1 + grandchild + child2
+    }
+
+    #[test]
+    fn for_each_view_depth_first() {
+        let c1 = View::new().key("c1");
+        let c2 = View::new().key("c2");
+        let root = View::new().key("root").children(vec![c1, c2]);
+
+        let mut order = Vec::new();
+        for_each_view(&root, |v| {
+            if let Some(k) = v.get_key() {
+                order.push(k.to_string());
+            }
+        });
+        assert_eq!(order, vec!["root", "c1", "c2"]);
+    }
+
+    // ======================================================================
+    // view_contains_recursive
+    // ======================================================================
+
+    #[test]
+    fn view_contains_recursive_finds_self() {
+        let view = View::new();
+        let id = view.id();
+        assert!(view_contains_recursive(&view, id));
+    }
+
+    #[test]
+    fn view_contains_recursive_finds_child() {
+        let child = View::new();
+        let child_id = child.id();
+        let root = View::new().child(child);
+        assert!(view_contains_recursive(&root, child_id));
+    }
+
+    #[test]
+    fn view_contains_recursive_misses_unknown() {
+        let root = View::new().child(View::new());
+        assert!(!view_contains_recursive(&root, ViewId(999999)));
+    }
+}

@@ -1,14 +1,14 @@
 # Lumina Test Coverage Audit
 
 **Date:** 2026-03-06
-**Last Updated:** 2026-03-12
+**Last Updated:** 2026-03-14
 
 ## Summary
 
 | Metric | Count |
 |--------|-------|
-| **Unit tests** | 2,077 passing, 0 failing, 3 ignored |
-| **Unit tests (with dev-tools)** | 2,270 passing, 0 failing, 3 ignored |
+| **Unit tests** | 2,362 passing, 0 failing, 3 ignored |
+| **Unit tests (with dev-tools)** | ~2,555 passing, 0 failing, 3 ignored |
 | **Integration test files** | 27 (compile, 25 GPU tests ignored in CI) |
 | **Total source lines** | ~105k |
 | **Total source files** | ~140 |
@@ -44,16 +44,16 @@ These are the **highest-priority gaps**, sorted by size:
 
 | File | Lines | Risk |
 |------|-------|------|
-| `compositor/render/text.rs` | 909 | **HIGH** — text rendering logic |
-| `layout/view_tree_events.rs` | 872 | **HIGH** — event dispatch |
+| `compositor/render/text.rs` | 909 | **HIGH** — GPU text rendering (needs integration tests) |
+| ~~`layout/view_tree_events.rs`~~ | ~~872~~ | ~~**HIGH**~~ — **COVERED** (60 tests) |
 | `backend/headless.rs` | 736 | MEDIUM — test infrastructure itself |
-| `layout/view_tree_render.rs` | 719 | **HIGH** — render data generation |
+| ~~`layout/view_tree_render.rs`~~ | ~~719~~ | ~~**HIGH**~~ — **COVERED** (30 tests) |
 | `layout/view_tree_text.rs` | 452 | MEDIUM — text layout in view tree |
 | `api/style/style_override.rs` | 404 | MEDIUM — style override application |
 | `layout/view_tree_winit.rs` | 358 | LOW — winit event translation |
 | `web/ime.rs` | 345 | LOW — wasm32-only |
 | `compositor/render/feedback.rs` | 283 | MEDIUM — feedback blur rendering |
-| `layout/view_tree_hit_test.rs` | 282 | MEDIUM — hit testing |
+| ~~`layout/view_tree_hit_test.rs`~~ | ~~282~~ | ~~MEDIUM~~ — **COVERED** (26 tests) |
 | `compositor/render/composite.rs` | 267 | MEDIUM — composite render pass |
 | `api/style/enums.rs` | 223 | LOW — enum definitions |
 | `compositor/overlay.rs` | 222 | MEDIUM — overlay rendering |
@@ -76,15 +76,15 @@ These are the **highest-priority gaps**, sorted by size:
 
 All integration tests compile and pass. Failing unit test fixed.
 
-### P1 — Cover high-risk untested code
+### ~~P1 — Cover high-risk untested code~~ DONE
 
-3. **Add tests for `layout/view_tree_events.rs`** (872 lines) — Event dispatch is core functionality with no direct unit tests. Cover pointer routing, keyboard dispatch, and event bubbling.
+3. ~~**Add tests for `layout/view_tree_events.rs`**~~ — **DONE.** 60 tests added covering: dispatch_click, compute_click_count, handle_result, pointer routing (down/up/move/capture), hover enter/leave, focus/blur callbacks, scroll event dispatch & bubbling, tab navigation, shift+tab, space/enter activation, arrow key focus groups, key_down/key_up dispatch, char events, is_view_focusable, cursor_for_view, pointer capture/release, double-click interval/distance, focus wrapping, local coordinates, ConsumeAndCapture/Release, context menu.
 
-4. **Add tests for `compositor/render/text.rs`** (909 lines) — Text rendering path is completely untested. Verify text quad generation, positioning, and z-ordering.
+4. **`compositor/render/text.rs`** (909 lines) — This is GPU render pass code that records wgpu commands. Requires integration tests with a headless GPU context rather than unit tests. Not feasible to unit test without significant refactoring to extract pure logic.
 
-5. **Add tests for `layout/view_tree_render.rs`** (719 lines) — Render data generation for the view tree. Verify quad emission, transform application, and clipping.
+5. ~~**Add tests for `layout/view_tree_render.rs`**~~ — **DONE.** 23 new tests added (30 total with existing 7) covering: intersect_clip_rects, clip_shapes_match, alpha_masks_match, add_quad_to_group, merge_clip_groups, per_edge_border_quads, apply_opacity_to_borders, generate_outline_quad, generate_quads (z-inheritance, transparency, outline ordering), generate_clipped_quads (overflow:hidden).
 
-6. **Add tests for `layout/view_tree_hit_test.rs`** (282 lines) — Hit testing affects all pointer interactions. Verify overlap detection, z-order respect, and clipping boundaries.
+6. ~~**Add tests for `layout/view_tree_hit_test.rs`**~~ — **DONE.** 26 tests added covering: node_at (root, outside, deepest child, pointer_events), get_bounds, find_interactive_ancestor (self, parent, none, unknown), find_scrollable_ancestor (self, parent, none), scrollable_view_at, interactive_view_at (direct, bubbling, outside), interactive_key_at, for_each_view (count, depth-first order), view_contains_recursive.
 
 ### P2 — Cover medium-risk untested code
 
