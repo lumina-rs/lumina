@@ -9,8 +9,8 @@
 //! - [`Signal`], [`Effect`], [`Computed`]: Reactive state management
 //! - [`DisplayConfig`]: HiDPI display configuration and coordinate conversion
 //! - [`Shortcut`], [`ShortcutRegistry`]: Platform-aware keyboard shortcuts
-//! - [`DragData`], [`DragPhase`]: Internal view-to-view drag and drop
-//! - [`DragDropHandler`], [`DragState`]: OS-level file drag and drop
+//! - [`DragData`], [`DragState`]: Internal view-to-view drag and drop
+//! - [`FileDropHandler`], [`FileDropState`]: OS-level file drag and drop
 //! - [`PointerEvent`], [`KeyEvent`], [`ScrollEvent`], [`ImeEvent`]: Input event types
 //! - [`EventResult`]: Event propagation control
 
@@ -18,7 +18,7 @@ mod color;
 mod cursor;
 mod display;
 pub mod drag;
-pub mod drag_drop;
+pub mod file_drop;
 pub mod events;
 pub mod ime;
 pub mod platform_keys;
@@ -48,8 +48,8 @@ pub use shape::{
     CALLOUT_POINTER_WIDTH_MAX, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
     CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, MAX_POLYGON_VERTICES,
 };
-pub use drag::{DragConfig, DragData, DragEffect, DragEvent, DragPhase, DragSource, DropResult, DropTarget, DEFAULT_DRAG_THRESHOLD};
-pub use drag_drop::{DragDropHandler, DragState, FileFilter};
+pub use drag::{DragConfig, DragData, DragEffect, DragEvent, DragSource, DragState, DropResult, DropTarget, DEFAULT_DRAG_THRESHOLD};
+pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
 pub use events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 pub use ime::{ImeEvent, ImeState, PreeditStyle};
 pub use text_decoration::TextDecoration;

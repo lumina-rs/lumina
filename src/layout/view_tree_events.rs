@@ -1041,13 +1041,13 @@ impl ViewTree {
     /// # Example
     ///
     /// ```ignore
-    /// use lumina::DragPhase;
+    /// use lumina::DragState;
     ///
-    /// if tree.drag_phase() == DragPhase::Active {
+    /// if tree.drag_phase() == DragState::Active {
     ///     // Show drag preview overlay
     /// }
     /// ```
-    pub fn drag_phase(&self) -> crate::api::drag::DragPhase {
+    pub fn drag_phase(&self) -> crate::api::drag::DragState {
         self.drag_interaction
             .as_ref()
             .map(|di| di.phase())

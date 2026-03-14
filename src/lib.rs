@@ -64,9 +64,9 @@ pub use a11y::AccessibilityBridge;
 // Core API re-exports (always available)
 pub use api::{
     batch, effect, memo, srgb_u8_to_linear, AlignItems, BlendMode, Color, Computed, CursorStyle, Dimension,
-    DisplayConfig, DragConfig, DragData, DragDropHandler, DragEffect, DragEvent, DragPhase,
-    DragSource, DragState, DropResult, DropTarget, Effect, EventHandlers, EventResult, FlexDirection,
-    DEFAULT_DRAG_THRESHOLD,
+    DisplayConfig, DragConfig, DragData, DragEffect, DragEvent,
+    DragSource, DragState, DropResult, DropTarget, Effect, EventHandlers, EventResult,
+    FileDropHandler, FileDropState, FlexDirection, DEFAULT_DRAG_THRESHOLD,
     ImageFit, ImageFitTransform, InteractionState, InteractiveStyles, JustifyContent, Key, KeyEvent, Modifier,
     Modifiers, Overflow, PointerEvent, PointerEventKind, PointerType, Position, Rotation3D,
     ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId,

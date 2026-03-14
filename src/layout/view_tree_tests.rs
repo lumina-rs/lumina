@@ -2870,7 +2870,7 @@ fn view_alpha_mask_convenience_method() {
 
 mod drag_drop_tests {
     use super::*;
-    use crate::api::drag::{accepts, DragData, DragPhase};
+    use crate::api::drag::{accepts, DragData, DragState};
     use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
     use crate::api::shortcuts::Key;
     use crate::api::StyleOverride;
@@ -2938,7 +2938,7 @@ mod drag_drop_tests {
     #[test]
     fn drag_phase_idle_by_default() {
         let (tree, _state) = build_drag_test_tree();
-        assert_eq!(tree.drag_phase(), DragPhase::Idle);
+        assert_eq!(tree.drag_phase(), DragState::Idle);
     }
 
     #[test]
@@ -2949,7 +2949,7 @@ mod drag_drop_tests {
         let event = make_pointer_event(50.0, 50.0);
         tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
 
-        assert_eq!(tree.drag_phase(), DragPhase::Pending);
+        assert_eq!(tree.drag_phase(), DragState::Pending);
         assert!(tree.captured_view.is_some());
     }
 
@@ -2961,7 +2961,7 @@ mod drag_drop_tests {
         // Move 2px — below 5px threshold
         tree.handle_pointer_event(&mut state, make_pointer_event(52.0, 50.0), PointerEventKind::Move);
 
-        assert_eq!(tree.drag_phase(), DragPhase::Pending);
+        assert_eq!(tree.drag_phase(), DragState::Pending);
     }
 
     #[test]
@@ -2972,7 +2972,7 @@ mod drag_drop_tests {
         // Move 6px — past threshold
         tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
 
-        assert_eq!(tree.drag_phase(), DragPhase::Active);
+        assert_eq!(tree.drag_phase(), DragState::Active);
     }
 
     #[test]
@@ -3058,7 +3058,7 @@ mod drag_drop_tests {
 
         assert!(dropped.get());
         assert_eq!(dropped_value.get(), 42);
-        assert_eq!(tree.drag_phase(), DragPhase::Idle);
+        assert_eq!(tree.drag_phase(), DragState::Idle);
     }
 
     #[test]
@@ -3073,7 +3073,7 @@ mod drag_drop_tests {
         tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
         tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Up);
 
-        assert_eq!(tree.drag_phase(), DragPhase::Idle);
+        assert_eq!(tree.drag_phase(), DragState::Idle);
         assert!(tree.captured_view.is_none());
     }
 
@@ -3084,7 +3084,7 @@ mod drag_drop_tests {
         // Start drag
         tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
         tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
-        assert_eq!(tree.drag_phase(), DragPhase::Active);
+        assert_eq!(tree.drag_phase(), DragState::Active);
 
         // Press escape
         let key_event = crate::api::KeyEvent::Down {
@@ -3093,7 +3093,7 @@ mod drag_drop_tests {
         };
         tree.handle_key_event(&mut state, key_event);
 
-        assert_eq!(tree.drag_phase(), DragPhase::Idle);
+        assert_eq!(tree.drag_phase(), DragState::Idle);
         assert!(tree.captured_view.is_none());
     }
 
@@ -3265,12 +3265,12 @@ mod drag_drop_tests {
 
         // Pointer down
         tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        assert_eq!(tree.drag_phase(), DragPhase::Pending);
+        assert_eq!(tree.drag_phase(), DragState::Pending);
 
         // Pointer up without moving past threshold
         tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Up);
 
-        assert_eq!(tree.drag_phase(), DragPhase::Idle);
+        assert_eq!(tree.drag_phase(), DragState::Idle);
         assert!(tree.captured_view.is_none());
     }
 
@@ -3471,11 +3471,11 @@ mod drag_drop_tests {
 
         // Move 15px — below 20px threshold
         tree.handle_pointer_event(&mut state, make_pointer_event(65.0, 50.0), PointerEventKind::Move);
-        assert_eq!(tree.drag_phase(), DragPhase::Pending);
+        assert_eq!(tree.drag_phase(), DragState::Pending);
 
         // Move 21px — above threshold
         tree.handle_pointer_event(&mut state, make_pointer_event(71.0, 50.0), PointerEventKind::Move);
-        assert_eq!(tree.drag_phase(), DragPhase::Active);
+        assert_eq!(tree.drag_phase(), DragState::Active);
     }
 
     #[test]

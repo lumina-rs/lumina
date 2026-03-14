@@ -6,7 +6,7 @@
 //! the ViewTree event dispatch in response to pointer events on views
 //! marked with [`View::draggable()`](crate::api::View::draggable).
 
-use crate::api::drag::{DragData, DragPhase};
+use crate::api::drag::{DragData, DragState};
 use crate::api::ViewId;
 
 // ==========================================================================
@@ -41,7 +41,7 @@ pub(crate) struct DragInteraction {
     current_target: Option<ViewId>,
 }
 
-/// Internal phase — not exposed publicly. [`DragPhase`] is the public enum.
+/// Internal phase — not exposed publicly. [`DragState`] is the public enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     /// Pointer is down but hasn't moved past the threshold yet.
@@ -125,11 +125,11 @@ impl DragInteraction {
         }
     }
 
-    /// Returns the current phase as a public [`DragPhase`].
-    pub(crate) fn phase(&self) -> DragPhase {
+    /// Returns the current phase as a public [`DragState`].
+    pub(crate) fn phase(&self) -> DragState {
         match self.phase {
-            Phase::Pending => DragPhase::Pending,
-            Phase::Active => DragPhase::Active,
+            Phase::Pending => DragState::Pending,
+            Phase::Active => DragState::Active,
         }
     }
 
@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn new_starts_pending() {
         let di = make_interaction();
-        assert_eq!(di.phase(), DragPhase::Pending);
+        assert_eq!(di.phase(), DragState::Pending);
         assert_eq!(di.source_id(), ViewId(1));
         assert!(di.current_target().is_none());
     }
@@ -301,7 +301,7 @@ mod tests {
         let mut di = make_interaction();
         let actions = di.handle_move(102.0, 102.0, None);
         assert!(actions.is_empty());
-        assert_eq!(di.phase(), DragPhase::Pending);
+        assert_eq!(di.phase(), DragState::Pending);
     }
 
     #[test]
@@ -309,7 +309,7 @@ mod tests {
         let mut di = make_interaction();
         // Move 6px diagonally (> 5px threshold)
         let actions = di.handle_move(104.25, 104.25, None);
-        assert_eq!(di.phase(), DragPhase::Active);
+        assert_eq!(di.phase(), DragState::Active);
 
         // Should have Activated + Moved
         assert!(actions.len() >= 2);
@@ -322,7 +322,7 @@ mod tests {
         let mut di = make_interaction();
         // Move exactly 5px right
         let actions = di.handle_move(105.0, 100.0, None);
-        assert_eq!(di.phase(), DragPhase::Active);
+        assert_eq!(di.phase(), DragState::Active);
         assert!(!actions.is_empty());
     }
 
@@ -331,7 +331,7 @@ mod tests {
         let mut di = make_interaction();
         // Activate
         di.handle_move(106.0, 100.0, None);
-        assert_eq!(di.phase(), DragPhase::Active);
+        assert_eq!(di.phase(), DragState::Active);
 
         // Move over a target
         let actions = di.handle_move(110.0, 100.0, Some(ViewId(2)));
@@ -421,7 +421,7 @@ mod tests {
         let mut di = make_interaction();
         // Activate without entering a target
         di.handle_move(106.0, 100.0, None);
-        assert_eq!(di.phase(), DragPhase::Active);
+        assert_eq!(di.phase(), DragState::Active);
         assert!(di.current_target().is_none());
 
         let actions = di.handle_up(110.0, 100.0);
@@ -433,7 +433,7 @@ mod tests {
         let mut di = make_interaction();
         // Activate
         di.handle_move(106.0, 100.0, None);
-        assert_eq!(di.phase(), DragPhase::Active);
+        assert_eq!(di.phase(), DragState::Active);
 
         let actions = di.handle_escape();
         assert!(actions.iter().any(|a| matches!(a, DragAction::Cancelled)));
@@ -472,11 +472,11 @@ mod tests {
         // Move 15px — below threshold
         let actions = di.handle_move(65.0, 50.0, None);
         assert!(actions.is_empty());
-        assert_eq!(di.phase(), DragPhase::Pending);
+        assert_eq!(di.phase(), DragState::Pending);
 
         // Move 21px — above threshold
         let actions = di.handle_move(71.0, 50.0, None);
-        assert_eq!(di.phase(), DragPhase::Active);
+        assert_eq!(di.phase(), DragState::Active);
         assert!(!actions.is_empty());
     }
 
@@ -485,7 +485,7 @@ mod tests {
         let mut di = make_interaction();
         // Move 3px right and 4px down = 5px euclidean = threshold
         let actions = di.handle_move(103.0, 104.0, None);
-        assert_eq!(di.phase(), DragPhase::Active);
+        assert_eq!(di.phase(), DragState::Active);
         assert!(!actions.is_empty());
     }
 
@@ -494,7 +494,7 @@ mod tests {
         let mut di = make_interaction();
         // Move past threshold while already over a target
         let actions = di.handle_move(106.0, 100.0, Some(ViewId(5)));
-        assert_eq!(di.phase(), DragPhase::Active);
+        assert_eq!(di.phase(), DragState::Active);
 
         let has_activated = actions.iter().any(|a| matches!(a, DragAction::Activated { .. }));
         let has_entered = actions.iter().any(|a| matches!(a, DragAction::EnteredTarget { target_id } if *target_id == ViewId(5)));

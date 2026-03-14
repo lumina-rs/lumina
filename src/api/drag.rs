@@ -1,8 +1,8 @@
 //! Internal view-to-view drag and drop.
 //!
 //! This module provides the public types for drag-and-drop operations between
-//! views within a Lumina application. It is distinct from [`super::drag_drop`],
-//! which handles OS-level file drag-and-drop from external applications.
+//! views within a Lumina application. It is distinct from [`super::file_drop`],
+//! which handles OS-level file drops from external applications.
 //!
 //! # Quick Start
 //!
@@ -36,7 +36,7 @@
 //!
 //! The drag system is split into two layers:
 //!
-//! - **Public types** (this module): `DragData`, `DragPhase`, `DropResult`,
+//! - **Public types** (this module): `DragData`, `DragState`, `DropResult`,
 //!   `DragEffect`, `DragConfig`, `DragSource`, `DropTarget`. These are what
 //!   framework authors interact with via `View` builder methods.
 //!
@@ -124,14 +124,14 @@ impl std::fmt::Debug for DragData {
 }
 
 // ==========================================================================
-// DragPhase — current state of the drag system
+// DragState — current state of the drag system
 // ==========================================================================
 
 /// Current phase of the drag system, queryable by framework authors.
 ///
 /// Use [`ViewTree::drag_phase()`] to check the current state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DragPhase {
+pub enum DragState {
     /// No drag in progress.
     #[default]
     Idle,
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn drag_phase_default_is_idle() {
-        assert_eq!(DragPhase::default(), DragPhase::Idle);
+        assert_eq!(DragState::default(), DragState::Idle);
     }
 
     #[test]
