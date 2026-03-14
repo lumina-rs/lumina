@@ -7,8 +7,8 @@
 
 | Metric | Count |
 |--------|-------|
-| **Unit tests** | 2,362 passing, 0 failing, 3 ignored |
-| **Unit tests (with dev-tools)** | ~2,555 passing, 0 failing, 3 ignored |
+| **Unit tests** | 2,384 passing, 0 failing, 3 ignored |
+| **Unit tests (with dev-tools)** | ~2,577 passing, 0 failing, 3 ignored |
 | **Integration test files** | 27 (compile, 25 GPU tests ignored in CI) |
 | **Total source lines** | ~105k |
 | **Total source files** | ~140 |
@@ -44,7 +44,7 @@ These are the **highest-priority gaps**, sorted by size:
 
 | File | Lines | Risk |
 |------|-------|------|
-| `compositor/render/text.rs` | 909 | **HIGH** — GPU text rendering (needs integration tests) |
+| ~~`compositor/render/text.rs`~~ | ~~909~~ | ~~**HIGH**~~ — **COVERED** (22 unit tests for extracted logic + 8 existing integration tests) |
 | ~~`layout/view_tree_events.rs`~~ | ~~872~~ | ~~**HIGH**~~ — **COVERED** (60 tests) |
 | `backend/headless.rs` | 736 | MEDIUM — test infrastructure itself |
 | ~~`layout/view_tree_render.rs`~~ | ~~719~~ | ~~**HIGH**~~ — **COVERED** (30 tests) |
@@ -80,7 +80,7 @@ All integration tests compile and pass. Failing unit test fixed.
 
 3. ~~**Add tests for `layout/view_tree_events.rs`**~~ — **DONE.** 60 tests added covering: dispatch_click, compute_click_count, handle_result, pointer routing (down/up/move/capture), hover enter/leave, focus/blur callbacks, scroll event dispatch & bubbling, tab navigation, shift+tab, space/enter activation, arrow key focus groups, key_down/key_up dispatch, char events, is_view_focusable, cursor_for_view, pointer capture/release, double-click interval/distance, focus wrapping, local coordinates, ConsumeAndCapture/Release, context menu.
 
-4. **`compositor/render/text.rs`** (909 lines) — This is GPU render pass code that records wgpu commands. Requires integration tests with a headless GPU context rather than unit tests. Not feasible to unit test without significant refactoring to extract pure logic.
+4. ~~**Add tests for `compositor/render/text.rs`**~~ — **DONE.** Pure logic extracted into 4 testable functions (partition_queued_text, group_by_clip_bounds, normalize_text_z_values, partition_plain_styled) with 22 unit tests. Remaining GPU render pass code (buffer writes, bind groups, draw calls) is covered by 8 existing integration tests in `tests/features/text_quad_z_ordering.rs` and golden tests in `tests/visual/text.rs`.
 
 5. ~~**Add tests for `layout/view_tree_render.rs`**~~ — **DONE.** 23 new tests added (30 total with existing 7) covering: intersect_clip_rects, clip_shapes_match, alpha_masks_match, add_quad_to_group, merge_clip_groups, per_edge_border_quads, apply_opacity_to_borders, generate_outline_quad, generate_quads (z-inheritance, transparency, outline ordering), generate_clipped_quads (overflow:hidden).
 
