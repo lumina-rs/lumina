@@ -931,3 +931,383 @@ fn render_vibrant_text(
 
     Ok(())
 }
+
+// ==========================================================================
+// Extracted Pure Logic (testable without GPU)
+// ==========================================================================
+
+/// Partitions queued text items into three categories for pipeline routing.
+///
+/// Returns `(raster, sdf, vibrant)` where:
+/// - `raster`: Non-scalable, non-vibrant text (rendered with TextPipeline/StyledTextPipeline)
+/// - `sdf`: Scalable, non-vibrant text (rendered with SdfTextPipeline)
+/// - `vibrant`: Backdrop-adaptive text (rendered with VibrantTextPipeline)
+#[cfg(feature = "text")]
+pub(crate) fn partition_queued_text(
+    queued: Vec<QueuedText>,
+) -> (Vec<QueuedText>, Vec<QueuedText>, Vec<QueuedText>) {
+    let (vibrant, non_vibrant): (Vec<_>, Vec<_>) =
+        queued.into_iter().partition(|t| t.vibrant.is_some());
+    let (raster, sdf): (Vec<_>, Vec<_>) =
+        non_vibrant.into_iter().partition(|t| !t.scalable);
+    (raster, sdf, vibrant)
+}
+
+/// Builds clip-bounds groups from a sequence of clip bounds values.
+///
+/// Consecutive text items with the same clip_bounds are grouped together.
+/// Each group entry is `(clip_bounds, start_index, count)`.
+///
+/// This is used to batch draw calls by scissor rect — all glyphs with the
+/// same clip bounds can be drawn in a single draw call.
+pub(crate) fn group_by_clip_bounds(
+    clip_bounds_seq: &[Option<[f32; 4]>],
+    instance_counts: &[u32],
+) -> Vec<(Option<[f32; 4]>, u32, u32)> {
+    assert_eq!(clip_bounds_seq.len(), instance_counts.len());
+
+    let mut groups: Vec<(Option<[f32; 4]>, u32, u32)> = Vec::new();
+    let mut current_clip: Option<Option<[f32; 4]>> = None;
+    let mut group_start: u32 = 0;
+    let mut running_offset: u32 = 0;
+
+    for (bounds, &count) in clip_bounds_seq.iter().zip(instance_counts.iter()) {
+        if current_clip != Some(*bounds) {
+            // Finalize previous group
+            if let Some(prev) = current_clip {
+                let total = running_offset - group_start;
+                if total > 0 {
+                    groups.push((prev, group_start, total));
+                }
+            }
+            current_clip = Some(*bounds);
+            group_start = running_offset;
+        }
+        running_offset += count;
+    }
+
+    // Finalize last group
+    if let Some(bounds) = current_clip {
+        let total = running_offset - group_start;
+        if total > 0 {
+            groups.push((bounds, group_start, total));
+        }
+    }
+
+    groups
+}
+
+/// Normalizes z-index values to [0, 0.999] for NDC depth buffer.
+///
+/// If `global_max_z` is provided (from quad rendering), it's used to ensure
+/// consistent z-ordering between text and quads. Otherwise, the maximum z
+/// value in the slice is used.
+///
+/// Values are scaled linearly: `z_normalized = z * (0.999 / max_z)`.
+pub(crate) fn normalize_text_z_values(z_values: &mut [f32], global_max_z: Option<f32>) {
+    if z_values.is_empty() {
+        return;
+    }
+
+    let max_z = global_max_z.unwrap_or_else(|| {
+        z_values.iter().copied().fold(1.0_f32, f32::max)
+    });
+
+    if max_z > 0.0 {
+        let z_scale = 0.999 / max_z;
+        for z in z_values.iter_mut() {
+            *z *= z_scale;
+        }
+    }
+}
+
+/// Partitions plain text items into those with and without style effects.
+///
+/// Items with `style: Some(...)` use StyledTextPipeline (shadow/outline).
+/// Items with `style: None` use the simpler TextPipeline.
+#[cfg(feature = "text")]
+pub(crate) fn partition_plain_styled<'a>(
+    items: &'a [&'a QueuedText],
+) -> (Vec<&'a QueuedText>, Vec<&'a QueuedText>) {
+    items.iter().partition(|t| t.style.is_none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ======================================================================
+    // partition_queued_text
+    // ======================================================================
+
+    #[cfg(feature = "text")]
+    fn make_queued_text(scalable: bool, vibrant: bool) -> QueuedText {
+        use crate::api::Color;
+        QueuedText {
+            content: "test".to_string(),
+            position: [0.0, 0.0],
+            z_index: 0.0,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+            scalable,
+            style: None,
+            clip_bounds: None,
+            vibrant: if vibrant {
+                Some(crate::compositor::state::VibrantTextConfig::default())
+            } else {
+                None
+            },
+            render_layer: Default::default(),
+            font_family: None,
+            letter_spacing: 0.0,
+            font_weight: None,
+            font_style: None,
+        }
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn partition_empty() {
+        let (raster, sdf, vibrant) = partition_queued_text(vec![]);
+        assert!(raster.is_empty());
+        assert!(sdf.is_empty());
+        assert!(vibrant.is_empty());
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn partition_raster_only() {
+        let items = vec![
+            make_queued_text(false, false),
+            make_queued_text(false, false),
+        ];
+        let (raster, sdf, vibrant) = partition_queued_text(items);
+        assert_eq!(raster.len(), 2);
+        assert!(sdf.is_empty());
+        assert!(vibrant.is_empty());
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn partition_sdf_only() {
+        let items = vec![
+            make_queued_text(true, false),
+        ];
+        let (raster, sdf, vibrant) = partition_queued_text(items);
+        assert!(raster.is_empty());
+        assert_eq!(sdf.len(), 1);
+        assert!(vibrant.is_empty());
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn partition_vibrant_only() {
+        let items = vec![
+            make_queued_text(false, true),
+        ];
+        let (raster, sdf, vibrant) = partition_queued_text(items);
+        assert!(raster.is_empty());
+        assert!(sdf.is_empty());
+        assert_eq!(vibrant.len(), 1);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn partition_mixed() {
+        let items = vec![
+            make_queued_text(false, false), // raster
+            make_queued_text(true, false),  // sdf
+            make_queued_text(false, true),  // vibrant
+            make_queued_text(false, false), // raster
+            make_queued_text(true, true),   // vibrant (vibrant takes priority)
+        ];
+        let (raster, sdf, vibrant) = partition_queued_text(items);
+        assert_eq!(raster.len(), 2);
+        assert_eq!(sdf.len(), 1);
+        assert_eq!(vibrant.len(), 2);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn partition_vibrant_overrides_scalable() {
+        // Vibrant + scalable → goes to vibrant, not SDF
+        let items = vec![make_queued_text(true, true)];
+        let (raster, sdf, vibrant) = partition_queued_text(items);
+        assert!(raster.is_empty());
+        assert!(sdf.is_empty());
+        assert_eq!(vibrant.len(), 1);
+    }
+
+    // ======================================================================
+    // group_by_clip_bounds
+    // ======================================================================
+
+    #[test]
+    fn group_clip_empty() {
+        let groups = group_by_clip_bounds(&[], &[]);
+        assert!(groups.is_empty());
+    }
+
+    #[test]
+    fn group_clip_single_item() {
+        let bounds = [None];
+        let counts = [5];
+        let groups = group_by_clip_bounds(&bounds, &counts);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0], (None, 0, 5));
+    }
+
+    #[test]
+    fn group_clip_same_bounds_merged() {
+        let bounds = [None, None, None];
+        let counts = [3, 4, 2];
+        let groups = group_by_clip_bounds(&bounds, &counts);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0], (None, 0, 9));
+    }
+
+    #[test]
+    fn group_clip_different_bounds_separate() {
+        let clip_a = Some([0.0, 0.0, 100.0, 100.0]);
+        let clip_b = Some([50.0, 50.0, 200.0, 200.0]);
+        let bounds = [None, clip_a, clip_b];
+        let counts = [3, 4, 2];
+        let groups = group_by_clip_bounds(&bounds, &counts);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0], (None, 0, 3));
+        assert_eq!(groups[1], (clip_a, 3, 4));
+        assert_eq!(groups[2], (clip_b, 7, 2));
+    }
+
+    #[test]
+    fn group_clip_alternating_bounds() {
+        let clip_a = Some([0.0, 0.0, 100.0, 100.0]);
+        let bounds = [None, clip_a, None, clip_a];
+        let counts = [2, 3, 1, 4];
+        let groups = group_by_clip_bounds(&bounds, &counts);
+        // Consecutive runs only — does NOT merge non-adjacent same-bounds
+        assert_eq!(groups.len(), 4);
+        assert_eq!(groups[0], (None, 0, 2));
+        assert_eq!(groups[1], (clip_a, 2, 3));
+        assert_eq!(groups[2], (None, 5, 1));
+        assert_eq!(groups[3], (clip_a, 6, 4));
+    }
+
+    #[test]
+    fn group_clip_zero_instance_items_skipped() {
+        // Items with 0 instances shouldn't create empty groups
+        let bounds = [None, None];
+        let counts = [0, 5];
+        let groups = group_by_clip_bounds(&bounds, &counts);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0], (None, 0, 5));
+    }
+
+    // ======================================================================
+    // normalize_text_z_values
+    // ======================================================================
+
+    #[test]
+    fn normalize_z_empty() {
+        let mut values: Vec<f32> = vec![];
+        normalize_text_z_values(&mut values, None);
+        assert!(values.is_empty());
+    }
+
+    #[test]
+    fn normalize_z_single_value() {
+        let mut values = vec![10.0];
+        normalize_text_z_values(&mut values, None);
+        // max_z=10, z_scale=0.999/10=0.0999
+        assert!((values[0] - 0.999).abs() < 0.001);
+    }
+
+    #[test]
+    fn normalize_z_multiple_values() {
+        let mut values = vec![0.0, 5.0, 10.0];
+        normalize_text_z_values(&mut values, None);
+        // max_z=10, z_scale=0.0999
+        assert!((values[0] - 0.0).abs() < 0.001);
+        assert!((values[1] - 0.4995).abs() < 0.001);
+        assert!((values[2] - 0.999).abs() < 0.001);
+    }
+
+    #[test]
+    fn normalize_z_with_global_max() {
+        let mut values = vec![0.0, 5.0, 10.0];
+        normalize_text_z_values(&mut values, Some(100.0));
+        // global max=100, z_scale=0.00999
+        assert!((values[0] - 0.0).abs() < 0.001);
+        assert!((values[1] - 0.04995).abs() < 0.001);
+        assert!((values[2] - 0.0999).abs() < 0.001);
+    }
+
+    #[test]
+    fn normalize_z_all_zero() {
+        let mut values = vec![0.0, 0.0, 0.0];
+        normalize_text_z_values(&mut values, None);
+        // max_z from fold starts at 1.0, so z_scale=0.999
+        // All zeros stay zero
+        assert_eq!(values, vec![0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn normalize_z_global_max_zero_no_panic() {
+        let mut values = vec![0.0, 5.0];
+        normalize_text_z_values(&mut values, Some(0.0));
+        // max_z=0, skip normalization entirely
+        assert_eq!(values, vec![0.0, 5.0]);
+    }
+
+    #[test]
+    fn normalize_z_preserves_relative_ordering() {
+        let mut values = vec![1.0, 3.0, 7.0, 2.0, 5.0];
+        let original_order: Vec<bool> = values.windows(2).map(|w| w[0] < w[1]).collect();
+        normalize_text_z_values(&mut values, None);
+        let new_order: Vec<bool> = values.windows(2).map(|w| w[0] < w[1]).collect();
+        assert_eq!(original_order, new_order);
+    }
+
+    #[test]
+    fn normalize_z_result_within_ndc_range() {
+        let mut values = vec![0.0, 50.0, 100.0, 200.0, 500.0];
+        normalize_text_z_values(&mut values, None);
+        for &v in &values {
+            assert!(v >= 0.0, "z value {v} is negative");
+            assert!(v <= 1.0, "z value {v} exceeds 1.0");
+        }
+    }
+
+    // ======================================================================
+    // partition_plain_styled
+    // ======================================================================
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn partition_plain_styled_all_plain() {
+        let items = vec![
+            make_queued_text(false, false),
+            make_queued_text(false, false),
+        ];
+        let refs: Vec<&QueuedText> = items.iter().collect();
+        let (plain, styled) = partition_plain_styled(&refs);
+        assert_eq!(plain.len(), 2);
+        assert!(styled.is_empty());
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn partition_plain_styled_mixed() {
+        let mut styled_item = make_queued_text(false, false);
+        styled_item.style = Some(crate::text::TextStyle::default());
+
+        let plain_item = make_queued_text(false, false);
+
+        let items = vec![&plain_item, &styled_item];
+        let (plain, styled) = partition_plain_styled(&items);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(styled.len(), 1);
+    }
+}
