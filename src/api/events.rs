@@ -71,6 +71,21 @@ pub struct PointerEvent {
     ///
     /// Set by ViewTree when dispatching events.
     pub view_height: f32,
+    /// Width of the receiving view's parent in logical pixels.
+    ///
+    /// Set by ViewTree when dispatching events. Useful for child views
+    /// that need to map pointer position relative to their parent's bounds
+    /// (e.g., split view dividers that need the container size for ratio
+    /// computation).
+    ///
+    /// Zero if the receiving view is the root or parent bounds are unavailable.
+    pub parent_width: f32,
+    /// Height of the receiving view's parent in logical pixels.
+    ///
+    /// Set by ViewTree when dispatching events.
+    ///
+    /// Zero if the receiving view is the root or parent bounds are unavailable.
+    pub parent_height: f32,
 }
 
 impl Default for PointerEvent {
@@ -87,6 +102,8 @@ impl Default for PointerEvent {
             buttons_down: 0,
             view_width: 0.0,
             view_height: 0.0,
+            parent_width: 0.0,
+            parent_height: 0.0,
         }
     }
 }

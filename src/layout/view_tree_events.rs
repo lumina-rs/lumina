@@ -32,6 +32,9 @@ impl ViewTree {
             .unwrap_or((0.0, 0.0));
 
         let bounds = self.get_bounds(view_id);
+        let parent_bounds = self
+            .find_parent(view_id)
+            .and_then(|pid| self.get_bounds(pid));
         let event = PointerEvent {
             x,
             y,
@@ -44,6 +47,8 @@ impl ViewTree {
             buttons_down: 0,
             view_width: bounds.map(|b| b.width).unwrap_or(0.0),
             view_height: bounds.map(|b| b.height).unwrap_or(0.0),
+            parent_width: parent_bounds.map(|b| b.width).unwrap_or(0.0),
+            parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
         };
 
         if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event) {
@@ -121,13 +126,20 @@ impl ViewTree {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
 
-        // Compute local coordinates and view dimensions from bounds
+        // Compute local coordinates, view dimensions, and parent dimensions
         let event = if let Some(bounds) = self.get_bounds(view_id) {
+            let (pw, ph) = self
+                .find_parent(view_id)
+                .and_then(|pid| self.get_bounds(pid))
+                .map(|pb| (pb.width, pb.height))
+                .unwrap_or((0.0, 0.0));
             PointerEvent {
                 local_x: event.x - bounds.x,
                 local_y: event.y - bounds.y,
                 view_width: bounds.width,
                 view_height: bounds.height,
+                parent_width: pw,
+                parent_height: ph,
                 ..*event
             }
         } else {
@@ -643,6 +655,9 @@ impl ViewTree {
         } = &event
             && let Some(bounds) = self.get_bounds(focused_id)
         {
+            let parent_bounds = self
+                .find_parent(focused_id)
+                .and_then(|pid| self.get_bounds(pid));
             let pointer_event = PointerEvent {
                 x: bounds.x + bounds.width / 2.0,
                 y: bounds.y + bounds.height / 2.0,
@@ -655,6 +670,8 @@ impl ViewTree {
                 buttons_down: 0,
                 view_width: bounds.width,
                 view_height: bounds.height,
+                parent_width: parent_bounds.map(|b| b.width).unwrap_or(0.0),
+                parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
             };
             if let Some(result) =
                 self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)

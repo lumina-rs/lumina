@@ -179,6 +179,8 @@ impl ViewTree {
                     buttons_down: self.buttons_down,
                     view_width: 0.0,  // Computed by call_handler when dispatched
                     view_height: 0.0,
+                    parent_width: 0.0,
+                    parent_height: 0.0,
                 };
                 self.handle_pointer_event(state, event, PointerEventKind::Move);
                 Some(self.platform_output(state))
@@ -230,6 +232,8 @@ impl ViewTree {
                     buttons_down: self.buttons_down,
                     view_width: 0.0,  // Computed by call_handler when dispatched
                     view_height: 0.0,
+                    parent_width: 0.0,
+                    parent_height: 0.0,
                 };
                 self.handle_pointer_event(state, event, kind);
                 Some(self.platform_output(state))
