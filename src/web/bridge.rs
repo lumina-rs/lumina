@@ -673,6 +673,7 @@ impl LuminaApp {
                     time: self.time,
                     damage: None,
                     texture: None,
+                    textures: None,
                     backdrop: None,
                     cursor: Some(&self.cursor),
                 },
