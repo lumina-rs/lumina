@@ -560,18 +560,18 @@ impl OverlayLayer {
     ///
     /// - Blocks pointer, traps focus
     /// - Dim backdrop
-    /// - Scale + fade transition with natural spring
+    /// - Scale + fade transition with snappy spring
     ///
-    /// Uses ~300ms duration (18 frames at 60fps) per Apple HIG guidelines.
-    /// Starts at 40% opacity for immediate visual feedback (like iOS).
+    /// Settles in ~150ms with immediate visual response (initial velocity
+    /// eliminates the slow acceleration phase of a spring starting from rest).
     pub fn as_modal(self, dim_opacity: f32) -> Self {
         self.backdrop(Backdrop::dim(dim_opacity))
             .blocks_pointer(true)
             .traps_focus(true)
             // Start at 40% opacity, 97% scale - animates to 100%/100%
             .entry(OverlayTransition::modal(0.97, 0.4))
-            // ~300ms duration, critically damped for smooth approach
-            .spring_config(400.0, 1.0)
+            .spring_config(700.0, 1.0)
+            .initial_velocity(3.0)
     }
 
     /// Convenience: configures as a tooltip with animation.
