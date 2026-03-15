@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::a11y::node::{AccessibilityAttrs, Live, Role};
 use crate::api::ViewId;
+use crate::layout::Rect;
 
 /// Converts a Lumina ViewId to an AccessKit NodeId.
 #[inline]
@@ -71,10 +72,33 @@ pub fn convert_live(live: Live) -> accesskit::Live {
     }
 }
 
+/// Converts a Lumina layout [`Rect`] to an [`accesskit::Rect`].
+///
+/// Lumina's layout operates in logical pixels, but AccessKit on macOS (and
+/// potentially other platforms) expects bounds in **physical pixels**. The
+/// `scale_factor` converts from logical to physical coordinates.
+///
+/// Lumina uses `(x, y, width, height)` while AccessKit uses `(x0, y0, x1, y1)`.
+pub fn layout_rect_to_accesskit(rect: &Rect, scale_factor: f64) -> accesskit::Rect {
+    accesskit::Rect {
+        x0: rect.x as f64 * scale_factor,
+        y0: rect.y as f64 * scale_factor,
+        x1: (rect.x + rect.width) as f64 * scale_factor,
+        y1: (rect.y + rect.height) as f64 * scale_factor,
+    }
+}
+
 /// Builds an AccessKit node from accessibility attributes.
+///
+/// If `bounds` is provided, the node's bounding rectangle is set so that
+/// assistive technology (e.g. VoiceOver) can draw a focus highlight.
+/// `scale_factor` converts logical layout pixels to the physical pixels
+/// expected by AccessKit.
 pub fn build_node(
     attrs: &AccessibilityAttrs,
     children: Vec<NodeId>,
+    bounds: Option<&Rect>,
+    scale_factor: f64,
 ) -> Node {
     // For text fields, use the correct role based on multiline attribute
     let role = if matches!(attrs.role, Role::TextField) {
@@ -83,6 +107,11 @@ pub fn build_node(
         convert_role(attrs.role)
     };
     let mut node = Node::new(role);
+
+    // Set bounding rectangle for assistive technology focus highlighting
+    if let Some(rect) = bounds {
+        node.set_bounds(layout_rect_to_accesskit(rect, scale_factor));
+    }
 
     // Set basic properties
     if let Some(label) = &attrs.label {
@@ -248,9 +277,11 @@ impl AccessibilityTreeBuilder {
         attrs: &AccessibilityAttrs,
         text: &str,
         children: Vec<NodeId>,
+        bounds: Option<&Rect>,
+        scale_factor: f64,
     ) -> Node {
         let node_id = self.get_or_create_node_id(view_id);
-        let mut node = build_node(attrs, children);
+        let mut node = build_node(attrs, children, bounds, scale_factor);
 
         // Set the text value
         if attrs.value.is_none() && !text.is_empty() {
@@ -341,10 +372,36 @@ mod tests {
             .label("Test Button")
             .role(Role::Button);
 
-        let node = build_node(&attrs, vec![]);
+        let node = build_node(&attrs, vec![], None, 1.0);
 
         assert_eq!(node.role(), AkRole::Button);
         assert_eq!(node.label(), Some("Test Button"));
+    }
+
+    #[test]
+    fn node_builder_without_bounds() {
+        let attrs = AccessibilityAttrs::new()
+            .label("No Bounds")
+            .role(Role::Button);
+
+        let node = build_node(&attrs, vec![], None, 1.0);
+        assert!(node.bounds().is_none());
+    }
+
+    #[test]
+    fn node_builder_with_bounds() {
+        let attrs = AccessibilityAttrs::new()
+            .label("With Bounds")
+            .role(Role::Button);
+
+        let rect = Rect::new(10.0, 20.0, 100.0, 50.0);
+        let node = build_node(&attrs, vec![], Some(&rect), 1.0);
+
+        let bounds = node.bounds().expect("bounds should be set");
+        assert_eq!(bounds.x0, 10.0);
+        assert_eq!(bounds.y0, 20.0);
+        assert_eq!(bounds.x1, 110.0); // x + width
+        assert_eq!(bounds.y1, 70.0); // y + height
     }
 
     #[test]
@@ -366,6 +423,72 @@ mod tests {
     }
 
     // =========================================================================
+    // Rect Conversion Tests
+    // =========================================================================
+
+    #[test]
+    fn layout_rect_to_accesskit_conversion() {
+        let rect = Rect::new(10.0, 20.0, 300.0, 200.0);
+        let ak_rect = layout_rect_to_accesskit(&rect, 1.0);
+
+        assert_eq!(ak_rect.x0, 10.0);
+        assert_eq!(ak_rect.y0, 20.0);
+        assert_eq!(ak_rect.x1, 310.0);
+        assert_eq!(ak_rect.y1, 220.0);
+    }
+
+    #[test]
+    fn layout_rect_to_accesskit_zero_size() {
+        let rect = Rect::new(50.0, 75.0, 0.0, 0.0);
+        let ak_rect = layout_rect_to_accesskit(&rect, 1.0);
+
+        assert_eq!(ak_rect.x0, 50.0);
+        assert_eq!(ak_rect.y0, 75.0);
+        assert_eq!(ak_rect.x1, 50.0);
+        assert_eq!(ak_rect.y1, 75.0);
+    }
+
+    #[test]
+    fn layout_rect_to_accesskit_origin() {
+        let rect = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let ak_rect = layout_rect_to_accesskit(&rect, 1.0);
+
+        assert_eq!(ak_rect.x0, 0.0);
+        assert_eq!(ak_rect.y0, 0.0);
+        assert_eq!(ak_rect.x1, 800.0);
+        assert_eq!(ak_rect.y1, 600.0);
+    }
+
+    #[test]
+    fn layout_rect_to_accesskit_retina_scale() {
+        // AccessKit expects physical pixels; Lumina layout uses logical pixels.
+        // On a 2x Retina display, all coordinates should be doubled.
+        let rect = Rect::new(24.0, 148.0, 200.0, 44.0);
+        let ak_rect = layout_rect_to_accesskit(&rect, 2.0);
+
+        assert_eq!(ak_rect.x0, 48.0);
+        assert_eq!(ak_rect.y0, 296.0);
+        assert_eq!(ak_rect.x1, 448.0); // (24 + 200) * 2
+        assert_eq!(ak_rect.y1, 384.0); // (148 + 44) * 2
+    }
+
+    #[test]
+    fn node_builder_with_bounds_scaled() {
+        let attrs = AccessibilityAttrs::new()
+            .label("Scaled")
+            .role(Role::Button);
+
+        let rect = Rect::new(10.0, 20.0, 100.0, 50.0);
+        let node = build_node(&attrs, vec![], Some(&rect), 2.0);
+
+        let bounds = node.bounds().expect("bounds should be set");
+        assert_eq!(bounds.x0, 20.0); // 10 * 2
+        assert_eq!(bounds.y0, 40.0); // 20 * 2
+        assert_eq!(bounds.x1, 220.0); // (10 + 100) * 2
+        assert_eq!(bounds.y1, 140.0); // (20 + 50) * 2
+    }
+
+    // =========================================================================
     // Text Field Tests
     // =========================================================================
 
@@ -376,7 +499,7 @@ mod tests {
             .label("Username")
             .editable(true);
 
-        let node = build_node(&attrs, vec![]);
+        let node = build_node(&attrs, vec![], None, 1.0);
 
         assert_eq!(node.role(), AkRole::TextInput);
         assert_eq!(node.label(), Some("Username"));
@@ -392,7 +515,7 @@ mod tests {
             .label("Notes")
             .multiline(true);
 
-        let node = build_node(&attrs, vec![]);
+        let node = build_node(&attrs, vec![], None, 1.0);
 
         // Multiline text fields use MultilineTextInput role
         assert_eq!(node.role(), AkRole::MultilineTextInput);
@@ -405,7 +528,7 @@ mod tests {
             .label("Name")
             .multiline(false);
 
-        let node = build_node(&attrs, vec![]);
+        let node = build_node(&attrs, vec![], None, 1.0);
 
         // Single-line text fields use TextInput role
         assert_eq!(node.role(), AkRole::TextInput);
@@ -418,7 +541,7 @@ mod tests {
             .label("Email")
             .placeholder("name@example.com");
 
-        let node = build_node(&attrs, vec![]);
+        let node = build_node(&attrs, vec![], None, 1.0);
 
         assert_eq!(node.placeholder(), Some("name@example.com"));
     }
@@ -431,7 +554,7 @@ mod tests {
             .value("John Doe")
             .editable(true);
 
-        let node = build_node(&attrs, vec![]);
+        let node = build_node(&attrs, vec![], None, 1.0);
 
         assert_eq!(node.value(), Some("John Doe"));
     }
@@ -448,7 +571,7 @@ mod tests {
             .text_selection(0, 5);
 
         let text = "hello world";
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
 
         // Verify selection was set (we can check via the node's text_selection method)
         let selection = node.text_selection();
@@ -471,7 +594,7 @@ mod tests {
             .text_cursor(3);  // Cursor at position 3
 
         let text = "abcdef";
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
 
         let selection = node.text_selection().unwrap();
         // Cursor is represented as anchor == focus
@@ -492,7 +615,7 @@ mod tests {
             .editable(true)
             .text_selection(6, 12);  // Select "東京" by bytes
 
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
 
         let selection = node.text_selection().unwrap();
         // "Hello " is 6 chars, "東京" is 2 chars
@@ -512,7 +635,7 @@ mod tests {
             .editable(true);
 
         let text = "Hello World";
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
 
         // Value should be set from text parameter
         assert_eq!(node.value(), Some("Hello World"));
@@ -530,9 +653,29 @@ mod tests {
             .editable(true);
 
         let text = "From Text Param";
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![]);
+        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
 
         // Value from attrs should take precedence
         assert_eq!(node.value(), Some("From Attrs"));
+    }
+
+    #[test]
+    fn text_field_builder_with_bounds() {
+        let mut builder = AccessibilityTreeBuilder::new();
+        let view_id = ViewId(222);
+
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Name")
+            .editable(true);
+
+        let rect = Rect::new(50.0, 100.0, 200.0, 30.0);
+        let node = builder.build_text_field_node(view_id, &attrs, "test", vec![], Some(&rect), 1.0);
+
+        let bounds = node.bounds().expect("text field should have bounds");
+        assert_eq!(bounds.x0, 50.0);
+        assert_eq!(bounds.y0, 100.0);
+        assert_eq!(bounds.x1, 250.0);
+        assert_eq!(bounds.y1, 130.0);
     }
 }

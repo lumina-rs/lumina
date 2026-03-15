@@ -116,11 +116,10 @@ impl AccessibilityBridge {
         self.dirty = false;
 
         let builder = &mut self.tree_builder;
-        let root = tree.root();
 
         self.adapter.update_if_active(|| {
             builder.clear();
-            build_tree_update(builder, root, focused_view_id)
+            build_tree_update(builder, tree, focused_view_id)
         });
     }
 
@@ -134,13 +133,17 @@ impl AccessibilityBridge {
 }
 
 /// Builds a full [`TreeUpdate`] by walking the view tree.
+///
+/// Element bounds are computed from the layout and set on each node so that
+/// assistive technology (VoiceOver, NVDA, Orca) can draw focus highlights.
 fn build_tree_update(
     builder: &mut AccessibilityTreeBuilder,
-    root: &View,
+    tree: &ViewTree,
     focused_view_id: Option<ViewId>,
 ) -> TreeUpdate {
     let mut nodes = Vec::new();
-    build_nodes_recursive(builder, root, &mut nodes);
+    let root = tree.root();
+    build_nodes_recursive(builder, tree, root, 0.0, 0.0, &mut nodes);
 
     let root_node_id = builder.get_or_create_node_id(root.id());
 
@@ -155,10 +158,18 @@ fn build_tree_update(
     }
 }
 
-/// Recursively builds AccessKit nodes from the view tree.
+/// Recursively builds AccessKit nodes from the view tree, computing bounds
+/// from the layout engine as it traverses.
+///
+/// `parent_x` and `parent_y` accumulate ancestor positions so each node's
+/// bounds are in window-local coordinates (matching the coordinate space
+/// used by hit testing and rendering).
 fn build_nodes_recursive(
     builder: &mut AccessibilityTreeBuilder,
+    tree: &ViewTree,
     view: &View,
+    parent_x: f32,
+    parent_y: f32,
     nodes: &mut Vec<(NodeId, Node)>,
 ) {
     let node_id = builder.get_or_create_node_id(view.id());
@@ -170,12 +181,36 @@ fn build_nodes_recursive(
         .map(|c| builder.get_or_create_node_id(c.id()))
         .collect();
 
-    let node = build_node(view.a11y(), child_ids);
+    // Compute bounds from layout data. The position accumulates parent offsets
+    // so we get window-local coordinates in a single O(N) pass.
+    let layout_info = tree
+        .get_node_for_view(view.id())
+        .and_then(|taffy_node| tree.get_layout(taffy_node).ok())
+        .map(|layout| {
+            let x = parent_x + layout.location.x;
+            let y = parent_y + layout.location.y;
+            (x, y, layout.size.width, layout.size.height)
+        });
+
+    let scale_factor = tree.scale_factor() as f64;
+    let bounds = layout_info.map(|(x, y, w, h)| crate::layout::Rect::new(x, y, w, h));
+    let node = build_node(view.a11y(), child_ids, bounds.as_ref(), scale_factor);
     nodes.push((node_id, node));
+
+    // Determine the origin for children, applying scroll offsets if present
+    let (child_x, child_y) = if let Some((x, y, _, _)) = layout_info {
+        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
+            (x + scroll_x, y + scroll_y)
+        } else {
+            (x, y)
+        }
+    } else {
+        (parent_x, parent_y)
+    };
 
     for child in view.child_views() {
         if !child.a11y().hidden {
-            build_nodes_recursive(builder, child, nodes);
+            build_nodes_recursive(builder, tree, child, child_x, child_y, nodes);
         }
     }
 }
@@ -184,6 +219,7 @@ fn build_nodes_recursive(
 mod tests {
     use super::*;
     use crate::a11y::node::Role;
+    use crate::api::Style;
 
     fn make_view() -> View {
         View::new()
@@ -203,11 +239,18 @@ mod tests {
             )
     }
 
+    fn make_view_tree(root: View, width: f32, height: f32) -> ViewTree {
+        let mut tree = ViewTree::new(root).expect("layout tree creation");
+        tree.compute_layout(width, height)
+            .expect("layout computation");
+        tree
+    }
+
     #[test]
     fn tree_update_node_count() {
-        let root = make_view();
+        let tree = make_view_tree(make_view(), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &root, None);
+        let update = build_tree_update(&mut builder, &tree, None);
         // Root + 2 children = 3 nodes
         assert_eq!(update.nodes.len(), 3);
     }
@@ -215,12 +258,14 @@ mod tests {
     #[test]
     fn tree_update_has_root() {
         let root = make_view();
+        let root_id_before = root.id();
+        let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &root, None);
+        let update = build_tree_update(&mut builder, &tree, None);
         assert!(update.tree.is_some());
-        let tree = update.tree.unwrap();
-        let root_id = builder.get_or_create_node_id(root.id());
-        assert_eq!(tree.root, root_id);
+        let ak_tree = update.tree.unwrap();
+        let root_id = builder.get_or_create_node_id(root_id_before);
+        assert_eq!(ak_tree.root, root_id);
     }
 
     #[test]
@@ -235,8 +280,9 @@ mod tests {
                     .a11y_hidden(true),
             );
 
+        let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &root, None);
+        let update = build_tree_update(&mut builder, &tree, None);
         // Root + 1 visible child = 2 nodes (hidden child excluded)
         assert_eq!(update.nodes.len(), 2);
     }
@@ -245,8 +291,9 @@ mod tests {
     fn focus_set_correctly() {
         let root = make_view();
         let btn1_id = root.child_views()[0].id();
+        let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &root, Some(btn1_id));
+        let update = build_tree_update(&mut builder, &tree, Some(btn1_id));
         let expected_focus = builder.get_or_create_node_id(btn1_id);
         assert_eq!(update.focus, expected_focus);
     }
@@ -254,17 +301,19 @@ mod tests {
     #[test]
     fn focus_defaults_to_root() {
         let root = make_view();
+        let root_id_before = root.id();
+        let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &root, None);
-        let root_id = builder.get_or_create_node_id(root.id());
+        let update = build_tree_update(&mut builder, &tree, None);
+        let root_id = builder.get_or_create_node_id(root_id_before);
         assert_eq!(update.focus, root_id);
     }
 
     #[test]
     fn parent_child_relationships() {
-        let root = make_view();
+        let tree = make_view_tree(make_view(), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &root, None);
+        let update = build_tree_update(&mut builder, &tree, None);
 
         // First node should be root, with 2 children
         let (_, root_node) = &update.nodes[0];
@@ -273,10 +322,176 @@ mod tests {
 
     #[test]
     fn empty_tree_produces_valid_update() {
-        let root = View::new().label("Empty");
+        let tree = make_view_tree(View::new().label("Empty"), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &root, None);
+        let update = build_tree_update(&mut builder, &tree, None);
         assert_eq!(update.nodes.len(), 1);
         assert!(update.tree.is_some());
+    }
+
+    // =========================================================================
+    // Bounds Tests
+    // =========================================================================
+
+    #[test]
+    fn nodes_have_bounds_from_layout() {
+        let root = View::new()
+            .label("Root")
+            .role(Role::Main)
+            .style(Style::new().width(800.0).height(600.0))
+            .child(
+                View::new()
+                    .label("Child")
+                    .role(Role::Button)
+                    .style(Style::new().width(200.0).height(50.0))
+                    .key("child"),
+            );
+
+        let tree = make_view_tree(root, 800.0, 600.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        // Root node should have bounds covering the full area
+        let (_, root_node) = &update.nodes[0];
+        let root_bounds = root_node.bounds().expect("root should have bounds");
+        assert_eq!(root_bounds.x0, 0.0);
+        assert_eq!(root_bounds.y0, 0.0);
+        assert_eq!(root_bounds.x1, 800.0);
+        assert_eq!(root_bounds.y1, 600.0);
+
+        // Child node should have bounds from its layout
+        let (_, child_node) = &update.nodes[1];
+        let child_bounds = child_node.bounds().expect("child should have bounds");
+        assert_eq!(child_bounds.x1 - child_bounds.x0, 200.0);
+        assert_eq!(child_bounds.y1 - child_bounds.y0, 50.0);
+    }
+
+    #[test]
+    fn nested_children_have_accumulated_bounds() {
+        // Create a nested layout: root > container (offset) > button
+        let root = View::new()
+            .label("Root")
+            .role(Role::Main)
+            .style(
+                Style::new()
+                    .width(800.0)
+                    .height(600.0)
+                    .padding_top(10.0)
+                    .padding_left(20.0),
+            )
+            .child(
+                View::new()
+                    .label("Container")
+                    .role(Role::Group)
+                    .style(
+                        Style::new()
+                            .width(400.0)
+                            .height(300.0)
+                            .padding_top(5.0)
+                            .padding_left(15.0),
+                    )
+                    .child(
+                        View::new()
+                            .label("Button")
+                            .role(Role::Button)
+                            .style(Style::new().width(100.0).height(40.0))
+                            .key("btn"),
+                    ),
+            );
+
+        let tree = make_view_tree(root, 800.0, 600.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        // nodes[0] = root, nodes[1] = container, nodes[2] = button
+        assert_eq!(update.nodes.len(), 3);
+
+        // Container should be offset by root's padding (20, 10)
+        let (_, container_node) = &update.nodes[1];
+        let container_bounds = container_node
+            .bounds()
+            .expect("container should have bounds");
+        assert_eq!(container_bounds.x0, 20.0); // root padding_left
+        assert_eq!(container_bounds.y0, 10.0); // root padding_top
+
+        // Button should be offset by root padding + container padding
+        let (_, button_node) = &update.nodes[2];
+        let button_bounds = button_node.bounds().expect("button should have bounds");
+        assert_eq!(button_bounds.x0, 20.0 + 15.0); // 35.0
+        assert_eq!(button_bounds.y0, 10.0 + 5.0); // 15.0
+        assert_eq!(button_bounds.x1 - button_bounds.x0, 100.0);
+        assert_eq!(button_bounds.y1 - button_bounds.y0, 40.0);
+    }
+
+    #[test]
+    fn hidden_views_do_not_get_bounds() {
+        let root = View::new()
+            .label("Root")
+            .style(Style::new().width(400.0).height(300.0))
+            .child(
+                View::new()
+                    .label("Visible")
+                    .role(Role::Button)
+                    .style(Style::new().width(100.0).height(30.0)),
+            )
+            .child(
+                View::new()
+                    .label("Hidden")
+                    .role(Role::Button)
+                    .style(Style::new().width(100.0).height(30.0))
+                    .a11y_hidden(true),
+            );
+
+        let tree = make_view_tree(root, 400.0, 300.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        // Only root + visible child
+        assert_eq!(update.nodes.len(), 2);
+
+        // Visible child should have bounds
+        let (_, visible_node) = &update.nodes[1];
+        assert!(visible_node.bounds().is_some());
+    }
+
+    #[test]
+    fn bounds_match_hit_test_bounds() {
+        // Verify that the bounds we report to AccessKit match what ViewTree::get_bounds returns
+        let root = View::new()
+            .label("Root")
+            .role(Role::Main)
+            .style(
+                Style::new()
+                    .width(600.0)
+                    .height(400.0)
+                    .padding_left(30.0)
+                    .padding_top(20.0),
+            )
+            .child(
+                View::new()
+                    .label("Target")
+                    .role(Role::Button)
+                    .style(Style::new().width(150.0).height(60.0))
+                    .key("target"),
+            );
+
+        let tree = make_view_tree(root, 600.0, 400.0);
+
+        // Get bounds from the a11y tree
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        let (_, target_node) = &update.nodes[1];
+        let ak_bounds = target_node.bounds().expect("target should have bounds");
+
+        // Get bounds from ViewTree::get_bounds (the hit-test path)
+        let target_id = tree.root().child_views()[0].id();
+        let hit_bounds = tree.get_bounds(target_id).expect("hit-test bounds");
+
+        // They should match
+        assert_eq!(ak_bounds.x0, hit_bounds.x as f64);
+        assert_eq!(ak_bounds.y0, hit_bounds.y as f64);
+        assert_eq!(ak_bounds.x1, (hit_bounds.x + hit_bounds.width) as f64);
+        assert_eq!(ak_bounds.y1, (hit_bounds.y + hit_bounds.height) as f64);
     }
 }
