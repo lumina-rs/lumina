@@ -18,7 +18,7 @@ use lumina::backend::pipelines::{Pipeline, PipelineSet};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::{Quad, VibrantTextConfig};
 
-use crate::common::save_png;
+use crate::common::{pixel_at, pixel_luminance, save_png};
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 200;
@@ -276,9 +276,51 @@ fn golden_vibrant_vs_normal_comparison() {
 
     save_image("vibrant_vs_normal", &pixels, TEST_WIDTH, TEST_HEIGHT);
 
-    println!("Saved to {}/vibrant_vs_normal.png", OUTPUT_DIR);
-    println!("Expected: Top row barely visible on light, bottom row barely visible on dark,");
-    println!("          middle (vibrant) row should be visible everywhere.");
+    // =========================================================================
+    // Pixel assertions: vibrant text should be visible on BOTH stripe types,
+    // while normal white text vanishes on light stripes and normal black text
+    // vanishes on dark stripes.
+    //
+    // Stripe width = 400/8 = 50px. Even stripes (0,2,4,6) are light (0.9),
+    // odd stripes (1,3,5,7) are dark (0.15).
+    // =========================================================================
+
+    // Count text pixels (non-background) in the vibrant row (y=75..95)
+    // across one light stripe and one dark stripe.
+    let vibrant_y = 75..95;
+    let light_stripe_x = 10..40;  // stripe 0 (light, lum ~0.9)
+    let dark_stripe_x = 60..90;   // stripe 1 (dark, lum ~0.15)
+
+    let count_text_pixels = |y_range: std::ops::Range<u32>, x_range: std::ops::Range<u32>, bg_is_light: bool| -> usize {
+        let mut count = 0;
+        for y in y_range {
+            for x in x_range.clone() {
+                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH) {
+                    let lum = pixel_luminance(px);
+                    if bg_is_light && lum < 0.7 {
+                        count += 1; // dark text on light bg
+                    } else if !bg_is_light && lum > 0.3 {
+                        count += 1; // light text on dark bg
+                    }
+                }
+            }
+        }
+        count
+    };
+
+    let vibrant_on_light = count_text_pixels(vibrant_y.clone(), light_stripe_x.clone(), true);
+    let vibrant_on_dark = count_text_pixels(vibrant_y, dark_stripe_x.clone(), false);
+
+    assert!(
+        vibrant_on_light > 10,
+        "Vibrant text should be visible on light stripes, found {} text pixels",
+        vibrant_on_light
+    );
+    assert!(
+        vibrant_on_dark > 10,
+        "Vibrant text should be visible on dark stripes, found {} text pixels",
+        vibrant_on_dark
+    );
 }
 
 // =============================================================================
@@ -371,5 +413,84 @@ fn golden_vibrant_alignment_debug() {
     let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
     save_image("alignment_debug", &pixels, width, height);
 
-    println!("Saved to {}/alignment_debug.png", OUTPUT_DIR);
+    // =========================================================================
+    // Pixel assertions: verify vibrant text color matches the backdrop side.
+    //
+    // Background: light (lum ~0.9) for x < 200, dark (lum ~0.1) for x >= 200.
+    // Vibrant text: secondary (dark) on light bg, primary (light) on dark bg.
+    //
+    // We scan a horizontal band through the text row (y=45..55) and check that
+    // non-background pixels on each side have the expected luminance. This
+    // catches horizontal shifts in backdrop sampling — the exact bug that
+    // backdrop_scale double-compensation caused.
+    // =========================================================================
+
+    // Collect text-pixel luminances on each side of the boundary.
+    // "Text pixel" = any pixel that differs from its background stripe.
+    let text_y_range = 45..55;
+    let left_x_range = 40..160;   // well inside the light half
+    let right_x_range = 240..360; // well inside the dark half
+
+    let mut left_text_lums = Vec::new();
+    let mut right_text_lums = Vec::new();
+
+    for y in text_y_range {
+        for x in left_x_range.clone() {
+            if let Some(px) = pixel_at(&pixels, x, y, width) {
+                let lum = pixel_luminance(px);
+                // Light background is ~0.9; anything notably darker is text
+                if lum < 0.7 {
+                    left_text_lums.push(lum);
+                }
+            }
+        }
+        for x in right_x_range.clone() {
+            if let Some(px) = pixel_at(&pixels, x, y, width) {
+                let lum = pixel_luminance(px);
+                // Dark background is ~0.1; anything notably brighter is text
+                if lum > 0.3 {
+                    right_text_lums.push(lum);
+                }
+            }
+        }
+    }
+
+    // We expect to find text pixels on both sides (the "A"s span the full width)
+    assert!(
+        left_text_lums.len() > 20,
+        "Expected text pixels on the light side, found {}",
+        left_text_lums.len()
+    );
+    assert!(
+        right_text_lums.len() > 20,
+        "Expected text pixels on the dark side, found {}",
+        right_text_lums.len()
+    );
+
+    // On the light background, text should be dark (secondary). Alpha blending
+    // with the light bg means edge pixels are brighter, so avg won't be pure black.
+    let left_avg: f32 = left_text_lums.iter().sum::<f32>() / left_text_lums.len() as f32;
+    assert!(
+        left_avg < 0.5,
+        "Text on light bg should be dark (secondary), avg luminance = {left_avg:.3}"
+    );
+
+    // On the dark background, text should be light (primary). Alpha blending
+    // with the dark bg means edge pixels are dimmer.
+    let right_avg: f32 = right_text_lums.iter().sum::<f32>() / right_text_lums.len() as f32;
+    assert!(
+        right_avg > 0.5,
+        "Text on dark bg should be light (primary), avg luminance = {right_avg:.3}"
+    );
+
+    // The two sides should have clearly different luminance — a shifted backdrop
+    // would make both sides similar or inverted.
+    let contrast = right_avg - left_avg;
+    assert!(
+        contrast > 0.15,
+        "Vibrant text should show clear contrast between sides, got {contrast:.3} \
+         (left={left_avg:.3}, right={right_avg:.3})"
+    );
+
+    println!("Alignment verified: left={left_avg:.3}, right={right_avg:.3}, contrast={contrast:.3}");
 }

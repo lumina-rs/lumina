@@ -233,13 +233,10 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
     };
 
-    // Compute backdrop scale for texture bucketing
-    let scene_width = resources.render_targets.scene.width as f32;
-    let scene_height = resources.render_targets.scene.height as f32;
-    let backdrop_scale = [
-        width as f32 / scene_width,
-        height as f32 / scene_height,
-    ];
+    // Backdrop scale is [1.0, 1.0] because blit_output_to_scene stretches the
+    // viewport content to fill the entire (bucketed) scene texture. The screen_pos
+    // UV from the vertex shader maps directly to the scene texture UV.
+    let backdrop_scale = [1.0_f32, 1.0_f32];
 
     // Update uniforms
     let uniforms = VibrantTextUniforms {

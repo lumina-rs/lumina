@@ -14,7 +14,7 @@ use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::{Material, Quad};
 
-use crate::common::save_png;
+use crate::common::{pixel_at, pixel_luminance, save_png};
 
 const TEST_WIDTH: u32 = 500;
 const TEST_HEIGHT: u32 = 400;
@@ -140,8 +140,40 @@ fn golden_text_without_backdrop() {
     let pixels = readback.read_pixels_blocking(ctx.device()).expect("Readback failed");
     save_image("text_without_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 
-    println!("Saved to {}/text_without_backdrop.png", OUTPUT_DIR);
-    println!("This is the baseline - text should be clearly visible.");
+    // =========================================================================
+    // Pixel assertions: verify text is visible at each expected row.
+    // Background is dark (lum ~0.12), so any pixel brighter than 0.2 is text.
+    // =========================================================================
+
+    let count_text_in_row = |y_range: std::ops::Range<u32>| -> usize {
+        let mut count = 0;
+        for y in y_range {
+            for x in 20..400 {
+                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH) {
+                    if pixel_luminance(px) > 0.25 {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    };
+
+    // "Text Without Backdrop" at y=40, size 24
+    let row1 = count_text_in_row(35..65);
+    assert!(row1 > 50, "Row 1 text not visible: {row1} text pixels");
+
+    // "The quick brown fox..." at y=100, size 20
+    let row2 = count_text_in_row(95..120);
+    assert!(row2 > 50, "Row 2 text not visible: {row2} text pixels");
+
+    // "ABCDEFGHIJKLMNOPQRSTUVWXYZ" at y=150, size 20
+    let row3 = count_text_in_row(145..170);
+    assert!(row3 > 50, "Row 3 text not visible: {row3} text pixels");
+
+    // "0123456789" at y=200, size 20
+    let row4 = count_text_in_row(195..220);
+    assert!(row4 > 50, "Row 4 text not visible: {row4} text pixels");
 }
 
 // =============================================================================
@@ -316,14 +348,41 @@ fn golden_text_with_backdrop() {
     let pixels = readback.read_pixels_blocking(ctx.device()).expect("Readback failed");
     save_image("text_with_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 
-    println!("Saved to {}/text_with_backdrop.png", OUTPUT_DIR);
-    println!();
-    println!("Expected results:");
-    println!("  - Background text visible THROUGH glass (possibly blurred/distorted)");
-    println!("  - Background text visible OUTSIDE glass (sharp)");
-    println!("  - Foreground text 'Text In Front' visible sharp at bottom right");
-    println!();
-    println!("BUG: If ALL text is invisible, the unified pipeline bug is present.");
+    // =========================================================================
+    // Pixel assertions: text should be visible both outside and through the
+    // glass panel, and the foreground text should be clearly visible.
+    //
+    // Glass panel: (150, 60) size 300x250 → covers x=150..450, y=60..310
+    // Background is dark (lum ~0.12).
+    // =========================================================================
+
+    let count_bright_pixels = |x_range: std::ops::Range<u32>, y_range: std::ops::Range<u32>| -> usize {
+        let mut count = 0;
+        for y in y_range {
+            for x in x_range.clone() {
+                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH) {
+                    if pixel_luminance(px) > 0.25 {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    };
+
+    // Text outside glass (left side, x < 150): "Text Behind Glass" at y=40
+    let outside_text = count_bright_pixels(20..140, 35..65);
+    assert!(
+        outside_text > 30,
+        "Text should be visible outside glass panel: {outside_text} bright pixels"
+    );
+
+    // Foreground text "Text In Front (z=10)" at (300, 350) — below the glass panel
+    let foreground_text = count_bright_pixels(300..470, 345..370);
+    assert!(
+        foreground_text > 20,
+        "Foreground text (z=10) should be visible: {foreground_text} bright pixels"
+    );
 }
 
 // =============================================================================
@@ -473,9 +532,40 @@ fn golden_text_with_explicit_backdrop() {
     let pixels = readback.read_pixels_blocking(ctx.device()).expect("Readback failed");
     save_image("text_with_explicit_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 
-    println!("Saved to {}/text_with_explicit_backdrop.png", OUTPUT_DIR);
-    println!();
-    println!("This uses explicit backdrop regions instead of auto-detection.");
-    println!("If auto fails but this works, the bug is in auto-detection.");
-    println!("If both fail, the bug is in the backdrop render path itself.");
+    // =========================================================================
+    // Pixel assertions: text should be visible outside the glass panel.
+    //
+    // Glass panel: (150, 60) size 300x250 → covers x=150..450, y=60..310
+    // Background is dark (lum ~0.12).
+    // =========================================================================
+
+    let count_bright_pixels = |x_range: std::ops::Range<u32>, y_range: std::ops::Range<u32>| -> usize {
+        let mut count = 0;
+        for y in y_range {
+            for x in x_range.clone() {
+                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH) {
+                    if pixel_luminance(px) > 0.25 {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    };
+
+    // Text outside glass (left side): "Text Behind Glass" at y=40
+    let outside_text = count_bright_pixels(20..140, 35..65);
+    assert!(
+        outside_text > 30,
+        "Text should be visible outside glass panel: {outside_text} bright pixels"
+    );
+
+    // Text visible through glass (blurred but present):
+    // "The quick brown fox..." starts at (20, 100), continues through glass at x=150+
+    // Even blurred, some pixels should be brighter than the dark background
+    let through_glass = count_bright_pixels(160..400, 90..130);
+    assert!(
+        through_glass > 10,
+        "Text should be at least partially visible through glass: {through_glass} bright pixels"
+    );
 }

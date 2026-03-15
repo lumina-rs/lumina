@@ -13,6 +13,26 @@ use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::materials::Material;
 use lumina::testing::{ComparisonResult, GoldenTest};
 
+/// Returns the RGBA values of a single pixel from an RGBA pixel buffer.
+///
+/// Returns `None` if (x, y) is out of bounds for the given width and buffer length.
+pub fn pixel_at(pixels: &[u8], x: u32, y: u32, width: u32) -> Option<[u8; 4]> {
+    let idx = (y as usize)
+        .checked_mul(width as usize)?
+        .checked_add(x as usize)?
+        .checked_mul(4)?;
+    let slice = pixels.get(idx..idx + 4)?;
+    Some([slice[0], slice[1], slice[2], slice[3]])
+}
+
+/// Computes the perceptual luminance (Rec. 709) of an RGBA pixel, in 0.0..1.0.
+pub fn pixel_luminance(pixel: [u8; 4]) -> f32 {
+    let r = pixel[0] as f32 / 255.0;
+    let g = pixel[1] as f32 / 255.0;
+    let b = pixel[2] as f32 / 255.0;
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 /// Helper to save pixels as PNG for visual inspection.
 pub fn save_png(path: &str, pixels: &[u8], width: u32, height: u32) {
     if let Some(parent) = std::path::Path::new(path).parent() {
