@@ -1806,6 +1806,18 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
+    /// Appends extra quads on top of the view tree output.
+    ///
+    /// Use this for overlay rendering (e.g. inspector highlights) that should
+    /// appear above the view tree but doesn't come from a ViewTree itself.
+    /// Must be called after [`animated_view_tree`](Self::animated_view_tree).
+    pub fn overlay_quads(mut self, extra: &[Quad]) -> Self {
+        if let Some(ref mut vt_quads) = self.view_tree_quads {
+            vt_quads.extend_from_slice(extra);
+        }
+        self
+    }
+
     /// Like [`animated_view_tree`](Self::animated_view_tree), but with scissor-based
     /// clipping for views with `Overflow::Hidden`.
     ///
