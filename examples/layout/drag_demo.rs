@@ -45,19 +45,19 @@ struct ColorCard {
 // ============================================================================
 
 // All colors in sRGB via from_hex (Lumina's pipeline is linear internally)
-const BG: Color = Color::from_hex(0x111118);
-const CARD_BG: Color = Color::from_hex(0x1E1E2A);
-const SLOT_BG: Color = Color::from_hex(0x1A1A24);
-const SLOT_BORDER: Color = Color::from_hex(0x3A3A50);
-const TEXT: Color = Color::from_hex(0xFFFFFF);
-const TEXT_DIM: Color = Color::from_hex(0x888899);
-const DROP_HIGHLIGHT: Color = Color::from_hex(0x4DA6FF);
+const BG: Color = Color::hex(0x111118);
+const CARD_BG: Color = Color::hex(0x1E1E2A);
+const SLOT_BG: Color = Color::hex(0x1A1A24);
+const SLOT_BORDER: Color = Color::hex(0x3A3A50);
+const TEXT: Color = Color::hex(0xFFFFFF);
+const TEXT_DIM: Color = Color::hex(0x888899);
+const DROP_HIGHLIGHT: Color = Color::hex(0x4DA6FF);
 
-const RED: Color = Color::from_hex(0xEF4444);
-const GREEN: Color = Color::from_hex(0x22C55E);
-const BLUE: Color = Color::from_hex(0x3B82F6);
-const PURPLE: Color = Color::from_hex(0xA855F7);
-const ORANGE: Color = Color::from_hex(0xF97316);
+const RED: Color = Color::hex(0xEF4444);
+const GREEN: Color = Color::hex(0x22C55E);
+const BLUE: Color = Color::hex(0x3B82F6);
+const PURPLE: Color = Color::hex(0xA855F7);
+const ORANGE: Color = Color::hex(0xF97316);
 
 // ============================================================================
 // UI Building
@@ -152,7 +152,7 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
         )
         .hover_style(
             StyleOverride::new()
-                .border_color(Color::from_hex(0x505068)),
+                .border_color(Color::hex(0x505068)),
         )
         .transition(Transition::SNAPPY)
         .child(

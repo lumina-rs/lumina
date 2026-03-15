@@ -68,7 +68,7 @@ fn render_simple_quad(ctx: &mut HeadlessContext) {
     let instances = vec![Quad::new()
         .at(100.0, 75.0)
         .size(200.0, 150.0)
-        .color(Color::new(1.0, 0.2, 0.2, 1.0))
+        .color(Color::srgba(1.0, 0.2, 0.2, 1.0))
         .to_instance(ctx.compositor_mut())];
 
     ctx.render(&instances, wgpu::Color::WHITE);
@@ -81,7 +81,7 @@ fn render_rounded_rect(ctx: &mut HeadlessContext) {
     let instances = vec![Quad::new()
         .at(100.0, 75.0)
         .size(200.0, 150.0)
-        .color(Color::new(0.2, 0.6, 1.0, 1.0))
+        .color(Color::srgba(0.2, 0.6, 1.0, 1.0))
         .corner_radii([20.0, 20.0, 20.0, 20.0])
         .to_instance(ctx.compositor_mut())];
 
@@ -96,9 +96,9 @@ fn render_shadow(ctx: &mut HeadlessContext) {
     let instances = vec![Quad::new()
         .at(100.0, 75.0)
         .size(200.0, 150.0)
-        .color(Color::new(0.98, 0.98, 0.98, 1.0))
+        .color(Color::srgba(0.98, 0.98, 0.98, 1.0))
         .corner_radii([12.0, 12.0, 12.0, 12.0])
-        .shadow(12.0, Color::new(0.0, 0.0, 0.0, 0.3), [4.0, 4.0])
+        .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [4.0, 4.0])
         .to_instance(ctx.compositor_mut())];
 
     ctx.render(&instances, wgpu::Color::WHITE);
@@ -111,9 +111,9 @@ fn render_border(ctx: &mut HeadlessContext) {
     let instances = vec![Quad::new()
         .at(100.0, 75.0)
         .size(200.0, 150.0)
-        .color(Color::new(1.0, 1.0, 1.0, 1.0))
+        .color(Color::srgba(1.0, 1.0, 1.0, 1.0))
         .corner_radii([16.0, 16.0, 16.0, 16.0])
-        .border(3.0, Color::new(0.2, 0.5, 0.9, 1.0))
+        .border(3.0, Color::srgba(0.2, 0.5, 0.9, 1.0))
         .to_instance(ctx.compositor_mut())];
 
     ctx.render(&instances, wgpu::Color {
@@ -135,33 +135,33 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
         Quad::new()
             .at(50.0, 50.0)
             .size(300.0, 200.0)
-            .color(Color::new(0.98, 0.98, 0.98, 1.0))
+            .color(Color::srgba(0.98, 0.98, 0.98, 1.0))
             .corner_radii([16.0, 16.0, 16.0, 16.0])
-            .shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.2), [0.0, 4.0])
+            .shadow(16.0, Color::srgba(0.0, 0.0, 0.0, 0.2), [0.0, 4.0])
             .to_instance(compositor),
         // Red button
         Quad::new()
             .at(70.0, 180.0)
             .size(80.0, 40.0)
-            .color(Color::new(0.9, 0.3, 0.3, 1.0))
+            .color(Color::srgba(0.9, 0.3, 0.3, 1.0))
             .corner_radii([8.0, 8.0, 8.0, 8.0])
-            .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
+            .shadow(4.0, Color::srgba(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
             .to_instance(compositor),
         // Green button
         Quad::new()
             .at(160.0, 180.0)
             .size(80.0, 40.0)
-            .color(Color::new(0.3, 0.8, 0.4, 1.0))
+            .color(Color::srgba(0.3, 0.8, 0.4, 1.0))
             .corner_radii([8.0, 8.0, 8.0, 8.0])
-            .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
+            .shadow(4.0, Color::srgba(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
             .to_instance(compositor),
         // Blue button
         Quad::new()
             .at(250.0, 180.0)
             .size(80.0, 40.0)
-            .color(Color::new(0.3, 0.5, 0.9, 1.0))
+            .color(Color::srgba(0.3, 0.5, 0.9, 1.0))
             .corner_radii([8.0, 8.0, 8.0, 8.0])
-            .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
+            .shadow(4.0, Color::srgba(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
             .to_instance(compositor),
     ];
 
@@ -197,9 +197,9 @@ fn render_colorful_grid(ctx: &mut HeadlessContext) {
                 Quad::new()
                     .at(20.0 + col as f32 * 95.0, 20.0 + row as f32 * 90.0)
                     .size(85.0, 80.0)
-                    .color(Color::new(c[0], c[1], c[2], c[3]))
+                    .color(Color::srgba(c[0], c[1], c[2], c[3]))
                     .corner_radii([12.0, 12.0, 12.0, 12.0])
-                    .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.15), [3.0, 3.0])
+                    .shadow(8.0, Color::srgba(0.0, 0.0, 0.0, 0.15), [3.0, 3.0])
                     .to_instance(compositor),
             );
         }

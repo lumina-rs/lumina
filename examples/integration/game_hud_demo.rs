@@ -225,7 +225,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             Quad::new()
                 .at(0.0, y)
                 .size(width, strip_height)
-                .color(Color::new(r, g, b, 1.0)),
+                .color(Color::srgba(r, g, b, 1.0)),
         );
     }
 
@@ -242,7 +242,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 Quad::new()
                     .at(x - size / 2.0, y - size / 2.0)
                     .size(size, size)
-                    .color(Color::new(1.0, 0.9, 0.7, flash_intensity * 0.8))
+                    .color(Color::srgba(1.0, 0.9, 0.7, flash_intensity * 0.8))
                     .corner_radii([size / 2.0; 4]),
             );
         }
@@ -261,7 +261,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             Quad::new()
                 .at(x - 25.0, y - 25.0)
                 .size(50.0, 50.0)
-                .color(Color::new(r, g, b, 0.9))
+                .color(Color::srgba(r, g, b, 0.9))
                 .corner_radii([8.0; 4]),
         );
     }
@@ -276,7 +276,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             Quad::new()
                 .at(x, y)
                 .size(80.0, 50.0)
-                .color(Color::new(brightness, brightness, brightness, 1.0))
+                .color(Color::srgba(brightness, brightness, brightness, 1.0))
                 .corner_radii([10.0; 4]),
         );
     }
@@ -304,9 +304,9 @@ fn create_hud_foreground(
         Quad::new()
             .at(health_x, health_y)
             .size(health_width, health_height)
-            .color(Color::new(0.1, 0.1, 0.1, 0.7))
+            .color(Color::srgba(0.1, 0.1, 0.1, 0.7))
             .corner_radii([8.0; 4])
-            .border(2.0, Color::new(0.3, 0.3, 0.3, 0.8)),
+            .border(2.0, Color::srgba(0.3, 0.3, 0.3, 0.8)),
     );
 
     // Health bar fill (75%)
@@ -314,7 +314,7 @@ fn create_hud_foreground(
         Quad::new()
             .at(health_x + 5.0, health_y + 5.0)
             .size((health_width - 10.0) * 0.75, health_height - 10.0)
-            .color(Color::new(0.2, 0.8, 0.3, 0.9))
+            .color(Color::srgba(0.2, 0.8, 0.3, 0.9))
             .corner_radii([5.0; 4]),
     );
 
@@ -327,9 +327,9 @@ fn create_hud_foreground(
         Quad::new()
             .at(minimap_x, minimap_y)
             .size(minimap_size, minimap_size)
-            .color(Color::new(0.05, 0.05, 0.1, 0.8))
+            .color(Color::srgba(0.05, 0.05, 0.1, 0.8))
             .corner_radii([12.0; 4])
-            .border(2.0, Color::new(0.4, 0.4, 0.5, 0.6)),
+            .border(2.0, Color::srgba(0.4, 0.4, 0.5, 0.6)),
     );
 
     // Minimap player dot
@@ -337,7 +337,7 @@ fn create_hud_foreground(
         Quad::new()
             .at(minimap_x + minimap_size / 2.0 - 6.0, minimap_y + minimap_size / 2.0 - 6.0)
             .size(12.0, 12.0)
-            .color(Color::new(0.2, 0.6, 1.0, 1.0))
+            .color(Color::srgba(0.2, 0.6, 1.0, 1.0))
             .corner_radii([6.0; 4]),
     );
 
@@ -352,10 +352,10 @@ fn create_hud_foreground(
             Quad::new()
                 .at(notif_x, notif_y)
                 .size(notif_width, notif_height)
-                .color(Color::new(0.15, 0.1, 0.2, 0.85))
+                .color(Color::srgba(0.15, 0.1, 0.2, 0.85))
                 .corner_radii([16.0; 4])
-                .border(1.0, Color::new(0.6, 0.4, 0.8, 0.5))
-                .shadow(12.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 4.0]),
+                .border(1.0, Color::srgba(0.6, 0.4, 0.8, 0.5))
+                .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 4.0]),
         );
 
         // Icon placeholder
@@ -363,7 +363,7 @@ fn create_hud_foreground(
             Quad::new()
                 .at(notif_x + 15.0, notif_y + 15.0)
                 .size(50.0, 50.0)
-                .color(Color::new(0.8, 0.6, 1.0, 0.3))
+                .color(Color::srgba(0.8, 0.6, 1.0, 0.3))
                 .corner_radii([8.0; 4]),
         );
     }
@@ -378,14 +378,14 @@ fn create_hud_foreground(
         Quad::new()
             .at(cx - 15.0, cy - crosshair_size / 2.0)
             .size(30.0, crosshair_size)
-            .color(Color::new(1.0, 1.0, 1.0, 0.8)),
+            .color(Color::srgba(1.0, 1.0, 1.0, 0.8)),
     );
     // Vertical line
     instances.push(
         Quad::new()
             .at(cx - crosshair_size / 2.0, cy - 15.0)
             .size(crosshair_size, 30.0)
-            .color(Color::new(1.0, 1.0, 1.0, 0.8)),
+            .color(Color::srgba(1.0, 1.0, 1.0, 0.8)),
     );
 
     instances

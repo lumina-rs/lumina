@@ -391,7 +391,7 @@ impl TimelineOverlay {
         Quad::new()
             .at(rect.x, rect.y)
             .size(rect.width, rect.height)
-            .color(Color::new(color[0], color[1], color[2], color[3]))
+            .color(Color::linear(color[0], color[1], color[2], color[3]))
             .corner_radius(radius)
     }
 }

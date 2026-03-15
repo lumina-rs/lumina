@@ -1,4 +1,26 @@
 //! Color representation with HDR support.
+//!
+//! Colors are stored internally in **linear sRGB** space — correct for GPU blending,
+//! interpolation, HDR, and compositing math. The primary constructors accept **sRGB**
+//! values (what design tools, hex codes, and CSS use) and convert automatically.
+//!
+//! # Quick start
+//!
+//! ```
+//! use lumina::Color;
+//!
+//! // From hex (recommended for palette colors)
+//! const ACCENT: Color = Color::hex(0x007AFF);
+//!
+//! // From sRGB u8 (always unambiguous — u8 is always sRGB)
+//! const GRAY: Color = Color::rgb(128, 128, 128);
+//!
+//! // From sRGB float (for values from design tools that normalize to 0–1)
+//! let tint = Color::srgb(0.5, 0.3, 0.8);
+//! ```
+//!
+//! For GPU/compositor internals that operate in linear space, use [`Color::linear`]
+//! or [`Color::linear_rgb`].
 
 use bytemuck::{Pod, Zeroable};
 
@@ -81,17 +103,32 @@ pub const fn srgb_u8_to_linear(v: u8) -> f32 {
     SRGB_TO_LINEAR_LUT[v as usize]
 }
 
+/// Converts an sRGB float component (0.0–1.0) to linear space.
+///
+/// Follows the IEC 61966-2-1 standard sRGB transfer function.
+#[inline]
+fn srgb_f32_to_linear(s: f32) -> f32 {
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// A color in linear sRGB space with alpha.
 ///
-/// Uses f32 components to support HDR values (brightness > 1.0).
+/// Stored in **linear** space for correct GPU blending, interpolation, and HDR.
+/// Construct with [`hex`](Self::hex), [`rgb`](Self::rgb), or [`srgb`](Self::srgb)
+/// for automatic sRGB-to-linear conversion. Use [`linear`](Self::linear) only for
+/// values already in linear space (GPU readback, physical light, interpolation results).
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct Color {
-    /// Red component (0.0 - 1.0+)
+    /// Red component in linear space (0.0 - 1.0+)
     pub r: f32,
-    /// Green component (0.0 - 1.0+)
+    /// Green component in linear space (0.0 - 1.0+)
     pub g: f32,
-    /// Blue component (0.0 - 1.0+)
+    /// Blue component in linear space (0.0 - 1.0+)
     pub b: f32,
     /// Alpha component (0.0 - 1.0)
     pub a: f32,
@@ -99,48 +136,73 @@ pub struct Color {
 
 impl Color {
     /// Transparent black
-    pub const TRANSPARENT: Self = Self::new(0.0, 0.0, 0.0, 0.0);
+    pub const TRANSPARENT: Self = Self::linear(0.0, 0.0, 0.0, 0.0);
     /// Opaque black
-    pub const BLACK: Self = Self::new(0.0, 0.0, 0.0, 1.0);
+    pub const BLACK: Self = Self::linear(0.0, 0.0, 0.0, 1.0);
     /// Opaque white
-    pub const WHITE: Self = Self::new(1.0, 1.0, 1.0, 1.0);
+    pub const WHITE: Self = Self::linear(1.0, 1.0, 1.0, 1.0);
     /// Opaque red
-    pub const RED: Self = Self::new(1.0, 0.0, 0.0, 1.0);
+    pub const RED: Self = Self::linear(1.0, 0.0, 0.0, 1.0);
     /// Opaque green
-    pub const GREEN: Self = Self::new(0.0, 1.0, 0.0, 1.0);
+    pub const GREEN: Self = Self::linear(0.0, 1.0, 0.0, 1.0);
     /// Opaque blue
-    pub const BLUE: Self = Self::new(0.0, 0.0, 1.0, 1.0);
+    pub const BLUE: Self = Self::linear(0.0, 0.0, 1.0, 1.0);
 
-    /// Creates a new color from linear sRGB components.
+    // ── Primary constructors: sRGB ──────────────────────────────────────
+
+    /// Opaque color from hex value (0xRRGGBB).
+    ///
+    /// Converts from sRGB to linear automatically. The recommended way to
+    /// define palette colors.
+    ///
+    /// ```
+    /// use lumina::Color;
+    ///
+    /// const ACCENT: Color = Color::hex(0x007AFF);
+    /// const TINT: Color = Color::hex(0x007AFF).with_alpha(0.5);
+    /// ```
     #[inline]
-    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
-        Self { r, g, b, a }
+    pub const fn hex(value: u32) -> Self {
+        let r = ((value >> 16) & 0xFF) as u8;
+        let g = ((value >> 8) & 0xFF) as u8;
+        let b = (value & 0xFF) as u8;
+        Self {
+            r: srgb_u8_to_linear(r),
+            g: srgb_u8_to_linear(g),
+            b: srgb_u8_to_linear(b),
+            a: 1.0,
+        }
     }
 
-    /// Creates an opaque color from linear RGB float components (0.0-1.0).
+    /// Opaque color from sRGB u8 components (0–255).
     ///
-    /// Values are in **linear** sRGB space. If you have gamma-space values
-    /// (e.g., from a hex color picker), use [`from_hex`](Self::from_hex) instead.
+    /// The type signature makes the color space unambiguous — u8 is always sRGB.
+    /// Uses a lookup table for zero-cost `const` conversion.
+    ///
+    /// ```
+    /// use lumina::Color;
+    ///
+    /// const GRAY: Color = Color::rgb(128, 128, 128);
+    /// ```
     #[inline]
-    pub const fn from_linear_rgb(r: f32, g: f32, b: f32) -> Self {
-        Self { r, g, b, a: 1.0 }
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: srgb_u8_to_linear(r),
+            g: srgb_u8_to_linear(g),
+            b: srgb_u8_to_linear(b),
+            a: 1.0,
+        }
     }
 
-    /// Creates a color from linear RGBA float components (0.0-1.0).
+    /// Color from sRGB u8 components with alpha (0–255).
     ///
-    /// Values are in **linear** sRGB space. If you have gamma-space values
-    /// (e.g., from a hex color picker), use [`from_hex`](Self::from_hex)
-    /// with [`with_alpha`](Self::with_alpha) instead.
-    #[inline]
-    pub const fn from_linear_rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
-        Self { r, g, b, a }
-    }
-
-    /// Creates a color from sRGB u8 components (0-255).
+    /// ```
+    /// use lumina::Color;
     ///
-    /// Automatically converts from gamma-space sRGB to linear space.
+    /// const OVERLAY: Color = Color::rgba(0, 0, 0, 128); // 50% black
+    /// ```
     #[inline]
-    pub const fn from_srgb_u8(r: u8, g: u8, b: u8, a: u8) -> Self {
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self {
             r: srgb_u8_to_linear(r),
             g: srgb_u8_to_linear(g),
@@ -149,29 +211,79 @@ impl Color {
         }
     }
 
-    /// Creates an opaque color from a hex value (0xRRGGBB).
+    /// Opaque color from sRGB float components (0.0–1.0).
     ///
-    /// Automatically converts from gamma-space sRGB to linear space.
-    /// This is the recommended way to define palette colors.
+    /// For values from design tools that normalize colors to 0–1.
+    /// Not `const` — requires the sRGB transfer function (`powf`).
+    /// For `const` contexts, use [`rgb`](Self::rgb) with u8 values or [`hex`](Self::hex).
     ///
     /// ```
     /// use lumina::Color;
     ///
-    /// const ACCENT: Color = Color::from_hex(0x007AFF);
-    /// const TINT: Color = Color::from_hex(0x007AFF).with_alpha(0.5);
+    /// let tint = Color::srgb(0.5, 0.3, 0.8);
     /// ```
     #[inline]
-    pub const fn from_hex(hex: u32) -> Self {
-        let r = ((hex >> 16) & 0xFF) as u8;
-        let g = ((hex >> 8) & 0xFF) as u8;
-        let b = (hex & 0xFF) as u8;
+    pub fn srgb(r: f32, g: f32, b: f32) -> Self {
         Self {
-            r: srgb_u8_to_linear(r),
-            g: srgb_u8_to_linear(g),
-            b: srgb_u8_to_linear(b),
+            r: srgb_f32_to_linear(r),
+            g: srgb_f32_to_linear(g),
+            b: srgb_f32_to_linear(b),
             a: 1.0,
         }
     }
+
+    /// Color from sRGB float components with alpha (0.0–1.0).
+    ///
+    /// Alpha is linear (not gamma-encoded), consistent with CSS and design tools.
+    /// Not `const` — requires the sRGB transfer function (`powf`).
+    ///
+    /// ```
+    /// use lumina::Color;
+    ///
+    /// let overlay = Color::srgba(0.0, 0.0, 0.0, 0.5); // 50% black
+    /// ```
+    #[inline]
+    pub fn srgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self {
+            r: srgb_f32_to_linear(r),
+            g: srgb_f32_to_linear(g),
+            b: srgb_f32_to_linear(b),
+            a,
+        }
+    }
+
+    // ── Secondary constructors: linear ──────────────────────────────────
+
+    /// Color from linear sRGB components.
+    ///
+    /// Use this when you genuinely have linear values — from GPU readback,
+    /// physical light calculations, interpolated results, or compositor internals.
+    ///
+    /// Most users should prefer [`srgb`](Self::srgb), [`rgb`](Self::rgb),
+    /// or [`hex`](Self::hex) instead.
+    #[inline]
+    pub const fn linear(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// Opaque color from linear sRGB components.
+    #[inline]
+    pub const fn linear_rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b, a: 1.0 }
+    }
+
+    /// Creates a color from a linear sRGB array `[r, g, b, a]`.
+    #[inline]
+    pub fn from_linear_array(rgba: [f32; 4]) -> Self {
+        Self {
+            r: rgba[0],
+            g: rgba[1],
+            b: rgba[2],
+            a: rgba[3],
+        }
+    }
+
+    // ── Modifiers ───────────────────────────────────────────────────────
 
     /// Returns this color with a new alpha value.
     #[inline]
@@ -181,7 +293,7 @@ impl Color {
 
     /// Linear interpolation between two colors.
     ///
-    /// Interpolates each RGBA component independently.
+    /// Interpolates each RGBA component independently in linear space.
     ///
     /// # Arguments
     ///
@@ -218,18 +330,6 @@ impl Default for Color {
     }
 }
 
-impl From<[f32; 4]> for Color {
-    #[inline]
-    fn from(rgba: [f32; 4]) -> Self {
-        Self {
-            r: rgba[0],
-            g: rgba[1],
-            b: rgba[2],
-            a: rgba[3],
-        }
-    }
-}
-
 impl From<Color> for [f32; 4] {
     #[inline]
     fn from(color: Color) -> Self {
@@ -241,8 +341,8 @@ impl From<Color> for [f32; 4] {
 mod tests {
     use super::*;
 
-    /// Reference implementation for verifying LUT correctness.
-    fn srgb_to_linear(srgb: f32) -> f32 {
+    /// Reference implementation for verifying conversions.
+    fn srgb_to_linear_ref(srgb: f32) -> f32 {
         if srgb <= 0.04045 {
             srgb / 12.92
         } else {
@@ -254,7 +354,7 @@ mod tests {
     fn lut_matches_runtime_conversion() {
         for i in 0..=255u8 {
             let lut_value = srgb_u8_to_linear(i);
-            let runtime_value = srgb_to_linear(i as f32 / 255.0);
+            let runtime_value = srgb_to_linear_ref(i as f32 / 255.0);
             assert!(
                 (lut_value - runtime_value).abs() < 1e-6,
                 "Mismatch at {i}: LUT={lut_value}, runtime={runtime_value}"
@@ -268,9 +368,11 @@ mod tests {
         assert_eq!(srgb_u8_to_linear(255), 1.0);
     }
 
+    // ── hex ─────────────────────────────────────────────────────────────
+
     #[test]
-    fn const_from_hex_compiles() {
-        const RED: Color = Color::from_hex(0xFF0000);
+    fn hex_converts_srgb_to_linear() {
+        const RED: Color = Color::hex(0xFF0000);
         assert!((RED.r - 1.0).abs() < 1e-6);
         assert!(RED.g.abs() < 1e-6);
         assert!(RED.b.abs() < 1e-6);
@@ -278,42 +380,123 @@ mod tests {
     }
 
     #[test]
-    fn const_from_hex_with_alpha_compiles() {
-        const TINT: Color = Color::from_hex(0x007AFF).with_alpha(0.5);
+    fn hex_with_alpha() {
+        const TINT: Color = Color::hex(0x007AFF).with_alpha(0.5);
         assert!((TINT.a - 0.5).abs() < 1e-6);
     }
 
+    // ── rgb / rgba ──────────────────────────────────────────────────────
+
     #[test]
-    fn const_from_srgb_u8_compiles() {
-        const WHITE: Color = Color::from_srgb_u8(255, 255, 255, 255);
+    fn rgb_converts_srgb_to_linear() {
+        let c = Color::rgb(128, 128, 128);
+        let expected = srgb_u8_to_linear(128);
+        assert!((c.r - expected).abs() < 1e-6);
+        assert!((c.g - expected).abs() < 1e-6);
+        assert!((c.b - expected).abs() < 1e-6);
+        assert!((c.a - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rgba_converts_srgb_to_linear() {
+        const WHITE: Color = Color::rgba(255, 255, 255, 255);
         assert!((WHITE.r - 1.0).abs() < 1e-6);
         assert!((WHITE.a - 1.0).abs() < 1e-6);
+
+        const HALF_ALPHA: Color = Color::rgba(255, 255, 255, 128);
+        assert!((HALF_ALPHA.a - 128.0 / 255.0).abs() < 1e-6);
+    }
+
+    // ── srgb / srgba ────────────────────────────────────────────────────
+
+    #[test]
+    fn srgb_converts_to_linear() {
+        let c = Color::srgb(0.5, 0.5, 0.5);
+        let expected = srgb_f32_to_linear(0.5);
+        assert!((c.r - expected).abs() < 1e-6);
+        assert!((c.g - expected).abs() < 1e-6);
+        assert!((c.b - expected).abs() < 1e-6);
+        assert!((c.a - 1.0).abs() < 1e-6);
     }
 
     #[test]
-    fn from_hex_matches_from_srgb_u8() {
-        let hex = Color::from_hex(0x6E6E73);
-        let u8s = Color::from_srgb_u8(0x6E, 0x6E, 0x73, 255);
-        assert!((hex.r - u8s.r).abs() < 1e-6);
-        assert!((hex.g - u8s.g).abs() < 1e-6);
-        assert!((hex.b - u8s.b).abs() < 1e-6);
+    fn srgba_converts_rgb_but_not_alpha() {
+        let c = Color::srgba(0.5, 0.5, 0.5, 0.7);
+        let expected = srgb_f32_to_linear(0.5);
+        assert!((c.r - expected).abs() < 1e-6);
+        assert!((c.a - 0.7).abs() < 1e-6); // alpha stays linear
     }
 
     #[test]
-    fn from_linear_rgb_is_identity() {
-        let c = Color::from_linear_rgb(0.5, 0.3, 0.1);
+    fn srgb_boundary_values_match_linear() {
+        let black = Color::srgb(0.0, 0.0, 0.0);
+        assert_eq!(black.r, 0.0);
+
+        let white = Color::srgb(1.0, 1.0, 1.0);
+        assert!((white.r - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn srgb_f32_matches_u8_lut() {
+        for i in 0..=255u8 {
+            let from_f32 = srgb_f32_to_linear(i as f32 / 255.0);
+            let from_lut = srgb_u8_to_linear(i);
+            assert!(
+                (from_f32 - from_lut).abs() < 1e-5,
+                "Mismatch at {i}: f32={from_f32}, LUT={from_lut}"
+            );
+        }
+    }
+
+    // ── linear / linear_rgb ─────────────────────────────────────────────
+
+    #[test]
+    fn linear_is_identity() {
+        let c = Color::linear(0.5, 0.3, 0.1, 0.7);
+        assert!((c.r - 0.5).abs() < 1e-6);
+        assert!((c.g - 0.3).abs() < 1e-6);
+        assert!((c.b - 0.1).abs() < 1e-6);
+        assert!((c.a - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn linear_rgb_is_identity() {
+        let c = Color::linear_rgb(0.5, 0.3, 0.1);
         assert!((c.r - 0.5).abs() < 1e-6);
         assert!((c.g - 0.3).abs() < 1e-6);
         assert!((c.b - 0.1).abs() < 1e-6);
         assert!((c.a - 1.0).abs() < 1e-6);
     }
 
+    // ── from_linear_array ───────────────────────────────────────────────
+
     #[test]
-    fn from_linear_rgba_is_identity() {
-        let c = Color::from_linear_rgba(0.5, 0.3, 0.1, 0.7);
-        assert!((c.r - 0.5).abs() < 1e-6);
-        assert!((c.g - 0.3).abs() < 1e-6);
-        assert!((c.b - 0.1).abs() < 1e-6);
-        assert!((c.a - 0.7).abs() < 1e-6);
+    fn from_linear_array_is_identity() {
+        let c = Color::from_linear_array([0.2, 0.4, 0.6, 0.8]);
+        assert!((c.r - 0.2).abs() < 1e-6);
+        assert!((c.g - 0.4).abs() < 1e-6);
+        assert!((c.b - 0.6).abs() < 1e-6);
+        assert!((c.a - 0.8).abs() < 1e-6);
+    }
+
+    // ── Cross-constructor consistency ───────────────────────────────────
+
+    #[test]
+    fn hex_matches_rgba() {
+        let hex = Color::hex(0x6E6E73);
+        let u8s = Color::rgba(0x6E, 0x6E, 0x73, 255);
+        assert!((hex.r - u8s.r).abs() < 1e-6);
+        assert!((hex.g - u8s.g).abs() < 1e-6);
+        assert!((hex.b - u8s.b).abs() < 1e-6);
+    }
+
+    #[test]
+    fn named_constants_are_correct() {
+        assert_eq!(Color::BLACK, Color::linear(0.0, 0.0, 0.0, 1.0));
+        assert_eq!(Color::WHITE, Color::linear(1.0, 1.0, 1.0, 1.0));
+        assert_eq!(Color::RED, Color::linear(1.0, 0.0, 0.0, 1.0));
+        assert_eq!(Color::GREEN, Color::linear(0.0, 1.0, 0.0, 1.0));
+        assert_eq!(Color::BLUE, Color::linear(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(Color::TRANSPARENT, Color::linear(0.0, 0.0, 0.0, 0.0));
     }
 }

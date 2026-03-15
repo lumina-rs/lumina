@@ -40,8 +40,8 @@ const BG_COLOR: wgpu::Color = wgpu::Color {
     b: 0.15,
     a: 1.0,
 };
-const SCRIM_COLOR: Color = Color::new(0.0, 0.0, 0.0, 0.7);
-const CARD_COLOR: Color = Color::new(0.2, 0.2, 0.25, 1.0);
+const SCRIM_COLOR: Color = Color::rgba(0, 0, 0, 179);
+const CARD_COLOR: Color = Color::rgb(51, 51, 64);
 
 // =============================================================================
 // Golden Tests - Text-Quad Z-Index Interleaving
@@ -166,7 +166,7 @@ fn isolation_text_with_one_quad() {
             .at(30.0, 30.0)
             .z(50.0)
             .size(100.0, 80.0)
-            .color(Color::new(0.0, 0.6, 0.0, 0.9)),
+            .color(Color::srgba(0.0, 0.6, 0.0, 0.9)),
     ];
 
     ctx.compositor_mut().queue_positioned_text(&text);
@@ -239,13 +239,13 @@ fn isolation_text_with_three_quads() {
     let quads = vec![
         QuadInstance::new()
             .at(30.0, 30.0).z(50.0).size(200.0, 100.0)
-            .color(Color::new(0.0, 0.6, 0.0, 0.9)),
+            .color(Color::srgba(0.0, 0.6, 0.0, 0.9)),
         QuadInstance::new()
             .at(100.0, 80.0).z(200.0).size(200.0, 100.0)
-            .color(Color::new(0.6, 0.0, 0.0, 0.9)),
+            .color(Color::srgba(0.6, 0.0, 0.0, 0.9)),
         QuadInstance::new()
             .at(180.0, 150.0).z(250.0).size(200.0, 100.0)
-            .color(Color::new(0.0, 0.0, 0.6, 0.9)),
+            .color(Color::srgba(0.0, 0.0, 0.6, 0.9)),
     ];
 
     ctx.compositor_mut().queue_positioned_text(&text);
@@ -391,7 +391,7 @@ fn golden_text_above_quad() {
             .at(100.0, 100.0)
             .z(999.0)
             .size(200.0, 100.0)
-            .color(Color::new(0.25, 0.25, 0.3, 1.0))
+            .color(Color::srgba(0.25, 0.25, 0.3, 1.0))
             .corner_radius(12.0),
     ];
 
@@ -524,14 +524,14 @@ fn golden_modal_text_layering() {
             .at(100.0, 90.0)
             .z(999.0)
             .size(200.0, 120.0)
-            .color(Color::new(0.22, 0.22, 0.28, 1.0))
+            .color(Color::srgba(0.22, 0.22, 0.28, 1.0))
             .corner_radius(16.0),
         // Modal button at z=1001
         QuadInstance::new()
             .at(140.0, 180.0)
             .z(1001.0)
             .size(120.0, 36.0)
-            .color(Color::new(0.8, 0.2, 0.2, 1.0))
+            .color(Color::srgba(0.8, 0.2, 0.2, 1.0))
             .corner_radius(6.0),
     ];
 
@@ -595,7 +595,7 @@ fn golden_text_same_z_as_quad() {
         .at(120.0, 120.0)
         .z(100.0)
         .size(160.0, 60.0)
-        .color(Color::new(0.2, 0.5, 0.8, 1.0))
+        .color(Color::srgba(0.2, 0.5, 0.8, 1.0))
         .corner_radius(8.0)];
 
     ctx.compositor_mut().queue_positioned_text(&text);
@@ -714,19 +714,19 @@ fn golden_complex_z_interleaving() {
             .at(30.0, 30.0)
             .z(50.0)
             .size(200.0, 100.0)
-            .color(Color::new(0.0, 0.6, 0.0, 0.9)),
+            .color(Color::srgba(0.0, 0.6, 0.0, 0.9)),
         // Red quad at z=200, bounds (100,80)-(300,180)
         QuadInstance::new()
             .at(100.0, 80.0)
             .z(200.0)
             .size(200.0, 100.0)
-            .color(Color::new(0.6, 0.0, 0.0, 0.9)),
+            .color(Color::srgba(0.6, 0.0, 0.0, 0.9)),
         // Blue quad at z=250, bounds (180,150)-(380,250)
         QuadInstance::new()
             .at(180.0, 150.0)
             .z(250.0)
             .size(200.0, 100.0)
-            .color(Color::new(0.0, 0.0, 0.6, 0.9)),
+            .color(Color::srgba(0.0, 0.0, 0.6, 0.9)),
     ];
 
     ctx.compositor_mut().queue_positioned_text(&text);
@@ -809,13 +809,13 @@ fn golden_vibrant_text_interleaved_with_quads() {
             .at(50.0, 50.0)
             .z(10.0)
             .size(300.0, 200.0)
-            .color(Color::new(0.8, 0.2, 0.2, 1.0)), // Red background
+            .color(Color::srgba(0.8, 0.2, 0.2, 1.0)), // Red background
         // Overlay quad at z=100 - should render on top of vibrant text
         QuadInstance::new()
             .at(150.0, 100.0)
             .z(100.0)
             .size(100.0, 100.0)
-            .color(Color::new(0.0, 0.0, 0.0, 0.5)), // Semi-transparent scrim
+            .color(Color::srgba(0.0, 0.0, 0.0, 0.5)), // Semi-transparent scrim
     ];
 
     ctx.compositor_mut().queue_positioned_text(&text);
@@ -912,19 +912,19 @@ fn golden_vibrant_text_modal_layering() {
             .at(0.0, 0.0)
             .z(0.0)
             .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-            .color(Color::new(0.1, 0.2, 0.4, 1.0)),
+            .color(Color::srgba(0.1, 0.2, 0.4, 1.0)),
         // Scrim at z=500
         QuadInstance::new()
             .at(0.0, 0.0)
             .z(500.0)
             .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-            .color(Color::new(0.0, 0.0, 0.0, 0.7)),
+            .color(Color::srgba(0.0, 0.0, 0.0, 0.7)),
         // Modal card at z=900
         QuadInstance::new()
             .at(100.0, 80.0)
             .z(900.0)
             .size(200.0, 140.0)
-            .color(Color::new(0.2, 0.2, 0.25, 1.0))
+            .color(Color::srgba(0.2, 0.2, 0.25, 1.0))
             .corner_radius(16.0),
     ];
 

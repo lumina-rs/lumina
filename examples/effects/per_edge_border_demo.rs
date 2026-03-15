@@ -22,13 +22,13 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
-    let accent = Color::new(0.25, 0.48, 0.85, 1.0);
-    let red = Color::new(0.85, 0.25, 0.25, 1.0);
-    let green = Color::new(0.25, 0.72, 0.45, 1.0);
-    let yellow = Color::new(0.9, 0.7, 0.15, 1.0);
-    let dark = Color::new(0.15, 0.15, 0.2, 1.0);
-    let white = Color::new(1.0, 1.0, 1.0, 1.0);
-    let card_bg = Color::new(0.96, 0.96, 0.96, 1.0);
+    let accent = Color::srgba(0.25, 0.48, 0.85, 1.0);
+    let red = Color::srgba(0.85, 0.25, 0.25, 1.0);
+    let green = Color::srgba(0.25, 0.72, 0.45, 1.0);
+    let yellow = Color::srgba(0.9, 0.7, 0.15, 1.0);
+    let dark = Color::srgba(0.15, 0.15, 0.2, 1.0);
+    let white = Color::srgba(1.0, 1.0, 1.0, 1.0);
+    let card_bg = Color::srgba(0.96, 0.96, 0.96, 1.0);
 
     let col_w = (w - 80.0) / 3.0;
     let gap = 20.0;
@@ -64,7 +64,7 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
         Quad::new()
             .at(x2, 20.0)
             .size(col_w, 60.0)
-            .color(Color::new(0.93, 0.95, 1.0, 1.0))
+            .color(Color::srgba(0.93, 0.95, 1.0, 1.0))
             .border_left(3.0, accent),
     );
 
@@ -76,8 +76,8 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
             .at(x0, 110.0)
             .size(col_w, 60.0)
             .color(white)
-            .border_top(1.0, Color::new(0.75, 0.75, 0.75, 1.0))
-            .border_bottom(1.0, Color::new(0.75, 0.75, 0.75, 1.0)),
+            .border_top(1.0, Color::srgba(0.75, 0.75, 0.75, 1.0))
+            .border_bottom(1.0, Color::srgba(0.75, 0.75, 0.75, 1.0)),
     );
 
     // 5. Left + bottom (L-shaped)
@@ -85,19 +85,19 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
         Quad::new()
             .at(x1, 110.0)
             .size(col_w, 60.0)
-            .color(Color::new(0.97, 0.97, 0.97, 1.0))
+            .color(Color::srgba(0.97, 0.97, 0.97, 1.0))
             .border_left(3.0, accent)
-            .border_bottom(1.0, Color::new(0.7, 0.7, 0.7, 1.0)),
+            .border_bottom(1.0, Color::srgba(0.7, 0.7, 0.7, 1.0)),
     );
 
     // 6. 3D bevel effect (4 different edge colors)
-    let light = Color::new(0.9, 0.9, 0.95, 1.0);
-    let shadow_c = Color::new(0.5, 0.5, 0.55, 1.0);
+    let light = Color::srgba(0.9, 0.9, 0.95, 1.0);
+    let shadow_c = Color::srgba(0.5, 0.5, 0.55, 1.0);
     quads.push(
         Quad::new()
             .at(x2, 110.0)
             .size(col_w, 60.0)
-            .color(Color::new(0.75, 0.75, 0.8, 1.0))
+            .color(Color::srgba(0.75, 0.75, 0.8, 1.0))
             .border_top(2.0, light)
             .border_left(2.0, light)
             .border_bottom(2.0, shadow_c)
@@ -127,7 +127,7 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
         Quad::new()
             .at(c1, 200.0)
             .size(col4_w, 45.0)
-            .color(Color::new(1.0, 0.97, 0.97, 1.0))
+            .color(Color::srgba(1.0, 0.97, 0.97, 1.0))
             .border_bottom(2.0, red),
     );
 
@@ -136,7 +136,7 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
         Quad::new()
             .at(c2, 200.0)
             .size(col4_w, 45.0)
-            .color(Color::new(0.97, 1.0, 0.97, 1.0))
+            .color(Color::srgba(0.97, 1.0, 0.97, 1.0))
             .border_bottom(2.0, green),
     );
 
@@ -145,9 +145,9 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
         Quad::new()
             .at(c3, 200.0)
             .size(col4_w, 45.0)
-            .color(Color::new(1.0, 0.98, 0.93, 1.0))
+            .color(Color::srgba(1.0, 0.98, 0.93, 1.0))
             .border_left(4.0, yellow)
-            .border_top(1.0, Color::new(0.9, 0.85, 0.7, 1.0)),
+            .border_top(1.0, Color::srgba(0.9, 0.85, 0.7, 1.0)),
     );
 
     // === Row 4 (y=280): Varying bottom border widths ===

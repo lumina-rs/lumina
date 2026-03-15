@@ -43,7 +43,7 @@ fn golden_alpha_mask_ellipse() {
         vec![Quad::new()
             .at(0.0, 0.0)
             .size(200.0, 200.0)
-            .color(Color::from_linear_rgb(0.2, 0.5, 0.8))],
+            .color(Color::srgb(0.2, 0.5, 0.8))],
     )];
 
     let result = harness
@@ -72,7 +72,7 @@ fn golden_alpha_mask_soft_rounded_rect() {
         vec![Quad::new()
             .at(10.0, 10.0)
             .size(180.0, 180.0)
-            .color(Color::from_linear_rgb(0.8, 0.3, 0.3))],
+            .color(Color::srgb(0.8, 0.3, 0.3))],
     )];
 
     let result = harness
@@ -107,12 +107,12 @@ fn golden_alpha_mask_multiple_children() {
             Quad::new()
                 .at(0.0, 0.0)
                 .size(150.0, 200.0)
-                .color(Color::from_linear_rgb(0.9, 0.2, 0.2)),
+                .color(Color::srgb(0.9, 0.2, 0.2)),
             // Blue right half
             Quad::new()
                 .at(150.0, 0.0)
                 .size(150.0, 200.0)
-                .color(Color::from_linear_rgb(0.2, 0.2, 0.9)),
+                .color(Color::srgb(0.2, 0.2, 0.9)),
         ],
     )];
 
@@ -146,7 +146,7 @@ fn golden_alpha_mask_high_feather() {
         vec![Quad::new()
             .at(0.0, 0.0)
             .size(200.0, 200.0)
-            .color(Color::from_linear_rgb(0.3, 0.8, 0.4))],
+            .color(Color::srgb(0.3, 0.8, 0.4))],
     )];
 
     let result = harness
@@ -180,7 +180,7 @@ fn golden_alpha_mask_mixed_groups() {
             quads: vec![Quad::new()
                 .at(10.0, 10.0)
                 .size(180.0, 180.0)
-                .color(Color::from_linear_rgb(0.9, 0.9, 0.9))
+                .color(Color::srgb(0.9, 0.9, 0.9))
                 .corner_radius(8.0)],
         },
         // Masked foreground
@@ -192,7 +192,7 @@ fn golden_alpha_mask_mixed_groups() {
             vec![Quad::new()
                 .at(200.0, 0.0)
                 .size(200.0, 200.0)
-                .color(Color::from_linear_rgb(0.2, 0.5, 0.8))],
+                .color(Color::srgb(0.2, 0.5, 0.8))],
         ),
     ];
 
@@ -228,7 +228,7 @@ fn golden_alpha_mask_star() {
         vec![Quad::new()
             .at(0.0, 0.0)
             .size(200.0, 200.0)
-            .color(Color::from_linear_rgb(0.6, 0.2, 0.8))],
+            .color(Color::srgb(0.6, 0.2, 0.8))],
     )];
 
     let result = harness
@@ -266,7 +266,7 @@ fn golden_alpha_mask_concurrent_shapes() {
             vec![Quad::new()
                 .at(0.0, 0.0)
                 .size(200.0, 200.0)
-                .color(Color::from_linear_rgb(0.2, 0.8, 0.4))],
+                .color(Color::srgb(0.2, 0.8, 0.4))],
         ),
         // Right: star mask
         masked_group(
@@ -277,7 +277,7 @@ fn golden_alpha_mask_concurrent_shapes() {
             vec![Quad::new()
                 .at(200.0, 0.0)
                 .size(200.0, 200.0)
-                .color(Color::from_linear_rgb(0.8, 0.4, 0.2))],
+                .color(Color::srgb(0.8, 0.4, 0.2))],
         ),
     ];
 
@@ -311,7 +311,7 @@ fn golden_alpha_mask_hexagon() {
         vec![Quad::new()
             .at(0.0, 0.0)
             .size(200.0, 200.0)
-            .color(Color::from_linear_rgb(0.8, 0.6, 0.2))],
+            .color(Color::srgb(0.8, 0.6, 0.2))],
     )];
 
     let result = harness

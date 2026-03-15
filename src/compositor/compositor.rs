@@ -1434,7 +1434,7 @@ impl Compositor {
     ///     .expect("compositor initialized")
     ///     .get_or_insert(
     ///         Material::new()
-    ///             .gradient(Color::new(0.2, 0.2, 0.3, 1.0), Color::new(0.1, 0.1, 0.15, 1.0), 90.0)
+    ///             .gradient(Color::linear(0.2, 0.2, 0.3, 1.0), Color::linear(0.1, 0.1, 0.15, 1.0), 90.0)
     ///             .build()
     ///     );
     ///
@@ -1503,9 +1503,9 @@ impl Compositor {
     ///
     /// // Create a multi-stop sunset gradient
     /// let sunset = Gradient::linear(45.0)
-    ///     .stop(Color::from_hex("#FF6B6B"), 0.0)
-    ///     .stop(Color::from_hex("#FFE66D"), 0.5)
-    ///     .stop(Color::from_hex("#845EC2"), 1.0)
+    ///     .stop(Color::hex("#FF6B6B"), 0.0)
+    ///     .stop(Color::hex("#FFE66D"), 0.5)
+    ///     .stop(Color::hex("#845EC2"), 1.0)
     ///     .oklab()  // Perceptually smooth transitions
     ///     .build();
     ///
@@ -3077,7 +3077,7 @@ impl Compositor {
                     position: [0.0, 0.0, 0.5],
                     size: [mask_w as f32, mask_h as f32],
                     style: crate::api::Style::new()
-                        .background(crate::api::Color::new(1.0, 1.0, 1.0, mask_region.feather * scale))
+                        .background(crate::api::Color::linear(1.0, 1.0, 1.0, mask_region.feather * scale))
                         .corner_radii([
                             mask_region.corner_radii[0] * scale,
                             mask_region.corner_radii[1] * scale,
@@ -3437,7 +3437,7 @@ impl Compositor {
                 z_index: item.z_index,
                 font_size: item.font_size,
                 line_height: item.line_height,
-                color: Color::new(item.color[0], item.color[1], item.color[2], item.color[3]),
+                color: Color::linear(item.color[0], item.color[1], item.color[2], item.color[3]),
                 max_width: Some(item.width),
                 scalable: false,
                 style,
@@ -3941,7 +3941,7 @@ impl Compositor {
                 z_index: p.z_index,
                 font_size: p.font_size,
                 line_height: p.line_height,
-                color: p.color.into(),
+                color: Color::from_linear_array(p.color),
                 max_width: Some(p.width),
                 scalable: false,
                 style,
@@ -4121,7 +4121,7 @@ impl Compositor {
                 z_index: p.z_index,
                 font_size: p.font_size,
                 line_height: p.line_height,
-                color: p.color.into(),
+                color: Color::from_linear_array(p.color),
                 max_width: Some(p.width),
                 scalable: false,
                 style,

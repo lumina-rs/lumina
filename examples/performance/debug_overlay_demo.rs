@@ -44,19 +44,19 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .at(40.0, 80.0)
             .z(1.0)
             .size(width - 80.0, height - 120.0)
-            .color(Color::new(0.12, 0.12, 0.18, 1.0))
+            .color(Color::srgba(0.12, 0.12, 0.18, 1.0))
             .corner_radii([20.0, 20.0, 20.0, 20.0])
-            .shadow(25.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 8.0]),
+            .shadow(25.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0]),
     );
 
     // Grid of cards at different z-indices with different materials
     let card_colors = [
-        Color::new(0.9, 0.3, 0.3, 1.0),  // Red
-        Color::new(0.3, 0.8, 0.4, 1.0),  // Green
-        Color::new(0.3, 0.5, 0.9, 1.0),  // Blue
-        Color::new(0.9, 0.7, 0.2, 1.0),  // Gold
-        Color::new(0.7, 0.3, 0.9, 1.0),  // Purple
-        Color::new(0.2, 0.8, 0.8, 1.0),  // Cyan
+        Color::srgba(0.9, 0.3, 0.3, 1.0),  // Red
+        Color::srgba(0.3, 0.8, 0.4, 1.0),  // Green
+        Color::srgba(0.3, 0.5, 0.9, 1.0),  // Blue
+        Color::srgba(0.9, 0.7, 0.2, 1.0),  // Gold
+        Color::srgba(0.7, 0.3, 0.9, 1.0),  // Purple
+        Color::srgba(0.2, 0.8, 0.8, 1.0),  // Cyan
     ];
 
     for (i, color) in card_colors.iter().enumerate() {
@@ -77,8 +77,8 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .size(190.0, 140.0)
                 .color(*color)
                 .corner_radii([12.0, 12.0, 12.0, 12.0])
-                .border(1.5, Color::new(1.0, 1.0, 1.0, 0.2))
-                .shadow(12.0, Color::new(0.0, 0.0, 0.0, 0.3), [3.0, 5.0])
+                .border(1.5, Color::srgba(1.0, 1.0, 1.0, 0.2))
+                .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [3.0, 5.0])
                 .material(i as u32 + 1),  // Different material per card
         );
 
@@ -88,7 +88,7 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .at(x + 10.0, y + bob + 100.0)
                 .z(z + 0.5)
                 .size(170.0, 30.0)
-                .color(Color::new(
+                .color(Color::srgba(
                     color.r * 0.7,
                     color.g * 0.7,
                     color.b * 0.7,
@@ -108,10 +108,10 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .at(width / 2.0 - 200.0, toolbar_y)
             .z(35.0)
             .size(400.0, 50.0)
-            .color(Color::new(0.2, 0.2, 0.25, 0.95))
+            .color(Color::srgba(0.2, 0.2, 0.25, 0.95))
             .corner_radii([25.0, 25.0, 25.0, 25.0])
-            .border(1.0, Color::new(1.0, 1.0, 1.0, 0.15))
-            .shadow(15.0, Color::new(0.0, 0.0, 0.0, 0.5), [0.0, 5.0])
+            .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.15))
+            .shadow(15.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [0.0, 5.0])
             .layer(RenderLayer::Foreground)
             .material(10),
     );
@@ -125,7 +125,7 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .at(bx, toolbar_y + 10.0)
                 .z(36.0 + i as f32 * 0.5)
                 .size(55.0, 30.0)
-                .color(Color::new(0.4 + pulse, 0.4 + pulse, 0.5 + pulse, 1.0))
+                .color(Color::srgba(0.4 + pulse, 0.4 + pulse, 0.5 + pulse, 1.0))
                 .corner_radii([8.0, 8.0, 8.0, 8.0])
                 .layer(RenderLayer::Foreground)
                 .material(11 + i as u32),
@@ -142,7 +142,7 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .at(badge_x, 90.0 + badge_bob)
             .z(80.0)
             .size(80.0, 30.0)
-            .color(Color::new(1.0, 0.3, 0.3, 1.0))
+            .color(Color::srgba(1.0, 0.3, 0.3, 1.0))
             .corner_radii([15.0, 15.0, 15.0, 15.0])
             .layer(RenderLayer::Overlay)
             .material(20),
@@ -318,7 +318,7 @@ impl ApplicationHandler for App {
                     renderer.text("Debug Overlay Demo")
                         .at(20.0, 44.0)
                         .size(11.0)
-                        .color(Color::new(1.0, 1.0, 1.0, 0.5))
+                        .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
                         .queue();
                 }
 

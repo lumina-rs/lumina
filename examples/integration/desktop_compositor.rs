@@ -79,8 +79,8 @@ impl DesktopState {
                 .z(z_order::WALLPAPER)
                 .size(width, height)
                 .gradient(
-                    Color::from_linear_rgb(0.05, 0.1, 0.25),
-                    Color::from_linear_rgb(0.15, 0.25, 0.45),
+                    Color::srgb(0.05, 0.1, 0.25),
+                    Color::srgb(0.15, 0.25, 0.45),
                 ),
         );
 
@@ -91,9 +91,9 @@ impl DesktopState {
                 .at(50.0, 50.0)
                 .z(z_order::TERMINAL)
                 .size(400.0, 300.0)
-                .color(Color::from_linear_rgb(0.12, 0.12, 0.12))
+                .color(Color::srgb(0.12, 0.12, 0.12))
                 .corner_radius(8.0)
-                .border(1.0, Color::from_linear_rgb(0.3, 0.3, 0.3)),
+                .border(1.0, Color::srgb(0.3, 0.3, 0.3)),
         );
 
         // Terminal title bar
@@ -102,7 +102,7 @@ impl DesktopState {
                 .at(50.0, 50.0)
                 .z(z_order::TERMINAL + 0.1)
                 .size(400.0, 28.0)
-                .color(Color::from_linear_rgb(0.18, 0.18, 0.18))
+                .color(Color::srgb(0.18, 0.18, 0.18))
                 .corner_radii([8.0, 8.0, 0.0, 0.0]),
         );
 
@@ -118,7 +118,7 @@ impl DesktopState {
                 .at(browser_x, browser_y)
                 .z(z_order::BROWSER)
                 .size(browser_w, browser_h)
-                .color(Color::from_linear_rgb(0.96, 0.96, 0.96))
+                .color(Color::srgb(0.96, 0.96, 0.96))
                 .corner_radius(if self.fullscreen { 0.0 } else { 8.0 }),
         );
 
@@ -129,7 +129,7 @@ impl DesktopState {
                     .at(browser_x, browser_y)
                     .z(z_order::BROWSER + 0.1)
                     .size(browser_w, 40.0)
-                    .color(Color::from_linear_rgb(0.88, 0.88, 0.88))
+                    .color(Color::srgb(0.88, 0.88, 0.88))
                     .corner_radii([8.0, 8.0, 0.0, 0.0]),
             );
         }
@@ -146,9 +146,9 @@ impl DesktopState {
                     .at(dock_x, dock_y)
                     .z(z_order::DOCK)
                     .size(dock_width, dock_height)
-                    .color(Color::from_linear_rgba(0.15, 0.15, 0.18, 1.0))
+                    .color(Color::srgba(0.15, 0.15, 0.18, 1.0))
                     .corner_radius(16.0)
-                    .shadow(20.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.4), [0.0, 4.0]),
+                    .shadow(20.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 4.0]),
             );
 
             // Dock icons (simple colored squares)
@@ -158,12 +158,12 @@ impl DesktopState {
             let icon_y = dock_y + (dock_height - icon_size) / 2.0;
 
             let icon_colors = [
-                Color::from_linear_rgb(0.2, 0.6, 0.95),  // Blue
-                Color::from_linear_rgb(0.95, 0.4, 0.3),  // Red
-                Color::from_linear_rgb(0.3, 0.8, 0.4),   // Green
-                Color::from_linear_rgb(0.95, 0.75, 0.2), // Yellow
-                Color::from_linear_rgb(0.7, 0.4, 0.9),   // Purple
-                Color::from_linear_rgb(0.95, 0.5, 0.1),  // Orange
+                Color::srgb(0.2, 0.6, 0.95),  // Blue
+                Color::srgb(0.95, 0.4, 0.3),  // Red
+                Color::srgb(0.3, 0.8, 0.4),   // Green
+                Color::srgb(0.95, 0.75, 0.2), // Yellow
+                Color::srgb(0.7, 0.4, 0.9),   // Purple
+                Color::srgb(0.95, 0.5, 0.1),  // Orange
             ];
 
             for (i, color) in icon_colors.iter().enumerate() {

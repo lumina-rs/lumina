@@ -27,29 +27,29 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-// Color palette
-const BG_DARK: Color = Color::new(0.08, 0.08, 0.12, 1.0);
-const CARD_BG: Color = Color::new(0.12, 0.12, 0.18, 1.0);
+// Color palette (sRGB u8 values — const-compatible)
+const BG_DARK: Color = Color::rgb(20, 20, 31);
+const CARD_BG: Color = Color::rgb(31, 31, 46);
 
-const BLUE: Color = Color::new(0.23, 0.51, 0.96, 1.0);
-const BLUE_LIGHT: Color = Color::new(0.38, 0.64, 0.98, 1.0);
-const BLUE_DARK: Color = Color::new(0.15, 0.40, 0.85, 1.0);
+const BLUE: Color = Color::rgb(59, 130, 245);
+const BLUE_LIGHT: Color = Color::rgb(97, 163, 250);
+const BLUE_DARK: Color = Color::rgb(38, 102, 217);
 
-const GREEN: Color = Color::new(0.22, 0.78, 0.45, 1.0);
-const GREEN_LIGHT: Color = Color::new(0.34, 0.85, 0.56, 1.0);
-const GREEN_DARK: Color = Color::new(0.15, 0.65, 0.35, 1.0);
+const GREEN: Color = Color::rgb(56, 199, 115);
+const GREEN_LIGHT: Color = Color::rgb(87, 217, 143);
+const GREEN_DARK: Color = Color::rgb(38, 166, 89);
 
-const PURPLE: Color = Color::new(0.58, 0.35, 0.93, 1.0);
-const PURPLE_LIGHT: Color = Color::new(0.70, 0.50, 0.96, 1.0);
-const PURPLE_DARK: Color = Color::new(0.45, 0.25, 0.80, 1.0);
+const PURPLE: Color = Color::rgb(148, 89, 237);
+const PURPLE_LIGHT: Color = Color::rgb(179, 128, 245);
+const PURPLE_DARK: Color = Color::rgb(115, 64, 204);
 
-const ORANGE: Color = Color::new(0.96, 0.52, 0.20, 1.0);
-const ORANGE_LIGHT: Color = Color::new(0.98, 0.65, 0.38, 1.0);
-const ORANGE_DARK: Color = Color::new(0.85, 0.40, 0.12, 1.0);
+const ORANGE: Color = Color::rgb(245, 133, 51);
+const ORANGE_LIGHT: Color = Color::rgb(250, 166, 97);
+const ORANGE_DARK: Color = Color::rgb(217, 102, 31);
 
-const FOCUS_RING: Color = Color::new(0.40, 0.70, 1.0, 1.0);
-const TEXT_WHITE: Color = Color::new(1.0, 1.0, 1.0, 1.0);
-const TEXT_MUTED: Color = Color::new(0.6, 0.6, 0.7, 1.0);
+const FOCUS_RING: Color = Color::rgb(102, 179, 255);
+const TEXT_WHITE: Color = Color::WHITE;
+const TEXT_MUTED: Color = Color::rgb(153, 153, 179);
 
 /// Creates an interactive button with hover/focus/pressed/selected/disabled states.
 fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_color: Color) -> View {
@@ -60,14 +60,14 @@ fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_col
                 .height(48.0)
                 .background(base_color)
                 .corner_radius(8.0)
-                .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.3), [0.0, 4.0])
+                .shadow(8.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [0.0, 4.0])
                 .center(),
         )
         // Hover: lighten and lift
         .hover_style(
             StyleOverride::new()
                 .background(hover_color)
-                .shadow(12.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 6.0])
+                .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 6.0])
                 .translation(0.0, -2.0),
         )
         // Focus: add focus ring
@@ -76,7 +76,7 @@ fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_col
         .pressed_style(
             StyleOverride::new()
                 .background(pressed_color)
-                .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
+                .shadow(4.0, Color::srgba(0.0, 0.0, 0.0, 0.2), [0.0, 2.0])
                 .translation(0.0, 1.0)
                 .scale(0.98),
         )
@@ -106,12 +106,12 @@ fn create_hover_card(title: &str, description: &str) -> View {
                 .padding(16.0)
                 .column()
                 .gap(8.0)
-                .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.2), [0.0, 2.0]),
+                .shadow(4.0, Color::srgba(0.0, 0.0, 0.0, 0.2), [0.0, 2.0]),
         )
         .hover_style(
             StyleOverride::new()
-                .background(Color::new(0.16, 0.16, 0.22, 1.0))
-                .shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 8.0])
+                .background(Color::srgba(0.16, 0.16, 0.22, 1.0))
+                .shadow(16.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0])
                 .translation(0.0, -4.0),
         )
         .transition(Transition::SNAPPY)

@@ -44,9 +44,9 @@ pub enum InteractionState {
 ///
 /// View::new()
 ///     .hover_style(StyleOverride::new()
-///         .background(Color::from_hex(0x60A5FA)))
+///         .background(Color::hex(0x60A5FA)))
 ///     .pressed_style(StyleOverride::new()
-///         .background(Color::from_hex(0x2563EB)))
+///         .background(Color::hex(0x2563EB)))
 ///     .transition(Transition::SNAPPY)
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -221,14 +221,14 @@ impl std::fmt::Debug for EventHandlers {
 /// // Slanted menu item (dynamic UI style)
 /// View::new()
 ///     .style(Style::new()
-///         .background(Color::from_linear_rgb(0.9, 0.1, 0.1))
+///         .background(Color::linear_rgb(0.9, 0.1, 0.1))
 ///         .skew(0.3)
 ///         .corner_radius(4.0))
 ///
 /// // Aged parchment panel (ornate/weathered style)
 /// View::new()
 ///     .style(Style::new()
-///         .background(Color::from_linear_rgb(0.95, 0.9, 0.8))
+///         .background(Color::linear_rgb(0.95, 0.9, 0.8))
 ///         .grunge_texture(TextureId(1), 0.4)
 ///         .wobbly_edges(1.5))
 /// ```
@@ -815,7 +815,7 @@ impl View {
     /// ```ignore
     /// View::new()
     ///     .text("Warning!")
-    ///     .text_color(Color::from_linear_rgb(1.0, 0.0, 0.0))
+    ///     .text_color(Color::linear_rgb(1.0, 0.0, 0.0))
     /// ```
     #[inline]
     pub fn text_color(mut self, color: Color) -> Self {
@@ -1384,9 +1384,9 @@ impl View {
     ///
     /// ```ignore
     /// View::new()
-    ///     .style(Style::new().background(Color::from_hex(0x3B82F6)))
+    ///     .style(Style::new().background(Color::hex(0x3B82F6)))
     ///     .hover_style(StyleOverride::new()
-    ///         .background(Color::from_hex(0x60A5FA)))
+    ///         .background(Color::hex(0x60A5FA)))
     ///     .transition(Transition::SNAPPY)
     /// ```
     #[inline]
@@ -1405,7 +1405,7 @@ impl View {
     /// ```ignore
     /// View::new()
     ///     .focused_style(StyleOverride::new()
-    ///         .outline(2.0, Color::from_hex(0x93C5FD)))
+    ///         .outline(2.0, Color::hex(0x93C5FD)))
     /// ```
     #[inline]
     pub fn focused_style(mut self, style: StyleOverride) -> Self {
@@ -1423,7 +1423,7 @@ impl View {
     /// ```ignore
     /// View::new()
     ///     .selected_style(StyleOverride::new()
-    ///         .background(Color::from_hex(0xDBEAFE)))
+    ///         .background(Color::hex(0xDBEAFE)))
     /// ```
     #[inline]
     pub fn selected_style(mut self, style: StyleOverride) -> Self {
@@ -1440,7 +1440,7 @@ impl View {
     /// ```ignore
     /// View::new()
     ///     .pressed_style(StyleOverride::new()
-    ///         .background(Color::from_hex(0x2563EB))
+    ///         .background(Color::hex(0x2563EB))
     ///         .scale(0.98))
     ///     .pressed_transition(Transition::INSTANT)  // Immediate feedback
     /// ```
@@ -1777,8 +1777,8 @@ impl View {
     /// View::new()
     ///     .drop_target(accepts::<WidgetId>())
     ///     .drag_over_style(StyleOverride::new()
-    ///         .border_color(Color::from_hex(0x3B82F6))
-    ///         .background(Color::from_hex(0x3B82F6).with_alpha(0.1)))
+    ///         .border_color(Color::hex(0x3B82F6))
+    ///         .background(Color::hex(0x3B82F6).with_alpha(0.1)))
     /// ```
     #[inline]
     pub fn drag_over_style(mut self, style: StyleOverride) -> Self {
@@ -1909,7 +1909,7 @@ mod tests {
 
     #[test]
     fn view_style_sets_style() {
-        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
+        let red = Color::linear_rgb(1.0, 0.0, 0.0);
         let style = Style::new().background(red);
         let view = View::new().style(style);
 
@@ -1918,7 +1918,7 @@ mod tests {
 
     #[test]
     fn view_with_style_modifies_style() {
-        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
+        let blue = Color::linear_rgb(0.0, 0.0, 1.0);
         let view = View::new().with_style(|s| s.background(blue).skew(0.5));
 
         assert_eq!(view.style.background, blue);
@@ -1927,7 +1927,7 @@ mod tests {
 
     #[test]
     fn view_background_shortcut() {
-        let green = Color::from_linear_rgb(0.0, 1.0, 0.0);
+        let green = Color::linear_rgb(0.0, 1.0, 0.0);
         let view = View::new().background(green);
         assert_eq!(view.style.background, green);
     }
@@ -2058,7 +2058,7 @@ mod tests {
 
     #[test]
     fn view_text_color_sets_color() {
-        let red = Color::from_linear_rgb(1.0, 0.0, 0.0);
+        let red = Color::linear_rgb(1.0, 0.0, 0.0);
         let view = View::new().text("Test").text_color(red);
         let tc = view.text_content().expect("should have text content");
         assert_eq!(tc.color, Some(red));
@@ -2066,7 +2066,7 @@ mod tests {
 
     #[test]
     fn view_text_color_creates_text_content_if_missing() {
-        let blue = Color::from_linear_rgb(0.0, 0.0, 1.0);
+        let blue = Color::linear_rgb(0.0, 0.0, 1.0);
         let view = View::new().text_color(blue);
         assert!(view.text_content().is_some());
     }
@@ -2309,7 +2309,7 @@ mod tests {
     #[test]
     fn view_full_builder_chain() {
         let view = View::new()
-            .background(Color::from_linear_rgb(0.5, 0.5, 0.5))
+            .background(Color::linear_rgb(0.5, 0.5, 0.5))
             .skew(0.2)
             .rotate(0.1)
             .distortion(1.0)
@@ -2340,7 +2340,7 @@ mod tests {
 
     #[test]
     fn view_hover_style_sets_hover() {
-        let hover = StyleOverride::new().background(Color::from_hex(0x60A5FA));
+        let hover = StyleOverride::new().background(Color::hex(0x60A5FA));
         let view = View::new().hover_style(hover);
         let interactive = view.interactive_styles().expect("should have interactive styles");
         assert!(interactive.hover.is_some());
@@ -2348,7 +2348,7 @@ mod tests {
 
     #[test]
     fn view_focused_style_sets_focused() {
-        let focused = StyleOverride::new().outline(2.0, Color::from_hex(0x93C5FD));
+        let focused = StyleOverride::new().outline(2.0, Color::hex(0x93C5FD));
         let view = View::new().focused_style(focused);
         let interactive = view.interactive_styles().expect("should have interactive styles");
         assert!(interactive.focused.is_some());
@@ -2356,7 +2356,7 @@ mod tests {
 
     #[test]
     fn view_selected_style_sets_selected() {
-        let selected = StyleOverride::new().background(Color::from_hex(0xDBEAFE));
+        let selected = StyleOverride::new().background(Color::hex(0xDBEAFE));
         let view = View::new().selected_style(selected);
         let interactive = view.interactive_styles().expect("should have interactive styles");
         assert!(interactive.selected.is_some());
@@ -2364,7 +2364,7 @@ mod tests {
 
     #[test]
     fn view_pressed_style_sets_pressed() {
-        let pressed = StyleOverride::new().background(Color::from_hex(0x2563EB));
+        let pressed = StyleOverride::new().background(Color::hex(0x2563EB));
         let view = View::new().pressed_style(pressed);
         let interactive = view.interactive_styles().expect("should have interactive styles");
         assert!(interactive.pressed.is_some());
@@ -2426,10 +2426,10 @@ mod tests {
     #[test]
     fn view_interactive_builder_chain() {
         let view = View::new()
-            .style(Style::new().background(Color::from_hex(0x3B82F6)))
-            .hover_style(StyleOverride::new().background(Color::from_hex(0x60A5FA)))
-            .focused_style(StyleOverride::new().outline(2.0, Color::from_hex(0x93C5FD)))
-            .pressed_style(StyleOverride::new().background(Color::from_hex(0x2563EB)))
+            .style(Style::new().background(Color::hex(0x3B82F6)))
+            .hover_style(StyleOverride::new().background(Color::hex(0x60A5FA)))
+            .focused_style(StyleOverride::new().outline(2.0, Color::hex(0x93C5FD)))
+            .pressed_style(StyleOverride::new().background(Color::hex(0x2563EB)))
             .disabled_style(StyleOverride::new().opacity(0.5))
             .transition(Transition::SNAPPY)
             .hover_transition(Transition::SMOOTH)

@@ -24,9 +24,9 @@
 //!
 //! // Create a sunset gradient with Oklab interpolation
 //! let sunset = Gradient::linear(45.0)
-//!     .stop(Color::from_hex(0xFF6B6B), 0.0)
-//!     .stop(Color::from_hex(0xFFE66D), 0.5)
-//!     .stop(Color::from_hex(0x4ECDC4), 1.0)
+//!     .stop(Color::hex(0xFF6B6B), 0.0)
+//!     .stop(Color::hex(0xFFE66D), 0.5)
+//!     .stop(Color::hex(0x4ECDC4), 1.0)
 //!     .oklab()
 //!     .build();
 //!
@@ -217,9 +217,9 @@ impl Default for GradientDefinition {
 ///     .build();
 ///
 /// let diagonal = Gradient::linear(45.0)
-///     .stop(Color::from_hex(0xFF6B6B), 0.0)
-///     .stop(Color::from_hex(0xFFE66D), 0.5)
-///     .stop(Color::from_hex(0x4ECDC4), 1.0)
+///     .stop(Color::hex(0xFF6B6B), 0.0)
+///     .stop(Color::hex(0xFFE66D), 0.5)
+///     .stop(Color::hex(0x4ECDC4), 1.0)
 ///     .oklab()
 ///     .build();
 /// ```
@@ -303,8 +303,8 @@ impl Gradient {
     ///
     /// ```ignore
     /// let sunset = Gradient::linear(90.0)
-    ///     .stop(Color::from_hex(0xFF7E5F), 0.0)
-    ///     .stop(Color::from_hex(0xFEB47B), 1.0)
+    ///     .stop(Color::hex(0xFF7E5F), 0.0)
+    ///     .stop(Color::hex(0xFEB47B), 1.0)
     ///     .build();
     /// ```
     pub fn linear(angle_degrees: f32) -> Self {
@@ -507,8 +507,8 @@ impl Gradient {
     /// ```ignore
     /// // Creates 5 dark→light stripes
     /// Gradient::linear(0.0)
-    ///     .stop(Color::from_linear_rgb(0.1, 0.1, 0.3), 0.0)
-    ///     .stop(Color::from_linear_rgb(0.9, 0.9, 1.0), 0.2)  // 20% pattern
+    ///     .stop(Color::linear_rgb(0.1, 0.1, 0.3), 0.0)
+    ///     .stop(Color::linear_rgb(0.9, 0.9, 1.0), 0.2)  // 20% pattern
     ///     .repeating()  // Repeats 5 times (100% / 20% = 5)
     ///     .build();
     ///
@@ -842,9 +842,9 @@ mod tests {
     use super::*;
 
     // Test color constants
-    const RED: Color = Color::from_linear_rgb(1.0, 0.0, 0.0);
-    const GREEN: Color = Color::from_linear_rgb(0.0, 1.0, 0.0);
-    const BLUE: Color = Color::from_linear_rgb(0.0, 0.0, 1.0);
+    const RED: Color = Color::linear_rgb(1.0, 0.0, 0.0);
+    const GREEN: Color = Color::linear_rgb(0.0, 1.0, 0.0);
+    const BLUE: Color = Color::linear_rgb(0.0, 0.0, 1.0);
 
     #[test]
     fn test_gradient_definition_size() {

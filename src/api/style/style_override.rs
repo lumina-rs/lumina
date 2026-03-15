@@ -16,12 +16,12 @@ use crate::api::Color;
 ///
 /// // Hover effect: lighten background and add outline
 /// let hover = StyleOverride::new()
-///     .background(Color::from_hex(0x60A5FA))
-///     .outline(2.0, Color::from_hex(0x93C5FD));
+///     .background(Color::hex(0x60A5FA))
+///     .outline(2.0, Color::hex(0x93C5FD));
 ///
 /// // Pressed effect: darken and scale down slightly
 /// let pressed = StyleOverride::new()
-///     .background(Color::from_hex(0x2563EB))
+///     .background(Color::hex(0x2563EB))
 ///     .scale(0.98);
 ///
 /// // Disabled effect: reduce opacity
@@ -624,7 +624,7 @@ mod tests {
 
     #[test]
     fn apply_override_opacity() {
-        let base = Style::new().background(Color::new(1.0, 0.0, 0.0, 1.0));
+        let base = Style::new().background(Color::linear(1.0, 0.0, 0.0, 1.0));
         let so = StyleOverride::new().opacity(0.5);
         let result = base.apply_override(&so, 1.0);
         // opacity multiplies alpha: 1.0 * 0.5 = 0.5
@@ -633,7 +633,7 @@ mod tests {
 
     #[test]
     fn apply_override_opacity_at_half_t() {
-        let base = Style::new().background(Color::new(1.0, 0.0, 0.0, 1.0));
+        let base = Style::new().background(Color::linear(1.0, 0.0, 0.0, 1.0));
         let so = StyleOverride::new().opacity(0.0);
         // target_alpha = 1.0 * 0.0 = 0.0, lerp(1.0, 0.0, 0.5) = 0.5
         let result = base.apply_override(&so, 0.5);

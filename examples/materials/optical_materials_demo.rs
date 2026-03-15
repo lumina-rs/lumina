@@ -52,37 +52,37 @@ fn create_presets() -> Vec<PresetInfo> {
         PresetInfo {
             name: "Liquid Glass",
             create: Material::liquid_glass,
-            fill_color: Color::new(0.1, 0.1, 0.12, 0.7),
+            fill_color: Color::srgba(0.1, 0.1, 0.12, 0.7),
             material_id: 0,
         },
         PresetInfo {
             name: "Holographic",
             create: Material::holographic,
-            fill_color: Color::new(0.2, 0.4, 0.6, 0.7),
+            fill_color: Color::srgba(0.2, 0.4, 0.6, 0.7),
             material_id: 0,
         },
         PresetInfo {
             name: "Machined Metal",
             create: Material::machined_metal,
-            fill_color: Color::new(0.7, 0.72, 0.75, 1.0),
+            fill_color: Color::srgba(0.7, 0.72, 0.75, 1.0),
             material_id: 0,
         },
         PresetInfo {
             name: "Touch Surface",
             create: Material::touch_surface,
-            fill_color: Color::new(0.15, 0.18, 0.22, 1.0),
+            fill_color: Color::srgba(0.15, 0.18, 0.22, 1.0),
             material_id: 0,
         },
         PresetInfo {
             name: "Chrome Bar",
             create: Material::chrome_bar,
-            fill_color: Color::new(0.85, 0.87, 0.9, 0.9),
+            fill_color: Color::srgba(0.85, 0.87, 0.9, 0.9),
             material_id: 0,
         },
         PresetInfo {
             name: "Energy Field",
             create: Material::energy_field,
-            fill_color: Color::new(0.2, 0.6, 0.9, 0.6),
+            fill_color: Color::srgba(0.2, 0.6, 0.9, 0.6),
             material_id: 0,
         },
     ]
@@ -199,7 +199,7 @@ impl App {
             let is_selected = i == self.selected_preset;
 
             let base_color = if is_selected {
-                Color::new(
+                Color::srgba(
                     (preset.fill_color.r * 1.1).min(1.0),
                     (preset.fill_color.g * 1.1).min(1.0),
                     (preset.fill_color.b * 1.1).min(1.0),
@@ -413,7 +413,7 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> Color {
         _ => (v, p, q),
     };
 
-    Color::new(r, g, b, 1.0)
+    Color::srgba(r, g, b, 1.0)
 }
 
 // ============================================================================

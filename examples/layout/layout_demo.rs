@@ -105,7 +105,7 @@ fn create_ui() -> View {
             .column()
             .padding(20.0)
             .gap(20.0)
-            .background(Color::from_linear_rgb(0.1, 0.1, 0.15)))
+            .background(Color::srgb(0.1, 0.1, 0.15)))
         // Header
         .child(
             View::new()
@@ -117,13 +117,13 @@ fn create_ui() -> View {
                     .justify(JustifyContent::SpaceBetween)
                     .padding(16.0)
                     .corner_radius(12.0)
-                    .background(Color::from_linear_rgba(0.2, 0.2, 0.3, 1.0))
-                    .shadow(10.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.3), [2.0, 2.0]))
+                    .background(Color::srgba(0.2, 0.2, 0.3, 1.0))
+                    .shadow(10.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [2.0, 2.0]))
                 // Logo area
                 .child(View::new().with_style(|s| s
                     .size(40.0, 40.0)
                     .corner_radius(8.0)
-                    .background(Color::from_linear_rgb(0.4, 0.6, 1.0))))
+                    .background(Color::srgb(0.4, 0.6, 1.0))))
                 // Nav items
                 .child(View::new().with_style(|s| s
                     .row()
@@ -131,15 +131,15 @@ fn create_ui() -> View {
                     .child(View::new().with_style(|s| s
                         .size(80.0, 32.0)
                         .corner_radius(6.0)
-                        .background(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1))))
+                        .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
                     .child(View::new().with_style(|s| s
                         .size(80.0, 32.0)
                         .corner_radius(6.0)
-                        .background(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1))))
+                        .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
                     .child(View::new().with_style(|s| s
                         .size(80.0, 32.0)
                         .corner_radius(6.0)
-                        .background(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1)))))
+                        .background(Color::srgba(1.0, 1.0, 1.0, 0.1)))))
         )
         // Main content area
         .child(
@@ -157,24 +157,24 @@ fn create_ui() -> View {
                             .padding(16.0)
                             .gap(12.0)
                             .corner_radius(12.0)
-                            .background(Color::from_linear_rgba(0.15, 0.15, 0.2, 1.0)))
+                            .background(Color::srgba(0.15, 0.15, 0.2, 1.0)))
                         // Sidebar items
                         .child(View::new().with_style(|s| s
                             .height(40.0)
                             .corner_radius(8.0)
-                            .background(Color::from_linear_rgba(0.4, 0.6, 1.0, 0.8))))
+                            .background(Color::srgba(0.4, 0.6, 1.0, 0.8))))
                         .child(View::new().with_style(|s| s
                             .height(40.0)
                             .corner_radius(8.0)
-                            .background(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1))))
+                            .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
                         .child(View::new().with_style(|s| s
                             .height(40.0)
                             .corner_radius(8.0)
-                            .background(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1))))
+                            .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
                         .child(View::new().with_style(|s| s
                             .height(40.0)
                             .corner_radius(8.0)
-                            .background(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1))))
+                            .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
                 )
                 // Content area
                 .child(
@@ -185,7 +185,7 @@ fn create_ui() -> View {
                             .padding(24.0)
                             .gap(16.0)
                             .corner_radius(12.0)
-                            .background(Color::from_linear_rgba(0.15, 0.15, 0.2, 1.0)))
+                            .background(Color::srgba(0.15, 0.15, 0.2, 1.0)))
                         // Content cards in a row
                         .child(
                             View::new()
@@ -196,17 +196,17 @@ fn create_ui() -> View {
                                     .flex_grow(1.0)
                                     .height(120.0)
                                     .corner_radius(8.0)
-                                    .background(Color::from_linear_rgba(0.9, 0.4, 0.4, 0.8))))
+                                    .background(Color::srgba(0.9, 0.4, 0.4, 0.8))))
                                 .child(View::new().with_style(|s| s
                                     .flex_grow(1.0)
                                     .height(120.0)
                                     .corner_radius(8.0)
-                                    .background(Color::from_linear_rgba(0.4, 0.9, 0.4, 0.8))))
+                                    .background(Color::srgba(0.4, 0.9, 0.4, 0.8))))
                                 .child(View::new().with_style(|s| s
                                     .flex_grow(1.0)
                                     .height(120.0)
                                     .corner_radius(8.0)
-                                    .background(Color::from_linear_rgba(0.4, 0.4, 0.9, 0.8))))
+                                    .background(Color::srgba(0.4, 0.4, 0.9, 0.8))))
                         )
                         // Main content area
                         .child(
@@ -214,8 +214,8 @@ fn create_ui() -> View {
                                 .with_style(|s| s
                                     .flex_grow(1.0)
                                     .corner_radius(8.0)
-                                    .background(Color::from_linear_rgba(0.1, 0.1, 0.15, 1.0))
-                                    .border(1.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1)))
+                                    .background(Color::srgba(0.1, 0.1, 0.15, 1.0))
+                                    .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1)))
                         )
                 )
         )
@@ -227,7 +227,7 @@ fn create_ui() -> View {
                     .row()
                     .center()
                     .corner_radius(8.0)
-                    .background(Color::from_linear_rgba(0.15, 0.15, 0.2, 1.0)))
+                    .background(Color::srgba(0.15, 0.15, 0.2, 1.0)))
         )
 }
 

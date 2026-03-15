@@ -22,7 +22,7 @@ fn golden_reduced_transparency() {
 
     // Use with_reduced_transparency to enable solid fallback for this region
     let config = BackdropConfig::frosted_glass()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.9, 0.9, 0.92, 0.95)));
+        .with_reduced_transparency(Some(Color::srgba(0.9, 0.9, 0.92, 0.95)));
 
     let regions = [BackdropRegion::new(100.0, 75.0, 200.0, 150.0, config).with_corner_radius(12.0)];
 
@@ -56,7 +56,7 @@ fn golden_solid_fallback_dark() {
 
     // Vibrant dark with reduced transparency shows dark solid fallback
     let config = BackdropConfig::vibrant_dark()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.15, 0.15, 0.18, 0.95)));
+        .with_reduced_transparency(Some(Color::srgba(0.15, 0.15, 0.18, 0.95)));
 
     let regions = [BackdropRegion::new(100.0, 75.0, 200.0, 150.0, config).with_corner_radius(12.0)];
 
@@ -90,10 +90,10 @@ fn golden_multiple_solid_regions() {
 
     // Multiple regions with different reduced_transparency colors
     let config_light = BackdropConfig::frosted_glass()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.95, 0.95, 0.95, 0.95)));
+        .with_reduced_transparency(Some(Color::srgba(0.95, 0.95, 0.95, 0.95)));
 
     let config_dark = BackdropConfig::vibrant_dark()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.15, 0.15, 0.15, 0.95)));
+        .with_reduced_transparency(Some(Color::srgba(0.15, 0.15, 0.15, 0.95)));
 
     // Third region uses blur (no reduced_transparency)
     let config_blur = BackdropConfig::frosted_glass();
@@ -137,7 +137,7 @@ fn golden_blur_vs_solid_comparison() {
 
     // Right region uses solid fallback
     let config_solid = BackdropConfig::frosted_glass()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.9, 0.9, 0.92, 0.9)));
+        .with_reduced_transparency(Some(Color::srgba(0.9, 0.9, 0.92, 0.9)));
 
     let regions = [
         BackdropRegion::new(30.0, 75.0, 150.0, 150.0, config_blur).with_corner_radius(12.0),
@@ -174,13 +174,13 @@ fn golden_custom_fallback_colors() {
 
     // Custom colored fallbacks
     let config_blue = BackdropConfig::default()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.2, 0.4, 0.8, 0.9)));
+        .with_reduced_transparency(Some(Color::srgba(0.2, 0.4, 0.8, 0.9)));
 
     let config_green = BackdropConfig::default()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.2, 0.7, 0.3, 0.9)));
+        .with_reduced_transparency(Some(Color::srgba(0.2, 0.7, 0.3, 0.9)));
 
     let config_red = BackdropConfig::default()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.8, 0.2, 0.2, 0.9)));
+        .with_reduced_transparency(Some(Color::srgba(0.8, 0.2, 0.2, 0.9)));
 
     let regions = [
         BackdropRegion::new(30.0, 100.0, 100.0, 100.0, config_blue).with_corner_radius(12.0),
@@ -218,7 +218,7 @@ fn golden_fallback_corner_radii() {
 
     // All regions use reduced_transparency to test solid rendering with various corners
     let config = BackdropConfig::frosted_glass()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.9, 0.9, 0.92, 0.9)));
+        .with_reduced_transparency(Some(Color::srgba(0.9, 0.9, 0.92, 0.9)));
 
     let regions = [
         // Sharp corners

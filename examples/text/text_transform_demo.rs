@@ -38,12 +38,12 @@ struct Theme {
 impl Theme {
     fn dark() -> Self {
         Self {
-            bg: Color::new(0.05, 0.05, 0.07, 1.0),
-            section_bg: Color::new(0.12, 0.12, 0.15, 1.0),
-            border: Color::new(0.25, 0.25, 0.3, 1.0),
+            bg: Color::srgba(0.05, 0.05, 0.07, 1.0),
+            section_bg: Color::srgba(0.12, 0.12, 0.15, 1.0),
+            border: Color::srgba(0.25, 0.25, 0.3, 1.0),
             title: Color::WHITE,
-            label: Color::new(0.6, 0.6, 0.7, 1.0),
-            text: Color::new(0.9, 0.9, 1.0, 1.0),
+            label: Color::srgba(0.6, 0.6, 0.7, 1.0),
+            text: Color::srgba(0.9, 0.9, 1.0, 1.0),
         }
     }
 }
@@ -146,7 +146,7 @@ impl App {
             if skew == 0.0 {
                 builder = builder.color(theme.text);
             } else if skew > 0.0 {
-                builder = builder.color(Color::new(1.0, 0.7, 0.5, 1.0)).italic(skew);
+                builder = builder.color(Color::srgba(1.0, 0.7, 0.5, 1.0)).italic(skew);
             } else {
                 builder = builder.color(theme.text).italic(skew);
             }
@@ -188,7 +188,7 @@ impl App {
             .text("Italic Condensed")
             .at(sx + 550.0, row_y)
             .size(22.0)
-            .color(Color::new(0.5, 1.0, 0.7, 1.0))
+            .color(Color::srgba(0.5, 1.0, 0.7, 1.0))
             .italic(-0.2)
             .scale(0.75, 1.0)
             .queue();
@@ -240,7 +240,7 @@ impl App {
             .text("Wavering")
             .at(sx, sy + 28.0)
             .size(26.0)
-            .color(Color::new(1.0, 0.8, 0.4, 1.0))
+            .color(Color::srgba(1.0, 0.8, 0.4, 1.0))
             .italic(skew)
             .queue();
 
@@ -250,7 +250,7 @@ impl App {
             .text("Pulsing")
             .at(sx + 170.0, sy + 28.0)
             .size(26.0)
-            .color(Color::new(0.4, 0.8, 1.0, 1.0))
+            .color(Color::srgba(0.4, 0.8, 1.0, 1.0))
             .scale(scale, scale)
             .queue();
 
@@ -259,7 +259,7 @@ impl App {
             .text("Rocking")
             .at(sx + 350.0, sy + 28.0)
             .size(26.0)
-            .color(Color::new(1.0, 0.5, 0.8, 1.0))
+            .color(Color::srgba(1.0, 0.5, 0.8, 1.0))
             .rotation((time * 1.5).sin() * 0.15)
             .queue();
 
@@ -268,7 +268,7 @@ impl App {
             .text("Combined!")
             .at(sx + 530.0, sy + 28.0)
             .size(26.0)
-            .color(Color::new(0.6, 1.0, 0.6, 1.0))
+            .color(Color::srgba(0.6, 1.0, 0.6, 1.0))
             .italic((time * 1.5).sin() * 0.2)
             .scale(
                 1.0 + (time * 2.0).cos() * 0.15,
@@ -300,7 +300,7 @@ impl App {
                     .text(item)
                     .at(sx + 40.0, y)
                     .size(24.0)
-                    .color(Color::new(1.0, 0.2, 0.3, 1.0))
+                    .color(Color::srgba(1.0, 0.2, 0.3, 1.0))
                     .queue();
             } else {
                 let fade =
@@ -309,7 +309,7 @@ impl App {
                     .text(item)
                     .at(sx + 40.0, y)
                     .size(24.0)
-                    .color(Color::new(0.8, 0.8, 0.9, fade))
+                    .color(Color::srgba(0.8, 0.8, 0.9, fade))
                     .italic(-0.35)
                     .queue();
             }
@@ -320,7 +320,7 @@ impl App {
             .text("Press Q or Escape to quit")
             .at(padding, s5_y + 180.0 + section_gap)
             .size(12.0)
-            .color(Color::new(0.4, 0.4, 0.5, 1.0))
+            .color(Color::srgba(0.4, 0.4, 0.5, 1.0))
             .queue();
 
         // ========================================

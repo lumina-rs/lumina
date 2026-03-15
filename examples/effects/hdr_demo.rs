@@ -43,11 +43,11 @@ struct Theme {
 impl Theme {
     fn dark() -> Self {
         Self {
-            bg: Color::new(0.04, 0.04, 0.06, 1.0),
-            card_bg: Color::new(0.08, 0.08, 0.11, 1.0),
-            text: Color::new(0.95, 0.95, 0.97, 1.0),
-            text_dim: Color::new(0.50, 0.53, 0.60, 1.0),
-            accent: Color::new(0.4, 0.7, 1.0, 1.0),
+            bg: Color::srgba(0.04, 0.04, 0.06, 1.0),
+            card_bg: Color::srgba(0.08, 0.08, 0.11, 1.0),
+            text: Color::srgba(0.95, 0.95, 0.97, 1.0),
+            text_dim: Color::srgba(0.50, 0.53, 0.60, 1.0),
+            accent: Color::srgba(0.4, 0.7, 1.0, 1.0),
         }
     }
 }
@@ -68,12 +68,12 @@ fn swatches() -> Vec<Swatch> {
         Swatch { label: "2x White",   color: Color::WHITE,                        brightness: 2.0 },
         Swatch { label: "4x White",   color: Color::WHITE,                        brightness: 4.0 },
         Swatch { label: "8x White",   color: Color::WHITE,                        brightness: 8.0 },
-        Swatch { label: "SDR Red",    color: Color::new(1.0, 0.15, 0.15, 1.0),   brightness: 1.0 },
-        Swatch { label: "3x Red",     color: Color::new(1.0, 0.15, 0.15, 1.0),   brightness: 3.0 },
-        Swatch { label: "SDR Cyan",   color: Color::new(0.1, 0.9, 0.9, 1.0),     brightness: 1.0 },
-        Swatch { label: "3x Cyan",    color: Color::new(0.1, 0.9, 0.9, 1.0),     brightness: 3.0 },
-        Swatch { label: "SDR Gold",   color: Color::new(1.0, 0.85, 0.3, 1.0),    brightness: 1.0 },
-        Swatch { label: "5x Gold",    color: Color::new(1.0, 0.85, 0.3, 1.0),    brightness: 5.0 },
+        Swatch { label: "SDR Red",    color: Color::srgba(1.0, 0.15, 0.15, 1.0),   brightness: 1.0 },
+        Swatch { label: "3x Red",     color: Color::srgba(1.0, 0.15, 0.15, 1.0),   brightness: 3.0 },
+        Swatch { label: "SDR Cyan",   color: Color::srgba(0.1, 0.9, 0.9, 1.0),     brightness: 1.0 },
+        Swatch { label: "3x Cyan",    color: Color::srgba(0.1, 0.9, 0.9, 1.0),     brightness: 3.0 },
+        Swatch { label: "SDR Gold",   color: Color::srgba(1.0, 0.85, 0.3, 1.0),    brightness: 1.0 },
+        Swatch { label: "5x Gold",    color: Color::srgba(1.0, 0.85, 0.3, 1.0),    brightness: 5.0 },
     ]
 }
 
@@ -90,7 +90,7 @@ fn operator_name(op: ToneMapOperator) -> &'static str {
 // ============================================================================
 
 fn build_swatch_card(swatch: &Swatch, theme: &Theme) -> View {
-    let hdr_color = Color::new(
+    let hdr_color = Color::srgba(
         swatch.color.r * swatch.brightness,
         swatch.color.g * swatch.brightness,
         swatch.color.b * swatch.brightness,
@@ -136,7 +136,7 @@ fn build_gradient_bar(theme: &Theme, width: f32) -> View {
             View::new().with_style(move |s| {
                 s.width(strip_w)
                     .height(36.0)
-                    .background(Color::new(brightness, brightness, brightness, 1.0))
+                    .background(Color::srgba(brightness, brightness, brightness, 1.0))
             }),
         );
     }
@@ -162,7 +162,7 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
     let pulse = (time * 1.5).sin() * 0.5 + 0.5;
     let brightness = 2.0 + pulse * 6.0;
 
-    let glow_color = Color::new(
+    let glow_color = Color::srgba(
         0.3 * brightness,
         0.6 * brightness,
         1.0 * brightness,
@@ -200,7 +200,7 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
                     View::new().with_style(|s| {
                         s.width(60.0)
                             .height(60.0)
-                            .background(Color::new(0.04, 0.04, 0.06, 1.0))
+                            .background(Color::srgba(0.04, 0.04, 0.06, 1.0))
                             .corner_radius(30.0)
                     }),
                 ),
@@ -247,9 +247,9 @@ fn build_ui(
     };
 
     let status_color = if supports_hdr {
-        Color::new(0.3, 0.95, 0.5, 1.0)
+        Color::srgba(0.3, 0.95, 0.5, 1.0)
     } else {
-        Color::new(0.95, 0.6, 0.2, 1.0)
+        Color::srgba(0.95, 0.6, 0.2, 1.0)
     };
 
     // Main layout

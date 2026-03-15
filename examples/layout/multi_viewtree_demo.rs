@@ -52,15 +52,15 @@ use winit::window::{Window, WindowAttributes, WindowId};
 // Colors
 // ============================================================================
 
-const BG: Color = Color::new(0.08, 0.08, 0.12, 1.0);
-const CARD: Color = Color::new(0.14, 0.14, 0.18, 1.0);
-const CARD_HOVER: Color = Color::new(0.18, 0.18, 0.22, 1.0);
-const TEXT: Color = Color::new(0.95, 0.95, 0.97, 1.0);
-const TEXT_DIM: Color = Color::new(0.55, 0.55, 0.62, 1.0);
-const ACCENT: Color = Color::new(0.35, 0.55, 0.95, 1.0);
-const ACCENT_HOVER: Color = Color::new(0.45, 0.65, 0.98, 1.0);
-const MODAL_BG: Color = Color::new(0.16, 0.16, 0.20, 1.0);
-const SCRIM: Color = Color::new(0.0, 0.0, 0.0, 0.6);
+const BG: Color = Color::rgb(20, 20, 31);
+const CARD: Color = Color::rgb(36, 36, 46);
+const CARD_HOVER: Color = Color::rgb(46, 46, 56);
+const TEXT: Color = Color::rgb(242, 242, 247);
+const TEXT_DIM: Color = Color::rgb(140, 140, 158);
+const ACCENT: Color = Color::rgb(89, 140, 242);
+const ACCENT_HOVER: Color = Color::rgb(115, 166, 250);
+const MODAL_BG: Color = Color::rgb(41, 41, 51);
+const SCRIM: Color = Color::rgba(0, 0, 0, 153);
 
 // ============================================================================
 // UI Builders
@@ -174,7 +174,7 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
                 .z_index(1000.0)
                 .background(MODAL_BG)
                 .corner_radius(16.0)
-                .shadow(24.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 8.0])
+                .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0])
                 .border(1.0, ACCENT.with_alpha(0.2))
                 .column()
                 .align(AlignItems::Center)

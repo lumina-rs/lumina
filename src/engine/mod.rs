@@ -479,10 +479,10 @@ mod tests {
             .with_style(|mut s| {
                 s.width = 100.0.into();
                 s.height = 100.0.into();
-                s.background = Color::from_linear_rgba(0.2, 0.4, 0.8, 1.0);
+                s.background = Color::linear(0.2, 0.4, 0.8, 1.0);
                 s
             })
-            .hover_style(StyleOverride::new().background(Color::from_linear_rgba(0.3, 0.5, 0.9, 1.0)))
+            .hover_style(StyleOverride::new().background(Color::linear(0.3, 0.5, 0.9, 1.0)))
             .transition(Transition::SNAPPY);
 
         let tree = ViewTree::new(view).expect("failed to create view tree");

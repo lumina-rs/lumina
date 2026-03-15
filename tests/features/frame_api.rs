@@ -187,13 +187,13 @@ fn golden_quads_with_positioned_text() {
         QuadInstance::new()
             .at(20.0, 20.0)
             .size(360.0, 40.0)
-            .color(Color::from_linear_rgb(0.2, 0.3, 0.5))
+            .color(Color::srgb(0.2, 0.3, 0.5))
             .corner_radius(8.0),
         // Window body
         QuadInstance::new()
             .at(20.0, 60.0)
             .size(360.0, 120.0)
-            .color(Color::from_linear_rgb(0.15, 0.15, 0.2)),
+            .color(Color::srgb(0.15, 0.15, 0.2)),
     ];
 
     // Create positioned text (window title)
@@ -363,7 +363,7 @@ fn golden_positioned_text_styled() {
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: Some(TextShadow::new(
-                Color::from_linear_rgba(0.0, 0.0, 0.0, 0.7),
+                Color::srgba(0.0, 0.0, 0.0, 0.7),
                 [3.0, 3.0],
             )),
             outline: None,
@@ -389,7 +389,7 @@ fn golden_positioned_text_styled() {
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
-            outline: Some(TextOutline::new(Color::from_linear_rgba(0.0, 0.0, 0.0, 1.0), 2.0)),
+            outline: Some(TextOutline::new(Color::srgba(0.0, 0.0, 0.0, 1.0), 2.0)),
             vibrant: None,
             font_family: None,
             font_weight: None,

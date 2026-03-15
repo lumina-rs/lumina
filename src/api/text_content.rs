@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn text_shadow_custom_color() {
-        let color = Color::from_linear_rgba(0.0, 0.0, 0.0, 0.5);
+        let color = Color::linear(0.0, 0.0, 0.0, 0.5);
         let shadow = TextShadow::new(color, [1.0, 1.0]);
         assert_eq!(shadow.color.a, 0.5);
     }
@@ -1326,7 +1326,7 @@ mod tests {
             .text("Normal ")
             .bold("bold ")
             .italic("italic ")
-            .colored("colored", Color::new(0.0, 0.5, 1.0, 1.0));
+            .colored("colored", Color::linear(0.0, 0.5, 1.0, 1.0));
 
         let html = rt.to_html();
         assert!(html.contains("Normal "));

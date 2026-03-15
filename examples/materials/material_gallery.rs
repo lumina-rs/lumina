@@ -101,9 +101,9 @@ impl MaterialDef {
             description,
             category: "Glass",
             config,
-            fill: Color::new(1.0, 1.0, 1.0, 0.0),
-            border: Some((1.0, Color::new(1.0, 1.0, 1.0, 0.35))),
-            shadow: Some((16.0, Color::new(0.0, 0.0, 0.0, 0.3), 0.0, 6.0)),
+            fill: Color::srgba(1.0, 1.0, 1.0, 0.0),
+            border: Some((1.0, Color::srgba(1.0, 1.0, 1.0, 0.35))),
+            shadow: Some((16.0, Color::srgba(0.0, 0.0, 0.0, 0.3), 0.0, 6.0)),
             uses_blur: true,
             gradient: GradientType::None,
             skew: None,
@@ -120,8 +120,8 @@ impl MaterialDef {
             category: "Solid",
             config: BackdropConfig::default(),
             fill,
-            border: Some((0.5, Color::new(0.0, 0.0, 0.0, 0.1))),
-            shadow: Some((12.0, Color::new(0.0, 0.0, 0.0, 0.2), 0.0, 4.0)),
+            border: Some((0.5, Color::srgba(0.0, 0.0, 0.0, 0.1))),
+            shadow: Some((12.0, Color::srgba(0.0, 0.0, 0.0, 0.2), 0.0, 4.0)),
             uses_blur: false,
             gradient: GradientType::None,
             skew: None,
@@ -143,8 +143,8 @@ impl MaterialDef {
             category: "Gradient",
             config: BackdropConfig::default(),
             fill: Color::WHITE,
-            border: Some((0.5, Color::new(1.0, 1.0, 1.0, 0.2))),
-            shadow: Some((12.0, Color::new(0.0, 0.0, 0.0, 0.25), 0.0, 6.0)),
+            border: Some((0.5, Color::srgba(1.0, 1.0, 1.0, 0.2))),
+            shadow: Some((12.0, Color::srgba(0.0, 0.0, 0.0, 0.25), 0.0, 6.0)),
             uses_blur: false,
             gradient: GradientType::Advanced { kind, builder },
             skew: None,
@@ -246,39 +246,39 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             "Dark mode sidebar material with color pass-through",
             BackdropConfig::vibrant_dark(),
         )
-        .with_border(0.5, Color::new(1.0, 1.0, 1.0, 0.15)),
+        .with_border(0.5, Color::srgba(1.0, 1.0, 1.0, 0.15)),
         MaterialDef::glass("Black Glass", "Luxury dark with subtle depth", BackdropConfig {
             blur_radius: 16.0,
             vibrancy: 1.2,
             brightness: -0.25,
-            tint: Color::new(0.05, 0.05, 0.08, 0.92),
+            tint: Color::srgba(0.05, 0.05, 0.08, 0.92),
             noise_intensity: 0.03,
             ..Default::default()
         })
-        .with_border(0.5, Color::new(1.0, 1.0, 1.0, 0.12))
-        .with_shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), 0.0, 10.0)
+        .with_border(0.5, Color::srgba(1.0, 1.0, 1.0, 0.12))
+        .with_shadow(20.0, Color::srgba(0.0, 0.0, 0.0, 0.5), 0.0, 10.0)
         .with_simple_gradient(
-            Color::new(1.0, 1.0, 1.0, 0.08),
-            Color::new(1.0, 1.0, 1.0, 0.0),
+            Color::srgba(1.0, 1.0, 1.0, 0.08),
+            Color::srgba(1.0, 1.0, 1.0, 0.0),
         ),
         MaterialDef::glass("Neon Cyan", "Cyberpunk panel with glowing edge", BackdropConfig {
             blur_radius: 16.0,
             brightness: -0.3,
-            tint: Color::new(0.02, 0.08, 0.12, 0.9),
+            tint: Color::srgba(0.02, 0.08, 0.12, 0.9),
             ..Default::default()
         })
         .category("Neon")
-        .with_border(2.0, Color::new(0.0, 0.9, 1.0, 0.9))
-        .with_shadow(20.0, Color::new(0.0, 0.9, 1.0, 0.5), 0.0, 0.0),
+        .with_border(2.0, Color::srgba(0.0, 0.9, 1.0, 0.9))
+        .with_shadow(20.0, Color::srgba(0.0, 0.9, 1.0, 0.5), 0.0, 0.0),
         MaterialDef::glass("Neon Magenta", "Cyberpunk panel with magenta glow", BackdropConfig {
             blur_radius: 16.0,
             brightness: -0.3,
-            tint: Color::new(0.1, 0.02, 0.08, 0.9),
+            tint: Color::srgba(0.1, 0.02, 0.08, 0.9),
             ..Default::default()
         })
         .category("Neon")
-        .with_border(2.0, Color::new(1.0, 0.0, 0.8, 0.9))
-        .with_shadow(20.0, Color::new(1.0, 0.0, 0.8, 0.5), 0.0, 0.0),
+        .with_border(2.0, Color::srgba(1.0, 0.0, 0.8, 0.9))
+        .with_shadow(20.0, Color::srgba(1.0, 0.0, 0.8, 0.5), 0.0, 0.0),
 
         // =====================================================================
         // ROW 2: Multi-Stop Linear Gradients
@@ -289,11 +289,11 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             "Linear (5-stop, Oklab)",
             || {
                 Gradient::linear(90.0)
-                    .stop(Color::new(1.0, 0.42, 0.42, 1.0), 0.0)    // Coral
-                    .stop(Color::new(1.0, 0.63, 0.48, 1.0), 0.25)   // Light salmon
-                    .stop(Color::new(1.0, 0.9, 0.43, 1.0), 0.5)     // Yellow
-                    .stop(Color::new(0.52, 0.37, 0.76, 1.0), 0.75)  // Purple
-                    .stop(Color::new(0.17, 0.24, 0.31, 1.0), 1.0)   // Dark blue
+                    .stop(Color::srgba(1.0, 0.42, 0.42, 1.0), 0.0)    // Coral
+                    .stop(Color::srgba(1.0, 0.63, 0.48, 1.0), 0.25)   // Light salmon
+                    .stop(Color::srgba(1.0, 0.9, 0.43, 1.0), 0.5)     // Yellow
+                    .stop(Color::srgba(0.52, 0.37, 0.76, 1.0), 0.75)  // Purple
+                    .stop(Color::srgba(0.17, 0.24, 0.31, 1.0), 1.0)   // Dark blue
                     .oklab()
                     .build()
             },
@@ -304,44 +304,44 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             "Linear (6-stop, Oklab)",
             || {
                 Gradient::linear(135.0) // Diagonal
-                    .stop(Color::new(0.1, 0.1, 0.18, 1.0), 0.0)     // Deep purple
-                    .stop(Color::new(0.09, 0.13, 0.24, 1.0), 0.2)   // Navy
-                    .stop(Color::new(0.06, 0.2, 0.38, 1.0), 0.4)    // Blue
-                    .stop(Color::new(0.0, 1.0, 0.64, 1.0), 0.6)     // Bright green
-                    .stop(Color::new(0.0, 0.85, 1.0, 1.0), 0.8)     // Cyan
-                    .stop(Color::new(0.7, 0.53, 1.0, 1.0), 1.0)     // Lavender
+                    .stop(Color::srgba(0.1, 0.1, 0.18, 1.0), 0.0)     // Deep purple
+                    .stop(Color::srgba(0.09, 0.13, 0.24, 1.0), 0.2)   // Navy
+                    .stop(Color::srgba(0.06, 0.2, 0.38, 1.0), 0.4)    // Blue
+                    .stop(Color::srgba(0.0, 1.0, 0.64, 1.0), 0.6)     // Bright green
+                    .stop(Color::srgba(0.0, 0.85, 1.0, 1.0), 0.8)     // Cyan
+                    .stop(Color::srgba(0.7, 0.53, 1.0, 1.0), 1.0)     // Lavender
                     .oklab()
                     .build()
             },
         )
-        .with_shadow(16.0, Color::new(0.0, 0.8, 0.6, 0.3), 0.0, 0.0),
+        .with_shadow(16.0, Color::srgba(0.0, 0.8, 0.6, 0.3), 0.0, 0.0),
         MaterialDef::gradient_card(
             "Chrome",
             "Multi-stop mimicking reflections",
             "Linear (5-stop)",
             || {
                 Gradient::linear(90.0)
-                    .stop(Color::new(0.9, 0.9, 0.95, 1.0), 0.0)
-                    .stop(Color::new(0.3, 0.3, 0.35, 1.0), 0.3)
-                    .stop(Color::new(0.95, 0.95, 1.0, 1.0), 0.5)
-                    .stop(Color::new(0.4, 0.4, 0.45, 1.0), 0.7)
-                    .stop(Color::new(0.85, 0.85, 0.9, 1.0), 1.0)
+                    .stop(Color::srgba(0.9, 0.9, 0.95, 1.0), 0.0)
+                    .stop(Color::srgba(0.3, 0.3, 0.35, 1.0), 0.3)
+                    .stop(Color::srgba(0.95, 0.95, 1.0, 1.0), 0.5)
+                    .stop(Color::srgba(0.4, 0.4, 0.45, 1.0), 0.7)
+                    .stop(Color::srgba(0.85, 0.85, 0.9, 1.0), 1.0)
                     .build()
             },
         )
         .category("Metal")
-        .with_border(0.5, Color::new(0.6, 0.6, 0.65, 0.6)),
+        .with_border(0.5, Color::srgba(0.6, 0.6, 0.65, 0.6)),
         MaterialDef::gradient_card(
             "Ocean Depths",
             "Deep blue to turquoise",
             "Linear (5-stop, Oklab)",
             || {
                 Gradient::linear(180.0) // Bottom to top
-                    .stop(Color::new(0.05, 0.08, 0.27, 1.0), 0.0)   // Deep ocean
-                    .stop(Color::new(0.1, 0.23, 0.36, 1.0), 0.3)    // Mid blue
-                    .stop(Color::new(0.18, 0.55, 0.55, 1.0), 0.6)   // Teal
-                    .stop(Color::new(0.28, 0.82, 0.8, 1.0), 0.85)   // Turquoise
-                    .stop(Color::new(0.5, 1.0, 0.83, 1.0), 1.0)     // Aquamarine
+                    .stop(Color::srgba(0.05, 0.08, 0.27, 1.0), 0.0)   // Deep ocean
+                    .stop(Color::srgba(0.1, 0.23, 0.36, 1.0), 0.3)    // Mid blue
+                    .stop(Color::srgba(0.18, 0.55, 0.55, 1.0), 0.6)   // Teal
+                    .stop(Color::srgba(0.28, 0.82, 0.8, 1.0), 0.85)   // Turquoise
+                    .stop(Color::srgba(0.5, 1.0, 0.83, 1.0), 1.0)     // Aquamarine
                     .oklab()
                     .build()
             },
@@ -349,11 +349,11 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::solid("Rose Gold", "Warm metallic pink-gold", Color::WHITE)
             .category("Metal")
             .with_simple_gradient(
-                Color::new(0.95, 0.82, 0.78, 1.0),
-                Color::new(0.78, 0.62, 0.58, 1.0),
+                Color::srgba(0.95, 0.82, 0.78, 1.0),
+                Color::srgba(0.78, 0.62, 0.58, 1.0),
             )
-            .with_border(0.5, Color::new(0.6, 0.45, 0.4, 0.4))
-            .with_shadow(10.0, Color::new(0.4, 0.2, 0.15, 0.3), 0.0, 4.0),
+            .with_border(0.5, Color::srgba(0.6, 0.45, 0.4, 0.4))
+            .with_shadow(10.0, Color::srgba(0.4, 0.2, 0.15, 0.3), 0.0, 4.0),
 
         // =====================================================================
         // ROW 3: Radial Gradients
@@ -366,9 +366,9 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                 Gradient::radial()
                     .center(0.5, 0.3) // Offset upward
                     .radius(0.6, 0.8) // Elliptical
-                    .stop(Color::new(1.0, 1.0, 1.0, 0.5), 0.0)
-                    .stop(Color::new(1.0, 1.0, 1.0, 0.15), 0.5)
-                    .stop(Color::new(0.1, 0.1, 0.15, 1.0), 1.0)
+                    .stop(Color::srgba(1.0, 1.0, 1.0, 0.5), 0.0)
+                    .stop(Color::srgba(1.0, 1.0, 1.0, 0.15), 0.5)
+                    .stop(Color::srgba(0.1, 0.1, 0.15, 1.0), 1.0)
                     .build()
             },
         )
@@ -381,16 +381,16 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                 Gradient::radial()
                     .center(0.3, 0.3) // Off-center highlight
                     .radius(0.8, 0.8)
-                    .stop(Color::new(0.25, 0.41, 0.88, 1.0), 0.0)   // Royal blue
-                    .stop(Color::new(0.12, 0.23, 0.54, 1.0), 0.5)   // Deep blue
-                    .stop(Color::new(0.06, 0.09, 0.16, 1.0), 1.0)   // Near black
+                    .stop(Color::srgba(0.25, 0.41, 0.88, 1.0), 0.0)   // Royal blue
+                    .stop(Color::srgba(0.12, 0.23, 0.54, 1.0), 0.5)   // Deep blue
+                    .stop(Color::srgba(0.06, 0.09, 0.16, 1.0), 1.0)   // Near black
                     .oklab()
                     .build()
             },
         )
         .category("Radial")
-        .with_border(0.5, Color::new(0.5, 0.6, 0.9, 0.5))
-        .with_shadow(12.0, Color::new(0.2, 0.3, 0.6, 0.4), 0.0, 4.0),
+        .with_border(0.5, Color::srgba(0.5, 0.6, 0.9, 0.5))
+        .with_shadow(12.0, Color::srgba(0.2, 0.3, 0.6, 0.4), 0.0, 4.0),
         MaterialDef::gradient_card(
             "Fire",
             "Radial from white-hot core",
@@ -399,17 +399,17 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                 Gradient::radial()
                     .center(0.5, 1.0) // Bottom center
                     .radius(0.8, 1.2)
-                    .stop(Color::new(1.0, 1.0, 1.0, 1.0), 0.0)      // White hot
-                    .stop(Color::new(1.0, 1.0, 0.0, 1.0), 0.15)     // Yellow
-                    .stop(Color::new(1.0, 0.65, 0.0, 1.0), 0.35)    // Orange
-                    .stop(Color::new(1.0, 0.27, 0.0, 1.0), 0.55)    // Red-orange
-                    .stop(Color::new(0.55, 0.0, 0.0, 1.0), 0.75)    // Dark red
-                    .stop(Color::new(0.0, 0.0, 0.0, 0.0), 1.0)      // Transparent
+                    .stop(Color::srgba(1.0, 1.0, 1.0, 1.0), 0.0)      // White hot
+                    .stop(Color::srgba(1.0, 1.0, 0.0, 1.0), 0.15)     // Yellow
+                    .stop(Color::srgba(1.0, 0.65, 0.0, 1.0), 0.35)    // Orange
+                    .stop(Color::srgba(1.0, 0.27, 0.0, 1.0), 0.55)    // Red-orange
+                    .stop(Color::srgba(0.55, 0.0, 0.0, 1.0), 0.75)    // Dark red
+                    .stop(Color::srgba(0.0, 0.0, 0.0, 0.0), 1.0)      // Transparent
                     .build()
             },
         )
         .category("Radial")
-        .with_shadow(16.0, Color::new(1.0, 0.27, 0.0, 0.4), 0.0, -4.0),
+        .with_shadow(16.0, Color::srgba(1.0, 0.27, 0.0, 0.4), 0.0, -4.0),
         MaterialDef::gradient_card(
             "Vignette",
             "Darkening from center to edges",
@@ -418,18 +418,18 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                 Gradient::radial()
                     .center(0.5, 0.5)
                     .radius(0.7, 0.7)
-                    .stop(Color::new(0.2, 0.2, 0.25, 1.0), 0.0)     // Lighter center
-                    .stop(Color::new(0.05, 0.05, 0.08, 1.0), 1.0)   // Dark edges
+                    .stop(Color::srgba(0.2, 0.2, 0.25, 1.0), 0.0)     // Lighter center
+                    .stop(Color::srgba(0.05, 0.05, 0.08, 1.0), 1.0)   // Dark edges
                     .build()
             },
         )
         .category("Radial")
-        .with_border(0.5, Color::new(0.3, 0.3, 0.35, 0.3)),
+        .with_border(0.5, Color::srgba(0.3, 0.3, 0.35, 0.3)),
         MaterialDef::solid("Titanium", "Subtle warm-gray metal", Color::WHITE)
             .category("Metal")
             .with_simple_gradient(
-                Color::new(0.68, 0.66, 0.64, 1.0),
-                Color::new(0.52, 0.50, 0.48, 1.0),
+                Color::srgba(0.68, 0.66, 0.64, 1.0),
+                Color::srgba(0.52, 0.50, 0.48, 1.0),
             )
             .with_shadow(8.0, Color::BLACK.with_alpha(0.2), 0.0, 4.0),
 
@@ -443,13 +443,13 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             || {
                 Gradient::conic()
                     .center(0.5, 0.5)
-                    .stop(Color::new(1.0, 0.0, 0.0, 1.0), 0.0)      // Red
-                    .stop(Color::new(1.0, 1.0, 0.0, 1.0), 0.166)    // Yellow
-                    .stop(Color::new(0.0, 1.0, 0.0, 1.0), 0.333)    // Green
-                    .stop(Color::new(0.0, 1.0, 1.0, 1.0), 0.5)      // Cyan
-                    .stop(Color::new(0.0, 0.0, 1.0, 1.0), 0.666)    // Blue
-                    .stop(Color::new(1.0, 0.0, 1.0, 1.0), 0.833)    // Magenta
-                    .stop(Color::new(1.0, 0.0, 0.0, 1.0), 1.0)      // Red again
+                    .stop(Color::srgba(1.0, 0.0, 0.0, 1.0), 0.0)      // Red
+                    .stop(Color::srgba(1.0, 1.0, 0.0, 1.0), 0.166)    // Yellow
+                    .stop(Color::srgba(0.0, 1.0, 0.0, 1.0), 0.333)    // Green
+                    .stop(Color::srgba(0.0, 1.0, 1.0, 1.0), 0.5)      // Cyan
+                    .stop(Color::srgba(0.0, 0.0, 1.0, 1.0), 0.666)    // Blue
+                    .stop(Color::srgba(1.0, 0.0, 1.0, 1.0), 0.833)    // Magenta
+                    .stop(Color::srgba(1.0, 0.0, 0.0, 1.0), 1.0)      // Red again
                     .oklab()
                     .build()
             },
@@ -458,44 +458,44 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::glass("Force Field", "Energy shield with distortion", BackdropConfig {
             blur_radius: 6.0,
             vibrancy: 1.2,
-            tint: Color::new(0.0, 0.0, 0.0, 0.0),
+            tint: Color::srgba(0.0, 0.0, 0.0, 0.0),
             ..Default::default()
         })
         .category("Effect")
         .with_simple_gradient(
-            Color::new(0.2, 0.6, 1.0, 0.2),
-            Color::new(0.6, 0.2, 1.0, 0.1),
+            Color::srgba(0.2, 0.6, 1.0, 0.2),
+            Color::srgba(0.6, 0.2, 1.0, 0.1),
         )
-        .with_border(2.0, Color::new(0.4, 0.7, 1.0, 0.6))
+        .with_border(2.0, Color::srgba(0.4, 0.7, 1.0, 0.6))
         .with_distortion(1.5),
         MaterialDef::glass("Underwater", "View through water", BackdropConfig {
             blur_radius: 12.0,
             vibrancy: 1.2,
-            tint: Color::new(0.1, 0.3, 0.5, 0.5),
+            tint: Color::srgba(0.1, 0.3, 0.5, 0.5),
             ..Default::default()
         })
         .category("Effect")
         .with_simple_gradient(
-            Color::new(0.2, 0.5, 0.7, 0.15),
-            Color::new(0.1, 0.3, 0.5, 0.25),
+            Color::srgba(0.2, 0.5, 0.7, 0.15),
+            Color::srgba(0.1, 0.3, 0.5, 0.25),
         )
         .with_distortion(3.0),
         MaterialDef::solid("Sketchy Card", "Hand-drawn with wobbly edges", Color::WHITE)
             .category("Stylized")
             .with_simple_gradient(
-                Color::new(0.98, 0.97, 0.95, 1.0),
-                Color::new(0.95, 0.94, 0.92, 1.0),
+                Color::srgba(0.98, 0.97, 0.95, 1.0),
+                Color::srgba(0.95, 0.94, 0.92, 1.0),
             )
-            .with_border(2.5, Color::new(0.2, 0.2, 0.2, 0.8))
+            .with_border(2.5, Color::srgba(0.2, 0.2, 0.2, 0.8))
             .with_distortion(15.0),
         MaterialDef::solid("Skewed Button", "Slanted for gaming UIs", Color::WHITE)
             .category("Stylized")
             .with_simple_gradient(
-                Color::new(0.0, 0.7, 0.9, 1.0),
-                Color::new(0.0, 0.5, 0.7, 1.0),
+                Color::srgba(0.0, 0.7, 0.9, 1.0),
+                Color::srgba(0.0, 0.5, 0.7, 1.0),
             )
-            .with_border(2.0, Color::new(0.3, 0.9, 1.0, 0.8))
-            .with_shadow(12.0, Color::new(0.0, 0.6, 0.8, 0.4), 4.0, 4.0)
+            .with_border(2.0, Color::srgba(0.3, 0.9, 1.0, 0.8))
+            .with_shadow(12.0, Color::srgba(0.0, 0.6, 0.8, 0.4), 4.0, 4.0)
             .with_skew(0.2, 0.0),
 
         // =====================================================================
@@ -504,36 +504,36 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::solid("Obsidian", "Deep black with subtle reflections", Color::WHITE)
             .category("Premium")
             .with_simple_gradient(
-                Color::new(0.15, 0.15, 0.18, 1.0),
-                Color::new(0.04, 0.04, 0.05, 1.0),
+                Color::srgba(0.15, 0.15, 0.18, 1.0),
+                Color::srgba(0.04, 0.04, 0.05, 1.0),
             )
-            .with_border(0.5, Color::new(0.3, 0.3, 0.35, 0.4))
-            .with_shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.6), 0.0, 8.0),
+            .with_border(0.5, Color::srgba(0.3, 0.3, 0.35, 0.4))
+            .with_shadow(16.0, Color::srgba(0.0, 0.0, 0.0, 0.6), 0.0, 8.0),
         MaterialDef::gradient_card(
             "Pearl",
             "Iridescent white color shift",
             "Linear (Oklab)",
             || {
                 Gradient::linear(135.0)
-                    .stop(Color::new(0.98, 0.96, 0.94, 1.0), 0.0)
-                    .stop(Color::new(0.95, 0.92, 0.96, 1.0), 0.3)
-                    .stop(Color::new(0.92, 0.95, 0.98, 1.0), 0.6)
-                    .stop(Color::new(0.96, 0.94, 0.92, 1.0), 1.0)
+                    .stop(Color::srgba(0.98, 0.96, 0.94, 1.0), 0.0)
+                    .stop(Color::srgba(0.95, 0.92, 0.96, 1.0), 0.3)
+                    .stop(Color::srgba(0.92, 0.95, 0.98, 1.0), 0.6)
+                    .stop(Color::srgba(0.96, 0.94, 0.92, 1.0), 1.0)
                     .oklab()
                     .build()
             },
         )
         .category("Premium")
         .with_border(0.5, Color::WHITE.with_alpha(0.6))
-        .with_shadow(12.0, Color::new(0.9, 0.85, 0.9, 0.3), 0.0, 4.0),
+        .with_shadow(12.0, Color::srgba(0.9, 0.85, 0.9, 0.3), 0.0, 4.0),
         MaterialDef::solid("Elevated Card", "Clean white with subtle shadow", Color::WHITE)
             .category("Card")
             .with_simple_gradient(
-                Color::new(1.0, 1.0, 1.0, 1.0),
-                Color::new(0.98, 0.98, 0.99, 1.0),
+                Color::srgba(1.0, 1.0, 1.0, 1.0),
+                Color::srgba(0.98, 0.98, 0.99, 1.0),
             )
-            .with_border(0.5, Color::new(0.0, 0.0, 0.0, 0.08))
-            .with_shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.12), 0.0, 4.0),
+            .with_border(0.5, Color::srgba(0.0, 0.0, 0.0, 0.08))
+            .with_shadow(8.0, Color::srgba(0.0, 0.0, 0.0, 0.12), 0.0, 4.0),
         MaterialDef::glass("Game HUD", "Temporal smoothing for games",
             BackdropConfig::game_hud()
         )
@@ -546,14 +546,14 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::glass("Frosted Ice", "Frozen window effect", BackdropConfig {
             blur_radius: 30.0,
             vibrancy: 0.9,
-            tint: Color::new(0.85, 0.92, 0.98, 0.7),
+            tint: Color::srgba(0.85, 0.92, 0.98, 0.7),
             noise_intensity: 0.04,
             ..Default::default()
         })
         .category("Effect")
         .with_simple_gradient(
-            Color::new(0.9, 0.95, 1.0, 0.25),
-            Color::new(0.8, 0.9, 0.95, 0.15),
+            Color::srgba(0.9, 0.95, 1.0, 0.25),
+            Color::srgba(0.8, 0.9, 0.95, 0.15),
         )
         .with_border(1.0, Color::WHITE.with_alpha(0.5)),
     ]
@@ -833,7 +833,7 @@ fn create_all_cards(
             Quad::new()
                 .at(card_x + 8.0 + label_x_offset, card_y + card_h - 36.0)
                 .size(label_w, 28.0)
-                .color(Color::new(0.0, 0.0, 0.0, 0.4))
+                .color(Color::srgba(0.0, 0.0, 0.0, 0.4))
                 .corner_radii([6.0; 4]),
         );
     }
@@ -880,11 +880,11 @@ impl ApplicationHandler for MaterialGalleryApp {
             .expect("compositor initialized")
             .add(
                 Gradient::linear(135.0)
-                    .stop(Color::new(0.12, 0.08, 0.22, 1.0), 0.0)
-                    .stop(Color::new(0.18, 0.06, 0.28, 1.0), 0.25)
-                    .stop(Color::new(0.08, 0.14, 0.26, 1.0), 0.55)
-                    .stop(Color::new(0.04, 0.10, 0.18, 1.0), 0.8)
-                    .stop(Color::new(0.02, 0.06, 0.12, 1.0), 1.0)
+                    .stop(Color::srgba(0.12, 0.08, 0.22, 1.0), 0.0)
+                    .stop(Color::srgba(0.18, 0.06, 0.28, 1.0), 0.25)
+                    .stop(Color::srgba(0.08, 0.14, 0.26, 1.0), 0.55)
+                    .stop(Color::srgba(0.04, 0.10, 0.18, 1.0), 0.8)
+                    .stop(Color::srgba(0.02, 0.06, 0.12, 1.0), 1.0)
                     .oklab()
                     .build(),
             );
@@ -901,8 +901,8 @@ impl ApplicationHandler for MaterialGalleryApp {
             .expect("compositor initialized")
             .get_or_insert(
                 Material::new()
-                    .border(2.0, Color::new(0.4, 0.9, 1.0, 0.9))
-                    .shadow(12.0, Color::new(0.2, 0.8, 1.0, 0.5), [0.0, 0.0])
+                    .border(2.0, Color::srgba(0.4, 0.9, 1.0, 0.9))
+                    .shadow(12.0, Color::srgba(0.2, 0.8, 1.0, 0.5), [0.0, 0.0])
                     .build(),
             );
         self.hover_border_material_id = Some(hover_border_id);
@@ -913,8 +913,8 @@ impl ApplicationHandler for MaterialGalleryApp {
             .expect("compositor initialized")
             .get_or_insert(
                 Material::new()
-                    .border(3.0, Color::new(1.0, 0.4, 0.8, 1.0))
-                    .shadow(16.0, Color::new(1.0, 0.3, 0.7, 0.6), [0.0, 0.0])
+                    .border(3.0, Color::srgba(1.0, 0.4, 0.8, 1.0))
+                    .shadow(16.0, Color::srgba(1.0, 0.3, 0.7, 0.6), [0.0, 0.0])
                     .build(),
             );
         self.selected_border_material_id = Some(selected_border_id);
@@ -1093,7 +1093,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                     .text("Hover to highlight \u{2022} Click to select \u{2022} Arrow keys to navigate")
                     .at(GRID_MARGIN_X, 58.0)
                     .size(14.0)
-                    .color(Color::new(1.0, 1.0, 1.0, 0.5))
+                    .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
                     .queue();
 
                 let fps_text = format!("{:.0} FPS", avg_fps);
@@ -1101,7 +1101,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                     .text(&fps_text)
                     .at(width - 80.0, 28.0)
                     .size(14.0)
-                    .color(Color::new(0.6, 0.8, 1.0, 0.8))
+                    .color(Color::srgba(0.6, 0.8, 1.0, 0.8))
                     .queue();
 
                 for (x, y, label_offset, name) in &card_positions {

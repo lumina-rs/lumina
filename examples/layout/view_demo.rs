@@ -159,27 +159,27 @@ struct Theme {
 impl Theme {
     fn dark() -> Self {
         Self {
-            bg: Color::new(0.07, 0.07, 0.10, 1.0),
-            card: Color::new(0.12, 0.12, 0.16, 1.0),
-            card_hover: Color::new(0.15, 0.15, 0.19, 1.0),
-            text: Color::new(0.95, 0.95, 0.97, 1.0),
-            text_dim: Color::new(0.55, 0.55, 0.62, 1.0),
-            accent: Color::new(0.35, 0.55, 0.95, 1.0),
-            success: Color::new(0.30, 0.75, 0.45, 1.0),
-            border: Color::new(0.25, 0.25, 0.30, 1.0),
+            bg: Color::srgba(0.07, 0.07, 0.10, 1.0),
+            card: Color::srgba(0.12, 0.12, 0.16, 1.0),
+            card_hover: Color::srgba(0.15, 0.15, 0.19, 1.0),
+            text: Color::srgba(0.95, 0.95, 0.97, 1.0),
+            text_dim: Color::srgba(0.55, 0.55, 0.62, 1.0),
+            accent: Color::srgba(0.35, 0.55, 0.95, 1.0),
+            success: Color::srgba(0.30, 0.75, 0.45, 1.0),
+            border: Color::srgba(0.25, 0.25, 0.30, 1.0),
         }
     }
 
     fn light() -> Self {
         Self {
-            bg: Color::new(0.96, 0.96, 0.98, 1.0),
-            card: Color::new(1.0, 1.0, 1.0, 1.0),
-            card_hover: Color::new(0.97, 0.97, 0.99, 1.0),
-            text: Color::new(0.10, 0.10, 0.12, 1.0),
-            text_dim: Color::new(0.50, 0.50, 0.55, 1.0),
-            accent: Color::new(0.25, 0.45, 0.85, 1.0),
-            success: Color::new(0.20, 0.65, 0.35, 1.0),
-            border: Color::new(0.82, 0.82, 0.85, 1.0),
+            bg: Color::srgba(0.96, 0.96, 0.98, 1.0),
+            card: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            card_hover: Color::srgba(0.97, 0.97, 0.99, 1.0),
+            text: Color::srgba(0.10, 0.10, 0.12, 1.0),
+            text_dim: Color::srgba(0.50, 0.50, 0.55, 1.0),
+            accent: Color::srgba(0.25, 0.45, 0.85, 1.0),
+            success: Color::srgba(0.20, 0.65, 0.35, 1.0),
+            border: Color::srgba(0.82, 0.82, 0.85, 1.0),
         }
     }
 }
@@ -227,7 +227,7 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
                 .align(AlignItems::Center)
                 .justify(JustifyContent::SpaceBetween)
                 .padding_edges(0.0, PADDING, 0.0, PADDING)
-                .shadow(4.0, Color::new(0.0, 0.0, 0.0, 0.15), [0.0, 2.0])
+                .shadow(4.0, Color::srgba(0.0, 0.0, 0.0, 0.15), [0.0, 2.0])
         })
         // Title
         .child(
@@ -307,7 +307,7 @@ fn build_task_card(
                 .cursor(CursorStyle::Pointer)
                 .shadow(
                     shadow_size,
-                    Color::new(0.0, 0.0, 0.0, 0.12),
+                    Color::srgba(0.0, 0.0, 0.0, 0.12),
                     [0.0, shadow_offset],
                 );
 

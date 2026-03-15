@@ -114,7 +114,7 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
                     .text("! This is a ")
                     .italic("rich text")
                     .text(" demo with ")
-                    .colored("colored", Color::new(0.4, 0.7, 1.0, 1.0))
+                    .colored("colored", Color::srgba(0.4, 0.7, 1.0, 1.0))
                     .text(" spans.\n\n")
                     .text("You can combine ")
                     .push(TextSpan::new("bold and italic").style(
@@ -122,7 +122,7 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
                     ))
                     .text(" together, or use ")
                     .push(TextSpan::new("custom colors").style(
-                        SpanStyle::new().color(Color::new(1.0, 0.5, 0.3, 1.0))
+                        SpanStyle::new().color(Color::srgba(1.0, 0.5, 0.3, 1.0))
                     ))
                     .text(" for emphasis.\n\n")
                     .text("The text cursor and selection work across all styled spans.")
@@ -138,16 +138,16 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
             "Code Sample - Syntax-highlighted code",
             TextSample::Rich(
                 RichText::new()
-                    .colored("fn ", Color::new(0.8, 0.5, 0.8, 1.0))
-                    .colored("main", Color::new(0.4, 0.7, 1.0, 1.0))
+                    .colored("fn ", Color::srgba(0.8, 0.5, 0.8, 1.0))
+                    .colored("main", Color::srgba(0.4, 0.7, 1.0, 1.0))
                     .text("() {\n    ")
-                    .colored("let ", Color::new(0.8, 0.5, 0.8, 1.0))
+                    .colored("let ", Color::srgba(0.8, 0.5, 0.8, 1.0))
                     .text("message = ")
-                    .colored("\"Hello, World!\"", Color::new(0.6, 0.9, 0.6, 1.0))
+                    .colored("\"Hello, World!\"", Color::srgba(0.6, 0.9, 0.6, 1.0))
                     .text(";\n    ")
-                    .colored("println!", Color::new(0.4, 0.7, 1.0, 1.0))
+                    .colored("println!", Color::srgba(0.4, 0.7, 1.0, 1.0))
                     .text("(")
-                    .colored("\"{message}\"", Color::new(0.6, 0.9, 0.6, 1.0))
+                    .colored("\"{message}\"", Color::srgba(0.6, 0.9, 0.6, 1.0))
                     .text(");\n}")
             ),
         ),
@@ -413,7 +413,7 @@ fn build_ui(state: &EditorState, w: f32, _h: f32) -> View {
                     View::new()
                         .text("Native-quality text editing with hit-testing, selection, and rich text")
                         .font_size(14.0)
-                        .text_color(Color::new(0.7, 0.7, 0.8, 1.0)),
+                        .text_color(Color::srgba(0.7, 0.7, 0.8, 1.0)),
                 ),
         )
         // Sample title
@@ -421,14 +421,14 @@ fn build_ui(state: &EditorState, w: f32, _h: f32) -> View {
             View::new()
                 .text(state.current_title())
                 .font_size(16.0)
-                .text_color(Color::new(0.5, 0.8, 1.0, 1.0)),
+                .text_color(Color::srgba(0.5, 0.8, 1.0, 1.0)),
         )
         // Instructions
         .child(
             View::new()
                 .text("Press TAB to cycle samples | Click/drag to select | Double-click for word | Triple-click for line")
                 .font_size(12.0)
-                .text_color(Color::new(0.5, 0.5, 0.6, 1.0)),
+                .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
         )
 }
 
@@ -436,9 +436,9 @@ fn build_text_area_background() -> Quad {
     Quad::new()
         .at(TEXT_AREA_X - 20.0, TEXT_AREA_Y - 20.0)
         .size(TEXT_AREA_WIDTH + 40.0, TEXT_AREA_HEIGHT + 40.0)
-        .color(Color::new(0.12, 0.12, 0.16, 1.0))
+        .color(Color::srgba(0.12, 0.12, 0.16, 1.0))
         .corner_radius(12.0)
-        .border(1.0, Color::new(0.25, 0.25, 0.3, 1.0))
+        .border(1.0, Color::srgba(0.25, 0.25, 0.3, 1.0))
 }
 
 fn build_selection_quads(selection_rects: &[(f32, f32, f32, f32)]) -> Vec<Quad> {
@@ -448,7 +448,7 @@ fn build_selection_quads(selection_rects: &[(f32, f32, f32, f32)]) -> Vec<Quad> 
             Quad::new()
                 .at(TEXT_AREA_X + x, TEXT_AREA_Y + y)
                 .size(*w, *h)
-                .color(Color::new(0.3, 0.5, 0.8, 0.4))
+                .color(Color::srgba(0.3, 0.5, 0.8, 0.4))
         })
         .collect()
 }
@@ -460,7 +460,7 @@ fn build_cursor_quad(cursor_pos: Option<(f32, f32, f32)>, time: f32) -> Option<Q
         Quad::new()
             .at(TEXT_AREA_X + x, TEXT_AREA_Y + y)
             .size(2.0, height)
-            .color(Color::new(0.4, 0.8, 1.0, alpha))
+            .color(Color::srgba(0.4, 0.8, 1.0, alpha))
     })
 }
 
@@ -520,7 +520,7 @@ fn build_selection_quads_clipped(
                     Quad::new()
                         .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
                         .size(cw, ch)
-                        .color(Color::new(0.3, 0.5, 0.8, 0.4))
+                        .color(Color::srgba(0.3, 0.5, 0.8, 0.4))
                 })
         })
         .collect()
@@ -540,7 +540,7 @@ fn build_cursor_quad_clipped(
                 Quad::new()
                     .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
                     .size(cw, ch)
-                    .color(Color::new(0.4, 0.8, 1.0, alpha))
+                    .color(Color::srgba(0.4, 0.8, 1.0, alpha))
             })
     })
 }
@@ -567,7 +567,7 @@ fn build_scroll_indicator(scroll_offset: f32, content_height: f32) -> Option<Qua
                 TEXT_AREA_Y + thumb_y,
             )
             .size(scrollbar_width, thumb_height)
-            .color(Color::new(0.4, 0.4, 0.5, 0.6))
+            .color(Color::srgba(0.4, 0.4, 0.5, 0.6))
             .corner_radius(scrollbar_width / 2.0),
     )
 }
@@ -587,13 +587,13 @@ fn build_file_path_display(path: &str, truncated: &str, w: f32) -> View {
                     View::new()
                         .text("Original path:")
                         .font_size(12.0)
-                        .text_color(Color::new(0.5, 0.5, 0.6, 1.0)),
+                        .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
                 )
                 .child(
                     View::new()
                         .text(path)
                         .font_size(14.0)
-                        .text_color(Color::new(0.8, 0.8, 0.9, 1.0)),
+                        .text_color(Color::srgba(0.8, 0.8, 0.9, 1.0)),
                 ),
         )
         .child(
@@ -603,13 +603,13 @@ fn build_file_path_display(path: &str, truncated: &str, w: f32) -> View {
                     View::new()
                         .text("Middle-truncated (fits in 400px):")
                         .font_size(12.0)
-                        .text_color(Color::new(0.5, 0.5, 0.6, 1.0)),
+                        .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
                 )
                 .child(
                     View::new()
                         .text(truncated)
                         .font_size(14.0)
-                        .text_color(Color::new(0.6, 0.9, 0.6, 1.0)),
+                        .text_color(Color::srgba(0.6, 0.9, 0.6, 1.0)),
                 ),
         )
 }
@@ -651,19 +651,19 @@ fn build_stats_view(state: &EditorState) -> View {
             View::new()
                 .text(&selection_info)
                 .font_size(12.0)
-                .text_color(Color::new(0.5, 0.5, 0.6, 1.0)),
+                .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
         )
         .child(
             View::new()
                 .text(format!("Text length: {} bytes", state.plain_text.len()))
                 .font_size(12.0)
-                .text_color(Color::new(0.5, 0.5, 0.6, 1.0)),
+                .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
         )
         .child(
             View::new()
                 .text(&undo_status)
                 .font_size(12.0)
-                .text_color(Color::new(0.6, 0.7, 0.9, 1.0)),
+                .text_color(Color::srgba(0.6, 0.7, 0.9, 1.0)),
         )
 }
 
@@ -872,8 +872,8 @@ impl App {
                 .at(0.0, 0.0)
                 .size(w, h)
                 .gradient(
-                    Color::new(0.06, 0.06, 0.1, 1.0),
-                    Color::new(0.1, 0.08, 0.12, 1.0),
+                    Color::srgba(0.06, 0.06, 0.1, 1.0),
+                    Color::srgba(0.1, 0.08, 0.12, 1.0),
                 )
                 .gradient_angle_degrees(135.0),
         ];
@@ -922,7 +922,7 @@ impl App {
                     .size(16.0)
                     .line_height(24.0)
                     .max_width(TEXT_AREA_WIDTH)
-                    .color(Color::new(0.9, 0.9, 0.95, 1.0))
+                    .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
                     .queue();
             }
             TextSample::FilePath(path) => {
@@ -1014,7 +1014,7 @@ impl App {
                     .size(16.0)
                     .line_height(24.0)
                     .max_width(TEXT_AREA_WIDTH - 20.0)
-                    .color(Color::new(0.9, 0.9, 0.95, 1.0))
+                    .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
                     .clip_bounds(TEXT_AREA_X, TEXT_AREA_Y, TEXT_AREA_WIDTH, TEXT_AREA_HEIGHT)
                     .queue();
             }
@@ -1062,7 +1062,7 @@ impl App {
                     Quad::new()
                         .at(pill_x, pill_y)
                         .size(pill_width, pill_height)
-                        .color(Color::new(0.2, 0.6, 0.4, alpha * 0.9))
+                        .color(Color::srgba(0.2, 0.6, 0.4, alpha * 0.9))
                         .corner_radius(pill_height / 2.0),
                 );
 
@@ -1071,7 +1071,7 @@ impl App {
                     .at(pill_x + pill_width / 2.0 - 25.0, pill_y + 10.0)
                     .size(14.0)
                     .line_height(18.0)
-                    .color(Color::new(1.0, 1.0, 1.0, alpha))
+                    .color(Color::srgba(1.0, 1.0, 1.0, alpha))
                     .queue();
             } else {
                 // Clear the message after it's faded out

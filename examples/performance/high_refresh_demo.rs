@@ -220,10 +220,10 @@ impl HighRefreshApp {
             let base_instance = Quad::new()
                 .at(0.0, 0.0)
                 .size(ball.radius * 2.0, ball.radius * 2.0)
-                .color(Color::new(ball.color[0], ball.color[1], ball.color[2], ball.color[3]))
+                .color(Color::srgba(ball.color[0], ball.color[1], ball.color[2], ball.color[3]))
                 .corner_radii([ball.radius, ball.radius, ball.radius, ball.radius])
-                .border(2.0, Color::new(1.0, 1.0, 1.0, 0.3))
-                .shadow(8.0, Color::new(0.0, 0.0, 0.0, 0.4), [3.0, 4.0])
+                .border(2.0, Color::srgba(1.0, 1.0, 1.0, 0.3))
+                .shadow(8.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [3.0, 4.0])
                 .to_instance(compositor);
 
             interpolated_state.push(base_instance, initial_state);
@@ -357,19 +357,19 @@ impl HighRefreshApp {
         let damage_text = format!("[D] Damage viz: {}", if self.show_damage { "ON" } else { "OFF" });
 
         let mode_color = match self.presentation_mode_index {
-            1 => Color::new(0.2, 1.0, 0.2, 1.0), // Mailbox - green
-            2 => Color::new(1.0, 0.8, 0.2, 1.0), // Immediate - yellow
-            _ => Color::new(0.8, 0.8, 0.8, 1.0), // Others - gray
+            1 => Color::srgba(0.2, 1.0, 0.2, 1.0), // Mailbox - green
+            2 => Color::srgba(1.0, 0.8, 0.2, 1.0), // Immediate - yellow
+            _ => Color::srgba(0.8, 0.8, 0.8, 1.0), // Others - gray
         };
         let interp_color = if self.interpolation_enabled {
-            Color::new(0.2, 1.0, 0.2, 1.0) // Green when ON
+            Color::srgba(0.2, 1.0, 0.2, 1.0) // Green when ON
         } else {
-            Color::new(1.0, 0.3, 0.3, 1.0) // Red when OFF
+            Color::srgba(1.0, 0.3, 0.3, 1.0) // Red when OFF
         };
         let damage_viz_color = if self.show_damage {
-            Color::new(1.0, 0.5, 0.5, 1.0) // Reddish when showing
+            Color::srgba(1.0, 0.5, 0.5, 1.0) // Reddish when showing
         } else {
-            Color::new(0.6, 0.6, 0.6, 1.0) // Gray when off
+            Color::srgba(0.6, 0.6, 0.6, 1.0) // Gray when off
         };
 
         // Get gpu and compositor references for rendering
@@ -382,7 +382,7 @@ impl HighRefreshApp {
                 Quad::new()
                     .at(damage.x as f32, damage.y as f32)
                     .size(damage.width as f32, damage.height as f32)
-                    .color(Color::new(1.0, 0.0, 0.0, 0.1))
+                    .color(Color::srgba(1.0, 0.0, 0.0, 0.1))
                     .to_instance(compositor)
             );
         }
@@ -392,7 +392,7 @@ impl HighRefreshApp {
             Quad::new()
                 .at(10.0, 10.0)
                 .size(320.0, 140.0)
-                .color(Color::new(0.0, 0.0, 0.0, 0.7))
+                .color(Color::srgba(0.0, 0.0, 0.0, 0.7))
                 .corner_radius(8.0)
                 .to_instance(compositor)
         );
@@ -405,10 +405,10 @@ impl HighRefreshApp {
         compositor.text("High-Refresh Demo").at(text_x, text_y).size(16.0).color(Color::WHITE).queue();
         text_y += line_height + 4.0;
 
-        compositor.text(&fps_text).at(text_x, text_y).size(14.0).color(Color::new(0.5, 1.0, 0.5, 1.0)).queue();
+        compositor.text(&fps_text).at(text_x, text_y).size(14.0).color(Color::srgba(0.5, 1.0, 0.5, 1.0)).queue();
         text_y += line_height;
 
-        compositor.text(&tps_text).at(text_x, text_y).size(14.0).color(Color::new(0.5, 0.8, 1.0, 1.0)).queue();
+        compositor.text(&tps_text).at(text_x, text_y).size(14.0).color(Color::srgba(0.5, 0.8, 1.0, 1.0)).queue();
         text_y += line_height;
 
         compositor.text(&mode_text).at(text_x, text_y).size(14.0).color(mode_color).queue();

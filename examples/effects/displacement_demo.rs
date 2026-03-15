@@ -128,35 +128,35 @@ fn create_displacement_configs() -> Vec<DisplacementConfig> {
             shape: DisplacementShape::ConvexLens,
             strength: 0.3,
             ior: 1.5,
-            color: Color::new(0.3, 0.6, 1.0, 0.3),
+            color: Color::srgba(0.3, 0.6, 1.0, 0.3),
         },
         DisplacementConfig {
             title: "Concave Lens",
             shape: DisplacementShape::ConcaveLens,
             strength: 0.3,
             ior: 1.5,
-            color: Color::new(1.0, 0.5, 0.3, 0.3),
+            color: Color::srgba(1.0, 0.5, 0.3, 0.3),
         },
         DisplacementConfig {
             title: "Ripple",
             shape: DisplacementShape::Ripple,
             strength: 0.1,
             ior: 2.0, // wave frequency
-            color: Color::new(0.2, 0.7, 0.9, 0.3),
+            color: Color::srgba(0.2, 0.7, 0.9, 0.3),
         },
         DisplacementConfig {
             title: "Heat Haze",
             shape: DisplacementShape::HeatHaze,
             strength: 0.05,
             ior: 1.5, // noise scale
-            color: Color::new(1.0, 0.6, 0.2, 0.3),
+            color: Color::srgba(1.0, 0.6, 0.2, 0.3),
         },
         DisplacementConfig {
             title: "Swirl",
             shape: DisplacementShape::Swirl,
             strength: 0.8,
             ior: 2.0, // falloff
-            color: Color::new(0.6, 0.3, 0.9, 0.3),
+            color: Color::srgba(0.6, 0.3, 0.9, 0.3),
         },
     ]
 }
@@ -243,16 +243,16 @@ impl App {
             Quad::new()
                 .at(0.0, 0.0)
                 .size(w, h)
-                .color(Color::new(0.08, 0.08, 0.12, 1.0)),
+                .color(Color::srgba(0.08, 0.08, 0.12, 1.0)),
         );
 
         // Vertical stripes
         for i in 0..45 {
             let x = i as f32 * 20.0;
             let color = if i % 2 == 0 {
-                Color::new(0.3, 0.5, 0.8, 1.0)
+                Color::srgba(0.3, 0.5, 0.8, 1.0)
             } else {
-                Color::new(0.8, 0.5, 0.3, 1.0)
+                Color::srgba(0.8, 0.5, 0.3, 1.0)
             };
             quads.push(
                 Quad::new()
@@ -266,9 +266,9 @@ impl App {
         for i in 0..30 {
             let y = i as f32 * 20.0;
             let color = if i % 2 == 0 {
-                Color::new(0.2, 0.7, 0.3, 0.4)
+                Color::srgba(0.2, 0.7, 0.3, 0.4)
             } else {
-                Color::new(0.7, 0.2, 0.6, 0.4)
+                Color::srgba(0.7, 0.2, 0.6, 0.4)
             };
             quads.push(
                 Quad::new()

@@ -271,7 +271,7 @@ mod tests {
 
     fn create_test_tree() -> ViewTree {
         let grandchild = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+            s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
             s.width = 20.0.into();
             s.height = 20.0.into();
             s
@@ -279,7 +279,7 @@ mod tests {
 
         let child = View::new()
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0);
+                s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
                 s.width = 50.0.into();
                 s.height = 50.0.into();
                 s.padding = [5.0, 5.0, 5.0, 5.0];
@@ -290,7 +290,7 @@ mod tests {
 
         let root = View::new()
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+                s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
                 s.width = 200.0.into();
                 s.height = 200.0.into();
                 s.padding = [10.0, 10.0, 10.0, 10.0];

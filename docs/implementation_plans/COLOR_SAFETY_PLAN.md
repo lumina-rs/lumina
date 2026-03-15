@@ -1,6 +1,6 @@
 # Color Safety Implementation Plan
 
-> **Status:** NOT STARTED
+> **Status:** COMPLETE
 >
 > **Problem:** The primary `Color` constructors (`new()`, `from_linear_rgb()`) operate in linear space, but 99% of developers think in sRGB. A naive Lumina user will write `Color::new(0.5, 0.3, 0.8, 1.0)` with values from Figma/a color picker and get wrong colors silently.
 >
@@ -297,12 +297,12 @@ Update doc comments and examples throughout the crate to use the new API. Ensure
 
 ## Migration Checklist
 
-- [ ] Phase 1: Add new constructors + `srgb_f32_to_linear` helper + tests
-- [ ] Phase 2: Migrate `src/` internal code (mechanical rename)
-- [ ] Phase 3: Audit and migrate `examples/` (color corrections)
-- [ ] Phase 4: Audit and migrate `tests/` + update golden baselines
-- [ ] Phase 5: Remove old constructors
-- [ ] Phase 6: Update documentation
+- [x] Phase 1: Add new constructors + `srgb_f32_to_linear` helper + tests
+- [x] Phase 2: Migrate `src/` internal code (mechanical rename)
+- [x] Phase 3: Audit and migrate `examples/` (color corrections)
+- [x] Phase 4: Audit and migrate `tests/` + update golden baselines
+- [x] Phase 5: Remove old constructors
+- [x] Phase 6: Update documentation
 
 ---
 

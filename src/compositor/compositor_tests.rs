@@ -379,7 +379,7 @@ fn compositor_text_with_all_builder_options() {
         .at(100.0, 200.0)
         .size(24.0)
         .line_height(30.0)
-        .color(Color::from_linear_rgba(1.0, 0.5, 0.0, 0.9))
+        .color(Color::linear(1.0, 0.5, 0.0, 0.9))
         .max_width(400.0)
         .queue();
 
@@ -389,7 +389,7 @@ fn compositor_text_with_all_builder_options() {
     assert_eq!(queued.position, [100.0, 200.0]);
     assert_eq!(queued.font_size, 24.0);
     assert_eq!(queued.line_height, 30.0);
-    assert_eq!(queued.color, Color::from_linear_rgba(1.0, 0.5, 0.0, 0.9));
+    assert_eq!(queued.color, Color::linear(1.0, 0.5, 0.0, 0.9));
     assert_eq!(queued.max_width, Some(400.0));
 }
 
@@ -464,7 +464,7 @@ fn compositor_queue_positioned_text() {
     assert_eq!(queued[0].position, [10.0, 20.0]);
     assert_eq!(queued[0].font_size, 16.0);
     assert_eq!(queued[0].line_height, 20.0);
-    assert_eq!(queued[0].color, Color::new(1.0, 0.5, 0.25, 1.0));
+    assert_eq!(queued[0].color, Color::linear(1.0, 0.5, 0.25, 1.0));
     assert_eq!(queued[0].max_width, Some(200.0));
     assert!(!queued[0].scalable);
 
@@ -473,7 +473,7 @@ fn compositor_queue_positioned_text() {
     assert_eq!(queued[1].position, [10.0, 50.0]);
     assert_eq!(queued[1].font_size, 14.0);
     assert_eq!(queued[1].line_height, 18.0);
-    assert_eq!(queued[1].color, Color::new(0.0, 1.0, 0.0, 0.8));
+    assert_eq!(queued[1].color, Color::linear(0.0, 1.0, 0.0, 0.8));
     assert_eq!(queued[1].max_width, Some(200.0));
     assert!(!queued[1].scalable);
 }

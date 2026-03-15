@@ -180,12 +180,12 @@ fn test_z_index_accumulation_values() {
     assert_eq!(white_quad.position[2], 100.0, "White child should inherit z=100 from Blue parent");
 }
 
-const BG: Color = Color::new(0.08, 0.08, 0.12, 1.0);
-const CARD: Color = Color::new(0.14, 0.14, 0.18, 1.0);
-const TEXT_COLOR: Color = Color::new(0.95, 0.95, 0.97, 1.0);
-const ACCENT: Color = Color::new(0.35, 0.55, 0.95, 1.0);
-const MODAL_BG: Color = Color::new(0.16, 0.16, 0.20, 1.0);
-const SCRIM: Color = Color::new(0.0, 0.0, 0.0, 0.6);
+const BG: Color = Color::rgb(20, 20, 31);
+const CARD: Color = Color::rgb(36, 36, 46);
+const TEXT_COLOR: Color = Color::rgb(242, 242, 247);
+const ACCENT: Color = Color::rgb(89, 140, 242);
+const MODAL_BG: Color = Color::rgb(41, 41, 51);
+const SCRIM: Color = Color::rgba(0, 0, 0, 153);
 
 /// Build a simple main UI with a button
 fn build_main_ui(w: f32, h: f32) -> View {

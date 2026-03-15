@@ -91,8 +91,8 @@ impl LateLatchApp {
                 .at(0.0, 0.0)
                 .size(width, height)
                 .gradient(
-                    Color::new(0.1, 0.1, 0.18, 1.0),
-                    Color::new(0.09, 0.13, 0.24, 1.0),
+                    Color::srgba(0.1, 0.1, 0.18, 1.0),
+                    Color::srgba(0.09, 0.13, 0.24, 1.0),
                 ),
         );
 
@@ -110,7 +110,7 @@ impl LateLatchApp {
                     Quad::new()
                         .at(tx - trail_size / 2.0, ty - trail_size / 2.0)
                         .size(trail_size, trail_size)
-                        .color(Color::new(r, g, b, alpha))
+                        .color(Color::srgba(r, g, b, alpha))
                         .corner_radius(trail_size / 2.0),
                 );
             }
@@ -125,9 +125,9 @@ impl LateLatchApp {
                     self.smoothed_cursor.1 - smooth_size / 2.0,
                 )
                 .size(smooth_size, smooth_size)
-                .color(Color::new(0.3, 0.3, 0.3, 0.5))
+                .color(Color::srgba(0.3, 0.3, 0.3, 0.5))
                 .corner_radius(smooth_size / 2.0)
-                .border(2.0, Color::new(0.5, 0.5, 0.5, 0.8)),
+                .border(2.0, Color::srgba(0.5, 0.5, 0.5, 0.8)),
         );
 
         // Late-latched cursor (direct position - minimal latency)
@@ -139,9 +139,9 @@ impl LateLatchApp {
             Quad::new()
                 .at(cursor_x - actual_size / 2.0, cursor_y - actual_size / 2.0)
                 .size(actual_size, actual_size)
-                .color(Color::new(0.0, 0.8, 1.0, 0.9))
+                .color(Color::srgba(0.0, 0.8, 1.0, 0.9))
                 .corner_radius(actual_size / 2.0)
-                .shadow(12.0, Color::new(0.0, 0.8, 1.0, 0.4), [0.0, 0.0]),
+                .shadow(12.0, Color::srgba(0.0, 0.8, 1.0, 0.4), [0.0, 0.0]),
         );
 
         // Inner highlight
@@ -150,7 +150,7 @@ impl LateLatchApp {
             Quad::new()
                 .at(cursor_x - inner_size / 2.0, cursor_y - inner_size / 2.0)
                 .size(inner_size, inner_size)
-                .color(Color::new(1.0, 1.0, 1.0, 0.8))
+                .color(Color::srgba(1.0, 1.0, 1.0, 0.8))
                 .corner_radius(inner_size / 2.0),
         );
 
@@ -164,9 +164,9 @@ impl LateLatchApp {
             Quad::new()
                 .at(panel_x, panel_y)
                 .size(panel_w, panel_h)
-                .color(Color::new(0.0, 0.0, 0.0, 0.7))
+                .color(Color::srgba(0.0, 0.0, 0.0, 0.7))
                 .corner_radius(8.0)
-                .border(1.0, Color::new(0.3, 0.3, 0.3, 0.8)),
+                .border(1.0, Color::srgba(0.3, 0.3, 0.3, 0.8)),
         );
 
         // Instructions panel at bottom
@@ -178,7 +178,7 @@ impl LateLatchApp {
             Quad::new()
                 .at(panel_x, inst_y)
                 .size(inst_w, inst_h)
-                .color(Color::new(0.0, 0.0, 0.0, 0.5))
+                .color(Color::srgba(0.0, 0.0, 0.0, 0.5))
                 .corner_radius(8.0),
         );
 
@@ -190,9 +190,9 @@ impl LateLatchApp {
             Quad::new()
                 .at(panel_x + 15.0, legend_y)
                 .size(15.0, 15.0)
-                .color(Color::new(0.3, 0.3, 0.3, 0.5))
+                .color(Color::srgba(0.3, 0.3, 0.3, 0.5))
                 .corner_radius(7.5)
-                .border(1.0, Color::new(0.5, 0.5, 0.5, 0.8)),
+                .border(1.0, Color::srgba(0.5, 0.5, 0.5, 0.8)),
         );
 
         // Late-latched cursor indicator (cyan circle)
@@ -200,7 +200,7 @@ impl LateLatchApp {
             Quad::new()
                 .at(panel_x + 15.0, legend_y + 25.0)
                 .size(15.0, 15.0)
-                .color(Color::new(0.0, 0.8, 1.0, 0.9))
+                .color(Color::srgba(0.0, 0.8, 1.0, 0.9))
                 .corner_radius(7.5),
         );
 

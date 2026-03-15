@@ -1368,7 +1368,7 @@ impl Style {
     /// ```ignore
     /// // Change text to white on hover
     /// StyleOverride::new()
-    ///     .background(Color::from_hex(0x3B82F6))
+    ///     .background(Color::hex(0x3B82F6))
     ///     .text_color(Color::WHITE)
     /// ```
     #[inline]
@@ -1520,7 +1520,7 @@ impl Style {
     ///
     /// // Sunset gradient at 45 degrees
     /// Style::new()
-    ///     .gradient(Color::from_linear_rgb(1.0, 0.6, 0.2), Color::from_linear_rgb(0.8, 0.2, 0.4))
+    ///     .gradient(Color::linear_rgb(1.0, 0.6, 0.2), Color::linear_rgb(0.8, 0.2, 0.4))
     ///     .gradient_angle_degrees(45.0);
     /// ```
     #[inline]
@@ -1568,7 +1568,7 @@ impl Style {
     ///
     /// // Spinner trail: transparent → blue sweeping from top
     /// Style::new()
-    ///     .conic_gradient(Color::TRANSPARENT, Color::from_hex(0x007AFF))
+    ///     .conic_gradient(Color::TRANSPARENT, Color::hex(0x007AFF))
     ///     .size(24.0, 24.0);
     /// ```
     #[inline]
@@ -1607,9 +1607,9 @@ impl Style {
     ///
     /// // Create a sunset gradient
     /// let sunset = Gradient::linear(45.0)
-    ///     .stop(Color::from_hex("#FF6B6B"), 0.0)
-    ///     .stop(Color::from_hex("#FFE66D"), 0.5)
-    ///     .stop(Color::from_hex("#845EC2"), 1.0)
+    ///     .stop(Color::hex("#FF6B6B"), 0.0)
+    ///     .stop(Color::hex("#FFE66D"), 0.5)
+    ///     .stop(Color::hex("#845EC2"), 1.0)
     ///     .oklab()
     ///     .build();
     ///
@@ -1838,7 +1838,7 @@ impl Style {
     /// ```ignore
     /// // Focus ring for accessibility
     /// Style::new()
-    ///     .outline(2.0, Color::from_hex(0x3B82F6));
+    ///     .outline(2.0, Color::hex(0x3B82F6));
     ///
     /// // Thick outline with custom offset
     /// Style::new()
@@ -1915,7 +1915,7 @@ impl Style {
     /// Style::new()
     ///     .hdr_content(true)
     ///     .exposure(1.0)
-    ///     .background(Color::new(2.0, 0.5, 0.1, 1.0))
+    ///     .background(Color::linear(2.0, 0.5, 0.1, 1.0))
     /// ```
     #[inline]
     pub const fn exposure(mut self, ev: f32) -> Self {
@@ -1940,7 +1940,7 @@ impl Style {
     ///
     /// ```ignore
     /// let base = Style::new().background(Color::BLUE);
-    /// let hover = StyleOverride::new().background(Color::from_hex(0x60A5FA));
+    /// let hover = StyleOverride::new().background(Color::hex(0x60A5FA));
     ///
     /// // At t=0.0, returns base style unchanged
     /// let style_0 = base.apply_override(&hover, 0.0);

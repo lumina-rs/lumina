@@ -32,8 +32,8 @@ fn golden_focus_ring_visible() {
 
     let button = create_test_button(
         "test-button",
-        Color::from_linear_rgb(0.2, 0.4, 0.8), // Blue
-        Color::from_linear_rgb(0.4, 0.7, 1.0), // Light blue focus ring
+        Color::srgb(0.2, 0.4, 0.8), // Blue
+        Color::srgb(0.4, 0.7, 1.0), // Light blue focus ring
     );
 
     let mut tree = ViewTree::new(
@@ -42,7 +42,7 @@ fn golden_focus_ring_visible() {
                 Style::new()
                     .width(200.0)
                     .height(100.0)
-                    .background(Color::from_linear_rgb(0.1, 0.1, 0.15))
+                    .background(Color::srgb(0.1, 0.1, 0.15))
                     .center(),
             )
             .child(button),
@@ -91,8 +91,8 @@ fn golden_focus_ring_hidden() {
 
     let button = create_test_button(
         "test-button",
-        Color::from_linear_rgb(0.2, 0.4, 0.8),
-        Color::from_linear_rgb(0.4, 0.7, 1.0),
+        Color::srgb(0.2, 0.4, 0.8),
+        Color::srgb(0.4, 0.7, 1.0),
     );
 
     let mut tree = ViewTree::new(
@@ -101,7 +101,7 @@ fn golden_focus_ring_hidden() {
                 Style::new()
                     .width(200.0)
                     .height(100.0)
-                    .background(Color::from_linear_rgb(0.1, 0.1, 0.15))
+                    .background(Color::srgb(0.1, 0.1, 0.15))
                     .center(),
             )
             .child(button),

@@ -33,7 +33,7 @@ fn golden_specular_static() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.3, 0.5, 0.7))
+        .color(Color::srgb(0.3, 0.5, 0.7))
         .material(mat_id)
         .corner_radii([24.0; 4])];
 
@@ -67,7 +67,7 @@ fn golden_specular_high_intensity() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.2, 0.2, 0.25))
+        .color(Color::srgb(0.2, 0.2, 0.25))
         .material(mat_id)
         .corner_radii([16.0; 4])];
 
@@ -104,7 +104,7 @@ fn golden_inset_shadow() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.9, 0.9, 0.9))
+        .color(Color::srgb(0.9, 0.9, 0.9))
         .material(mat_id)
         .corner_radii([12.0; 4])];
 
@@ -129,7 +129,7 @@ fn golden_inset_colored() {
     // Colored inset for stylized depth
     let material = Material::new()
         .inset(0.5, 12.0)
-        .inset_color(Color::from_linear_rgba(0.1, 0.2, 0.4, 0.8))
+        .inset_color(Color::srgba(0.1, 0.2, 0.4, 0.8))
         .build();
 
     let mat_id = harness.add_custom_material(material);
@@ -138,7 +138,7 @@ fn golden_inset_colored() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.7, 0.75, 0.85))
+        .color(Color::srgb(0.7, 0.75, 0.85))
         .material(mat_id)
         .corner_radii([16.0; 4])];
 
@@ -177,7 +177,7 @@ fn golden_specular_and_inset() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(0.85, 0.9, 0.95, 0.9))
+        .color(Color::srgba(0.85, 0.9, 0.95, 0.9))
         .material(mat_id)
         .corner_radii([20.0; 4])];
 
@@ -220,7 +220,7 @@ fn golden_preset_liquid_glass() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(0.1, 0.1, 0.12, 0.7))
+        .color(Color::srgba(0.1, 0.1, 0.12, 0.7))
         .material(mat_id)
         .corner_radii([24.0; 4])];
 
@@ -258,7 +258,7 @@ fn golden_preset_holographic() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(0.2, 0.4, 0.6, 0.7))
+        .color(Color::srgba(0.2, 0.4, 0.6, 0.7))
         .material(mat_id)
         .corner_radii([16.0; 4])];
 
@@ -296,7 +296,7 @@ fn golden_preset_machined_metal() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.7, 0.72, 0.75))
+        .color(Color::srgb(0.7, 0.72, 0.75))
         .material(mat_id)
         .corner_radii([8.0; 4])];
 
@@ -325,7 +325,7 @@ fn golden_preset_touch_surface() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.15, 0.18, 0.22))
+        .color(Color::srgb(0.15, 0.18, 0.22))
         .material(mat_id)
         .corner_radii([12.0; 4])];
 
@@ -363,7 +363,7 @@ fn golden_preset_chrome_bar() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(0.85, 0.87, 0.9, 0.9))
+        .color(Color::srgba(0.85, 0.87, 0.9, 0.9))
         .material(mat_id)
         .corner_radii([16.0; 4])];
 
@@ -392,7 +392,7 @@ fn golden_preset_energy_field() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(0.2, 0.6, 0.9, 0.6))
+        .color(Color::srgba(0.2, 0.6, 0.9, 0.6))
         .material(mat_id)
         .corner_radii([20.0; 4])];
 
@@ -445,7 +445,7 @@ fn golden_surface_effect_static() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(0.3, 0.6, 0.9, 0.8))
+        .color(Color::srgba(0.3, 0.6, 0.9, 0.8))
         .material(mat_id)
         .corner_radii([16.0; 4])];
 
@@ -492,7 +492,7 @@ fn golden_surface_effect_shimmer() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(1.0, 0.7, 0.4, 0.75))
+        .color(Color::srgba(1.0, 0.7, 0.4, 0.75))
         .material(mat_id)
         .corner_radii([16.0; 4])];
 
@@ -539,7 +539,7 @@ fn golden_surface_effect_pulse() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(0.4, 0.7, 1.0, 0.7))
+        .color(Color::srgba(0.4, 0.7, 1.0, 0.7))
         .material(mat_id)
         .corner_radii([16.0; 4])];
 
@@ -586,7 +586,7 @@ fn golden_surface_effect_ripple() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgba(0.3, 0.8, 0.7, 0.75))
+        .color(Color::srgba(0.3, 0.8, 0.7, 0.75))
         .material(mat_id)
         .corner_radii([16.0; 4])];
 
@@ -662,28 +662,28 @@ fn golden_surface_effect_gallery() {
         QuadInstance::new()
             .at(20.0, 20.0)
             .size(260.0, 160.0)
-            .color(Color::from_linear_rgba(0.7, 0.85, 0.95, 0.8))
+            .color(Color::srgba(0.7, 0.85, 0.95, 0.8))
             .material(static_id)
             .corner_radii([12.0; 4]),
         // Top-right: Shimmer (warm orange)
         QuadInstance::new()
             .at(320.0, 20.0)
             .size(260.0, 160.0)
-            .color(Color::from_linear_rgba(1.0, 0.85, 0.6, 0.75))
+            .color(Color::srgba(1.0, 0.85, 0.6, 0.75))
             .material(shimmer_id)
             .corner_radii([12.0; 4]),
         // Bottom-left: Pulse (energy blue)
         QuadInstance::new()
             .at(20.0, 220.0)
             .size(260.0, 160.0)
-            .color(Color::from_linear_rgba(0.4, 0.7, 1.0, 0.7))
+            .color(Color::srgba(0.4, 0.7, 1.0, 0.7))
             .material(pulse_id)
             .corner_radii([12.0; 4]),
         // Bottom-right: Ripple (aqua)
         QuadInstance::new()
             .at(320.0, 220.0)
             .size(260.0, 160.0)
-            .color(Color::from_linear_rgba(0.5, 0.9, 0.8, 0.75))
+            .color(Color::srgba(0.5, 0.9, 0.8, 0.75))
             .material(ripple_id)
             .corner_radii([12.0; 4]),
     ];
@@ -727,7 +727,7 @@ fn golden_corner_smoothing_0() {
     // Standard corners - no smoothing
     let material = Material::new()
         .corner_smoothing(0.0)
-        .border(2.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.5))
+        .border(2.0, Color::srgba(0.0, 0.0, 0.0, 0.5))
         .build();
 
     let mat_id = harness.add_custom_material(material);
@@ -736,7 +736,7 @@ fn golden_corner_smoothing_0() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.9, 0.9, 0.95))
+        .color(Color::srgb(0.9, 0.9, 0.95))
         .material(mat_id)
         .corner_radii([40.0; 4])]; // Large radius to show corner shape
 
@@ -761,7 +761,7 @@ fn golden_corner_smoothing_06() {
     // Squircle - smooth corners with G3 continuity
     let material = Material::new()
         .corner_smoothing(0.6)
-        .border(2.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.5))
+        .border(2.0, Color::srgba(0.0, 0.0, 0.0, 0.5))
         .build();
 
     let mat_id = harness.add_custom_material(material);
@@ -770,7 +770,7 @@ fn golden_corner_smoothing_06() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.9, 0.9, 0.95))
+        .color(Color::srgb(0.9, 0.9, 0.95))
         .material(mat_id)
         .corner_radii([40.0; 4])]; // Large radius to show corner shape
 
@@ -795,7 +795,7 @@ fn golden_corner_smoothing_10() {
     // Full superellipse - maximum smoothing
     let material = Material::new()
         .corner_smoothing(1.0)
-        .border(2.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.5))
+        .border(2.0, Color::srgba(0.0, 0.0, 0.0, 0.5))
         .build();
 
     let mat_id = harness.add_custom_material(material);
@@ -804,7 +804,7 @@ fn golden_corner_smoothing_10() {
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
         .size(300.0, 200.0)
-        .color(Color::from_linear_rgb(0.9, 0.9, 0.95))
+        .color(Color::srgb(0.9, 0.9, 0.95))
         .material(mat_id)
         .corner_radii([40.0; 4])]; // Large radius to show corner shape
 
@@ -829,19 +829,19 @@ fn golden_corner_smoothing_comparison() {
     // Standard corners (0.0)
     let standard = Material::new()
         .corner_smoothing(0.0)
-        .border(2.0, Color::from_linear_rgba(0.2, 0.4, 0.8, 0.8))
+        .border(2.0, Color::srgba(0.2, 0.4, 0.8, 0.8))
         .build();
 
     // Squircle (0.6)
     let squircle = Material::new()
         .corner_smoothing(0.6)
-        .border(2.0, Color::from_linear_rgba(0.2, 0.7, 0.5, 0.8))
+        .border(2.0, Color::srgba(0.2, 0.7, 0.5, 0.8))
         .build();
 
     // Full superellipse (1.0)
     let superellipse = Material::new()
         .corner_smoothing(1.0)
-        .border(2.0, Color::from_linear_rgba(0.7, 0.3, 0.5, 0.8))
+        .border(2.0, Color::srgba(0.7, 0.3, 0.5, 0.8))
         .build();
 
     let standard_id = harness.add_custom_material(standard);
@@ -854,21 +854,21 @@ fn golden_corner_smoothing_comparison() {
         QuadInstance::new()
             .at(20.0, 40.0)
             .size(170.0, 200.0)
-            .color(Color::from_linear_rgb(0.85, 0.9, 0.95))
+            .color(Color::srgb(0.85, 0.9, 0.95))
             .material(standard_id)
             .corner_radii([40.0; 4]),
         // Center: Squircle (0.6)
         QuadInstance::new()
             .at(215.0, 40.0)
             .size(170.0, 200.0)
-            .color(Color::from_linear_rgb(0.85, 0.95, 0.9))
+            .color(Color::srgb(0.85, 0.95, 0.9))
             .material(squircle_id)
             .corner_radii([40.0; 4]),
         // Right: Superellipse (1.0)
         QuadInstance::new()
             .at(410.0, 40.0)
             .size(170.0, 200.0)
-            .color(Color::from_linear_rgb(0.95, 0.85, 0.9))
+            .color(Color::srgb(0.95, 0.85, 0.9))
             .material(superellipse_id)
             .corner_radii([40.0; 4]),
     ];
@@ -911,28 +911,28 @@ fn golden_optical_material_gallery() {
         QuadInstance::new()
             .at(20.0, 20.0)
             .size(260.0, 160.0)
-            .color(Color::from_linear_rgba(0.1, 0.1, 0.12, 0.7))
+            .color(Color::srgba(0.1, 0.1, 0.12, 0.7))
             .material(liquid_glass_id)
             .corner_radii([16.0; 4]),
         // Top-right: machined metal
         QuadInstance::new()
             .at(320.0, 20.0)
             .size(260.0, 160.0)
-            .color(Color::from_linear_rgb(0.7, 0.72, 0.75))
+            .color(Color::srgb(0.7, 0.72, 0.75))
             .material(machined_metal_id)
             .corner_radii([8.0; 4]),
         // Bottom-left: touch surface
         QuadInstance::new()
             .at(20.0, 220.0)
             .size(260.0, 160.0)
-            .color(Color::from_linear_rgb(0.15, 0.18, 0.22))
+            .color(Color::srgb(0.15, 0.18, 0.22))
             .material(touch_surface_id)
             .corner_radii([12.0; 4]),
         // Bottom-right: chrome bar
         QuadInstance::new()
             .at(320.0, 220.0)
             .size(260.0, 160.0)
-            .color(Color::from_linear_rgba(0.85, 0.87, 0.9, 0.9))
+            .color(Color::srgba(0.85, 0.87, 0.9, 0.9))
             .material(chrome_bar_id)
             .corner_radii([16.0; 4]),
     ];

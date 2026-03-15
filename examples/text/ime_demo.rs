@@ -59,7 +59,7 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
         Quad::new()
             .at(0.0, 0.0)
             .size(width, height)
-            .color(Color::new(0.08, 0.08, 0.10, 1.0)),
+            .color(Color::srgba(0.08, 0.08, 0.10, 1.0)),
     );
 
     // Title bar
@@ -67,7 +67,7 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
         Quad::new()
             .at(PADDING, PADDING)
             .size(width - PADDING * 2.0, 50.0)
-            .color(Color::new(0.15, 0.2, 0.35, 1.0))
+            .color(Color::srgba(0.15, 0.2, 0.35, 1.0))
             .corner_radii([12.0, 12.0, 0.0, 0.0]),
     );
 
@@ -76,16 +76,16 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
         Quad::new()
             .at(PADDING, PADDING + 50.0)
             .size(width - PADDING * 2.0, 120.0)
-            .color(Color::new(0.12, 0.12, 0.15, 1.0))
+            .color(Color::srgba(0.12, 0.12, 0.15, 1.0))
             .corner_radii([0.0, 0.0, 12.0, 12.0])
-            .border(2.0, Color::new(0.25, 0.25, 0.35, 1.0)),
+            .border(2.0, Color::srgba(0.25, 0.25, 0.35, 1.0)),
     );
 
     // IME status indicator
     let status_color = if ime_enabled {
-        Color::new(0.2, 0.8, 0.4, 1.0) // Green when IME active
+        Color::srgba(0.2, 0.8, 0.4, 1.0) // Green when IME active
     } else {
-        Color::new(0.5, 0.5, 0.5, 1.0) // Gray when direct input
+        Color::srgba(0.5, 0.5, 0.5, 1.0) // Gray when direct input
     };
     quads.push(
         Quad::new()
@@ -101,9 +101,9 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
         Quad::new()
             .at(PADDING, instructions_y)
             .size(width - PADDING * 2.0, 160.0)
-            .color(Color::new(0.1, 0.1, 0.12, 1.0))
+            .color(Color::srgba(0.1, 0.1, 0.12, 1.0))
             .corner_radii([8.0, 8.0, 8.0, 8.0])
-            .border(1.0, Color::new(0.2, 0.2, 0.25, 1.0)),
+            .border(1.0, Color::srgba(0.2, 0.2, 0.25, 1.0)),
     );
 
     quads
@@ -166,7 +166,7 @@ impl App {
             .text(status_text)
             .at(width - PADDING - 120.0, PADDING + 16.0)
             .size(14.0)
-            .color(Color::new(0.7, 0.7, 0.8, 1.0))
+            .color(Color::srgba(0.7, 0.7, 0.8, 1.0))
             .queue();
 
         // For the main text input, we need TextRenderer for preedit handling
@@ -224,7 +224,7 @@ impl App {
                     style.underline_offset,
                     style.underline_thickness,
                 );
-                let color = style.underline_color.unwrap_or(Color::new(0.4, 0.6, 1.0, 1.0));
+                let color = style.underline_color.unwrap_or(Color::srgba(0.4, 0.6, 1.0, 1.0));
                 rects
                     .into_iter()
                     .map(|(x, y, w, h)| {
@@ -278,34 +278,34 @@ impl App {
                 .text("[composing]")
                 .at(PADDING + 20.0, PADDING + 140.0)
                 .size(12.0)
-                .color(Color::new(0.4, 0.6, 1.0, 1.0))
+                .color(Color::srgba(0.4, 0.6, 1.0, 1.0))
                 .queue();
         }
 
         // Instructions
         let instructions_y = height - 180.0;
         let instructions = [
-            ("How to test:", 16.0, Color::new(0.9, 0.9, 1.0, 1.0)),
+            ("How to test:", 16.0, Color::srgba(0.9, 0.9, 1.0, 1.0)),
             (
                 "1. Enable your system IME (Japanese/Chinese/Korean)",
                 14.0,
-                Color::new(0.7, 0.7, 0.8, 1.0),
+                Color::srgba(0.7, 0.7, 0.8, 1.0),
             ),
             (
                 "2. Type phonetically (e.g., 'toukyou' for Tokyo)",
                 14.0,
-                Color::new(0.7, 0.7, 0.8, 1.0),
+                Color::srgba(0.7, 0.7, 0.8, 1.0),
             ),
             (
                 "3. Select from candidates to commit",
                 14.0,
-                Color::new(0.7, 0.7, 0.8, 1.0),
+                Color::srgba(0.7, 0.7, 0.8, 1.0),
             ),
-            ("", 14.0, Color::new(0.7, 0.7, 0.8, 1.0)),
+            ("", 14.0, Color::srgba(0.7, 0.7, 0.8, 1.0)),
             (
                 "Controls: Backspace=delete, Enter=clear, Q/Esc=quit",
                 14.0,
-                Color::new(0.5, 0.5, 0.6, 1.0),
+                Color::srgba(0.5, 0.5, 0.6, 1.0),
             ),
         ];
 

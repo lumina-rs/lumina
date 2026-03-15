@@ -197,7 +197,7 @@ fn golden_text_thick_outline() {
         .text("Bold Outline")
         .at(50.0, 80.0)
         .size(48.0)
-        .color(Color::from_linear_rgb(1.0, 0.9, 0.0))
+        .color(Color::srgb(1.0, 0.9, 0.0))
         .outline([0.0, 0.0, 0.0, 1.0], 3.0)
         .queue();
 
@@ -328,7 +328,7 @@ fn golden_text_mixed_styles() {
         .text("Styled")
         .at(20.0, 100.0)
         .size(32.0)
-        .color(Color::from_linear_rgb(1.0, 0.8, 0.2))
+        .color(Color::srgb(1.0, 0.8, 0.2))
         .shadow([0.0, 0.0, 0.0, 0.7], [2.0, 2.0])
         .queue();
 
@@ -337,7 +337,7 @@ fn golden_text_mixed_styles() {
         .text("More Plain")
         .at(20.0, 150.0)
         .size(32.0)
-        .color(Color::from_linear_rgb(0.8, 0.9, 1.0))
+        .color(Color::srgb(0.8, 0.9, 1.0))
         .queue();
 
     ctx.render(&[], wgpu::Color {

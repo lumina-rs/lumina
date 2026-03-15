@@ -549,11 +549,11 @@ impl ColorTheme {
     fn background_color(self, energy: f32) -> Color {
         let pulse = energy * 0.02;
         match self {
-            Self::Nebula => Color::new(0.02 + pulse, 0.01, 0.05 + pulse, 1.0),
-            Self::Aurora => Color::new(0.01, 0.03 + pulse, 0.04 + pulse, 1.0),
-            Self::Sunset => Color::new(0.05 + pulse, 0.02, 0.04 + pulse, 1.0),
-            Self::Ocean => Color::new(0.01, 0.02 + pulse, 0.06 + pulse, 1.0),
-            Self::Monochrome => Color::new(0.02 + pulse, 0.02 + pulse, 0.03 + pulse, 1.0),
+            Self::Nebula => Color::srgba(0.02 + pulse, 0.01, 0.05 + pulse, 1.0),
+            Self::Aurora => Color::srgba(0.01, 0.03 + pulse, 0.04 + pulse, 1.0),
+            Self::Sunset => Color::srgba(0.05 + pulse, 0.02, 0.04 + pulse, 1.0),
+            Self::Ocean => Color::srgba(0.01, 0.02 + pulse, 0.06 + pulse, 1.0),
+            Self::Monochrome => Color::srgba(0.02 + pulse, 0.02 + pulse, 0.03 + pulse, 1.0),
         }
     }
 
@@ -589,28 +589,28 @@ impl ColorTheme {
 
         let sat = (s * sat_mult).min(1.0);
         let (r, g, b) = hsl_to_rgb(h % 360.0, sat, l);
-        Color::new(r, g, b, 1.0)
+        Color::srgba(r, g, b, 1.0)
     }
 
     fn ring_color(self, energy: f32, ring_index: usize) -> Color {
         let alpha = 0.1 + energy * 0.15;
         let offset = ring_index as f32 * 0.1;
         match self {
-            Self::Nebula => Color::new(0.6 + offset, 0.3, 0.8, alpha),
-            Self::Aurora => Color::new(0.2, 0.7 + offset, 0.6, alpha),
-            Self::Sunset => Color::new(0.9, 0.5 - offset * 0.3, 0.3, alpha),
-            Self::Ocean => Color::new(0.3, 0.5 + offset, 0.9, alpha),
-            Self::Monochrome => Color::new(0.8, 0.8, 0.85, alpha),
+            Self::Nebula => Color::srgba(0.6 + offset, 0.3, 0.8, alpha),
+            Self::Aurora => Color::srgba(0.2, 0.7 + offset, 0.6, alpha),
+            Self::Sunset => Color::srgba(0.9, 0.5 - offset * 0.3, 0.3, alpha),
+            Self::Ocean => Color::srgba(0.3, 0.5 + offset, 0.9, alpha),
+            Self::Monochrome => Color::srgba(0.8, 0.8, 0.85, alpha),
         }
     }
 
     fn blur_tint(self) -> Color {
         match self {
-            Self::Nebula => Color::new(0.4, 0.2, 0.6, 0.15),
-            Self::Aurora => Color::new(0.2, 0.5, 0.4, 0.15),
-            Self::Sunset => Color::new(0.6, 0.3, 0.3, 0.15),
-            Self::Ocean => Color::new(0.2, 0.4, 0.6, 0.15),
-            Self::Monochrome => Color::new(0.5, 0.5, 0.55, 0.1),
+            Self::Nebula => Color::srgba(0.4, 0.2, 0.6, 0.15),
+            Self::Aurora => Color::srgba(0.2, 0.5, 0.4, 0.15),
+            Self::Sunset => Color::srgba(0.6, 0.3, 0.3, 0.15),
+            Self::Ocean => Color::srgba(0.2, 0.4, 0.6, 0.15),
+            Self::Monochrome => Color::srgba(0.5, 0.5, 0.55, 0.1),
         }
     }
 }
@@ -935,7 +935,7 @@ impl VisualizerApp {
                         .size(pw, ph)
                         .color(tint)
                         .corner_radius(20.0)
-                        .border(1.0, Color::new(1.0, 1.0, 1.0, 0.1))
+                        .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1))
 ,
                 );
             }

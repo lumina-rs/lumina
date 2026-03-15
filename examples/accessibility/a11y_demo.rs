@@ -35,7 +35,7 @@ fn build_ui() -> View {
                 .padding(24.0)
                 .gap(16.0)
                 .column()
-                .background(Color::new(0.1, 0.1, 0.15, 1.0)),
+                .background(Color::srgba(0.1, 0.1, 0.15, 1.0)),
         )
         .child(
             View::new()
@@ -49,7 +49,7 @@ fn build_ui() -> View {
                     Style::new()
                         .height(48.0)
                         .padding(8.0)
-                        .background(Color::new(0.2, 0.2, 0.3, 1.0))
+                        .background(Color::srgba(0.2, 0.2, 0.3, 1.0))
                         .corner_radius(8.0),
                 ),
         )
@@ -67,7 +67,7 @@ fn build_ui() -> View {
                         .width(200.0)
                         .height(44.0)
                         .padding(12.0)
-                        .background(Color::new(0.3, 0.6, 0.9, 1.0))
+                        .background(Color::srgba(0.3, 0.6, 0.9, 1.0))
                         .corner_radius(8.0),
                 ),
         )
@@ -85,7 +85,7 @@ fn build_ui() -> View {
                         .width(200.0)
                         .height(44.0)
                         .padding(12.0)
-                        .background(Color::new(0.5, 0.5, 0.5, 1.0))
+                        .background(Color::srgba(0.5, 0.5, 0.5, 1.0))
                         .corner_radius(8.0),
                 ),
         )
@@ -93,7 +93,7 @@ fn build_ui() -> View {
             View::new()
                 .text("Status: Ready")
                 .font_size(14.0)
-                .text_color(Color::new(0.7, 0.7, 0.7, 1.0))
+                .text_color(Color::srgba(0.7, 0.7, 0.7, 1.0))
                 .label("Status: Ready")
                 .role(Role::Label)
                 .key("status")
@@ -101,7 +101,7 @@ fn build_ui() -> View {
                     Style::new()
                         .height(32.0)
                         .padding(8.0)
-                        .background(Color::new(0.15, 0.15, 0.2, 1.0))
+                        .background(Color::srgba(0.15, 0.15, 0.2, 1.0))
                         .corner_radius(4.0),
                 ),
         )

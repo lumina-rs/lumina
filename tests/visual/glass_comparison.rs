@@ -42,11 +42,11 @@ fn background_quads() -> Vec<Quad> {
 
     // === Cards A-E: 60x60, cornerRadius 8 (matches Apple DraggableLab) ===
     let card_colors = [
-        Color::from_linear_rgb(1.0, 0.23, 0.19),  // .red
-        Color::from_linear_rgb(0.20, 0.78, 0.35),  // .green
-        Color::from_linear_rgb(0.0, 0.48, 1.0),    // .blue
-        Color::from_linear_rgb(1.0, 0.58, 0.0),    // .orange
-        Color::from_linear_rgb(0.69, 0.32, 0.87),  // .purple
+        Color::srgb(1.0, 0.23, 0.19),  // .red
+        Color::srgb(0.20, 0.78, 0.35),  // .green
+        Color::srgb(0.0, 0.48, 1.0),    // .blue
+        Color::srgb(1.0, 0.58, 0.0),    // .orange
+        Color::srgb(0.69, 0.32, 0.87),  // .purple
     ];
     let card_w = 60.0;
     let card_gap = 12.0;
@@ -67,10 +67,10 @@ fn background_quads() -> Vec<Quad> {
 
     // === Four colored circles: 40x40, spacing 20 ===
     let circle_colors = [
-        Color::from_linear_rgb(1.0, 0.80, 0.0),    // .yellow
-        Color::from_linear_rgb(0.0, 0.78, 0.75),    // .mint
-        Color::from_linear_rgb(0.20, 0.68, 0.90),   // .cyan
-        Color::from_linear_rgb(0.19, 0.69, 0.78),   // .teal
+        Color::srgb(1.0, 0.80, 0.0),    // .yellow
+        Color::srgb(0.0, 0.78, 0.75),    // .mint
+        Color::srgb(0.20, 0.68, 0.90),   // .cyan
+        Color::srgb(0.19, 0.69, 0.78),   // .teal
     ];
     let circle_d = 40.0;
     let circle_gap = 20.0;
@@ -91,11 +91,11 @@ fn background_quads() -> Vec<Quad> {
 
     // === Icon circles: 28x28, spacing 16 (proxy for SF Symbols) ===
     let icon_colors = [
-        Color::from_linear_rgb(1.0, 0.80, 0.0),    // star - .yellow
-        Color::from_linear_rgb(1.0, 0.23, 0.19),    // heart - .red
-        Color::from_linear_rgb(1.0, 0.58, 0.0),     // bolt - .orange
-        Color::from_linear_rgb(0.20, 0.78, 0.35),   // leaf - .green
-        Color::from_linear_rgb(0.0, 0.48, 1.0),     // drop - .blue
+        Color::srgb(1.0, 0.80, 0.0),    // star - .yellow
+        Color::srgb(1.0, 0.23, 0.19),    // heart - .red
+        Color::srgb(1.0, 0.58, 0.0),     // bolt - .orange
+        Color::srgb(0.20, 0.78, 0.35),   // leaf - .green
+        Color::srgb(0.0, 0.48, 1.0),     // drop - .blue
     ];
     let icon_size = 28.0;
     let icon_gap = 16.0;
@@ -155,21 +155,21 @@ fn queue_background_text(compositor: &mut Compositor) {
         .text("Photos")
         .at(145.0, 155.0)
         .size(22.0)
-        .color(Color::from_linear_rgb(0.20, 0.45, 0.90))
+        .color(Color::srgb(0.20, 0.45, 0.90))
         .z(0.0)
         .queue();
     compositor
         .text("Music")
         .at(265.0, 155.0)
         .size(22.0)
-        .color(Color::from_linear_rgb(0.90, 0.25, 0.40))
+        .color(Color::srgb(0.90, 0.25, 0.40))
         .z(0.0)
         .queue();
     compositor
         .text("Mail")
         .at(380.0, 155.0)
         .size(22.0)
-        .color(Color::from_linear_rgb(0.45, 0.40, 0.85))
+        .color(Color::srgb(0.45, 0.40, 0.85))
         .z(0.0)
         .queue();
 
@@ -199,14 +199,14 @@ fn queue_background_text(compositor: &mut Compositor) {
         .text("Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do")
         .at(40.0, lorem_y)
         .size(18.0)
-        .color(Color::from_linear_rgb(0.2, 0.2, 0.2))
+        .color(Color::srgb(0.2, 0.2, 0.2))
         .z(0.0)
         .queue();
     compositor
         .text("eiusmod tempor incididunt ut labore et dolore magna aliqua.")
         .at(40.0, lorem_y + 22.0)
         .size(18.0)
-        .color(Color::from_linear_rgb(0.2, 0.2, 0.2))
+        .color(Color::srgb(0.2, 0.2, 0.2))
         .z(0.0)
         .queue();
 }
@@ -299,6 +299,7 @@ fn render_glass_test(name: &str, material: Material) {
                 },
                 time: 0.0,
                 texture: None,
+                textures: None,
                 cursor: None,
                 rtt_composites: None,
             },
@@ -340,7 +341,7 @@ fn golden_glass_comparison_clear() {
 fn golden_glass_comparison_regular_tinted() {
     render_glass_test(
         "glass_regular_tinted",
-        Material::glass_regular().glass_tint(Color::from_linear_rgba(0.2, 0.7, 0.3, 0.25)),
+        Material::glass_regular().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25)),
     );
 }
 
@@ -350,6 +351,6 @@ fn golden_glass_comparison_regular_tinted() {
 fn golden_glass_comparison_clear_tinted() {
     render_glass_test(
         "glass_clear_tinted",
-        Material::glass_clear().glass_tint(Color::from_linear_rgba(0.2, 0.7, 0.3, 0.25)),
+        Material::glass_clear().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25)),
     );
 }

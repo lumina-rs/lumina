@@ -108,7 +108,7 @@ fn golden_scalable_text_api() {
             .text("Pulsing size!")
             .at(20.0, y)
             .size(size)
-            .color(Color::from_linear_rgb(0.6, 0.6, 1.0))
+            .color(Color::srgb(0.6, 0.6, 1.0))
             .scalable()
             .queue();
 
@@ -146,6 +146,7 @@ fn golden_scalable_text_api() {
             time: 0.0,
             damage: None,
             texture: None,
+            textures: None,
             backdrop: None,
             cursor: None,
         },
@@ -250,14 +251,14 @@ fn golden_scalable_vs_direct_comparison() {
     compositor.text("Hello World")
         .at(320.0, 80.0)
         .size(32.0)
-        .color(Color::from_linear_rgb(0.6, 0.6, 1.0))
+        .color(Color::srgb(0.6, 0.6, 1.0))
         .scalable()
         .queue();
 
     compositor.text("Size: 48")
         .at(320.0, 130.0)
         .size(48.0)
-        .color(Color::from_linear_rgb(1.0, 0.8, 0.6))
+        .color(Color::srgb(1.0, 0.8, 0.6))
         .scalable()
         .queue();
 
@@ -289,6 +290,7 @@ fn golden_scalable_vs_direct_comparison() {
             time: 0.0,
             damage: None,
             texture: None,
+            textures: None,
             backdrop: None,
             cursor: None,
         },
@@ -369,6 +371,7 @@ fn debug_render_sdf_text_path() {
             time: 0.0,
             damage: None,
             texture: None,
+            textures: None,
             backdrop: None,
             cursor: None,
         },
@@ -428,7 +431,7 @@ fn golden_scalable_text_hidpi() {
             .text("Pulsing size!")
             .at(20.0, y) // Logical coordinates
             .size(size)
-            .color(Color::from_linear_rgb(0.6, 0.6, 1.0))
+            .color(Color::srgb(0.6, 0.6, 1.0))
             .scalable()
             .queue();
 
@@ -466,6 +469,7 @@ fn golden_scalable_text_hidpi() {
             time: 0.0,
             damage: None,
             texture: None,
+            textures: None,
             backdrop: None,
             cursor: None,
         },
@@ -532,7 +536,7 @@ fn golden_scalable_text_animated() {
             .text("Pulsing size!")
             .at(20.0, 50.0)
             .size(pulse_size)
-            .color(Color::from_linear_rgb(0.6, 0.6, 1.0))
+            .color(Color::srgb(0.6, 0.6, 1.0))
             .scalable()
             .queue();
 
@@ -559,6 +563,7 @@ fn golden_scalable_text_animated() {
                 time,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: None,
                 cursor: None,
             },

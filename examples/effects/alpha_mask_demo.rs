@@ -43,13 +43,13 @@ struct Theme {
 impl Theme {
     fn dark() -> Self {
         Self {
-            bg: Color::new(0.07, 0.07, 0.10, 1.0),
-            card: Color::new(0.12, 0.12, 0.16, 1.0),
-            red: Color::new(0.90, 0.30, 0.30, 1.0),
-            orange: Color::new(0.95, 0.60, 0.20, 1.0),
-            green: Color::new(0.30, 0.80, 0.45, 1.0),
-            blue: Color::new(0.30, 0.50, 0.95, 1.0),
-            purple: Color::new(0.60, 0.35, 0.90, 1.0),
+            bg: Color::srgba(0.07, 0.07, 0.10, 1.0),
+            card: Color::srgba(0.12, 0.12, 0.16, 1.0),
+            red: Color::srgba(0.90, 0.30, 0.30, 1.0),
+            orange: Color::srgba(0.95, 0.60, 0.20, 1.0),
+            green: Color::srgba(0.30, 0.80, 0.45, 1.0),
+            blue: Color::srgba(0.30, 0.50, 0.95, 1.0),
+            purple: Color::srgba(0.60, 0.35, 0.90, 1.0),
         }
     }
 }
@@ -91,7 +91,7 @@ fn demo_card(theme: &Theme, label: &str, content: View) -> View {
             View::new()
                 .text(label)
                 .font_size(13.0)
-                .text_color(Color::new(0.65, 0.65, 0.72, 1.0)),
+                .text_color(Color::srgba(0.65, 0.65, 0.72, 1.0)),
         )
         .child(
             View::new()
@@ -198,7 +198,7 @@ fn comparison_demo(theme: &Theme) -> View {
                     View::new()
                         .text("clip_shape")
                         .font_size(11.0)
-                        .text_color(Color::new(0.5, 0.5, 0.55, 1.0)),
+                        .text_color(Color::srgba(0.5, 0.5, 0.55, 1.0)),
                 ),
         )
         .child(
@@ -209,7 +209,7 @@ fn comparison_demo(theme: &Theme) -> View {
                     View::new()
                         .text("alpha_mask (8px)")
                         .font_size(11.0)
-                        .text_color(Color::new(0.5, 0.5, 0.55, 1.0)),
+                        .text_color(Color::srgba(0.5, 0.5, 0.55, 1.0)),
                 ),
         );
 

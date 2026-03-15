@@ -111,19 +111,19 @@ pub fn create_backdrop_background() -> Vec<QuadInstance> {
         QuadInstance::new()
             .at(0.0, 0.0)
             .size(200.0, 300.0)
-            .color(Color::from_linear_rgb(0.2, 0.4, 0.8)),
+            .color(Color::srgb(0.2, 0.4, 0.8)),
         QuadInstance::new()
             .at(200.0, 0.0)
             .size(200.0, 300.0)
-            .color(Color::from_linear_rgb(0.8, 0.3, 0.5)),
+            .color(Color::srgb(0.8, 0.3, 0.5)),
         // Some overlaid shapes
         QuadInstance::new()
             .at(50.0, 50.0)
             .size(100.0, 100.0)
-            .color(Color::from_linear_rgb(1.0, 0.8, 0.2)),
+            .color(Color::srgb(1.0, 0.8, 0.2)),
         QuadInstance::new()
             .at(250.0, 150.0)
             .size(80.0, 80.0)
-            .color(Color::from_linear_rgb(0.2, 0.8, 0.4)),
+            .color(Color::srgb(0.2, 0.8, 0.4)),
     ]
 }

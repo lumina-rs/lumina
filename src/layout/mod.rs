@@ -89,7 +89,7 @@ mod tests {
     #[test]
     fn view_tree_generate_quads_with_background() {
         let view = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.width = 100.0.into();
             s.height = 50.0.into();
             s
@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn generate_clipped_quads_no_overflow_hidden() {
         let child = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
             s
@@ -299,7 +299,7 @@ mod tests {
 
         let parent = View::new()
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
                 s.width = 100.0.into();
                 s.height = 100.0.into();
                 s
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn generate_clipped_quads_with_overflow_hidden() {
         let child = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
             s
@@ -326,7 +326,7 @@ mod tests {
 
         let parent = View::new()
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
                 s.width = 100.0.into();
                 s.height = 100.0.into();
                 s.overflow = Overflow::Hidden;
@@ -377,7 +377,7 @@ mod tests {
         use crate::api::Shape;
 
         let child = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
             s
@@ -386,7 +386,7 @@ mod tests {
         let parent = View::new()
             .clip_shape(Shape::Ellipse)
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
                 s.width = 100.0.into();
                 s.height = 100.0.into();
                 s
@@ -417,7 +417,7 @@ mod tests {
         use crate::api::Shape;
 
         let grandchild = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0);
+            s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
             s.width = 25.0.into();
             s.height = 25.0.into();
             s
@@ -426,7 +426,7 @@ mod tests {
         let child = View::new()
             .clip_shape(Shape::RoundedRect)
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+                s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
                 s.width = 50.0.into();
                 s.height = 50.0.into();
                 s.corner_radii = [8.0; 4];
@@ -437,7 +437,7 @@ mod tests {
         let parent = View::new()
             .clip_shape(Shape::Ellipse)
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
                 s.width = 100.0.into();
                 s.height = 100.0.into();
                 s
@@ -464,7 +464,7 @@ mod tests {
         use crate::api::Shape;
 
         let child = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
             s
@@ -473,7 +473,7 @@ mod tests {
         let parent = View::new()
             .clip_shape(Shape::Ellipse)
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
                 s.width = 100.0.into();
                 s.height = 100.0.into();
                 s.overflow = Overflow::Hidden;
@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn generate_quads_sorts_by_z_index() {
         let back = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.width = 100.0.into();
             s.height = 100.0.into();
             s.z_index = 0.0;
@@ -532,7 +532,7 @@ mod tests {
         });
 
         let front = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0);
+            s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
             s.z_index = 1.0;
@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn generate_quads_stable_sort_preserves_tree_order() {
         let first = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.width = 100.0.into();
             s.height = 100.0.into();
             s.z_index = 0.0;
@@ -567,7 +567,7 @@ mod tests {
         });
 
         let second = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0);
+            s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
             s.width = 80.0.into();
             s.height = 80.0.into();
             s.z_index = 0.0;
@@ -575,7 +575,7 @@ mod tests {
         });
 
         let third = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+            s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
             s.width = 60.0.into();
             s.height = 60.0.into();
             s.z_index = 0.0;
@@ -610,7 +610,7 @@ mod tests {
         let view = View::new().with_style(|mut s| {
             s.width = 100.0.into();
             s.height = 100.0.into();
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s
         });
         let mut tree = ViewTree::new(view).expect("failed to create view tree");
@@ -629,7 +629,7 @@ mod tests {
         let view = View::new().with_style(|mut s| {
             s.width = 100.0.into();
             s.height = 100.0.into();
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.transform_origin = [0.0, 0.0];
             s.transform_origin_z = 0.0;
             s
@@ -647,7 +647,7 @@ mod tests {
         let view = View::new().with_style(|mut s| {
             s.width = 100.0.into();
             s.height = 100.0.into();
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.transform_origin = [0.25, 0.75];
             s.transform_origin_z = 0.5;
             s
@@ -671,7 +671,7 @@ mod tests {
         let view = View::new().with_style(|mut s| {
             s.width = 100.0.into();
             s.height = 100.0.into();
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s
         });
         let mut tree = ViewTree::new(view).expect("failed to create view tree");
@@ -688,7 +688,7 @@ mod tests {
         let view = View::new().with_style(|mut s| {
             s.width = 100.0.into();
             s.height = 100.0.into();
-            s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.material_id = 42;
             s
         });

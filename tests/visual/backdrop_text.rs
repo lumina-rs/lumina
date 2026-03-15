@@ -58,21 +58,21 @@ fn golden_text_without_backdrop() {
         .text("The quick brown fox jumps over the lazy dog.")
         .at(20.0, 100.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.95, 0.90, 0.80))
+        .color(Color::srgb(0.95, 0.90, 0.80))
         .queue();
 
     compositor
         .text("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
         .at(20.0, 150.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.8, 0.9, 1.0))
+        .color(Color::srgb(0.8, 0.9, 1.0))
         .queue();
 
     compositor
         .text("0123456789")
         .at(20.0, 200.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.9, 0.8, 0.7))
+        .color(Color::srgb(0.9, 0.8, 0.7))
         .queue();
 
     // Background quads (no backdrop material)
@@ -80,7 +80,7 @@ fn golden_text_without_backdrop() {
         Quad::new()
             .at(0.0, 0.0)
             .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-            .color(Color::from_linear_rgb(0.1, 0.12, 0.18)),
+            .color(Color::srgb(0.1, 0.12, 0.18)),
     ];
 
     // Render
@@ -123,6 +123,7 @@ fn golden_text_without_backdrop() {
                 time: 0.0,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: None,
                 cursor: None,
             },
@@ -189,7 +190,7 @@ fn golden_text_with_backdrop() {
         .text("The quick brown fox jumps over the lazy dog.")
         .at(20.0, 100.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.95, 0.90, 0.80))
+        .color(Color::srgb(0.95, 0.90, 0.80))
         .z(0.0)
         .queue();
 
@@ -197,7 +198,7 @@ fn golden_text_with_backdrop() {
         .text("Pack my box with five dozen liquor jugs.")
         .at(20.0, 150.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.80, 0.90, 0.95))
+        .color(Color::srgb(0.80, 0.90, 0.95))
         .z(0.0)
         .queue();
 
@@ -205,7 +206,7 @@ fn golden_text_with_backdrop() {
         .text("How vexingly quick daft zebras jump!")
         .at(20.0, 200.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.95, 0.85, 0.90))
+        .color(Color::srgb(0.95, 0.85, 0.90))
         .z(0.0)
         .queue();
 
@@ -213,7 +214,7 @@ fn golden_text_with_backdrop() {
         .text("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
         .at(20.0, 280.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.9, 0.7, 0.5))
+        .color(Color::srgb(0.9, 0.7, 0.5))
         .z(0.0)
         .queue();
 
@@ -221,7 +222,7 @@ fn golden_text_with_backdrop() {
         .text("0123456789 !@#$%^&*()")
         .at(20.0, 320.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.5, 0.7, 0.9))
+        .color(Color::srgb(0.5, 0.7, 0.9))
         .z(0.0)
         .queue();
 
@@ -230,7 +231,7 @@ fn golden_text_with_backdrop() {
         .text("Text In Front (z=10)")
         .at(300.0, 350.0)
         .size(16.0)
-        .color(Color::from_linear_rgb(1.0, 1.0, 0.5))
+        .color(Color::srgb(1.0, 1.0, 0.5))
         .z(10.0)
         .queue();
 
@@ -240,7 +241,7 @@ fn golden_text_with_backdrop() {
         Quad::new()
             .at(0.0, 0.0)
             .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-            .color(Color::from_linear_rgb(0.1, 0.12, 0.18)),
+            .color(Color::srgb(0.1, 0.12, 0.18)),
     ];
 
     // Glass panel with liquid_glass material (z=1, above background text)
@@ -298,6 +299,7 @@ fn golden_text_with_backdrop() {
                 },
                 time: 0.0,
                 texture: None,
+                textures: None,
                 cursor: None,
                 rtt_composites: None,
             },
@@ -361,7 +363,7 @@ fn golden_text_with_explicit_backdrop() {
         .text("The quick brown fox jumps over the lazy dog.")
         .at(20.0, 100.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.95, 0.90, 0.80))
+        .color(Color::srgb(0.95, 0.90, 0.80))
         .z(0.0)
         .queue();
 
@@ -369,7 +371,7 @@ fn golden_text_with_explicit_backdrop() {
         .text("Pack my box with five dozen liquor jugs.")
         .at(20.0, 150.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.80, 0.90, 0.95))
+        .color(Color::srgb(0.80, 0.90, 0.95))
         .z(0.0)
         .queue();
 
@@ -377,7 +379,7 @@ fn golden_text_with_explicit_backdrop() {
         .text("How vexingly quick daft zebras jump!")
         .at(20.0, 200.0)
         .size(20.0)
-        .color(Color::from_linear_rgb(0.95, 0.85, 0.90))
+        .color(Color::srgb(0.95, 0.85, 0.90))
         .z(0.0)
         .queue();
 
@@ -386,7 +388,7 @@ fn golden_text_with_explicit_backdrop() {
         Quad::new()
             .at(0.0, 0.0)
             .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-            .color(Color::from_linear_rgb(0.1, 0.12, 0.18)),
+            .color(Color::srgb(0.1, 0.12, 0.18)),
     ];
 
     // Explicit backdrop region
@@ -402,7 +404,7 @@ fn golden_text_with_explicit_backdrop() {
             .z(1.0)
             .with_style(
                 lumina::Style::new()
-                    .background(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.1))
+                    .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
                     .corner_radius(24.0),
             ),
     ];
@@ -452,6 +454,7 @@ fn golden_text_with_explicit_backdrop() {
                 time: 0.0,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: Some(lumina::compositor::InstanceBackdropRequest {
                     regions: &regions,
                     foreground: &fg_instances,

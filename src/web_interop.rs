@@ -219,7 +219,7 @@ mod tests {
         let quad = Quad::new()
             .at(10.0, 20.0)
             .size(100.0, 50.0)
-            .background(Color::new(1.0, 0.5, 0.25, 0.8))
+            .background(Color::linear(1.0, 0.5, 0.25, 0.8))
             .corner_radius(5.0);
 
         let result = flatten_quads_for_js(&[quad]);
@@ -265,7 +265,7 @@ mod tests {
         let quad = Quad::new()
             .at(1.0, 2.0)
             .size(3.0, 4.0)
-            .background(Color::new(0.5, 0.6, 0.7, 0.8))
+            .background(Color::linear(0.5, 0.6, 0.7, 0.8))
             .corner_radius(9.0);
 
         let result = flatten_quads_for_js(&[quad]);

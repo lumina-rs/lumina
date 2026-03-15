@@ -38,7 +38,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         Quad::new()
             .at(0.0, 0.0)
             .size(width, height)
-            .color(Color::new(0.05, 0.05, 0.08, 1.0)),
+            .color(Color::srgba(0.05, 0.05, 0.08, 1.0)),
     );
 
     // Title row labels with y offset
@@ -60,9 +60,9 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         Quad::new()
             .at(50.0, row_1_y)
             .size(100.0, 80.0)
-            .color(Color::new(0.3, 0.5, 0.9, 1.0))
+            .color(Color::srgba(0.3, 0.5, 0.9, 1.0))
             .corner_radius(12.0)
-            .shadow(8.0, Color::new(0.0, 0.0, 0.2, 0.4), [2.0, 4.0]),
+            .shadow(8.0, Color::srgba(0.0, 0.0, 0.2, 0.4), [2.0, 4.0]),
     );
 
     // Ellipse
@@ -73,8 +73,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::Ellipse)
-                    .background(Color::new(0.5, 0.3, 0.8, 1.0))
-                    .shadow(8.0, Color::new(0.2, 0.0, 0.3, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.5, 0.3, 0.8, 1.0))
+                    .shadow(8.0, Color::srgba(0.2, 0.0, 0.3, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -86,8 +86,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::triangle(TriangleDirection::Down))
-                    .background(Color::new(0.9, 0.4, 0.3, 1.0))
-                    .shadow(8.0, Color::new(0.3, 0.0, 0.0, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.9, 0.4, 0.3, 1.0))
+                    .shadow(8.0, Color::srgba(0.3, 0.0, 0.0, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -99,8 +99,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::hexagon())
-                    .background(Color::new(0.3, 0.8, 0.5, 1.0))
-                    .shadow(8.0, Color::new(0.0, 0.3, 0.1, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.3, 0.8, 0.5, 1.0))
+                    .shadow(8.0, Color::srgba(0.0, 0.3, 0.1, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -112,8 +112,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::star(5, lumina::CLASSIC_STAR_RATIO))
-                    .background(Color::new(0.95, 0.8, 0.2, 1.0))
-                    .shadow(10.0, Color::new(0.4, 0.3, 0.0, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.95, 0.8, 0.2, 1.0))
+                    .shadow(10.0, Color::srgba(0.4, 0.3, 0.0, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -125,8 +125,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::octagon())
-                    .background(Color::new(0.8, 0.3, 0.5, 1.0))
-                    .shadow(8.0, Color::new(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.8, 0.3, 0.5, 1.0))
+                    .shadow(8.0, Color::srgba(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -141,10 +141,10 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         TriangleDirection::Right,
     ];
     let dir_colors = [
-        Color::new(0.9, 0.3, 0.3, 1.0),
-        Color::new(0.3, 0.9, 0.3, 1.0),
-        Color::new(0.3, 0.3, 0.9, 1.0),
-        Color::new(0.9, 0.9, 0.3, 1.0),
+        Color::srgba(0.9, 0.3, 0.3, 1.0),
+        Color::srgba(0.3, 0.9, 0.3, 1.0),
+        Color::srgba(0.3, 0.3, 0.9, 1.0),
+        Color::srgba(0.9, 0.9, 0.3, 1.0),
     ];
     for (i, (dir, color)) in directions.iter().zip(dir_colors.iter()).enumerate() {
         quads.push(
@@ -169,7 +169,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::hexagon())
-                    .background(Color::new(0.4, 0.7, 0.9, 1.0))
+                    .background(Color::srgba(0.4, 0.7, 0.9, 1.0))
                     .rotate_degrees(rotation_deg)
                     .transform_origin(0.5, 0.5),
             ),
@@ -184,8 +184,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::star(6, 0.5))
-                    .background(Color::new(0.9, 0.5, 0.2, 1.0))
-                    .shadow(12.0, Color::new(0.4, 0.2, 0.0, 0.5), [0.0, 4.0]),
+                    .background(Color::srgba(0.9, 0.5, 0.2, 1.0))
+                    .shadow(12.0, Color::srgba(0.4, 0.2, 0.0, 0.5), [0.0, 4.0]),
             ),
     );
 
@@ -197,8 +197,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::diamond())
-                    .background(Color::new(0.6, 0.3, 0.8, 1.0))
-                    .border(2.0, Color::new(0.8, 0.6, 1.0, 0.8)),
+                    .background(Color::srgba(0.6, 0.3, 0.8, 1.0))
+                    .border(2.0, Color::srgba(0.8, 0.6, 1.0, 0.8)),
             ),
     );
 
@@ -207,10 +207,10 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     // =========================================================================
 
     let callout_colors = [
-        Color::new(0.2, 0.2, 0.25, 0.95),
-        Color::new(0.15, 0.25, 0.35, 0.95),
-        Color::new(0.25, 0.2, 0.3, 0.95),
-        Color::new(0.3, 0.25, 0.2, 0.95),
+        Color::srgba(0.2, 0.2, 0.25, 0.95),
+        Color::srgba(0.15, 0.25, 0.35, 0.95),
+        Color::srgba(0.25, 0.2, 0.3, 0.95),
+        Color::srgba(0.3, 0.25, 0.2, 0.95),
     ];
     let edges = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
 
@@ -228,7 +228,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                         .shape(callout)
                         .background(*color)
                         .border(1.0, Color::WHITE.with_alpha(0.2))
-                        .shadow(12.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 6.0]),
+                        .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 6.0]),
                 ),
         );
     }
@@ -245,7 +245,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::line_horizontal())
-                    .background(Color::new(0.6, 0.6, 0.7, 1.0)),
+                    .background(Color::srgba(0.6, 0.6, 0.7, 1.0)),
             ),
     );
 
@@ -258,7 +258,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 Style::new()
                     .shape(Shape::line_horizontal())
                     .stroke_pattern(StrokePattern::dashed(12.0, 6.0))
-                    .background(Color::new(0.4, 0.7, 0.9, 1.0)),
+                    .background(Color::srgba(0.4, 0.7, 0.9, 1.0)),
             ),
     );
 
@@ -271,7 +271,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 Style::new()
                     .shape(Shape::line_horizontal())
                     .stroke_pattern(StrokePattern::dotted(4.0))
-                    .background(Color::new(0.9, 0.5, 0.3, 1.0)),
+                    .background(Color::srgba(0.9, 0.5, 0.3, 1.0)),
             ),
     );
 
@@ -283,7 +283,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::line_vertical())
-                    .background(Color::new(0.5, 0.8, 0.4, 1.0)),
+                    .background(Color::srgba(0.5, 0.8, 0.4, 1.0)),
             ),
     );
 
@@ -295,7 +295,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::line_diagonal_down())
-                    .background(Color::new(0.8, 0.4, 0.6, 1.0)),
+                    .background(Color::srgba(0.8, 0.4, 0.6, 1.0)),
             ),
     );
 
@@ -306,7 +306,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::line_diagonal_up())
-                    .background(Color::new(0.6, 0.4, 0.8, 1.0)),
+                    .background(Color::srgba(0.6, 0.4, 0.8, 1.0)),
             ),
     );
 
@@ -318,8 +318,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::chevron(TriangleDirection::Right, 0.4))
-                    .background(Color::new(0.3, 0.7, 0.9, 1.0))
-                    .shadow(6.0, Color::new(0.0, 0.2, 0.3, 0.4), [2.0, 3.0]),
+                    .background(Color::srgba(0.3, 0.7, 0.9, 1.0))
+                    .shadow(6.0, Color::srgba(0.0, 0.2, 0.3, 0.4), [2.0, 3.0]),
             ),
     );
 
@@ -331,8 +331,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::arrow(TriangleDirection::Right, 0.5))
-                    .background(Color::new(0.9, 0.6, 0.2, 1.0))
-                    .shadow(8.0, Color::new(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.9, 0.6, 0.2, 1.0))
+                    .shadow(8.0, Color::srgba(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -351,8 +351,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .with_style(
                     Style::new()
                         .shape(step_path)
-                        .background(Color::new(0.4, 0.7, 0.9, 1.0))
-                        .shadow(4.0, Color::new(0.0, 0.2, 0.3, 0.3), [1.0, 2.0]),
+                        .background(Color::srgba(0.4, 0.7, 0.9, 1.0))
+                        .shadow(4.0, Color::srgba(0.0, 0.2, 0.3, 0.3), [1.0, 2.0]),
                 ),
         );
     }
@@ -375,8 +375,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .with_style(
                     Style::new()
                         .shape(zigzag)
-                        .background(Color::new(0.9, 0.5, 0.3, 1.0))
-                        .shadow(4.0, Color::new(0.3, 0.1, 0.0, 0.3), [1.0, 2.0]),
+                        .background(Color::srgba(0.9, 0.5, 0.3, 1.0))
+                        .shadow(4.0, Color::srgba(0.3, 0.1, 0.0, 0.3), [1.0, 2.0]),
                 ),
         );
     }
@@ -392,8 +392,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .with_style(
                     Style::new()
                         .shape(l_shape)
-                        .background(Color::new(0.5, 0.8, 0.4, 1.0))
-                        .shadow(4.0, Color::new(0.1, 0.3, 0.0, 0.3), [1.0, 2.0]),
+                        .background(Color::srgba(0.5, 0.8, 0.4, 1.0))
+                        .shadow(4.0, Color::srgba(0.1, 0.3, 0.0, 0.3), [1.0, 2.0]),
                 ),
         );
     }
@@ -411,8 +411,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .with_style(
                     Style::new()
                         .shape(u_shape)
-                        .background(Color::new(0.7, 0.4, 0.8, 1.0))
-                        .shadow(4.0, Color::new(0.2, 0.0, 0.3, 0.3), [1.0, 2.0]),
+                        .background(Color::srgba(0.7, 0.4, 0.8, 1.0))
+                        .shadow(4.0, Color::srgba(0.2, 0.0, 0.3, 0.3), [1.0, 2.0]),
                 ),
         );
     }
@@ -437,8 +437,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .with_style(
                     Style::new()
                         .shape(s_curve)
-                        .background(Color::new(0.95, 0.8, 0.2, 1.0))
-                        .shadow(4.0, Color::new(0.3, 0.2, 0.0, 0.3), [1.0, 2.0]),
+                        .background(Color::srgba(0.95, 0.8, 0.2, 1.0))
+                        .shadow(4.0, Color::srgba(0.3, 0.2, 0.0, 0.3), [1.0, 2.0]),
                 ),
         );
     }
@@ -459,8 +459,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .with_style(
                     Style::new()
                         .shape(Shape::progress_ring(progress))
-                        .background(Color::new(0.3, 0.7, 0.95, 1.0))
-                        .shadow(6.0, Color::new(0.0, 0.3, 0.6, 0.3), [2.0, 3.0]),
+                        .background(Color::srgba(0.3, 0.7, 0.95, 1.0))
+                        .shadow(6.0, Color::srgba(0.0, 0.3, 0.6, 0.3), [2.0, 3.0]),
                 ),
         );
 
@@ -473,15 +473,15 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .with_style(
                     Style::new()
                         .shape(Shape::arc(spin_start, TAU * 0.7, 0.8, 1.0))
-                        .background(Color::new(0.9, 0.5, 0.3, 1.0)),
+                        .background(Color::srgba(0.9, 0.5, 0.3, 1.0)),
                 ),
         );
 
         // Pie chart (three slices)
         let slices = [
-            (0.0, TAU * 0.4, Color::new(0.4, 0.8, 0.5, 1.0)),
-            (TAU * 0.4, TAU * 0.35, Color::new(0.5, 0.6, 0.95, 1.0)),
-            (TAU * 0.75, TAU * 0.25, Color::new(0.95, 0.7, 0.3, 1.0)),
+            (0.0, TAU * 0.4, Color::srgba(0.4, 0.8, 0.5, 1.0)),
+            (TAU * 0.4, TAU * 0.35, Color::srgba(0.5, 0.6, 0.95, 1.0)),
+            (TAU * 0.75, TAU * 0.25, Color::srgba(0.95, 0.7, 0.3, 1.0)),
         ];
         for (start, sweep, color) in slices {
             quads.push(
@@ -498,9 +498,9 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
         // Donut chart (three segments with hole)
         let donut_slices = [
-            (0.0, TAU * 0.5, Color::new(0.8, 0.4, 0.7, 1.0)),
-            (TAU * 0.5, TAU * 0.3, Color::new(0.4, 0.8, 0.8, 1.0)),
-            (TAU * 0.8, TAU * 0.2, Color::new(0.95, 0.85, 0.3, 1.0)),
+            (0.0, TAU * 0.5, Color::srgba(0.8, 0.4, 0.7, 1.0)),
+            (TAU * 0.5, TAU * 0.3, Color::srgba(0.4, 0.8, 0.8, 1.0)),
+            (TAU * 0.8, TAU * 0.2, Color::srgba(0.95, 0.85, 0.3, 1.0)),
         ];
         for (start, sweep, color) in donut_slices {
             quads.push(
@@ -529,7 +529,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                             0.75,
                             1.0,
                         ))
-                        .background(Color::new(0.3, 0.3, 0.35, 1.0)),
+                        .background(Color::srgba(0.3, 0.3, 0.35, 1.0)),
                 ),
         );
         // Gauge fill
@@ -546,7 +546,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                             0.75,
                             1.0,
                         ))
-                        .background(Color::new(0.3, 0.9, 0.5, 1.0)),
+                        .background(Color::srgba(0.3, 0.9, 0.5, 1.0)),
                 ),
         );
 
@@ -558,8 +558,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .with_style(
                     Style::new()
                         .shape(Shape::semicircle(TriangleDirection::Down))
-                        .background(Color::new(0.7, 0.5, 0.9, 1.0))
-                        .shadow(6.0, Color::new(0.2, 0.1, 0.3, 0.3), [2.0, 3.0]),
+                        .background(Color::srgba(0.7, 0.5, 0.9, 1.0))
+                        .shadow(6.0, Color::srgba(0.2, 0.1, 0.3, 0.3), [2.0, 3.0]),
                 ),
         );
     }
@@ -576,8 +576,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::regular_polygon(24))
-                    .background(Color::new(0.3, 0.7, 0.9, 1.0))
-                    .shadow(8.0, Color::new(0.0, 0.2, 0.4, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.3, 0.7, 0.9, 1.0))
+                    .shadow(8.0, Color::srgba(0.0, 0.2, 0.4, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -589,9 +589,9 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::regular_polygon(12))
-                    .background(Color::new(0.5, 0.8, 0.4, 1.0))
+                    .background(Color::srgba(0.5, 0.8, 0.4, 1.0))
                     .border(2.0, Color::WHITE.with_alpha(0.3))
-                    .shadow(8.0, Color::new(0.1, 0.3, 0.0, 0.4), [2.0, 4.0]),
+                    .shadow(8.0, Color::srgba(0.1, 0.3, 0.0, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -603,8 +603,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::star(12, 0.7))
-                    .background(Color::new(0.95, 0.8, 0.2, 1.0))
-                    .shadow(10.0, Color::new(0.4, 0.3, 0.0, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.95, 0.8, 0.2, 1.0))
+                    .shadow(10.0, Color::srgba(0.4, 0.3, 0.0, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -616,9 +616,9 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::star(8, 0.5))
-                    .background(Color::new(0.9, 0.4, 0.6, 1.0))
+                    .background(Color::srgba(0.9, 0.4, 0.6, 1.0))
                     .border(2.0, Color::WHITE.with_alpha(0.4))
-                    .shadow(8.0, Color::new(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
+                    .shadow(8.0, Color::srgba(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -631,10 +631,10 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::star(12, lumina::CLASSIC_STAR_RATIO))
-                    .background(Color::new(0.6, 0.3, 0.9, 1.0))
+                    .background(Color::srgba(0.6, 0.3, 0.9, 1.0))
                     .rotate_degrees(rotation_deg)
                     .transform_origin(0.5, 0.5)
-                    .shadow(10.0, Color::new(0.2, 0.0, 0.4, 0.4), [2.0, 4.0]),
+                    .shadow(10.0, Color::srgba(0.2, 0.0, 0.4, 0.4), [2.0, 4.0]),
             ),
     );
 
@@ -646,9 +646,9 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .with_style(
                 Style::new()
                     .shape(Shape::regular_polygon(18))
-                    .background(Color::new(0.8, 0.6, 0.3, 1.0))
-                    .border(2.0, Color::new(1.0, 0.9, 0.7, 0.6))
-                    .shadow(8.0, Color::new(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
+                    .background(Color::srgba(0.8, 0.6, 0.3, 1.0))
+                    .border(2.0, Color::srgba(1.0, 0.9, 0.7, 0.6))
+                    .shadow(8.0, Color::srgba(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
             ),
     );
 

@@ -856,7 +856,7 @@ impl Inspector {
             Quad::new()
                 .at(tooltip_x, tooltip_y)
                 .size(approx_width, height)
-                .background(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.75))
+                .background(Color::linear(0.0, 0.0, 0.0, 0.75))
                 .corner_radii([3.0; 4])
                 .layer(RenderLayer::Overlay),
         );
@@ -868,7 +868,7 @@ impl Inspector {
             tooltip_y + padding_v,
             approx_width,
             font_size,
-            Color::from_linear_rgba(0.9, 0.92, 0.95, 1.0),
+            Color::linear(0.9, 0.92, 0.95, 1.0),
         ));
     }
 
@@ -981,7 +981,7 @@ impl Inspector {
             Quad::new()
                 .at(x, y)
                 .size(width, height)
-                .background(Color::from_linear_rgba(
+                .background(Color::linear(
                     self.config.help_panel_color[0],
                     self.config.help_panel_color[1],
                     self.config.help_panel_color[2],
@@ -1001,7 +1001,7 @@ impl Inspector {
             return None;
         }
 
-        let bg = Color::from_linear_rgba(
+        let bg = Color::linear(
             self.config.badge_color[0],
             self.config.badge_color[1],
             self.config.badge_color[2],
@@ -1147,9 +1147,9 @@ impl Inspector {
         text_measurer: &mut M,
     ) -> Option<ViewTree> {
         let body_size = 12.0;
-        let label_color = Color::from_linear_rgba(0.6, 0.65, 0.7, 1.0);
-        let value_color = Color::from_linear_rgba(0.9, 0.92, 0.95, 1.0);
-        let bg = Color::from_linear_rgba(
+        let label_color = Color::linear(0.6, 0.65, 0.7, 1.0);
+        let value_color = Color::linear(0.9, 0.92, 0.95, 1.0);
+        let bg = Color::linear(
             self.config.info_panel_color[0],
             self.config.info_panel_color[1],
             self.config.info_panel_color[2],
@@ -1379,7 +1379,7 @@ impl Inspector {
             let color = if is_header {
                 Color::WHITE
             } else {
-                Color::from_linear_rgba(0.8, 0.82, 0.85, 1.0)
+                Color::linear(0.8, 0.82, 0.85, 1.0)
             };
 
             text.push(positioned_text(line, panel_x + padding, y, 160.0, size, color));
@@ -1391,7 +1391,7 @@ impl Inspector {
         Quad::new()
             .at(x, y)
             .size(w, h)
-            .background(Color::from_linear_rgba(color[0], color[1], color[2], color[3]))
+            .background(Color::linear(color[0], color[1], color[2], color[3]))
             .layer(RenderLayer::Overlay)
     }
 
@@ -1404,12 +1404,12 @@ impl Inspector {
         fill: [f32; 4],
         border: [f32; 4],
     ) -> Quad {
-        let border_color = Color::from_linear_rgba(border[0], border[1], border[2], border[3]);
+        let border_color = Color::linear(border[0], border[1], border[2], border[3]);
         let border_width = self.config.border_width;
         Quad::new()
             .at(x, y)
             .size(w, h)
-            .background(Color::from_linear_rgba(fill[0], fill[1], fill[2], fill[3]))
+            .background(Color::linear(fill[0], fill[1], fill[2], fill[3]))
             .border_top(border_width, border_color)
             .border_right(border_width, border_color)
             .border_bottom(border_width, border_color)
@@ -1559,7 +1559,7 @@ mod tests {
 
     fn create_test_tree() -> ViewTree {
         let child = View::new().with_style(|mut s| {
-            s.background = Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0);
+            s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
             s.padding = [5.0, 5.0, 5.0, 5.0];
@@ -1569,7 +1569,7 @@ mod tests {
 
         let parent = View::new()
             .with_style(|mut s| {
-                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+                s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
                 s.width = 200.0.into();
                 s.height = 200.0.into();
                 s.padding = [10.0, 10.0, 10.0, 10.0];
@@ -2479,7 +2479,7 @@ mod tests {
 
     #[test]
     fn format_color_opaque() {
-        let color = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+        let color = Color::linear(1.0, 0.0, 0.0, 1.0);
         let formatted = format_color(color);
         assert!(formatted.starts_with('#'), "Should start with #");
         assert_eq!(formatted.len(), 7, "Opaque color should be #RRGGBB (7 chars)");
@@ -2487,7 +2487,7 @@ mod tests {
 
     #[test]
     fn format_color_transparent() {
-        let color = Color::from_linear_rgba(1.0, 0.0, 0.0, 0.5);
+        let color = Color::linear(1.0, 0.0, 0.0, 0.5);
         let formatted = format_color(color);
         assert_eq!(formatted.len(), 9, "Transparent color should be #RRGGBBAA (9 chars)");
     }

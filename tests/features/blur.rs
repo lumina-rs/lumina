@@ -106,11 +106,11 @@ fn headless_multiple_backdrop_regions() {
         QuadInstance::new()
             .at(0.0, 0.0)
             .size(400.0, 600.0)
-            .color(Color::from_linear_rgb(0.2, 0.4, 0.8)),
+            .color(Color::srgb(0.2, 0.4, 0.8)),
         QuadInstance::new()
             .at(400.0, 0.0)
             .size(400.0, 600.0)
-            .color(Color::from_linear_rgb(0.8, 0.3, 0.5)),
+            .color(Color::srgb(0.8, 0.3, 0.5)),
     ];
 
     // Create multiple backdrop regions
@@ -146,7 +146,7 @@ fn backdrop_config_reduced_transparency() {
     use lumina::api::Color;
 
     let config = BackdropConfig::frosted_glass()
-        .with_reduced_transparency(Some(Color::from_linear_rgba(0.9, 0.9, 0.9, 0.95)));
+        .with_reduced_transparency(Some(Color::srgba(0.9, 0.9, 0.9, 0.95)));
 
     assert!(config.reduced_transparency);
     assert!(config.uses_solid_fallback());

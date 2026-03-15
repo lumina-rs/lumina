@@ -212,12 +212,12 @@ fn create_benchmark_instances(
 
         let style = Style::new()
             .shape(shape)
-            .background(Color::new(r, g, b, 1.0))
+            .background(Color::srgba(r, g, b, 1.0))
             .corner_radius(radius) // Only affects RoundedRect
-            .border(border_width, Color::new(1.0, 1.0, 1.0, 0.5))
+            .border(border_width, Color::srgba(1.0, 1.0, 1.0, 0.5))
             .shadow(
                 shadow_softness,
-                Color::new(0.0, 0.0, 0.0, shadow_alpha),
+                Color::srgba(0.0, 0.0, 0.0, shadow_alpha),
                 [2.0, 3.0],
             );
 

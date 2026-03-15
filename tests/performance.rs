@@ -214,6 +214,7 @@ fn no_memory_leaks_on_repeated_renders() {
                 time: 0.0,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: None,
                 cursor: None,
             },

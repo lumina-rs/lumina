@@ -118,17 +118,17 @@ impl App {
         // Theme colors
         let (bg_color, card_color, text_color, muted_color) = if is_dark {
             (
-                Color::new(0.06, 0.06, 0.09, 1.0),
-                Color::new(0.12, 0.12, 0.16, 1.0),
+                Color::srgba(0.06, 0.06, 0.09, 1.0),
+                Color::srgba(0.12, 0.12, 0.16, 1.0),
                 Color::WHITE,
-                Color::new(0.55, 0.55, 0.6, 1.0),
+                Color::srgba(0.55, 0.55, 0.6, 1.0),
             )
         } else {
             (
-                Color::new(0.94, 0.94, 0.96, 1.0),
-                Color::new(1.0, 1.0, 1.0, 1.0),
-                Color::new(0.1, 0.1, 0.12, 1.0),
-                Color::new(0.5, 0.5, 0.55, 1.0),
+                Color::srgba(0.94, 0.94, 0.96, 1.0),
+                Color::srgba(1.0, 1.0, 1.0, 1.0),
+                Color::srgba(0.1, 0.1, 0.12, 1.0),
+                Color::srgba(0.5, 0.5, 0.55, 1.0),
             )
         };
 
@@ -151,7 +151,7 @@ impl App {
                 .corner_radius(16.0)
                 .shadow(
                     20.0,
-                    Color::new(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
+                    Color::srgba(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
                     [0.0, 4.0],
                 ),
         );
@@ -175,7 +175,7 @@ impl App {
             .text(&format!("x2 = {}", counter_doubled))
             .at(card1_x + 24.0, card_y + 130.0)
             .size(16.0)
-            .color(Color::new(0.4, 0.65, 1.0, 1.0))
+            .color(Color::srgba(0.4, 0.65, 1.0, 1.0))
             .queue();
 
         renderer
@@ -195,7 +195,7 @@ impl App {
                 .corner_radius(16.0)
                 .shadow(
                     20.0,
-                    Color::new(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
+                    Color::srgba(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
                     [0.0, 4.0],
                 ),
         );
@@ -217,11 +217,11 @@ impl App {
 
         // Status (computed) with color
         let status_color = match temp_status.as_str() {
-            "Freezing" => Color::new(0.4, 0.7, 1.0, 1.0),
-            "Cold" => Color::new(0.5, 0.8, 0.9, 1.0),
-            "Comfortable" => Color::new(0.4, 0.85, 0.5, 1.0),
-            "Warm" => Color::new(1.0, 0.7, 0.3, 1.0),
-            _ => Color::new(1.0, 0.4, 0.3, 1.0),
+            "Freezing" => Color::srgba(0.4, 0.7, 1.0, 1.0),
+            "Cold" => Color::srgba(0.5, 0.8, 0.9, 1.0),
+            "Comfortable" => Color::srgba(0.4, 0.85, 0.5, 1.0),
+            "Warm" => Color::srgba(1.0, 0.7, 0.3, 1.0),
+            _ => Color::srgba(1.0, 0.4, 0.3, 1.0),
         };
 
         renderer
@@ -248,7 +248,7 @@ impl App {
                 .corner_radius(16.0)
                 .shadow(
                     20.0,
-                    Color::new(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
+                    Color::srgba(0.0, 0.0, 0.0, if is_dark { 0.5 } else { 0.12 }),
                     [0.0, 4.0],
                 ),
         );
@@ -270,9 +270,9 @@ impl App {
                 .at(indicator_x, indicator_y)
                 .size(indicator_size, indicator_size)
                 .color(if is_dark {
-                    Color::new(0.2, 0.2, 0.35, 1.0)
+                    Color::srgba(0.2, 0.2, 0.35, 1.0)
                 } else {
-                    Color::new(1.0, 0.85, 0.3, 1.0)
+                    Color::srgba(1.0, 0.85, 0.3, 1.0)
                 })
                 .corner_radius(24.0),
         );

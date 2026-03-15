@@ -366,7 +366,7 @@ impl CompositorTestHarness {
             label: Some("Compositor Clipped Groups Test Encoder"),
         });
 
-        let clear = crate::api::Color::new(
+        let clear = crate::api::Color::linear(
             clear_color.r as f32,
             clear_color.g as f32,
             clear_color.b as f32,

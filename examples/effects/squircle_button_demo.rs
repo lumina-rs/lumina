@@ -186,7 +186,7 @@ impl ButtonSettings {
             .corner_smoothing(self.corner_smoothing)
             .backdrop_blur(backdrop_config)
             .border(1.5, Color::WHITE.with_alpha(0.25))
-            .shadow(24.0, Color::new(0.0, 0.0, 0.0, 0.5), [0.0, 8.0])
+            .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [0.0, 8.0])
             .inset(0.15, 20.0);
 
         if self.specular_enabled {
@@ -214,7 +214,7 @@ impl ButtonSettings {
             .border(
                 if is_selected { 2.5 } else { 1.0 },
                 if is_selected {
-                    Color::new(0.4, 0.8, 1.0, 1.0)
+                    Color::srgba(0.4, 0.8, 1.0, 1.0)
                 } else {
                     Color::WHITE.with_alpha(0.2)
                 },
@@ -243,9 +243,9 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
                     s.width(PREVIEW_SIZE)
                         .height(PREVIEW_SIZE)
                         .background(if is_selected {
-                            Color::new(0.2, 0.5, 0.8, 0.6)
+                            Color::srgba(0.2, 0.5, 0.8, 0.6)
                         } else {
-                            Color::new(0.1, 0.1, 0.15, 0.6)
+                            Color::srgba(0.1, 0.1, 0.15, 0.6)
                         })
                         .corner_radius(14.0)
                         .with_material(material)
@@ -256,9 +256,9 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
                 .text(label)
                 .font_size(11.0)
                 .text_color(if is_selected {
-                    Color::new(0.6, 0.9, 1.0, 1.0)
+                    Color::srgba(0.6, 0.9, 1.0, 1.0)
                 } else {
-                    Color::new(1.0, 1.0, 1.0, 0.5)
+                    Color::srgba(1.0, 1.0, 1.0, 0.5)
                 }),
         )
 }
@@ -300,7 +300,7 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                     View::new()
                         .text("Click preview buttons below or use keyboard: D=cycle, Arrows=adjust, H=help")
                         .font_size(12.0)
-                        .text_color(Color::new(1.0, 1.0, 1.0, 0.5)),
+                        .text_color(Color::srgba(1.0, 1.0, 1.0, 0.5)),
                 ),
         )
         // Main button section
@@ -309,7 +309,7 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                 .with_style(|s| {
                     s.width(BUTTON_WIDTH)
                         .height(BUTTON_HEIGHT)
-                        .background(Color::new(0.15, 0.15, 0.2, 0.7))
+                        .background(Color::srgba(0.15, 0.15, 0.2, 0.7))
                         .corner_radius(CORNER_RADIUS)
                         .column()
                         .align(AlignItems::Center)
@@ -328,7 +328,7 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                     View::new()
                         .text(settings.short_displacement_name())
                         .font_size(13.0)
-                        .text_color(Color::new(0.7, 0.9, 1.0, 0.9)),
+                        .text_color(Color::srgba(0.7, 0.9, 1.0, 0.9)),
                 ),
         )
         // Preview buttons section
@@ -349,7 +349,7 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                     View::new()
                         .text(&settings_text)
                         .font_size(11.0)
-                        .text_color(Color::new(1.0, 1.0, 1.0, 0.4)),
+                        .text_color(Color::srgba(1.0, 1.0, 1.0, 0.4)),
                 ),
         )
 }
@@ -364,8 +364,8 @@ fn build_background_quads(w: f32, h: f32, time: f32) -> Vec<Quad> {
             .at(0.0, 0.0)
             .size(w, h)
             .gradient(
-                Color::from_linear_rgb(0.08, 0.08, 0.12),
-                Color::from_linear_rgb(0.15, 0.12, 0.18),
+                Color::srgb(0.08, 0.08, 0.12),
+                Color::srgb(0.15, 0.12, 0.18),
             )
             .gradient_angle_degrees(135.0),
     );
@@ -383,7 +383,7 @@ fn build_background_quads(w: f32, h: f32, time: f32) -> Vec<Quad> {
             Quad::new()
                 .at(x - 40.0, y - 30.0)
                 .size(80.0, 60.0)
-                .color(Color::new(r, g, b, 0.9))
+                .color(Color::srgba(r, g, b, 0.9))
                 .corner_radius(12.0),
         );
     }
@@ -392,9 +392,9 @@ fn build_background_quads(w: f32, h: f32, time: f32) -> Vec<Quad> {
     for i in 0..60 {
         let x = i as f32 * 20.0;
         let color = if i % 2 == 0 {
-            Color::new(0.2, 0.4, 0.7, 0.6)
+            Color::srgba(0.2, 0.4, 0.7, 0.6)
         } else {
-            Color::new(0.7, 0.4, 0.2, 0.6)
+            Color::srgba(0.7, 0.4, 0.2, 0.6)
         };
         quads.push(Quad::new().at(x, 0.0).size(10.0, h).color(color));
     }

@@ -347,7 +347,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Quad::new()
                     .at(0.0, 0.0)
                     .size(screen_w, screen_h)
-                    .color(Color::new(0.176, 0.204, 0.212, 1.0))
+                    .color(Color::srgba(0.176, 0.204, 0.212, 1.0))
             );
 
             // Draw windows
@@ -363,16 +363,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .size(win.width + 8.0, total_height + 8.0)
                         .color(Color::TRANSPARENT)
                         .corner_radius(8.0)
-                        .shadow(shadow_softness, Color::new(0.0, 0.0, 0.0, shadow_alpha), [0.0, 8.0])
+                        .shadow(shadow_softness, Color::srgba(0.0, 0.0, 0.0, shadow_alpha), [0.0, 8.0])
                 );
 
                 // Title bar
                 let title_color = if win.active {
-                    Color::from(win.title_color)
+                    Color::from_linear_array(win.title_color)
                 } else {
                     let gray = (win.title_color[0] + win.title_color[1] + win.title_color[2]) / 3.0;
                     let blend = 0.5;
-                    Color::new(
+                    Color::srgba(
                         win.title_color[0] * blend + gray * (1.0 - blend),
                         win.title_color[1] * blend + gray * (1.0 - blend),
                         win.title_color[2] * blend + gray * (1.0 - blend),
@@ -396,21 +396,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Quad::new()
                         .at(win.x + win.width - 28.0, button_y)
                         .size(button_size, button_size)
-                        .color(Color::new(0.91, 0.30, 0.24, 1.0))
+                        .color(Color::srgba(0.91, 0.30, 0.24, 1.0))
                         .corner_radius(8.0)
                 );
                 quads.push(
                     Quad::new()
                         .at(win.x + win.width - 52.0, button_y)
                         .size(button_size, button_size)
-                        .color(Color::new(0.95, 0.61, 0.07, 1.0))
+                        .color(Color::srgba(0.95, 0.61, 0.07, 1.0))
                         .corner_radius(8.0)
                 );
                 quads.push(
                     Quad::new()
                         .at(win.x + win.width - 76.0, button_y)
                         .size(button_size, button_size)
-                        .color(Color::new(0.15, 0.68, 0.38, 1.0))
+                        .color(Color::srgba(0.15, 0.68, 0.38, 1.0))
                         .corner_radius(8.0)
                 );
 
@@ -419,7 +419,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Quad::new()
                         .at(win.x, win.y + TITLE_BAR_HEIGHT)
                         .size(win.width, win.height)
-                        .color(Color::from(win.content_color))
+                        .color(Color::from_linear_array(win.content_color))
                         .corner_radii([0.0, 0.0, 8.0, 8.0])
                 );
             }
@@ -429,7 +429,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Quad::new()
                     .at(0.0, screen_h - 48.0)
                     .size(screen_w, 48.0)
-                    .color(Color::new(0.125, 0.125, 0.125, 0.95))
+                    .color(Color::srgba(0.125, 0.125, 0.125, 0.95))
             );
 
             // Launcher button
@@ -437,7 +437,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Quad::new()
                     .at(8.0, screen_h - 42.0)
                     .size(44.0, 36.0)
-                    .color(Color::new(0.29, 0.62, 1.0, 1.0))
+                    .color(Color::srgba(0.29, 0.62, 1.0, 1.0))
                     .corner_radius(4.0)
             );
 
@@ -445,9 +445,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut button_x = 60.0;
             for win in &self.windows {
                 let button_color = if win.active {
-                    Color::from(win.title_color)
+                    Color::from_linear_array(win.title_color)
                 } else {
-                    Color::new(0.25, 0.25, 0.25, 1.0)
+                    Color::srgba(0.25, 0.25, 0.25, 1.0)
                 };
                 quads.push(
                     Quad::new()

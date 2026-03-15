@@ -304,7 +304,7 @@ impl HeadlessContext {
     pub fn render_at_time(&mut self, instances: &[QuadInstance], clear_color: wgpu::Color, time: f32) {
         use crate::Color;
 
-        let clear = Some(Color::new(
+        let clear = Some(Color::linear(
             clear_color.r as f32,
             clear_color.g as f32,
             clear_color.b as f32,
@@ -683,7 +683,7 @@ impl HeadlessContext {
     ) -> Vec<u8> {
         use crate::Color;
 
-        let clear = Some(Color::new(
+        let clear = Some(Color::linear(
             clear_color.r as f32,
             clear_color.g as f32,
             clear_color.b as f32,

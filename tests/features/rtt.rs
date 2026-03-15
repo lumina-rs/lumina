@@ -242,7 +242,7 @@ fn golden_rtt_scaled_button() {
             Style::new()
                 .width(150.0)
                 .height(40.0)
-                .background(Color::from_linear_rgb(0.2, 0.5, 0.8))
+                .background(Color::srgb(0.2, 0.5, 0.8))
                 .corner_radius(8.0)
                 .padding(10.0),
         )
@@ -303,11 +303,11 @@ fn golden_rtt_z_interleaving() {
             Style::new()
                 .width(TEST_WIDTH as f32)
                 .height(TEST_HEIGHT as f32)
-                .background(Color::from_linear_rgb(0.15, 0.15, 0.2))
+                .background(Color::srgb(0.15, 0.15, 0.2))
                 .center(),
         )
         .text("Main Content")
-        .text_color(Color::from_linear_rgba(1.0, 1.0, 1.0, 0.8))
+        .text_color(Color::srgba(1.0, 1.0, 1.0, 0.8))
         .font_size(24.0);
 
     let mut main_tree = ViewTree::new(main_content).expect("Failed to create tree");
@@ -323,7 +323,7 @@ fn golden_rtt_z_interleaving() {
         .at(0.0, 0.0)
         .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
         .z(10.0)
-        .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.5));
+        .color(Color::srgba(0.0, 0.0, 0.0, 0.5));
 
     // Modal tree (with scale transform - needs RTT)
     let modal = View::new()
@@ -331,7 +331,7 @@ fn golden_rtt_z_interleaving() {
             Style::new()
                 .width(200.0)
                 .height(120.0)
-                .background(Color::from_linear_rgb(0.25, 0.25, 0.3))
+                .background(Color::srgb(0.25, 0.25, 0.3))
                 .corner_radius(12.0)
                 .padding(16.0)
                 .center(),
@@ -392,7 +392,7 @@ fn golden_rtt_mixed_trees() {
             Style::new()
                 .width(100.0)
                 .height(80.0)
-                .background(Color::from_linear_rgb(0.8, 0.2, 0.2))
+                .background(Color::srgb(0.8, 0.2, 0.2))
                 .center(),
         )
         .text("Direct")
@@ -422,7 +422,7 @@ fn golden_rtt_mixed_trees() {
             Style::new()
                 .width(100.0)
                 .height(80.0)
-                .background(Color::from_linear_rgb(0.2, 0.6, 0.2))
+                .background(Color::srgb(0.2, 0.6, 0.2))
                 .center(),
         )
         .text("RTT")
@@ -478,7 +478,7 @@ fn golden_rtt_opacity_only() {
             Style::new()
                 .width(200.0)
                 .height(100.0)
-                .background(Color::from_linear_rgb(0.3, 0.5, 0.8))
+                .background(Color::srgb(0.3, 0.5, 0.8))
                 .corner_radius(8.0)
                 .center(),
         )

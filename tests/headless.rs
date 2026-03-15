@@ -53,7 +53,7 @@ fn render_simple_quad() {
     let instances = vec![QuadInstance {
         position: [50.0, 50.0, 0.0],
         size: [100.0, 100.0],
-        color: Color::from_linear_rgb(1.0, 0.0, 0.0), // Red
+        color: Color::srgb(1.0, 0.0, 0.0), // Red
         ..QuadInstance::new()
     }];
 
@@ -84,7 +84,7 @@ fn render_rounded_rect() {
     let instances = vec![QuadInstance {
         position: [50.0, 50.0, 0.0],
         size: [300.0, 200.0],
-        color: Color::from_linear_rgb(0.2, 0.4, 0.8), // Blue
+        color: Color::srgb(0.2, 0.4, 0.8), // Blue
         radii: [16.0, 16.0, 16.0, 16.0],
         ..QuadInstance::new()
     }];
@@ -120,19 +120,19 @@ fn render_multiple_quads() {
         QuadInstance {
             position: [50.0, 50.0, 0.0],
             size: [150.0, 150.0],
-            color: Color::from_linear_rgba(1.0, 0.0, 0.0, 0.8), // Red, semi-transparent
+            color: Color::srgba(1.0, 0.0, 0.0, 0.8), // Red, semi-transparent
             ..QuadInstance::new()
         },
         QuadInstance {
             position: [100.0, 75.0, 0.0],
             size: [150.0, 150.0],
-            color: Color::from_linear_rgba(0.0, 1.0, 0.0, 0.8), // Green, semi-transparent
+            color: Color::srgba(0.0, 1.0, 0.0, 0.8), // Green, semi-transparent
             ..QuadInstance::new()
         },
         QuadInstance {
             position: [150.0, 100.0, 0.0],
             size: [150.0, 150.0],
-            color: Color::from_linear_rgba(0.0, 0.0, 1.0, 0.8), // Blue, semi-transparent
+            color: Color::srgba(0.0, 0.0, 1.0, 0.8), // Blue, semi-transparent
             ..QuadInstance::new()
         },
     ];
@@ -168,7 +168,7 @@ fn save_animation_frames() {
                 vec![QuadInstance {
                     position: [75.0, y, 0.0],
                     size: [50.0, 50.0],
-                    color: Color::from_linear_rgb(0.2, 0.6, 1.0),
+                    color: Color::srgb(0.2, 0.6, 1.0),
                     radii: [8.0, 8.0, 8.0, 8.0],
                     ..QuadInstance::new()
                 }]

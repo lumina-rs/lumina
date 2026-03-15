@@ -239,10 +239,10 @@ impl App {
                 Quad::new()
                     .at(50.0 + i as f32 * 140.0, 100.0)
                     .size(120.0, 120.0)
-                    .color(Color::from_linear_rgb(0.2, 0.4, 0.8)) // Blue base
+                    .color(Color::srgb(0.2, 0.4, 0.8)) // Blue base
                     .with_texture(tex_id, blend)
                     .corner_radius(12.0)
-                    .shadow(10.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.3), [4.0, 6.0])
+                    .shadow(10.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [4.0, 6.0])
             })
             .collect()
     }
@@ -261,7 +261,7 @@ impl App {
                 .size(300.0 * pulse, 300.0 * pulse)
                 .with_texture(tex_id, 1.0)
                 .corner_radius(20.0)
-                .shadow(20.0, Color::from_linear_rgba(0.0, 0.0, 0.0, 0.4), [0.0, 10.0]),
+                .shadow(20.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 10.0]),
             // Smaller tiled version
             Quad::new()
                 .at(450.0, 100.0)
@@ -269,7 +269,7 @@ impl App {
                 .with_texture(tex_id, 1.0)
                 .with_texture_scale(3.0, 3.0) // Tile 3x3
                 .corner_radius(12.0)
-                .border(2.0, Color::from_linear_rgba(1.0, 1.0, 1.0, 0.3)),
+                .border(2.0, Color::srgba(1.0, 1.0, 1.0, 0.3)),
         ]
     }
 
@@ -285,7 +285,7 @@ impl App {
                 .size(512.0, 256.0)
                 .with_texture(tex_id, 1.0)
                 .corner_radius(8.0)
-                .border(2.0, Color::from_linear_rgba(0.5, 0.5, 0.5, 0.5)),
+                .border(2.0, Color::srgba(0.5, 0.5, 0.5, 0.5)),
             // Smaller secondary view
             Quad::new()
                 .at(580.0, 100.0)
@@ -370,7 +370,7 @@ impl App {
             Quad::new()
                 .at(10.0, 10.0)
                 .size(200.0, 40.0)
-                .color(Color::from_linear_rgba(0.0, 0.0, 0.0, 0.7))
+                .color(Color::srgba(0.0, 0.0, 0.0, 0.7))
                 .corner_radius(8.0),
         );
 

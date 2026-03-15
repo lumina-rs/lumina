@@ -43,7 +43,7 @@ use crate::text::TextStyle;
 /// compositor.text("Score: 100")
 ///     .at(10.0, 10.0)
 ///     .size(32.0)
-///     .color(Color::from_linear_rgb(1.0, 0.8, 0.0))
+///     .color(Color::linear_rgb(1.0, 0.8, 0.0))
 ///     .queue();
 /// ```
 pub struct TextBuilder<'c> {
@@ -632,11 +632,11 @@ mod tests {
 
         compositor
             .text("Test")
-            .color(Color::from_linear_rgb(1.0, 0.0, 0.0))
+            .color(Color::linear_rgb(1.0, 0.0, 0.0))
             .queue();
 
         let queued = &compositor.state.queued_text[0];
-        assert_eq!(queued.color, Color::from_linear_rgb(1.0, 0.0, 0.0));
+        assert_eq!(queued.color, Color::linear_rgb(1.0, 0.0, 0.0));
     }
 
     #[test]
@@ -658,7 +658,7 @@ mod tests {
             .at(50.0, 100.0)
             .size(32.0)
             .line_height(40.0)
-            .color(Color::from_linear_rgba(0.0, 1.0, 0.0, 0.8))
+            .color(Color::linear(0.0, 1.0, 0.0, 0.8))
             .max_width(300.0)
             .queue();
 
@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(queued.position, [50.0, 100.0]);
         assert_eq!(queued.font_size, 32.0);
         assert_eq!(queued.line_height, 40.0);
-        assert_eq!(queued.color, Color::from_linear_rgba(0.0, 1.0, 0.0, 0.8));
+        assert_eq!(queued.color, Color::linear(0.0, 1.0, 0.0, 0.8));
         assert_eq!(queued.max_width, Some(300.0));
     }
 

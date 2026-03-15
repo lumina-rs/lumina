@@ -1392,7 +1392,7 @@ fn view_tree_generate_quads_with_opacity_transform() {
         Style::new()
             .width(100.0)
             .height(100.0)
-            .background(Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0)),
+            .background(Color::linear(1.0, 0.0, 0.0, 1.0)),
     );
     let mut tree = ViewTree::new(view).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -3066,7 +3066,7 @@ mod drag_drop_tests {
             .with_style(|mut s| {
                 s.width = 100.0.into();
                 s.height = 100.0.into();
-                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+                s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
                 s
             });
 
@@ -3076,7 +3076,7 @@ mod drag_drop_tests {
             .with_style(|mut s| {
                 s.width = 100.0.into();
                 s.height = 100.0.into();
-                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
                 s
             });
 
@@ -3469,8 +3469,8 @@ mod drag_drop_tests {
                 s
             });
 
-        let target_bg = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
-        let drag_over_bg = Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0);
+        let target_bg = Color::linear(0.0, 0.0, 1.0, 1.0);
+        let drag_over_bg = Color::linear(0.0, 1.0, 0.0, 1.0);
 
         let target = View::new()
             .key("target")
@@ -3683,7 +3683,7 @@ mod drag_drop_tests {
             .with_style(|mut s| {
                 s.width = 100.0.into();
                 s.height = 100.0.into();
-                s.background = Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0);
+                s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
                 s
             });
         let target = View::new()
@@ -3692,7 +3692,7 @@ mod drag_drop_tests {
             .with_style(|mut s| {
                 s.width = 100.0.into();
                 s.height = 100.0.into();
-                s.background = Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0);
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
                 s
             });
         let root = View::new()

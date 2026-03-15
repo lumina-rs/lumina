@@ -87,7 +87,7 @@ impl Backdrop {
     /// ```
     pub fn dim(opacity: f32) -> Self {
         Self {
-            color: Some(Color::new(0.0, 0.0, 0.0, opacity)),
+            color: Some(Color::linear(0.0, 0.0, 0.0, opacity)),
             blur_radius: 0.0,
         }
     }
@@ -128,7 +128,7 @@ impl Backdrop {
     /// ```
     pub fn dim_blur(opacity: f32, radius: f32) -> Self {
         Self {
-            color: Some(Color::new(0.0, 0.0, 0.0, opacity)),
+            color: Some(Color::linear(0.0, 0.0, 0.0, opacity)),
             blur_radius: radius,
         }
     }
@@ -144,7 +144,7 @@ impl Backdrop {
     /// ```
     /// use lumina::{Color, layout::Backdrop};
     ///
-    /// let backdrop = Backdrop::color(Color::new(0.0, 0.0, 0.5, 0.3)); // Blue tint
+    /// let backdrop = Backdrop::color(Color::linear(0.0, 0.0, 0.5, 0.3)); // Blue tint
     /// ```
     pub fn color(color: Color) -> Self {
         Self {
@@ -747,7 +747,7 @@ mod tests {
 
     #[test]
     fn backdrop_color() {
-        let b = Backdrop::color(Color::new(1.0, 0.0, 0.0, 0.5));
+        let b = Backdrop::color(Color::linear(1.0, 0.0, 0.0, 0.5));
         assert!(b.color.is_some());
         let c = b.color.unwrap();
         assert_eq!(c.r, 1.0);

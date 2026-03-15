@@ -413,7 +413,7 @@ impl LuminaApp {
         let quad = Quad::new()
             .at(x, y)
             .size(width, height)
-            .color(Color::new(r, g, b, a));
+            .color(Color::linear(r, g, b, a));
 
         self.render_internal(&[quad], bg_r, bg_g, bg_b)
     }
@@ -476,10 +476,10 @@ impl LuminaApp {
         let quad = Quad::new()
             .at(x, y)
             .size(width, height)
-            .color(Color::new(r, g, b, a))
+            .color(Color::linear(r, g, b, a))
             .corner_radius(radius)
-            .border(border_width, Color::new(border_r, border_g, border_b, border_a))
-            .shadow(shadow_blur, Color::new(0.0, 0.0, 0.0, 0.5), [shadow_offset_x, shadow_offset_y]);
+            .border(border_width, Color::linear(border_r, border_g, border_b, border_a))
+            .shadow(shadow_blur, Color::linear(0.0, 0.0, 0.0, 0.5), [shadow_offset_x, shadow_offset_y]);
 
         self.render_internal(&[quad], bg_r, bg_g, bg_b)
     }
@@ -554,7 +554,7 @@ impl LuminaApp {
         let quad = Quad::new()
             .at(x, y)
             .size(width, height)
-            .color(Color::new(r, g, b, a));
+            .color(Color::linear(r, g, b, a));
 
         self.pending_quads.push(quad);
     }
@@ -599,10 +599,10 @@ impl LuminaApp {
         let quad = Quad::new()
             .at(x, y)
             .size(width, height)
-            .color(Color::new(r, g, b, a))
+            .color(Color::linear(r, g, b, a))
             .corner_radius(radius)
-            .border(border_width, Color::new(border_r, border_g, border_b, border_a))
-            .shadow(shadow_blur, Color::new(0.0, 0.0, 0.0, 0.5), [shadow_offset_x, shadow_offset_y]);
+            .border(border_width, Color::linear(border_r, border_g, border_b, border_a))
+            .shadow(shadow_blur, Color::linear(0.0, 0.0, 0.0, 0.5), [shadow_offset_x, shadow_offset_y]);
 
         self.pending_quads.push(quad);
     }
@@ -853,7 +853,7 @@ impl LuminaApp {
             .ok_or_else(|| JsValue::from_str("Invalid buffer ID"))?;
 
         // Queue text using the compositor's text() builder
-        let color = Color::new(r, g, b, a);
+        let color = Color::linear(r, g, b, a);
 
         // Get the text content from the buffer
         let text_content: String = buffer
@@ -1177,7 +1177,7 @@ impl WebView {
     /// Set the background color.
     #[wasm_bindgen]
     pub fn background(mut self, r: f32, g: f32, b: f32, a: f32) -> Self {
-        self.inner = self.inner.background(Color::new(r, g, b, a));
+        self.inner = self.inner.background(Color::linear(r, g, b, a));
         self
     }
 
@@ -1191,14 +1191,14 @@ impl WebView {
     /// Set border width and color.
     #[wasm_bindgen]
     pub fn border(mut self, width: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.border(width, Color::new(r, g, b, a)));
+        self.inner = self.inner.with_style(|s| s.border(width, Color::linear(r, g, b, a)));
         self
     }
 
     /// Add a shadow effect.
     #[wasm_bindgen]
     pub fn shadow(mut self, blur: f32, offset_x: f32, offset_y: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.shadow(blur, Color::new(r, g, b, a), [offset_x, offset_y]));
+        self.inner = self.inner.with_style(|s| s.shadow(blur, Color::linear(r, g, b, a), [offset_x, offset_y]));
         self
     }
 
@@ -1212,7 +1212,7 @@ impl WebView {
     /// Set text color.
     #[wasm_bindgen]
     pub fn text_color(mut self, r: f32, g: f32, b: f32, a: f32) -> Self {
-        self.inner = self.inner.text_color(Color::new(r, g, b, a));
+        self.inner = self.inner.text_color(Color::linear(r, g, b, a));
         self
     }
 

@@ -196,8 +196,8 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .at(0.0, 0.0)
             .size(width, height)
             .gradient(
-                Color::from_linear_rgb(0.20, 0.18, 0.25),  // Muted purple-gray
-                Color::from_linear_rgb(0.12, 0.20, 0.25),  // Muted teal-gray
+                Color::srgb(0.20, 0.18, 0.25),  // Muted purple-gray
+                Color::srgb(0.12, 0.20, 0.25),  // Muted teal-gray
             )
             .gradient_angle_degrees(120.0),
     );
@@ -217,7 +217,7 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             Quad::new()
                 .at(x, y)
                 .size(70.0, 50.0)
-                .color(Color::new(r, g, b, 0.9))
+                .color(Color::srgba(r, g, b, 0.9))
                 .corner_radii([10.0, 10.0, 10.0, 10.0]),
         );
     }
@@ -232,9 +232,9 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             Quad::new()
                 .at(x, y)
                 .size(100.0, 60.0)
-                .color(Color::new(brightness, brightness, brightness, 1.0))
+                .color(Color::srgba(brightness, brightness, brightness, 1.0))
                 .corner_radii([12.0, 12.0, 12.0, 12.0])
-                .border(2.0, Color::new(0.5, 0.5, 0.5, 0.8)),
+                .border(2.0, Color::srgba(0.5, 0.5, 0.5, 0.8)),
         );
     }
 
@@ -271,10 +271,10 @@ fn create_material_panels(width: f32, height: f32) -> Vec<Quad> {
             Quad::new()
                 .at(pos.0, pos.1)
                 .size(panel_w, panel_h)
-                .color(Color::new(tint[0], tint[1], tint[2], tint[3]))
+                .color(Color::srgba(tint[0], tint[1], tint[2], tint[3]))
                 .corner_radii([*corner, *corner, *corner, *corner])
-                .border(1.0, Color::new(1.0, 1.0, 1.0, 0.35))
-                .shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.4), [0.0, 10.0]),
+                .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.35))
+                .shadow(20.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 10.0]),
         );
 
         // Inner content bars
@@ -290,7 +290,7 @@ fn create_material_panels(width: f32, height: f32) -> Vec<Quad> {
                 Quad::new()
                     .at(pos.0 + 25.0, bar_y)
                     .size(panel_w - 50.0, 45.0)
-                    .color(Color::new(inner_color[0], inner_color[1], inner_color[2], inner_color[3]))
+                    .color(Color::srgba(inner_color[0], inner_color[1], inner_color[2], inner_color[3]))
                     .corner_radii([10.0, 10.0, 10.0, 10.0]),
             );
         }
@@ -306,10 +306,10 @@ fn create_material_panels(width: f32, height: f32) -> Vec<Quad> {
         Quad::new()
             .at(center_x, center_y)
             .size(center_w, center_h)
-            .color(Color::new(0.98, 0.98, 1.0, 0.88))
+            .color(Color::srgba(0.98, 0.98, 1.0, 0.88))
             .corner_radii([20.0, 20.0, 20.0, 20.0])
-            .border(2.0, Color::new(1.0, 1.0, 1.0, 0.5))
-            .shadow(30.0, Color::new(0.0, 0.0, 0.0, 0.5), [0.0, 15.0]),
+            .border(2.0, Color::srgba(1.0, 1.0, 1.0, 0.5))
+            .shadow(30.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [0.0, 15.0]),
     );
 
     // Decorative inner elements in center panel
@@ -318,7 +318,7 @@ fn create_material_panels(width: f32, height: f32) -> Vec<Quad> {
             Quad::new()
                 .at(center_x + 20.0, center_y + 60.0 + j as f32 * 50.0)
                 .size(center_w - 40.0, 40.0)
-                .color(Color::new(0.0, 0.0, 0.0, 0.05))
+                .color(Color::srgba(0.0, 0.0, 0.0, 0.05))
                 .corner_radii([8.0, 8.0, 8.0, 8.0]),
         );
     }

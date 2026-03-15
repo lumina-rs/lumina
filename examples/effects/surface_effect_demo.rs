@@ -70,11 +70,11 @@ struct Theme {
 impl Theme {
     fn dark() -> Self {
         Self {
-            bg: Color::new(0.06, 0.06, 0.09, 1.0),
-            card_bg: Color::new(0.10, 0.10, 0.14, 1.0),
-            text: Color::new(0.95, 0.95, 0.97, 1.0),
-            text_dim: Color::new(0.55, 0.58, 0.65, 1.0),
-            accent: Color::new(0.4, 0.7, 1.0, 1.0),
+            bg: Color::srgba(0.06, 0.06, 0.09, 1.0),
+            card_bg: Color::srgba(0.10, 0.10, 0.14, 1.0),
+            text: Color::srgba(0.95, 0.95, 0.97, 1.0),
+            text_dim: Color::srgba(0.55, 0.58, 0.65, 1.0),
+            accent: Color::srgba(0.4, 0.7, 1.0, 1.0),
         }
     }
 }
@@ -102,7 +102,7 @@ fn create_effects() -> Vec<EffectConfig> {
             intensity: 0.12,
             chromatic: 1.45,
             speed: 1.0,
-            color: Color::new(0.7, 0.85, 0.95, 0.8),
+            color: Color::srgba(0.7, 0.85, 0.95, 0.8),
         },
         EffectConfig {
             title: "Shimmer",
@@ -111,7 +111,7 @@ fn create_effects() -> Vec<EffectConfig> {
             intensity: 0.15,
             chromatic: 1.3,
             speed: 2.0,
-            color: Color::new(1.0, 0.85, 0.6, 0.75),
+            color: Color::srgba(1.0, 0.85, 0.6, 0.75),
         },
         EffectConfig {
             title: "Pulse",
@@ -120,7 +120,7 @@ fn create_effects() -> Vec<EffectConfig> {
             intensity: 0.18,
             chromatic: 1.6,
             speed: 1.2,
-            color: Color::new(0.4, 0.7, 1.0, 0.7),
+            color: Color::srgba(0.4, 0.7, 1.0, 0.7),
         },
         EffectConfig {
             title: "Ripple",
@@ -129,7 +129,7 @@ fn create_effects() -> Vec<EffectConfig> {
             intensity: 0.2,
             chromatic: 1.4,
             speed: 1.0,
-            color: Color::new(0.5, 0.9, 0.8, 0.75),
+            color: Color::srgba(0.5, 0.9, 0.8, 0.75),
         },
     ]
 }

@@ -809,9 +809,9 @@ impl Material {
     ///
     /// // Create a sunset gradient
     /// let sunset = Gradient::linear(45.0)
-    ///     .stop(Color::from_hex("#FF6B6B"), 0.0)
-    ///     .stop(Color::from_hex("#FFE66D"), 0.5)
-    ///     .stop(Color::from_hex("#845EC2"), 1.0)
+    ///     .stop(Color::hex("#FF6B6B"), 0.0)
+    ///     .stop(Color::hex("#FFE66D"), 0.5)
+    ///     .stop(Color::hex("#845EC2"), 1.0)
     ///     .oklab()
     ///     .build();
     ///
@@ -1325,7 +1325,7 @@ impl Material {
         backdrop.displacement_strength = 0.55;
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
-        backdrop.glass_fill_color = Color::new(1.0, 1.0, 1.0, 0.72);
+        backdrop.glass_fill_color = Color::linear(1.0, 1.0, 1.0, 0.72);
         backdrop.tint = Color::WHITE.with_alpha(0.85);
 
         Self::new()
@@ -1356,7 +1356,7 @@ impl Material {
         backdrop.displacement_strength = 0.55;
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
-        backdrop.glass_fill_color = Color::new(0.18, 0.18, 0.20, 0.82);
+        backdrop.glass_fill_color = Color::linear(0.18, 0.18, 0.20, 0.82);
         backdrop.tint = Color::WHITE.with_alpha(0.85);
 
         Self::new()
@@ -1387,7 +1387,7 @@ impl Material {
         backdrop.displacement_strength = 0.65;
         backdrop.displacement_edge_strength = 0.40;
         backdrop.displacement_ior = 1.50;
-        backdrop.glass_fill_color = Color::new(1.0, 1.0, 1.0, 0.06);
+        backdrop.glass_fill_color = Color::linear(1.0, 1.0, 1.0, 0.06);
         backdrop.tint = Color::WHITE.with_alpha(0.25);
 
         Self::new()
@@ -1409,7 +1409,7 @@ impl Material {
     /// # Example
     ///
     /// ```ignore
-    /// Material::glass_regular().glass_tint(Color::new(0.2, 0.4, 0.9, 0.3))
+    /// Material::glass_regular().glass_tint(Color::linear(0.2, 0.4, 0.9, 0.3))
     /// ```
     pub fn glass_tint(mut self, color: Color) -> Self {
         self.inner.backdrop_glass_tint_color = color.into();
@@ -1477,7 +1477,7 @@ impl Material {
             .surface_effect(SurfaceEffect::Shimmer, 0.1) // Subtle shimmer effect
             .surface_effect_chromatic(1.3)
             .surface_effect_speed(1.5)
-            .border(1.0, Color::new(0.4, 0.8, 1.0, 0.4))
+            .border(1.0, Color::linear(0.4, 0.8, 1.0, 0.4))
     }
 
     /// Energy shield / force field effect.
@@ -1495,7 +1495,7 @@ impl Material {
             .surface_effect(SurfaceEffect::Pulse, 0.15) // Pulsing force field
             .surface_effect_chromatic(1.5)
             .surface_effect_speed(1.0)
-            .border(2.0, Color::new(0.3, 0.7, 1.0, 0.5))
+            .border(2.0, Color::linear(0.3, 0.7, 1.0, 0.5))
     }
 
     /// Machined aluminum / brushed metal.
@@ -1523,8 +1523,8 @@ impl Material {
             .specular(0.15, 24.0) // Very subtle glass reflection
             .light_position(0.5, 0.0)
             .inset(0.4, 12.0) // Deep recess
-            .inset_color(Color::new(0.0, 0.0, 0.0, 0.6))
-            .border(1.5, Color::new(0.25, 0.25, 0.25, 1.0))
+            .inset_color(Color::linear(0.0, 0.0, 0.0, 0.6))
+            .border(1.5, Color::linear(0.25, 0.25, 0.25, 1.0))
     }
 
     /// Touch-responsive surface for kiosks and embedded devices.
@@ -1959,8 +1959,8 @@ mod tests {
     }
 
     // Helper colors for tests
-    const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
-    const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
+    const RED: Color = Color::linear(1.0, 0.0, 0.0, 1.0);
+    const BLUE: Color = Color::linear(0.0, 0.0, 1.0, 1.0);
 
     #[test]
     fn test_material_builder_border() {

@@ -130,15 +130,15 @@ impl App {
             Quad::new()
                 .at(40.0, 40.0)
                 .size(width - 80.0, height - 80.0)
-                .color(Color::new(0.15, 0.15, 0.2, 1.0))
+                .color(Color::srgba(0.15, 0.15, 0.2, 1.0))
                 .corner_radii([16.0; 4])
-                .border(2.0, Color::new(0.3, 0.3, 0.4, 1.0))
-                .shadow(20.0, Color::new(0.0, 0.0, 0.0, 0.5), [4.0, 4.0]),
+                .border(2.0, Color::srgba(0.3, 0.3, 0.4, 1.0))
+                .shadow(20.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [4.0, 4.0]),
             // Accent bar
             Quad::new()
                 .at(60.0, 60.0)
                 .size(width - 120.0, 6.0)
-                .color(Color::new(0.4, 0.6, 1.0, 1.0))
+                .color(Color::srgba(0.4, 0.6, 1.0, 1.0))
                 .corner_radii([3.0; 4]),
         ];
 
@@ -160,7 +160,7 @@ impl App {
             .at(80.0, 150.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.7, 0.7, 0.8, 1.0))
+            .color(Color::srgba(0.7, 0.7, 0.8, 1.0))
             .queue();
 
         // Body text
@@ -180,7 +180,7 @@ impl App {
             .size(18.0)
             .line_height(26.0)
             .max_width(text_width)
-            .color(Color::new(0.85, 0.85, 0.9, 1.0))
+            .color(Color::srgba(0.85, 0.85, 0.9, 1.0))
             .queue();
 
         // Letter spacing comparison
@@ -189,7 +189,7 @@ impl App {
             .at(80.0, 440.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.9, 0.7, 0.5, 1.0))
+            .color(Color::srgba(0.9, 0.7, 0.5, 1.0))
             .letter_spacing(-1.0)
             .queue();
 
@@ -198,7 +198,7 @@ impl App {
             .at(80.0, 475.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.7, 0.8, 0.9, 1.0))
+            .color(Color::srgba(0.7, 0.8, 0.9, 1.0))
             .queue();
 
         compositor
@@ -206,7 +206,7 @@ impl App {
             .at(80.0, 510.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.6, 0.9, 0.7, 1.0))
+            .color(Color::srgba(0.6, 0.9, 0.7, 1.0))
             .letter_spacing(3.0)
             .queue();
 
@@ -215,7 +215,7 @@ impl App {
             .at(80.0, 545.0)
             .size(16.0)
             .max_width(text_width)
-            .color(Color::new(0.8, 0.8, 0.6, 0.7))
+            .color(Color::srgba(0.8, 0.8, 0.6, 0.7))
             .letter_spacing(6.0)
             .queue();
 
@@ -225,7 +225,7 @@ impl App {
             .at(80.0, 590.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .color(Color::srgba(0.9, 0.85, 0.95, 1.0))
             .font_weight(100)
             .queue();
 
@@ -234,7 +234,7 @@ impl App {
             .at(80.0, 620.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .color(Color::srgba(0.9, 0.85, 0.95, 1.0))
             .font_weight(300)
             .queue();
 
@@ -243,7 +243,7 @@ impl App {
             .at(80.0, 650.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .color(Color::srgba(0.9, 0.85, 0.95, 1.0))
             .queue();
 
         compositor
@@ -251,7 +251,7 @@ impl App {
             .at(80.0, 680.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .color(Color::srgba(0.9, 0.85, 0.95, 1.0))
             .font_weight(600)
             .queue();
 
@@ -260,7 +260,7 @@ impl App {
             .at(80.0, 710.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .color(Color::srgba(0.9, 0.85, 0.95, 1.0))
             .font_weight(700)
             .queue();
 
@@ -269,7 +269,7 @@ impl App {
             .at(80.0, 740.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.9, 0.85, 0.95, 1.0))
+            .color(Color::srgba(0.9, 0.85, 0.95, 1.0))
             .font_weight(900)
             .queue();
 
@@ -279,7 +279,7 @@ impl App {
             .at(80.0, 790.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.85, 0.95, 0.9, 1.0))
+            .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
             .queue();
 
         compositor
@@ -287,7 +287,7 @@ impl App {
             .at(80.0, 820.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.85, 0.95, 0.9, 1.0))
+            .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
             .font_style(lumina::FontStyle::Italic)
             .queue();
 
@@ -296,7 +296,7 @@ impl App {
             .at(80.0, 850.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.85, 0.95, 0.9, 1.0))
+            .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
             .font_style(lumina::FontStyle::Oblique)
             .queue();
 
@@ -305,7 +305,7 @@ impl App {
             .at(80.0, 880.0)
             .size(20.0)
             .max_width(text_width)
-            .color(Color::new(0.85, 0.95, 0.9, 1.0))
+            .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
             .font_weight(700)
             .font_style(lumina::FontStyle::Italic)
             .queue();
@@ -318,7 +318,7 @@ impl App {
             .text(&format!("Frame time: {:.1}ms", time * 1000.0 % 1000.0))
             .at(80.0, height - 80.0)
             .size(16.0)
-            .color(Color::new(
+            .color(Color::srgba(
                 animated_color.0,
                 animated_color.1,
                 animated_color.2,

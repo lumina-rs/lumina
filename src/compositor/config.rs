@@ -444,14 +444,14 @@ impl Default for BackdropConfig {
             algorithm: BlurAlgorithm::Kawase,
             vibrancy: 1.0,
             brightness: 0.0,
-            tint: Color::new(1.0, 1.0, 1.0, 0.78),
+            tint: Color::linear(1.0, 1.0, 1.0, 0.78),
             noise_intensity: 0.0,
             noise_stable: true,
             blue_noise: false,
             layer: 0,
             linear_space: true,
             reduced_transparency: false,
-            solid_fallback_color: Color::new(0.95, 0.95, 0.95, 1.0),
+            solid_fallback_color: Color::linear(0.95, 0.95, 0.95, 1.0),
             adaptive: None,
             displacement_shape: 0,
             displacement_strength: 0.0,
@@ -505,7 +505,7 @@ impl BackdropConfig {
             blur_radius: 20.0,
             vibrancy: 1.8,
             brightness: 0.05,
-            tint: Color::new(1.0, 1.0, 1.0, 0.72),
+            tint: Color::linear(1.0, 1.0, 1.0, 0.72),
             noise_intensity: 0.025,
             ..Default::default()
         }
@@ -520,7 +520,7 @@ impl BackdropConfig {
             blur_radius: 20.0,
             vibrancy: 1.6,
             brightness: -0.15,
-            tint: Color::new(0.15, 0.15, 0.15, 0.85),
+            tint: Color::linear(0.15, 0.15, 0.15, 0.85),
             noise_intensity: 0.03,
             ..Default::default()
         }
@@ -535,7 +535,7 @@ impl BackdropConfig {
             blur_radius: 30.0,
             vibrancy: 1.3,
             brightness: 0.0,
-            tint: Color::new(1.0, 1.0, 1.0, 0.4),
+            tint: Color::linear(1.0, 1.0, 1.0, 0.4),
             noise_intensity: 0.02,
             ..Default::default()
         }
@@ -550,7 +550,7 @@ impl BackdropConfig {
             blur_radius: 40.0,
             vibrancy: 1.5,
             brightness: -0.05,
-            tint: Color::new(0.9, 0.9, 0.92, 0.9),
+            tint: Color::linear(0.9, 0.9, 0.92, 0.9),
             noise_intensity: 0.035,
             ..Default::default()
         }
@@ -763,7 +763,7 @@ impl BackdropConfig {
     /// # Example
     /// ```ignore
     /// let config = BackdropConfig::default()
-    ///     .tint(Color::new(1.0, 1.0, 1.0, 0.7));
+    ///     .tint(Color::linear(1.0, 1.0, 1.0, 0.7));
     /// ```
     pub fn tint(mut self, color: Color) -> Self {
         self.tint = color;
@@ -979,7 +979,7 @@ impl BackdropConfig {
         }
 
         // Override tint if material has a non-default value (default is transparent)
-        let tint = Color::from_linear_rgba(
+        let tint = Color::linear(
             material.backdrop_tint[0],
             material.backdrop_tint[1],
             material.backdrop_tint[2],
@@ -1014,7 +1014,7 @@ impl BackdropConfig {
             vibrancy: material.backdrop_vibrancy,
             brightness: material.backdrop_brightness,
             noise_intensity: material.backdrop_noise,
-            tint: Color::from_linear_rgba(
+            tint: Color::linear(
                 material.backdrop_tint[0],
                 material.backdrop_tint[1],
                 material.backdrop_tint[2],
@@ -1025,13 +1025,13 @@ impl BackdropConfig {
             displacement_edge_strength: material.displacement_edge_strength,
             displacement_ior: material.displacement_ior,
             corner_smoothing: material.corner_smoothing,
-            glass_fill_color: Color::from_linear_rgba(
+            glass_fill_color: Color::linear(
                 material.backdrop_glass_fill_color[0],
                 material.backdrop_glass_fill_color[1],
                 material.backdrop_glass_fill_color[2],
                 material.backdrop_glass_fill_color[3],
             ),
-            glass_tint_color: Color::from_linear_rgba(
+            glass_tint_color: Color::linear(
                 material.backdrop_glass_tint_color[0],
                 material.backdrop_glass_tint_color[1],
                 material.backdrop_glass_tint_color[2],
@@ -1163,7 +1163,7 @@ mod tests {
             vibrancy: 1.0,
             brightness: 0.0,
             noise_intensity: 0.0,
-            tint: Color::new(1.0, 1.0, 1.0, 1.0), // Opaque tint
+            tint: Color::linear(1.0, 1.0, 1.0, 1.0), // Opaque tint
             ..Default::default()
         };
         let pipelines = config.required_pipelines();
@@ -1201,7 +1201,7 @@ mod tests {
             blur_radius: 15.0,
             vibrancy: 1.0,
             brightness: 0.0,
-            tint: Color::new(1.0, 1.0, 1.0, 1.0),
+            tint: Color::linear(1.0, 1.0, 1.0, 1.0),
             ..Default::default()
         };
         assert_eq!(config.describe(), "backdrop blur");

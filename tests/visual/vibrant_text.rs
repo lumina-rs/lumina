@@ -40,7 +40,7 @@ fn create_stripe_background(width: f32, height: f32, num_stripes: usize) -> Vec<
             Quad::new()
                 .at(x, 0.0)
                 .size(stripe_width + 1.0, height) // +1 to avoid gaps
-                .color(Color::from_linear_rgb(luminance, luminance, luminance))
+                .color(Color::srgb(luminance, luminance, luminance))
         })
         .collect()
 }
@@ -140,6 +140,7 @@ fn golden_vibrant_text_adapts_to_background() {
                 time: 0.0,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: None,
                 cursor: None,
             },
@@ -252,6 +253,7 @@ fn golden_vibrant_vs_normal_comparison() {
                 time: 0.0,
                 damage: None,
                 texture: None,
+                textures: None,
                 backdrop: None,
                 cursor: None,
             },
@@ -309,11 +311,11 @@ fn golden_vibrant_alignment_debug() {
         Quad::new()
             .at(0.0, 0.0)
             .size(200.0, 100.0)
-            .color(Color::from_linear_rgb(0.9, 0.9, 0.9)), // Light left
+            .color(Color::srgb(0.9, 0.9, 0.9)), // Light left
         Quad::new()
             .at(200.0, 0.0)
             .size(200.0, 100.0)
-            .color(Color::from_linear_rgb(0.1, 0.1, 0.1)), // Dark right
+            .color(Color::srgb(0.1, 0.1, 0.1)), // Dark right
     ];
 
     // Text spanning the boundary - should transition at x=200
@@ -353,6 +355,7 @@ fn golden_vibrant_alignment_debug() {
             time: 0.0,
             damage: None,
             texture: None,
+            textures: None,
             backdrop: None,
             cursor: None,
         },

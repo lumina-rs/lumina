@@ -476,7 +476,7 @@ fn parse_hex_color(hex: &str) -> Color {
             let g = u8::from_str_radix(&hex[1..2], 16).unwrap_or(0);
             let b = u8::from_str_radix(&hex[2..3], 16).unwrap_or(255);
             // Expand 4-bit to 8-bit: 0xF -> 0xFF
-            Color::from_linear_rgba(
+            Color::linear(
                 (r * 17) as f32 / 255.0,
                 (g * 17) as f32 / 255.0,
                 (b * 17) as f32 / 255.0,
@@ -488,7 +488,7 @@ fn parse_hex_color(hex: &str) -> Color {
             let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(255);
             let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
             let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(255);
-            Color::from_linear_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
+            Color::linear(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
         }
         // #RRGGBBAA format
         8 => {
@@ -496,7 +496,7 @@ fn parse_hex_color(hex: &str) -> Color {
             let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
             let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(255);
             let a = u8::from_str_radix(&hex[6..8], 16).unwrap_or(255);
-            Color::from_linear_rgba(
+            Color::linear(
                 r as f32 / 255.0,
                 g as f32 / 255.0,
                 b as f32 / 255.0,
@@ -504,7 +504,7 @@ fn parse_hex_color(hex: &str) -> Color {
             )
         }
         // Invalid format - return magenta as error indicator
-        _ => Color::from_linear_rgba(1.0, 0.0, 1.0, 1.0),
+        _ => Color::linear(1.0, 0.0, 1.0, 1.0),
     }
 }
 

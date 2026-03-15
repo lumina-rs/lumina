@@ -25,8 +25,8 @@
 //!     .size(200.0, 150.0)
 //!     .background(Color::WHITE)
 //!     .corner_radius(12.0)
-//!     .shadow(16.0, Color::new(0.0, 0.0, 0.0, 0.3), [4.0, 6.0])
-//!     .border(2.0, Color::new(0.5, 0.5, 0.5, 0.8));
+//!     .shadow(16.0, Color::linear(0.0, 0.0, 0.0, 0.3), [4.0, 6.0])
+//!     .border(2.0, Color::linear(0.5, 0.5, 0.5, 0.8));
 //!
 //! // Using an existing style
 //! let panel_style = Style::new()
@@ -330,9 +330,9 @@ impl Quad {
     /// // Register gradient once at startup
     /// let sunset_id = compositor.gradients_mut().unwrap().add(
     ///     Gradient::linear(90.0)
-    ///         .stop(Color::from_hex(0xFF6B6B), 0.0)
-    ///         .stop(Color::from_hex(0xFFE66D), 0.5)
-    ///         .stop(Color::from_hex(0x4ECDC4), 1.0)
+    ///         .stop(Color::hex(0xFF6B6B), 0.0)
+    ///         .stop(Color::hex(0xFFE66D), 0.5)
+    ///         .stop(Color::hex(0x4ECDC4), 1.0)
     ///         .oklab()
     ///         .build()
     /// );
@@ -804,9 +804,9 @@ mod tests {
         let quad = Quad::new()
             .at(100.0, 200.0)
             .size(300.0, 150.0)
-            .color(Color::new(1.0, 0.0, 0.0, 1.0))
+            .color(Color::linear(1.0, 0.0, 0.0, 1.0))
             .corner_radius(12.0)
-            .shadow(10.0, Color::new(0.0, 0.0, 0.0, 0.5), [4.0, 4.0])
+            .shadow(10.0, Color::linear(0.0, 0.0, 0.0, 0.5), [4.0, 4.0])
             .border(2.0, Color::WHITE);
 
         assert_eq!(quad.position, [100.0, 200.0, 0.0]);

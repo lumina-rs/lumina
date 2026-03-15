@@ -43,17 +43,17 @@ struct Theme {
 impl Theme {
     fn dark() -> Self {
         Self {
-            bg: Color::new(0.07, 0.07, 0.10, 1.0),
-            card: Color::new(0.12, 0.12, 0.16, 1.0),
-            title: Color::new(0.95, 0.95, 0.97, 1.0),
-            subtitle: Color::new(0.55, 0.55, 0.62, 1.0),
-            accent: Color::new(0.35, 0.55, 0.95, 1.0),
-            red: Color::new(0.90, 0.30, 0.30, 1.0),
-            green: Color::new(0.30, 0.80, 0.45, 1.0),
-            blue: Color::new(0.30, 0.50, 0.95, 1.0),
-            purple: Color::new(0.60, 0.35, 0.90, 1.0),
-            orange: Color::new(0.95, 0.60, 0.20, 1.0),
-            yellow: Color::new(0.95, 0.85, 0.25, 1.0),
+            bg: Color::srgba(0.07, 0.07, 0.10, 1.0),
+            card: Color::srgba(0.12, 0.12, 0.16, 1.0),
+            title: Color::srgba(0.95, 0.95, 0.97, 1.0),
+            subtitle: Color::srgba(0.55, 0.55, 0.62, 1.0),
+            accent: Color::srgba(0.35, 0.55, 0.95, 1.0),
+            red: Color::srgba(0.90, 0.30, 0.30, 1.0),
+            green: Color::srgba(0.30, 0.80, 0.45, 1.0),
+            blue: Color::srgba(0.30, 0.50, 0.95, 1.0),
+            purple: Color::srgba(0.60, 0.35, 0.90, 1.0),
+            orange: Color::srgba(0.95, 0.60, 0.20, 1.0),
+            yellow: Color::srgba(0.95, 0.85, 0.25, 1.0),
         }
     }
 }
