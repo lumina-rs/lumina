@@ -110,9 +110,7 @@ pub struct LuminaApp {
     context: WebContext,
     compositor: Compositor,
     signals: HashMap<String, SignalHandle>,
-    last_frame_time: f64,
-    frame_count: u32,
-    fps: f64,
+    fps_counter: crate::web_interop::FpsCounter,
     time: f32,
     /// Pending quads for batch rendering
     pending_quads: Vec<Quad>,
@@ -198,9 +196,7 @@ impl LuminaApp {
             context,
             compositor,
             signals: HashMap::new(),
-            last_frame_time: 0.0,
-            frame_count: 0,
-            fps: 60.0,
+            fps_counter: crate::web_interop::FpsCounter::new(),
             time: 0.0,
             pending_quads: Vec::with_capacity(1000),
             #[cfg(feature = "text")]
@@ -304,7 +300,7 @@ impl LuminaApp {
     /// Get the current frames per second.
     #[wasm_bindgen]
     pub fn fps(&self) -> f64 {
-        self.fps
+        self.fps_counter.fps()
     }
 
     /// Get the device pixel ratio.
@@ -353,14 +349,7 @@ impl LuminaApp {
     #[wasm_bindgen]
     pub fn update_fps(&mut self) {
         let now = self.context.performance_now();
-        self.frame_count += 1;
-
-        let elapsed = now - self.last_frame_time;
-        if elapsed >= 1000.0 {
-            self.fps = (self.frame_count as f64) / (elapsed / 1000.0);
-            self.frame_count = 0;
-            self.last_frame_time = now;
-        }
+        self.fps_counter.update(now);
     }
 
     /// Render a frame with a clear color.
@@ -1322,21 +1311,7 @@ impl WebViewTree {
     #[wasm_bindgen]
     pub fn generate_quads(&self) -> Vec<f32> {
         let quads = self.tree.generate_quads();
-        let mut result = Vec::with_capacity(quads.len() * 9);
-
-        for quad in &quads {
-            result.push(quad.position[0]);
-            result.push(quad.position[1]);
-            result.push(quad.size[0]);
-            result.push(quad.size[1]);
-            result.push(quad.style.background.r);
-            result.push(quad.style.background.g);
-            result.push(quad.style.background.b);
-            result.push(quad.style.background.a);
-            result.push(quad.style.corner_radii[0]); // Just use first corner radius
-        }
-
-        result
+        crate::web_interop::flatten_quads_for_js(&quads)
     }
 
     /// Get the number of quads.
@@ -1352,26 +1327,7 @@ impl WebViewTree {
     #[wasm_bindgen]
     pub fn generate_positioned_text(&self) -> Vec<f32> {
         let text_items = self.tree.generate_positioned_text(None);
-        let mut result = Vec::new();
-
-        for item in &text_items {
-            result.push(item.x);
-            result.push(item.y);
-            result.push(item.font_size);
-            result.push(item.line_height);
-            result.push(item.color[0]);
-            result.push(item.color[1]);
-            result.push(item.color[2]);
-            result.push(item.color[3]);
-            // Content as UTF-8 bytes (length followed by bytes as f32)
-            let bytes = item.text.as_bytes();
-            result.push(bytes.len() as f32);
-            for &b in bytes {
-                result.push(b as f32);
-            }
-        }
-
-        result
+        crate::web_interop::flatten_positioned_text_for_js(&text_items)
     }
 
     /// Get the number of text items.

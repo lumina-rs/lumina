@@ -38,6 +38,9 @@ pub mod a11y;
 #[cfg(feature = "text")]
 pub mod text;
 
+// Pure logic extracted from web module (testable on all platforms)
+pub(crate) mod web_interop;
+
 // Web-specific module (only on wasm32)
 #[cfg(target_arch = "wasm32")]
 pub mod web;
