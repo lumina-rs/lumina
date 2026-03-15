@@ -27,7 +27,7 @@
 //! // Views with cursor styles
 //! View::new()
 //!     .style(Style::new().cursor(CursorStyle::Pointer))  // Hand cursor
-//!     .on_click(|_| { /* ... */ });
+//!     .on_click(|| { /* ... */ });
 //!
 //! // After rendering, apply cursor
 //! let output = frame.present()?;

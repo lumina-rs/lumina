@@ -417,7 +417,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
         let btn_id = btn.id();
 
         let root = View::new()
@@ -436,7 +436,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .child(label);
         let btn_id = btn.id();
 
@@ -578,7 +578,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
         let btn_id = btn.id();
 
         let root = View::new()
@@ -599,7 +599,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .child(label);
         let btn_id = btn.id();
 
@@ -619,7 +619,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -640,7 +640,7 @@ mod tests {
         let btn = View::new()
             .key("my_btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))

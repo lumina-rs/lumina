@@ -985,7 +985,7 @@ fn focus_next_finds_focusable_view() {
 
     let btn = View::new()
         .style(Style::new().width(100.0).height(50.0))
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
     let btn_id = btn.id();
 
     let root = View::new()
@@ -1006,15 +1006,15 @@ fn focus_next_respects_tab_index_order() {
     let btn3 = View::new()
         .key("btn3")
         .tab_index(3)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
     let btn1 = View::new()
         .key("btn1")
         .tab_index(1)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
     let btn2 = View::new()
         .key("btn2")
         .tab_index(2)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
 
     let btn1_id = btn1.id();
     let btn2_id = btn2.id();
@@ -1049,15 +1049,15 @@ fn focus_next_skips_negative_tab_index() {
     let btn1 = View::new()
         .key("btn1")
         .tab_index(1)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
     let skipped = View::new()
         .key("skipped")
         .tab_index(-1)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
     let btn2 = View::new()
         .key("btn2")
         .tab_index(2)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
 
     let btn1_id = btn1.id();
     let btn2_id = btn2.id();
@@ -1089,11 +1089,11 @@ fn focus_next_reverse_navigates_backward() {
     let btn1 = View::new()
         .key("btn1")
         .tab_index(1)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
     let btn2 = View::new()
         .key("btn2")
         .tab_index(2)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
 
     let btn1_id = btn1.id();
     let btn2_id = btn2.id();
@@ -1127,16 +1127,16 @@ fn focusable_false_excludes_from_navigation() {
     let btn1 = View::new()
         .key("btn1")
         .tab_index(1)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
     let not_focusable = View::new()
         .key("not_focusable")
         .tab_index(2)
         .focusable(false)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
     let btn3 = View::new()
         .key("btn3")
         .tab_index(3)
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
 
     let btn1_id = btn1.id();
     let btn3_id = btn3.id();
@@ -1189,7 +1189,7 @@ fn focus_visible_tracks_keyboard_navigation() {
 
     let btn = View::new()
         .key("btn")
-        .on_click(|_| EventResult::Consume);
+        .on_click(|| {});
 
     let root = View::new()
         .style(Style::new().width(400.0).height(100.0))
@@ -1694,7 +1694,7 @@ fn pointer_down_view_survives_set_root() {
     // pointer_down_view tracks which view received the initial press (for click detection)
     let view = View::new()
         .key("button")
-        .on_click(|_| EventResult::Consume)
+        .on_click(|| {})
         .style(Style::new().width(100.0).height(100.0));
     let root = View::new()
         .style(Style::new().width(100.0).height(100.0))
@@ -1717,7 +1717,7 @@ fn pointer_down_view_survives_set_root() {
     // Rebuild
     let view2 = View::new()
         .key("button")
-        .on_click(|_| EventResult::Consume)
+        .on_click(|| {})
         .style(Style::new().width(100.0).height(100.0));
     let root2 = View::new()
         .style(Style::new().width(100.0).height(100.0))
