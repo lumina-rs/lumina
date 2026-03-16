@@ -188,6 +188,11 @@ pub fn spring_step(
     let new_velocity = velocity + acceleration * dt;
     let new_position = current + new_velocity * dt;
 
+    // Guard against numerical instability (NaN/infinity from extreme inputs)
+    if !new_position.is_finite() || !new_velocity.is_finite() {
+        return (target, 0.0);
+    }
+
     (new_position, new_velocity)
 }
 
@@ -326,6 +331,59 @@ impl Spring1D {
 impl Default for Spring1D {
     fn default() -> Self {
         Self::new(0.0)
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn spring_step_never_nan(
+            current in -1e6_f32..1e6,
+            velocity in -1e6_f32..1e6,
+            target in -1e6_f32..1e6,
+            stiffness in 0.1_f32..1000.0,
+            damping in 0.01_f32..100.0,
+            dt in 0.0001_f32..0.1,
+        ) {
+            let (pos, vel) = spring_step(current, velocity, target, stiffness, damping, dt);
+            prop_assert!(!pos.is_nan(), "position is NaN for inputs: current={current}, vel={velocity}, target={target}, stiffness={stiffness}, damping={damping}, dt={dt}");
+            prop_assert!(!vel.is_nan(), "velocity is NaN");
+        }
+
+        #[test]
+        fn spring_step_converges_to_target(
+            stiffness in 50.0_f32..500.0,
+            damping in 0.5_f32..2.0,
+        ) {
+            let mut pos = 0.0_f32;
+            let mut vel = 0.0_f32;
+            let target = 100.0;
+            // Simulate 5 seconds at 60fps — should always converge
+            for _ in 0..300 {
+                (pos, vel) = spring_step(pos, vel, target, stiffness, damping, 1.0 / 60.0);
+            }
+            prop_assert!((pos - target).abs() < 1.0, "spring did not converge: pos={pos}, target={target}");
+        }
+
+        #[test]
+        fn spring1d_never_nan(
+            start in -1e6_f32..1e6,
+            target in -1e6_f32..1e6,
+            stiffness in 0.1_f32..1000.0,
+            damping in 0.01_f32..100.0,
+        ) {
+            let mut spring = Spring1D::new(start).configure(stiffness, damping);
+            spring.set_target(target);
+            for _ in 0..60 {
+                spring.update(1.0 / 60.0);
+            }
+            prop_assert!(!spring.position().is_nan(), "Spring1D position is NaN");
+            prop_assert!(!spring.velocity.is_nan(), "Spring1D velocity is NaN");
+        }
     }
 }
 

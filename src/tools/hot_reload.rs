@@ -60,6 +60,12 @@ impl HotReloader {
     /// Loads all `.toml` files in the directory as themes. Each file's name
     /// (without extension) becomes the theme identifier.
     ///
+    /// # Security
+    ///
+    /// The watcher observes filesystem events on the given path. Only pass
+    /// user-controlled directories (e.g., `assets/themes/`); avoid watching
+    /// system paths or directories outside the application's data scope.
+    ///
     /// # Errors
     ///
     /// Returns an error if:

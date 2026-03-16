@@ -3,6 +3,13 @@
 //! This module provides direct access to display hardware on Linux systems,
 //! bypassing the need for a window manager or display server.
 //!
+//! # Privileges
+//!
+//! Accessing DRM devices (`/dev/dri/card*`) requires the calling process to have
+//! permission to open those device nodes. Typically this means membership in the
+//! `video` group, or `CAP_SYS_ADMIN` capability. On systemd-based systems with
+//! `logind`, the session manager grants access automatically for the active seat.
+//!
 //! # Architecture
 //!
 //! ```text

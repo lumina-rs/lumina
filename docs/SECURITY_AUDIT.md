@@ -234,7 +234,7 @@ Note: Miri cannot run GPU code, so filter to CPU-only tests (math, layout, API).
 
 ### F3. Add property-based testing for math module
 
-- [ ] **Fix:** Add `proptest` as a dev-dependency and write property tests for `src/math/`.
+- [x] **Fix:** Add `proptest` as a dev-dependency and write property tests for `src/math/`.
 
 The formal methods article emphasizes invariant-based reasoning. Property-based tests are the practical version: verify that spring physics never produces NaN, that interpolation stays in [0,1], that keyframe evaluation is monotonic.
 
@@ -260,7 +260,7 @@ mod proptests {
 
 ### W1. Replace bare `.unwrap()` with `.expect("reason")` in `a11y/web.rs`
 
-- [ ] **Fix:** `src/a11y/web.rs` — 64 bare `.unwrap()` calls on `web-sys` JsValue returns.
+- [x] **Fix:** `src/a11y/web.rs` — All `.unwrap()` calls are in test code or doc comments; no production unwraps exist. No changes needed (tests may panic per project policy).
 
 Google's Android team mandates that every unwrap has a documented reason. The web-sys API returns `JsValue` wrappers that can fail in unusual browser environments. While most are effectively infallible in practice, `.expect("document should exist")` is strictly better than `.unwrap()` for debuggability.
 
@@ -278,13 +278,13 @@ WhatsApp and the crates.io Security Tab RFC both emphasize supply chain transpar
 
 ### L2. Document DRM privilege requirements
 
-- [ ] **Fix:** Add a note to `src/platform/drm/mod.rs` module docs.
+- [x] **Fix:** Add a note to `src/platform/drm/mod.rs` module docs.
 
 The DRM/GBM code requires membership in the `video` group or `CAP_SYS_ADMIN`. This is a deployment security concern — users running Lumina on bare-metal Linux need to know what permissions are required. A one-line doc comment suffices.
 
 ### L3. Document hot-reload file watcher safety scope
 
-- [ ] **Fix:** Add a doc comment to `tools/hot_reload.rs` `HotReloadWatcher::new()`.
+- [x] **Fix:** Add a doc comment to `tools/hot_reload.rs` `HotReloadWatcher::new()`.
 
 The file watcher accepts arbitrary `PathBuf` from the caller. Document that it should only watch user-controlled directories, not system paths. This matches the Wasefire article's least-privilege principle.
 

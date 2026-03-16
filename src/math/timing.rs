@@ -547,6 +547,57 @@ impl WithCallbacks for TimedAnimation {
 }
 
 #[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn evaluate_never_nan(t in -1.0_f32..2.0) {
+            for timing in &[
+                TimingFunction::Linear,
+                TimingFunction::Ease,
+                TimingFunction::EaseIn,
+                TimingFunction::EaseOut,
+                TimingFunction::EaseInOut,
+            ] {
+                let val = timing.evaluate(t);
+                prop_assert!(!val.is_nan(), "{timing:?}.evaluate({t}) is NaN");
+            }
+        }
+
+        #[test]
+        fn evaluate_endpoints(
+            x1 in 0.0_f32..1.0,
+            y1 in -2.0_f32..2.0,
+            x2 in 0.0_f32..1.0,
+            y2 in -2.0_f32..2.0,
+        ) {
+            let bezier = CubicBezier::new(x1, y1, x2, y2);
+            let at_zero = bezier.evaluate(0.0);
+            let at_one = bezier.evaluate(1.0);
+            prop_assert!((at_zero - 0.0).abs() < 0.01, "evaluate(0) = {at_zero}, expected 0");
+            prop_assert!((at_one - 1.0).abs() < 0.01, "evaluate(1) = {at_one}, expected 1");
+        }
+
+        #[test]
+        fn standard_curves_in_bounds(t in 0.0_f32..1.0) {
+            // Standard CSS curves (no overshoot) should stay within [0, 1]
+            for timing in &[
+                TimingFunction::Linear,
+                TimingFunction::EaseIn,
+                TimingFunction::EaseOut,
+                TimingFunction::EaseInOut,
+            ] {
+                let val = timing.evaluate(t);
+                prop_assert!(val >= -0.01 && val <= 1.01,
+                    "{timing:?}.evaluate({t}) = {val} out of bounds");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
