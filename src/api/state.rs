@@ -48,6 +48,19 @@ thread_local! {
     static BATCH_DEPTH: Cell<usize> = const { Cell::new(0) };
     /// Queue of effects to run when the outermost batch completes.
     static PENDING_EFFECTS: RefCell<Vec<Weak<EffectInner>>> = const { RefCell::new(Vec::new()) };
+    /// Global dirty flag: set to `true` when any signal value changes.
+    static NEEDS_REBUILD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Returns `true` if any signal has changed since the last call, and resets the flag.
+///
+/// Used by app runners to decide whether to rebuild the UI tree.
+pub fn take_needs_rebuild() -> bool {
+    NEEDS_REBUILD.with(|f| {
+        let val = f.get();
+        f.set(false);
+        val
+    })
 }
 
 /// Unique identifier for signals.
@@ -184,6 +197,7 @@ impl<T: Clone> Signal<T> {
     }
 
     fn notify_observers(&self) {
+        NEEDS_REBUILD.with(|f| f.set(true));
         // Clean up dead weak references and collect live weak refs
         let weak_effects: Vec<Weak<EffectInner>> = {
             let mut observers = self.inner.observers.borrow_mut();

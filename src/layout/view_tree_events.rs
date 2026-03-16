@@ -1293,7 +1293,7 @@ mod tests {
         let btn = View::new()
             .key(key)
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
         let btn_id = btn.id();
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -1315,9 +1315,8 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(move |_| {
+            .on_click(move || {
                 clicked_clone.store(true, Ordering::SeqCst);
-                EventResult::Consume
             });
         let btn_id = btn.id();
 
@@ -1359,7 +1358,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(move |e| {
+            .on_click_event(move |e| {
                 was_keyboard_clone.store(
                     matches!(e.pointer_type, PointerType::Keyboard),
                     Ordering::SeqCst,
@@ -1576,7 +1575,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -1613,7 +1612,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_mouse_enter(move |_| {
                 entered_clone.store(true, Ordering::SeqCst);
                 EventResult::Consume
@@ -1639,7 +1638,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_mouse_leave(move |_| {
                 left_clone.store(true, Ordering::SeqCst);
                 EventResult::Consume
@@ -1674,9 +1673,8 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(move |_| {
+            .on_click(move || {
                 flag.store(true, Ordering::SeqCst);
-                EventResult::Consume
             });
 
         let root = View::new()
@@ -1700,9 +1698,8 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(move |_| {
+            .on_click(move || {
                 flag.store(true, Ordering::SeqCst);
-                EventResult::Consume
             });
 
         let root = View::new()
@@ -1732,7 +1729,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_double_click(move |_| {
                 flag.store(true, Ordering::SeqCst);
                 EventResult::Consume
@@ -1770,7 +1767,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_context_menu(move |_| {
                 flag.store(true, Ordering::SeqCst);
                 EventResult::Consume
@@ -1866,7 +1863,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_focus(move || {
                 flag.store(true, Ordering::SeqCst);
                 EventResult::Consume
@@ -1893,7 +1890,7 @@ mod tests {
         let btn1 = View::new()
             .key("btn1")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_blur(move || {
                 blur_flag.store(true, Ordering::SeqCst);
                 EventResult::Consume
@@ -1902,7 +1899,7 @@ mod tests {
         let btn2 = View::new()
             .key("btn2")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -1969,7 +1966,7 @@ mod tests {
         let child = View::new()
             .key("child")
             .style(Style::new().width(100.0).height(100.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let parent = View::new()
             .key("parent")
@@ -2012,12 +2009,12 @@ mod tests {
             .key("btn1")
             .tab_index(1)
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
         let btn2 = View::new()
             .key("btn2")
             .tab_index(2)
             .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -2042,12 +2039,12 @@ mod tests {
             .key("btn1")
             .tab_index(1)
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
         let btn2 = View::new()
             .key("btn2")
             .tab_index(2)
             .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -2093,9 +2090,8 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(move |_| {
+            .on_click(move || {
                 flag.store(true, Ordering::SeqCst);
-                EventResult::Consume
             });
 
         let root = View::new()
@@ -2123,9 +2119,8 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(move |_| {
+            .on_click(move || {
                 flag.store(true, Ordering::SeqCst);
-                EventResult::Consume
             });
 
         let root = View::new()
@@ -2156,7 +2151,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_key_down(move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
                 EventResult::Consume
@@ -2185,7 +2180,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_key_up(move |_| {
                 flag.store(true, Ordering::SeqCst);
                 EventResult::Consume
@@ -2228,12 +2223,12 @@ mod tests {
         let btn1 = View::new()
             .key("btn1")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .focus_group("nav");
         let btn2 = View::new()
             .key("btn2")
             .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .focus_group("nav");
 
         let root = View::new()
@@ -2262,7 +2257,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -2294,7 +2289,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
         let btn_id = btn.id();
 
         let root = View::new()
@@ -2356,7 +2351,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .focusable(false);
         let btn_id = btn.id();
 
@@ -2484,12 +2479,12 @@ mod tests {
             .key("btn1")
             .tab_index(1)
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
         let btn2 = View::new()
             .key("btn2")
             .tab_index(2)
             .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -2518,12 +2513,12 @@ mod tests {
             .key("btn1")
             .tab_index(1)
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
         let btn2 = View::new()
             .key("btn2")
             .tab_index(2)
             .style(Style::new().width(100.0).height(50.0).margin_left(100.0))
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -2554,7 +2549,7 @@ mod tests {
         let btn = View::new()
             .key("btn")
             .style(Style::new().width(100.0).height(50.0))
-            .on_click(move |e| {
+            .on_click_event(move |e| {
                 *local_clone.lock().unwrap() = (e.local_x, e.local_y);
                 EventResult::Consume
             });
@@ -2637,7 +2632,7 @@ mod tests {
         let input = View::new()
             .key("input")
             .style(Style::new().width(200.0).height(30.0))
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_key_down(move |e| {
                 if matches!(e, KeyEvent::Char { .. }) {
                     flag.store(true, Ordering::SeqCst);

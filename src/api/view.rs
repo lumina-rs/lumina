@@ -140,7 +140,7 @@ pub type ImeHandler = Box<dyn Fn(&ImeEvent) -> EventResult>;
 ///
 /// ```ignore
 /// View::new()
-///     .on_click(|e| { println!("Clicked!"); EventResult::Consume })
+///     .on_click(|| println!("Clicked!"))
 ///     .on_mouse_enter(|_| { is_hovered.set(true); EventResult::Propagate })
 /// ```
 #[derive(Default)]
@@ -236,7 +236,7 @@ impl std::fmt::Debug for EventHandlers {
 /// # Event Handling
 /// ```ignore
 /// View::new()
-///     .on_click(|e| {
+///     .on_click_event(|e| {
 ///         println!("Clicked at ({}, {})", e.x, e.y);
 ///         EventResult::Consume
 ///     })
@@ -592,7 +592,7 @@ impl View {
     /// // Static key (recommended for most cases)
     /// View::new()
     ///     .key("settings-modal-trigger")
-    ///     .on_click(|_| EventResult::Consume)
+    ///     .on_click(|| {})
     ///
     /// // Dynamic key (for lists)
     /// View::new()
@@ -1037,6 +1037,25 @@ impl View {
 
     /// Registers a click handler.
     ///
+    /// The handler takes no arguments and the event is always consumed.
+    /// For access to the [`PointerEvent`], use [`on_click_event`](Self::on_click_event).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .on_click(|| println!("Clicked!"))
+    /// ```
+    #[inline]
+    pub fn on_click<F: Fn() + 'static>(self, handler: F) -> Self {
+        self.on_click_event(move |_| {
+            handler();
+            EventResult::Consume
+        })
+    }
+
+    /// Registers a click handler with access to the [`PointerEvent`].
+    ///
     /// Click events fire when a pointer down and up occur on the same view.
     /// The handler receives position, button, click count, and modifier information.
     ///
@@ -1044,33 +1063,18 @@ impl View {
     ///
     /// ```ignore
     /// View::new()
-    ///     .on_click(|e| {
+    ///     .on_click_event(|e| {
     ///         println!("Clicked at ({}, {})", e.x, e.y);
     ///         EventResult::Consume
     ///     })
     /// ```
     #[inline]
-    pub fn on_click<F: Fn(&PointerEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
+    pub fn on_click_event<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
         self.ensure_handlers().on_click = Some(Box::new(handler));
         self
-    }
-
-    /// Convenience: click handler that always consumes the event.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// View::new()
-    ///     .on_click_consume(|e| {
-    ///         println!("Clicked!");
-    ///     })
-    /// ```
-    #[inline]
-    pub fn on_click_consume<F: Fn(&PointerEvent) + 'static>(self, handler: F) -> Self {
-        self.on_click(move |e| {
-            handler(e);
-            EventResult::Consume
-        })
     }
 
     /// Registers a double-click handler.
@@ -1585,7 +1589,7 @@ impl View {
     /// ```ignore
     /// View::new()
     ///     .tab_index(1)  // Second in custom order (after 0)
-    ///     .on_click(|_| EventResult::Consume)
+    ///     .on_click(|| {})
     /// ```
     #[inline]
     pub fn tab_index(mut self, index: i32) -> Self {
@@ -1637,7 +1641,7 @@ impl View {
     /// // Make a decorative view non-focusable
     /// View::new()
     ///     .focusable(false)
-    ///     .on_click(|_| EventResult::Consume)  // Still clickable, but not via Tab
+    ///     .on_click(|| {})  // Still clickable, but not via Tab
     ///
     /// // Make a container focusable for keyboard navigation
     /// View::new()
@@ -2118,14 +2122,14 @@ mod tests {
 
     #[test]
     fn view_on_click_sets_handler() {
-        let view = View::new().on_click(|_| EventResult::Consume);
+        let view = View::new().on_click(|| {});
         assert!(view.handlers().is_some());
         assert!(view.handlers().unwrap().on_click.is_some());
     }
 
     #[test]
-    fn view_on_click_consume_wraps_handler() {
-        let view = View::new().on_click_consume(|_| {
+    fn view_on_click_simple_form() {
+        let view = View::new().on_click(|| {
             // Handler is called but we can't easily test it without a full event system
         });
         assert!(view.handlers().unwrap().on_click.is_some());
@@ -2212,7 +2216,7 @@ mod tests {
     #[test]
     fn view_multiple_handlers_chain() {
         let view = View::new()
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .on_pointer_down(|_| EventResult::ConsumeAndCapture)
             .on_pointer_up(|_| EventResult::Release)
             .on_scroll(|_| EventResult::Consume);
@@ -2317,7 +2321,7 @@ mod tests {
             .font_size(14.0)
             .text_color(Color::WHITE)
             .text_centered()
-            .on_click(|_| EventResult::Consume)
+            .on_click(|| {})
             .child(View::new().text("Icon"))
             .child(View::new().text("Label"));
 
@@ -2434,7 +2438,7 @@ mod tests {
             .transition(Transition::SNAPPY)
             .hover_transition(Transition::SMOOTH)
             .pressed_transition(Transition::INSTANT)
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         let interactive = view.interactive_styles().expect("should have interactive styles");
         assert!(interactive.hover.is_some());
@@ -2735,7 +2739,7 @@ mod tests {
             .tab_index(1)
             .focus_group("toolbar")
             .focusable(true)
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         assert_eq!(view.tab_index, Some(1));
         assert_eq!(view.focus_group, Some("toolbar".to_string()));
@@ -2769,7 +2773,7 @@ mod tests {
         let view = View::new()
             .key("settings-button")
             .text("Settings")
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         assert_eq!(view.get_key(), Some("settings-button"));
         assert!(view.text_content().is_some());
@@ -2842,7 +2846,7 @@ mod tests {
                 priority: 5,
             })
             .text("Hover me")
-            .on_click(|_| EventResult::Consume);
+            .on_click(|| {});
 
         assert_eq!(view.get_key(), Some("tooltip-trigger"));
         assert!(view.get_user_data::<TestRegistration>().is_some());

@@ -20,7 +20,7 @@ use super::shortcuts::Key;
 ///
 /// ```ignore
 /// View::new()
-///     .on_click(|e: &PointerEvent| {
+///     .on_click_event(|e: &PointerEvent| {
 ///         println!("Clicked at ({}, {})", e.x, e.y);
 ///         if e.click_count >= 2 {
 ///             println!("Double click!");
@@ -170,7 +170,7 @@ pub enum PointerType {
 ///
 /// ```ignore
 /// // Consume event to stop propagation
-/// View::new().on_click(|_| EventResult::Consume)
+/// View::new().on_click(|| {})
 ///
 /// // Capture pointer for drag operations
 /// View::new().on_pointer_down(|_| EventResult::ConsumeAndCapture)
