@@ -322,6 +322,16 @@ Add to your MCP configuration:
 
 This is not optional for visual work. If you're building an example or demo, use the MCP server to confirm it looks right rather than guessing.
 
+### Screenshot Discipline
+
+**Screenshots consume significant context window space.** Each image is thousands of tokens. Follow these rules to avoid exhausting context:
+
+- **Use `list_elements` first** for structural verification (layout, widget tree, bounds). It's text and nearly free.
+- **Limit screenshots to 2–3 per task.** One to verify initial state, one after changes. Not every interaction needs a screenshot.
+- **Use default settings** — the tool defaults to window-only capture at 800px/JPEG 75, which is compact. Only request `format: "png"` or `max_width: 0` when you genuinely need pixel-level detail.
+- **Never screenshot in a loop.** If iterating on visual tweaks, use `list_elements` between screenshots to check structure, and only screenshot at milestones.
+- **Describe what you see immediately** after viewing a screenshot, then move on. Don't take another screenshot to "double-check" unless something was ambiguous.
+
 ## Git Worktrees
 
 **Worktrees must be created in `<workspace>/` as siblings to the real project directories.** The lumina projects (`lumina`, `lumina-ui`, `lumina-devtools`, `lumina-bevy`, `lumina-builder`, `lumina-orbital`, etc.) depend on each other via relative `path = "../lumina"` style paths in their `Cargo.toml` files. If a worktree is created in a nested or unrelated directory, these relative paths will break and the project won't compile.
