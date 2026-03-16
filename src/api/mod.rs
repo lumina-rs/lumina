@@ -54,7 +54,7 @@ pub use events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKin
 pub use ime::{ImeEvent, ImeState, PreeditStyle};
 pub use text_decoration::TextDecoration;
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
-pub use state::{batch, effect, memo, take_needs_rebuild, Computed, Effect, Signal, SignalId};
+pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
 pub use style::{
     AlignItems, BlendMode, Dimension, FlexDirection, ImageFit, ImageFitTransform, JustifyContent,
     Overflow, Position, Style, StyleOverride, TextureId,
