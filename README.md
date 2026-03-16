@@ -495,6 +495,21 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide, including:
 - All changes must maintain test coverage
 - Visual changes require golden image tests
 
+## Security
+
+Lumina's architecture eliminates entire vulnerability classes by design:
+
+- **`#![deny(unsafe_code)]`** enforced crate-wide — one platform-specific exception for Linux DRM file descriptor duplication, with documented safety invariants
+- **No panics in production code** — `Result` and `Option` everywhere, enforced by audit (see `docs/PANIC_AUDIT.md`)
+- **Dependencies scanned** with `cargo-deny` (advisories, licenses, bans) and `cargo-audit` (RustSec CVE database)
+- **Bounded GPU buffers** with compile-time size limits — no unbounded allocations in the render hot path
+- **No C dependencies in core** — no bindgen, no FFI surface area to audit
+- **No browser engine** — XSS, CSRF, clickjacking, prototype pollution, and DOM-based attacks are structurally impossible
+
+For the full security posture and ongoing hardening work, see `docs/SECURITY_AUDIT.md`.
+
+Found a security issue? Please report it privately via GitHub Security Advisories on the repository.
+
 ## Dependencies
 
 | Crate | Why |

@@ -146,6 +146,74 @@ This contract is what makes it possible for the project to grow to support many 
 - All changes must maintain test coverage
 - No unused code — delete it, don't comment it out
 
+## Security Practices
+
+Lumina is rendering infrastructure that other projects build on. Security defects here propagate to every downstream consumer. All contributors are expected to follow these practices.
+
+### No Panics in Production Code
+
+Panics are only acceptable in `#[test]`, `#[cfg(test)]`, test files, `tests/`, `examples/`, and `src/testing/`. Production code must use `Result` or `Option`.
+
+- **Never** use `.unwrap()` or `.expect()` in code that runs outside of tests, unless the call is provably infallible *and* you add a comment explaining why.
+- **Never** use `panic!()`, `todo!()`, `unimplemented!()`, or `unreachable!()` in production paths.
+- Prefer `.unwrap_or()`, `.unwrap_or_default()`, `if let`, or `?` propagation.
+- In web-sys FFI code where `Result` alternatives don't exist, use `.expect("reason")` with a descriptive message — never bare `.unwrap()`.
+
+See `docs/PANIC_AUDIT.md` for the full inventory and current status.
+
+### Unsafe Code
+
+`#![deny(unsafe_code)]` is enforced crate-wide. Adding new `unsafe` blocks requires:
+
+1. **A compelling justification** — the operation genuinely cannot be expressed in safe Rust.
+2. **A `// SAFETY:` comment** documenting exactly which invariants must hold and why they do. This is not optional. Follow the format:
+   ```rust
+   // SAFETY: `libc::dup` returns a new fd that we take exclusive ownership
+   // of via `OwnedFd::from_raw_fd`. If `dup` fails (returns < 0), we
+   // return Err before reaching `from_raw_fd`.
+   let fd = unsafe { ... };
+   ```
+3. **Minimal scope** — the unsafe block should contain only the unsafe operations, not surrounding safe code.
+4. **An `#[allow(unsafe_code)]` attribute** on the enclosing function or module, so the crate-wide deny still catches accidental unsafe elsewhere.
+
+### Dependency Hygiene
+
+All dependencies are scanned for known vulnerabilities and license compliance. Before adding a new dependency:
+
+1. **Check it against the RustSec advisory database** — `cargo audit` must pass cleanly.
+2. **Make it `optional = true`** and wire it through a feature flag.
+3. **Justify the addition** — document the size cost in a comment next to the dependency in `Cargo.toml`. If the same functionality can be achieved with existing deps or a few lines of code, don't add the dependency.
+4. **No wildcard versions** — always pin to a specific minor version (e.g., `"1.24"`, not `"*"` or `">=1"`).
+
+To run the full supply chain check locally:
+
+```bash
+cargo deny check    # Advisories, licenses, bans, sources
+cargo audit         # RustSec CVE database
+```
+
+### Bounded Resources
+
+GPU compositors must be predictable under load. Never introduce unbounded allocations in render-hot paths:
+
+- Use compile-time sized buffers (`[T; N]`, const generics) where possible.
+- If a `Vec` is needed, document its growth bound or use `with_capacity`.
+- Frame-scoped allocations must not grow frame-over-frame without a cap.
+
+### WASM/WebGPU Security
+
+Code running in the browser has additional constraints:
+
+- **No `textureSample` in non-uniform control flow** — this is a correctness issue that WebGPU enforces but native backends silently accept.
+- **No early returns before texture samples** — use branchless patterns.
+- **Integer vertex outputs need `@interpolate(flat)`** — missing this causes undefined behavior on WebGPU.
+
+See CLAUDE.md's "WASM/WebGPU Compatibility" section for the full ruleset.
+
+### Reporting Vulnerabilities
+
+If you find a security issue, please report it privately via GitHub Security Advisories on the repository. Do not open a public issue for security vulnerabilities.
+
 ## Getting Started
 
 ```bash
