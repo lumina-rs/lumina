@@ -89,8 +89,7 @@ pub fn build_node_with_text_recursive(
 
     let node = if child_nodes.is_empty() {
         // For wrapping text, create node with context for lazy measurement
-        if needs_lazy_measure {
-            let tc = view.text_content.as_ref().unwrap();
+        if let (true, Some(tc)) = (needs_lazy_measure, view.text_content.as_ref()) {
             let context = NodeContext::Text {
                 text: tc.text.clone(),
                 font_size: tc.font_size,

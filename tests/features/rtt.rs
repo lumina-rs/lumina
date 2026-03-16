@@ -270,7 +270,7 @@ fn golden_rtt_scaled_button() {
     tree.set_transform(RenderTransform::new().scale(0.98).opacity(0.95));
 
     // Render using the new ViewTree rendering methods (automatic RTT)
-    let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK);
+    let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK).unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -359,7 +359,7 @@ fn golden_rtt_z_interleaving() {
     modal_tree.set_transform(RenderTransform::new().scale(0.95));
 
     // Render all three layers
-    let pixels = ctx.render_mixed(&[&main_tree], &[scrim], &[&modal_tree], wgpu::Color::BLACK);
+    let pixels = ctx.render_mixed(&[&main_tree], &[scrim], &[&modal_tree], wgpu::Color::BLACK).unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -449,7 +449,7 @@ fn golden_rtt_mixed_trees() {
     tree2.set_transform(RenderTransform::new().scale(0.9).opacity(0.8));
 
     // Render both trees
-    let pixels = ctx.render_view_trees(&[&tree1, &tree2], wgpu::Color::BLACK);
+    let pixels = ctx.render_view_trees(&[&tree1, &tree2], wgpu::Color::BLACK).unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -505,7 +505,7 @@ fn golden_rtt_opacity_only() {
     // Opacity-only transform (scale=1.0, opacity=0.5)
     tree.set_transform(RenderTransform::new().opacity(0.5));
 
-    let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK);
+    let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK).unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();

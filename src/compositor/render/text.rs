@@ -273,7 +273,9 @@ fn render_plain_text(
         device,
         glyph_atlas.texture_view(),
     );
-    let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+    let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+        return Ok(());
+    };
 
     // Single render pass for all text
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -363,7 +365,9 @@ fn render_styled_text(
 
     for &text in text_items {
         let instance_start = state.scaled_styled_text_buffer.len() as u32;
-        let mut style = text.style.expect("styled text must have style");
+        let Some(mut style) = text.style else {
+            continue;
+        };
         style.letter_spacing = text.letter_spacing;
 
         let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
@@ -490,7 +494,9 @@ fn render_styled_text(
         device,
         glyph_atlas.texture_view(),
     );
-    let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+    let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+        return Ok(());
+    };
 
     // Single render pass for all styled text
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -697,7 +703,9 @@ fn render_sdf_text(
         device,
         sdf_atlas.texture_view(),
     );
-    let atlas_bind_group = sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+    let Some(atlas_bind_group) = sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+        return Ok(());
+    };
 
     // Render pass for SDF text
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -840,8 +848,9 @@ fn render_vibrant_text(
     // Get the first vibrant config (all items should have one since we partitioned by vibrant)
     // For now, use the first item's config for all text in this batch
     // TODO: Group by config for mixed vibrant configurations
-    let config = text_items[0].vibrant.as_ref()
-        .expect("vibrant text must have vibrant config");
+    let Some(config) = text_items[0].vibrant.as_ref() else {
+        return Ok(());
+    };
 
     // Check buffer capacity
     let buffer_capacity = state.buffer_capacity;

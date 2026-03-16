@@ -83,8 +83,8 @@ impl Compositor {
         &self,
         clear_color: wgpu::Color,
         sorted_data: &SortedRenderData,
-    ) -> RenderPlan {
-        let config = self.state.feedback_config.expect("plan_feedback called without feedback config");
+    ) -> Option<RenderPlan> {
+        let config = self.state.feedback_config?;
         let current_buffer = self.state.feedback_buffer_index as u8;
         let target_buffer = 1 - current_buffer;
 
@@ -95,7 +95,7 @@ impl Compositor {
             LoadOp::Load
         };
 
-        RenderPlan {
+        Some(RenderPlan {
             steps: vec![
                 // Step 1: Transform previous frame into target buffer
                 RenderStep {
@@ -130,7 +130,7 @@ impl Compositor {
             ],
             min_z: sorted_data.min_z,
             max_z: sorted_data.max_z,
-        }
+        })
     }
 
     /// Builds a render plan for backdrop blur effects.
@@ -418,7 +418,7 @@ mod tests {
         compositor.state.feedback_needs_clear = false;
         let data = mock_sorted_data();
 
-        let plan = compositor.plan_feedback(wgpu::Color::BLACK, &data);
+        let plan = compositor.plan_feedback(wgpu::Color::BLACK, &data).unwrap();
 
         assert_eq!(plan.steps.len(), 3);
 
@@ -446,7 +446,7 @@ mod tests {
         compositor.state.feedback_needs_clear = false;
         let data = mock_sorted_data();
 
-        let plan = compositor.plan_feedback(wgpu::Color::BLACK, &data);
+        let plan = compositor.plan_feedback(wgpu::Color::BLACK, &data).unwrap();
 
         // Should render to buffer 0 (A) since current is 1 (B)
         assert_eq!(plan.steps[0].target, RenderTarget::Feedback(0));
@@ -468,7 +468,7 @@ mod tests {
         compositor.state.feedback_needs_clear = true; // First frame needs clear
         let data = mock_sorted_data();
 
-        let plan = compositor.plan_feedback(wgpu::Color::BLUE, &data);
+        let plan = compositor.plan_feedback(wgpu::Color::BLUE, &data).unwrap();
 
         // Transform step should clear when feedback_needs_clear is true
         assert!(matches!(plan.steps[0].load_op, LoadOp::Clear(_)));
@@ -482,7 +482,7 @@ mod tests {
         compositor.state.feedback_needs_clear = false; // Subsequent frame
         let data = mock_sorted_data();
 
-        let plan = compositor.plan_feedback(wgpu::Color::BLACK, &data);
+        let plan = compositor.plan_feedback(wgpu::Color::BLACK, &data).unwrap();
 
         // Transform step should load (preserve) when not first frame
         assert!(matches!(plan.steps[0].load_op, LoadOp::Load));

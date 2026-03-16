@@ -710,20 +710,22 @@ impl RenderTargetManager {
         {
             let mode = ds.mode;
             // Mode is from existing buffer, guaranteed non-None
-            self.depth_stencil = Some(DepthStencilBuffer::new(
+            self.depth_stencil = DepthStencilBuffer::new(
                 device,
                 new_scene_bucket.0,
                 new_scene_bucket.1,
                 mode,
                 Some("Depth/Stencil Buffer"),
-            ).expect("existing depth/stencil buffer has valid mode"));
+            ).ok();
         }
 
         // Resize normal target if it exists and dimensions changed
         if let Some(ref normal) = self.normal_target
             && (normal.width != new_scene_bucket.0 || normal.height != new_scene_bucket.1)
         {
-            let old_normal = self.normal_target.take().unwrap();
+            let Some(old_normal) = self.normal_target.take() else {
+                return;
+            };
             self.pool.release(old_normal);
             self.normal_target = Some(self.pool.acquire(
                 device,
@@ -818,13 +820,13 @@ impl RenderTargetManager {
 
                 // Create new buffer at scene dimensions (bucket-rounded)
                 // Mode is guaranteed non-None (handled in first match arm)
-                self.depth_stencil = Some(DepthStencilBuffer::new(
+                self.depth_stencil = DepthStencilBuffer::new(
                     device,
                     self.scene.width,
                     self.scene.height,
                     mode,
                     Some("Depth/Stencil Buffer"),
-                ).expect("mode is non-None in this branch"));
+                ).ok();
             }
         }
     }

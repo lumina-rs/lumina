@@ -52,7 +52,7 @@ fn golden_text_hard_shadow() {
         a: 1.0,
     });
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -90,7 +90,7 @@ fn golden_text_blurred_shadow() {
         a: 1.0,
     });
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -128,7 +128,7 @@ fn golden_text_colored_shadow() {
         a: 1.0,
     });
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -170,7 +170,7 @@ fn golden_text_thin_outline() {
         a: 1.0,
     });
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -208,7 +208,7 @@ fn golden_text_thick_outline() {
         a: 1.0,
     });
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -251,7 +251,7 @@ fn golden_text_shadow_and_outline() {
         a: 1.0,
     });
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -289,7 +289,7 @@ fn golden_text_italic() {
         a: 1.0,
     });
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -347,7 +347,7 @@ fn golden_text_mixed_styles() {
         a: 1.0,
     });
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();

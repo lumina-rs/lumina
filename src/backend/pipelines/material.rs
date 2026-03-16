@@ -895,7 +895,7 @@ impl MaterialPipeline {
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> Ref<'_, wgpu::BindGroup> {
+    ) -> Option<Ref<'_, wgpu::BindGroup>> {
         let key = texture_view as *const _ as usize;
 
         // Ensure the bind group exists (mutable borrow scope)
@@ -919,11 +919,9 @@ impl MaterialPipeline {
             });
         }
 
-        // Return a mapped Ref to the bind group
-        Ref::map(self.cached_bind_groups.borrow(), |cache| {
-            // Invariant: we just inserted this key above
-            cache.get(&key).expect("bind group was just inserted")
-        })
+        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
+            cache.get(&key)
+        }).ok()
     }
 
     /// Clears the bind group cache.
@@ -967,7 +965,7 @@ impl MaterialPipeline {
         &self,
         device: &wgpu::Device,
         previous_frame: &wgpu::TextureView,
-    ) -> Ref<'_, wgpu::BindGroup> {
+    ) -> Option<Ref<'_, wgpu::BindGroup>> {
         let prev_key = previous_frame as *const _ as usize;
         // Use a dummy source key since we're only binding the previous frame in group 2
         let key = (0, prev_key);
@@ -997,11 +995,9 @@ impl MaterialPipeline {
             });
         }
 
-        // Return a mapped Ref to the bind group
-        Ref::map(self.cached_temporal_bind_groups.borrow(), |cache| {
-            // Invariant: we just inserted this key above
-            cache.get(&key).expect("bind group was just inserted")
-        })
+        Ref::filter_map(self.cached_temporal_bind_groups.borrow(), |cache| {
+            cache.get(&key)
+        }).ok()
     }
 
     /// Checks if material effects are needed based on parameters.
@@ -1045,7 +1041,9 @@ impl MaterialPipeline {
 
         self.update_uniforms(queue, &uniforms);
 
-        let bind_group = self.get_or_create_bind_group(device, params.source);
+        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
+            return;
+        };
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -1125,7 +1123,9 @@ impl MaterialPipeline {
 
         self.update_uniforms(queue, &uniforms);
 
-        let bind_group = self.get_or_create_bind_group(device, params.source);
+        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
+            return;
+        };
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -1218,8 +1218,12 @@ impl MaterialPipeline {
         self.update_adaptive_uniforms(queue, &adaptive_uniforms);
 
         // Get or create cached bind groups
-        let source_bind_group = self.get_or_create_bind_group(device, base.source);
-        let temporal_bind_group = self.get_or_create_temporal_bind_group(device, params.previous_frame);
+        let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
+            return;
+        };
+        let Some(temporal_bind_group) = self.get_or_create_temporal_bind_group(device, params.previous_frame) else {
+            return;
+        };
 
         let load_op = if base.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -1302,8 +1306,12 @@ impl MaterialPipeline {
         self.update_adaptive_uniforms(queue, &adaptive_uniforms);
 
         // Get or create cached bind groups
-        let source_bind_group = self.get_or_create_bind_group(device, base.source);
-        let temporal_bind_group = self.get_or_create_temporal_bind_group(device, params.previous_frame);
+        let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
+            return;
+        };
+        let Some(temporal_bind_group) = self.get_or_create_temporal_bind_group(device, params.previous_frame) else {
+            return;
+        };
 
         let load_op = if base.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -1453,7 +1461,9 @@ impl MaterialPipeline {
     ) {
         // Validate region index (debug-only check for performance)
         let index = self.region_allocator.borrow().validate_unchecked(region_index);
-        let bind_group = self.get_or_create_bind_group(device, params.source);
+        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
+            return;
+        };
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -1535,8 +1545,12 @@ impl MaterialPipeline {
         self.update_adaptive_uniforms(queue, &adaptive_uniforms);
 
         // Get or create cached bind groups
-        let source_bind_group = self.get_or_create_bind_group(device, base.source);
-        let temporal_bind_group = self.get_or_create_temporal_bind_group(device, params.previous_frame);
+        let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
+            return;
+        };
+        let Some(temporal_bind_group) = self.get_or_create_temporal_bind_group(device, params.previous_frame) else {
+            return;
+        };
 
         let load_op = if base.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)

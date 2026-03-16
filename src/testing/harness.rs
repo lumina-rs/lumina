@@ -114,7 +114,7 @@ impl HeadlessTestHarness {
         clear_color: wgpu::Color,
     ) -> Result<ComparisonResult, HarnessError> {
         self.context.render(instances, clear_color);
-        let pixels = self.context.read_pixels();
+        let pixels = self.context.read_pixels()?;
         let (width, height) = self.context.dimensions();
 
         let result = self.golden.compare(name, &pixels, width, height)?;
@@ -132,7 +132,7 @@ impl HeadlessTestHarness {
         clear_color: wgpu::Color,
     ) -> Result<(), HarnessError> {
         self.context.render(instances, clear_color);
-        let pixels = self.context.read_pixels();
+        let pixels = self.context.read_pixels()?;
         let (width, height) = self.context.dimensions();
 
         self.golden.update_golden(name, &pixels, width, height)?;
@@ -146,9 +146,9 @@ impl HeadlessTestHarness {
         &mut self,
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, HarnessError> {
         self.context.render(instances, clear_color);
-        self.context.read_pixels()
+        Ok(self.context.read_pixels()?)
     }
 
     /// Returns a reference to the underlying headless context.

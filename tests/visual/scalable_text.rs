@@ -69,7 +69,7 @@ fn golden_direct_sdf_text() {
         y += size + 15.0;
     }
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (w, h) = ctx.dimensions();
     save_image("direct_sdf_text", &pixels, w, h);
 
@@ -236,7 +236,7 @@ fn golden_scalable_vs_direct_comparison() {
     );
     headless_ctx.render_sdf_text(&instances, &sdf_bind, sdf_atlas.size(), sdf_generator.range(), None);
 
-    let direct_pixels = headless_ctx.read_pixels();
+    let direct_pixels = headless_ctx.read_pixels().unwrap().unwrap();
     let (w, h) = headless_ctx.dimensions();
     save_image("direct_sdf_comparison", &direct_pixels, w, h);
 

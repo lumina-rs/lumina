@@ -282,13 +282,10 @@ impl TextPipeline {
     ///
     /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
     /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Ref<'_, wgpu::BindGroup> {
-        Ref::map(self.cached_bind_groups.borrow(), |cache| {
-            // Invariant: caller must have called ensure_atlas_bind_group_cached first
-            cache
-                .get(&cache_key)
-                .expect("bind group key from ensure_atlas_bind_group_cached")
-        })
+    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Option<Ref<'_, wgpu::BindGroup>> {
+        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
+            cache.get(&cache_key)
+        }).ok()
     }
 
     /// Clears the bind group cache.
@@ -554,13 +551,10 @@ impl StyledTextPipeline {
     ///
     /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
     /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Ref<'_, wgpu::BindGroup> {
-        Ref::map(self.cached_bind_groups.borrow(), |cache| {
-            // Invariant: caller must have called ensure_atlas_bind_group_cached first
-            cache
-                .get(&cache_key)
-                .expect("bind group key from ensure_atlas_bind_group_cached")
-        })
+    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Option<Ref<'_, wgpu::BindGroup>> {
+        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
+            cache.get(&cache_key)
+        }).ok()
     }
 
     /// Clears the bind group cache.

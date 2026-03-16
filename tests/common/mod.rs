@@ -102,7 +102,7 @@ impl GradientTestHarness {
         clear_color: wgpu::Color,
     ) -> Result<ComparisonResult, Box<dyn std::error::Error>> {
         self.context.render(instances, clear_color);
-        let pixels = self.context.read_pixels();
+        let pixels = self.context.read_pixels()?;
         let (width, height) = self.context.dimensions();
         let result = self.golden.compare(name, &pixels, width, height)?;
         Ok(result)
@@ -117,7 +117,7 @@ impl GradientTestHarness {
         time: f32,
     ) -> Result<ComparisonResult, Box<dyn std::error::Error>> {
         self.context.render_at_time(instances, clear_color, time);
-        let pixels = self.context.read_pixels();
+        let pixels = self.context.read_pixels()?;
         let (width, height) = self.context.dimensions();
         let result = self.golden.compare(name, &pixels, width, height)?;
         Ok(result)

@@ -388,17 +388,20 @@ impl ViewTree {
 
             if has_drag_source {
                 // Extract drag data and threshold from the view
-                let view = self.find_view_recursive(&self.root, view_id).unwrap();
-                let drag_config = view.drag_config().unwrap();
-                let source = drag_config.source.as_ref().unwrap();
-                let data = source.data.clone();
-                let threshold = source.threshold;
+                if let Some(source) = self
+                    .find_view_recursive(&self.root, view_id)
+                    .and_then(|v| v.drag_config())
+                    .and_then(|dc| dc.source.as_ref())
+                {
+                    let data = source.data.clone();
+                    let threshold = source.threshold;
 
-                self.drag_interaction = Some(super::drag::DragInteraction::new(
-                    view_id, data, event.x, event.y, threshold,
-                ));
-                self.captured_view = Some(view_id);
-                return true;
+                    self.drag_interaction = Some(super::drag::DragInteraction::new(
+                        view_id, data, event.x, event.y, threshold,
+                    ));
+                    self.captured_view = Some(view_id);
+                    return true;
+                }
             }
         }
 
@@ -1127,7 +1130,9 @@ impl ViewTree {
         let target = self.find_drop_target_at(x, y);
 
         // Drive the state machine (take and put back to satisfy borrow checker)
-        let mut drag = self.drag_interaction.take().unwrap();
+        let Some(mut drag) = self.drag_interaction.take() else {
+            return false;
+        };
         let actions = drag.handle_move(x, y, target);
         self.drag_interaction = Some(drag);
 
@@ -1143,7 +1148,9 @@ impl ViewTree {
         x: f32,
         y: f32,
     ) -> bool {
-        let drag = self.drag_interaction.take().unwrap();
+        let Some(drag) = self.drag_interaction.take() else {
+            return false;
+        };
         let actions = drag.handle_up(x, y);
         self.execute_drag_actions(state, actions);
 
@@ -1163,7 +1170,9 @@ impl ViewTree {
         &mut self,
         state: &mut super::InteractionContext,
     ) -> bool {
-        let drag = self.drag_interaction.take().unwrap();
+        let Some(drag) = self.drag_interaction.take() else {
+            return false;
+        };
         let actions = drag.handle_escape();
         self.execute_drag_actions(state, actions);
 
