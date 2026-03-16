@@ -325,7 +325,7 @@ impl FeedbackPipeline {
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> Ref<'_, wgpu::BindGroup> {
+    ) -> Option<Ref<'_, wgpu::BindGroup>> {
         let key = texture_view as *const _ as usize;
 
         // Ensure the bind group exists (mutable borrow scope)
@@ -349,10 +349,9 @@ impl FeedbackPipeline {
             });
         }
 
-        // Return a mapped Ref to the bind group
-        Ref::map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&key).expect("bind group was just inserted")
-        })
+        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
+            cache.get(&key)
+        }).ok()
     }
 
     /// Clears the bind group cache.
@@ -382,7 +381,9 @@ impl FeedbackPipeline {
         self.update_uniforms(queue, params.config);
 
         // Get or create cached bind group
-        let bind_group = self.get_or_create_bind_group(device, params.source);
+        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
+            return;
+        };
 
         // Select pipeline based on blend mode
         let pipeline = if params.config.additive_blend {
@@ -430,7 +431,9 @@ impl FeedbackPipeline {
         self.update_uniforms(queue, params.config);
 
         // Get or create cached bind group
-        let bind_group = self.get_or_create_bind_group(device, params.source);
+        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
+            return;
+        };
 
         // Select pipeline based on blend mode
         let pipeline = if params.config.additive_blend {

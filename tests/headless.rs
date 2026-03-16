@@ -58,7 +58,7 @@ fn render_simple_quad() {
     }];
 
     ctx.render(&instances, wgpu::Color::WHITE);
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
 
     // Check that we got the expected number of pixels
     assert_eq!(pixels.len(), 200 * 200 * 4);
@@ -90,7 +90,7 @@ fn render_rounded_rect() {
     }];
 
     ctx.render(&instances, wgpu::Color::WHITE);
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
 
     // Basic sanity check - center should be blue
     let center_x = 200;
@@ -138,7 +138,7 @@ fn render_multiple_quads() {
     ];
 
     ctx.render(&instances, wgpu::Color::WHITE);
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
 
     assert_eq!(pixels.len(), 400 * 300 * 4);
 

@@ -219,7 +219,7 @@ fn golden_keyframe_color() {
 
     for frame in 0..FRAME_COUNT {
         anim.update(dt);
-        let color = anim.value();
+        let color = anim.value().unwrap();
 
         let quads = vec![Quad::new()
             .at(25.0, 25.0)
@@ -271,7 +271,7 @@ fn golden_keyframe_pingpong() {
 
     for frame in 0..FRAME_COUNT {
         anim.update(dt);
-        let y = anim.value();
+        let y = anim.value().unwrap();
 
         let quads = vec![Quad::new()
             .at(25.0, y)

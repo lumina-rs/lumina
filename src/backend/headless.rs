@@ -128,6 +128,9 @@ pub enum HeadlessError {
     /// Compositor error
     #[error("compositor error: {0}")]
     Compositor(#[from] crate::compositor::CompositorError),
+    /// GPU readback error
+    #[error("GPU readback error: {0}")]
+    GpuError(String),
 }
 
 
@@ -333,7 +336,7 @@ impl HeadlessContext {
     /// Reads back pixels from the render target as RGBA bytes.
     ///
     /// Returns a Vec with `width * height * 4` bytes (RGBA).
-    pub fn read_pixels(&self) -> Vec<u8> {
+    pub fn read_pixels(&self) -> Result<Vec<u8>, HeadlessError> {
         let readback = TextureReadback::new(&self.device, self.width, self.height);
 
         let mut encoder = self
@@ -347,12 +350,12 @@ impl HeadlessContext {
 
         readback
             .read_pixels_blocking(&self.device)
-            .expect("Failed to read pixels from GPU")
+            .map_err(|e| HeadlessError::GpuError(e.to_string()))
     }
 
     /// Saves the current render target to a PNG file.
     pub fn save_png(&self, path: &str) -> Result<(), HeadlessError> {
-        let pixels = self.read_pixels();
+        let pixels = self.read_pixels()?;
         image::save_buffer(path, &pixels, self.width, self.height, image::ColorType::Rgba8)
             .map_err(|e| HeadlessError::ImageError(e.to_string()))
     }
@@ -413,7 +416,7 @@ impl HeadlessContext {
             let path = dir.join(format!("{name}_{frame:03}.png"));
             image::save_buffer(
                 &path,
-                &self.read_pixels(),
+                &self.read_pixels()?,
                 self.width,
                 self.height,
                 image::ColorType::Rgba8,
@@ -477,7 +480,7 @@ impl HeadlessContext {
             self.interaction_state.update_animations(dt);
 
             // Render using the Frame API path for full fidelity
-            let pixels = self.render_frame_api_path(&[tree], &[], clear_color);
+            let pixels = self.render_frame_api_path(&[tree], &[], clear_color)?;
 
             let path = dir.join(format!("{name}_{frame:03}.png"));
             image::save_buffer(
@@ -645,7 +648,7 @@ impl HeadlessContext {
         &mut self,
         tree: &ViewTree,
         clear_color: wgpu::Color,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, HeadlessError> {
         self.render_view_trees(&[tree], clear_color)
     }
 
@@ -660,7 +663,7 @@ impl HeadlessContext {
         &mut self,
         trees: &[&ViewTree],
         clear_color: wgpu::Color,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, HeadlessError> {
         self.render_mixed(trees, &[], &[], clear_color)
     }
 
@@ -680,7 +683,7 @@ impl HeadlessContext {
         quads: &[crate::api::Quad],
         fg_trees: &[&ViewTree],
         clear_color: wgpu::Color,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, HeadlessError> {
         use crate::Color;
 
         let clear = Some(Color::linear(
@@ -759,7 +762,15 @@ impl HeadlessContext {
 
         if tree.needs_rtt() {
             // Get transform (guaranteed to exist since needs_rtt() is true)
-            let transform = tree.transform().expect("needs_rtt requires transform");
+            let Some(transform) = tree.transform() else {
+                // Fallback to direct rendering if transform is missing
+                let (direct_quads, text) = tree.generate_render_data();
+                for quad in direct_quads {
+                    quads.push(quad.to_instance(&mut self.compositor));
+                }
+                self.compositor.queue_positioned_text(&text);
+                return;
+            };
 
             // Render to texture, then composite
             let (ut_quads, ut_text) = tree.generate_render_data_untransformed();
@@ -833,7 +844,7 @@ impl HeadlessContext {
         trees: &[&ViewTree],
         extra_quads: &[crate::api::Quad],
         clear_color: wgpu::Color,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, HeadlessError> {
         use crate::compositor::AutoBackdropRequest;
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {

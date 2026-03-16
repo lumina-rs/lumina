@@ -947,7 +947,7 @@ fn per_edge_border_quads(
                     1 => (x + width - *bw, y, *bw, height),     // right
                     2 => (x, y + height - *bw, width, *bw),     // bottom
                     3 => (x, y, *bw, height),                    // left
-                    _ => unreachable!(),
+                    _ => continue,
                 };
                 let mut c = *bc;
                 c.a *= opacity_mult;

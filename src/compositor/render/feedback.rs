@@ -106,7 +106,9 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     text_pipeline.update_uniforms(queue, &text_uniforms);
 
     let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-    let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+    let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+        return Ok(());
+    };
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Feedback Text Batch"),
@@ -170,7 +172,9 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     styled_pipeline.update_uniforms(queue, &text_uniforms);
 
     let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-    let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+    let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+        return Ok(());
+    };
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Feedback Styled Text Batch"),

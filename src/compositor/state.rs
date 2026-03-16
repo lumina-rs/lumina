@@ -544,10 +544,10 @@ impl SortedRenderData {
                 ContentSelector::BelowLayer(layer) => batch_min_z < layer.z_threshold(),
                 ContentSelector::AtOrAboveLayer(layer) => batch_min_z >= layer.z_threshold(),
                 ContentSelector::BelowContentBoundary => {
-                    batch_min_z < dynamic_threshold.unwrap()
+                    batch_min_z < dynamic_threshold.unwrap_or(0.0)
                 }
                 ContentSelector::AtOrAboveContentBoundary => {
-                    batch_min_z >= dynamic_threshold.unwrap()
+                    batch_min_z >= dynamic_threshold.unwrap_or(0.0)
                 }
                 ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
                 ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,

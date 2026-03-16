@@ -313,7 +313,10 @@ impl PhysicsRecorder {
         let frames: Box<[PhysicsFrame; MAX_FRAMES]> = frames
             .into_boxed_slice()
             .try_into()
-            .expect("invariant: Vec has exactly MAX_FRAMES elements by construction");
+            .unwrap_or_else(|_: Box<[PhysicsFrame]>| {
+                // Cannot happen: Vec is constructed with exactly MAX_FRAMES elements above
+                Box::new(std::array::from_fn(|_| PhysicsFrame::default()))
+            });
 
         Self {
             registry: Vec::new(),

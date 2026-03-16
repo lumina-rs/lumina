@@ -97,7 +97,7 @@ fn isolation_text_only_no_quads() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&[], BG_COLOR); // NO QUADS
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
 
     // Count pixels of each color
     let white = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
@@ -172,7 +172,7 @@ fn isolation_text_with_one_quad() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
 
     let white = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
     let yellow = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100).count();
@@ -251,7 +251,7 @@ fn isolation_text_with_three_quads() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
 
     let white = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
     let yellow = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100).count();
@@ -323,7 +323,7 @@ fn golden_text_occluded_by_quad() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -398,7 +398,7 @@ fn golden_text_above_quad() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -538,7 +538,7 @@ fn golden_modal_text_layering() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -601,7 +601,7 @@ fn golden_text_same_z_as_quad() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -732,7 +732,7 @@ fn golden_complex_z_interleaving() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     // Verify Layer 2 and Layer 3 are visible
@@ -821,7 +821,7 @@ fn golden_vibrant_text_interleaved_with_quads() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -931,7 +931,7 @@ fn golden_vibrant_text_modal_layering() {
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
 
-    let pixels = ctx.read_pixels();
+    let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();

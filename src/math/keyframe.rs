@@ -27,7 +27,7 @@
 //!
 //! // In update loop
 //! bounce.update(1.0 / 60.0);
-//! let value = bounce.value();
+//! let value = bounce.value().unwrap_or_default();
 //! ```
 //!
 //! # CSS Compatibility
@@ -441,14 +441,13 @@ impl<T: Interpolate> KeyframeAnimation<T> {
     ///
     /// Interpolates between keyframes based on current elapsed time
     /// and applies the appropriate timing function for the segment.
-    pub fn value(&self) -> T {
+    pub fn value(&self) -> Option<T> {
         if self.keyframes.is_empty() {
-            // This shouldn't happen in normal use, but handle gracefully
-            panic!("KeyframeAnimation has no keyframes");
+            return None;
         }
 
         if self.keyframes.len() == 1 {
-            return self.keyframes[0].value.clone();
+            return Some(self.keyframes[0].value.clone());
         }
 
         // Calculate normalized progress
@@ -466,10 +465,10 @@ impl<T: Interpolate> KeyframeAnimation<T> {
 
         // If we're exactly at a keyframe, return its value
         if (progress - start.time).abs() < 0.0001 {
-            return start.value.clone();
+            return Some(start.value.clone());
         }
         if (progress - end.time).abs() < 0.0001 {
-            return end.value.clone();
+            return Some(end.value.clone());
         }
 
         // Calculate segment-local progress (0 to 1 within this segment)
@@ -485,7 +484,7 @@ impl<T: Interpolate> KeyframeAnimation<T> {
         let eased_progress = timing.evaluate(segment_progress);
 
         // Interpolate between keyframe values
-        start.value.lerp(&end.value, eased_progress)
+        Some(start.value.lerp(&end.value, eased_progress))
     }
 
     /// Returns the normalized progress (0.0 to 1.0).
@@ -661,15 +660,15 @@ mod tests {
 
         // At t=0
         let mut a = anim.clone();
-        assert!((a.value() - 0.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 0.0).abs() < 0.001);
 
         // At t=0.5
         a.elapsed = 0.5;
-        assert!((a.value() - 50.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 50.0).abs() < 0.001);
 
         // At t=1.0
         a.elapsed = 1.0;
-        assert!((a.value() - 100.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 100.0).abs() < 0.001);
     }
 
     #[test]
@@ -682,15 +681,15 @@ mod tests {
         // At t=0.25 (quarter way to peak)
         let mut a = anim.clone();
         a.elapsed = 0.25;
-        assert!((a.value() - 50.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 50.0).abs() < 0.001);
 
         // At t=0.5 (peak)
         a.elapsed = 0.5;
-        assert!((a.value() - 100.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 100.0).abs() < 0.001);
 
         // At t=0.75 (quarter way down)
         a.elapsed = 0.75;
-        assert!((a.value() - 50.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 50.0).abs() < 0.001);
     }
 
     #[test]
@@ -703,7 +702,7 @@ mod tests {
         let mut a = anim;
         a.elapsed = 0.5;
         // EaseOut should be ahead of linear at midpoint
-        assert!(a.value() > 50.0);
+        assert!(a.value().unwrap() > 50.0);
     }
 
     #[test]
@@ -718,11 +717,11 @@ mod tests {
         // First segment: EaseOut (fast start)
         let mut a = anim.clone();
         a.elapsed = 0.25; // 50% of first segment
-        assert!(a.value() > 25.0); // Ahead of linear
+        assert!(a.value().unwrap() > 25.0); // Ahead of linear
 
         // Second segment: EaseIn (slow start)
         a.elapsed = 0.75; // 50% of second segment
-        assert!(a.value() < 75.0); // Behind linear
+        assert!(a.value().unwrap() < 75.0); // Behind linear
     }
 
     #[test]
@@ -737,7 +736,7 @@ mod tests {
 
         assert!(!anim.update(0.6)); // Past duration
         assert!(anim.is_finished());
-        assert!((anim.value() - 100.0).abs() < 0.001);
+        assert!((anim.value().unwrap() - 100.0).abs() < 0.001);
     }
 
     #[test]
@@ -748,11 +747,11 @@ mod tests {
             .repeat(RepeatMode::Loop);
 
         anim.update(0.5);
-        assert!((anim.value() - 50.0).abs() < 0.001);
+        assert!((anim.value().unwrap() - 50.0).abs() < 0.001);
 
         anim.update(0.75); // t = 1.25 → wraps to 0.25
         assert!(anim.iteration() == 1);
-        assert!((anim.value() - 25.0).abs() < 0.001);
+        assert!((anim.value().unwrap() - 25.0).abs() < 0.001);
     }
 
     #[test]
@@ -781,11 +780,11 @@ mod tests {
             .repeat(RepeatMode::PingPong);
 
         anim.update(0.5);
-        assert!((anim.value() - 50.0).abs() < 0.001);
+        assert!((anim.value().unwrap() - 50.0).abs() < 0.001);
 
         anim.update(0.75); // Past end, now reversed
         // Progress wraps to 0.25, but reversed means 1.0 - 0.25 = 0.75
-        assert!((anim.value() - 75.0).abs() < 0.001);
+        assert!((anim.value().unwrap() - 75.0).abs() < 0.001);
     }
 
     #[test]
@@ -809,7 +808,7 @@ mod tests {
 
         let mut a = anim;
         a.elapsed = 0.25;
-        assert!((a.value() - 25.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 25.0).abs() < 0.001);
     }
 
     #[test]
@@ -818,10 +817,10 @@ mod tests {
 
         let mut a = anim;
         a.elapsed = 0.0;
-        assert!((a.value() - 42.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 42.0).abs() < 0.001);
 
         a.elapsed = 1.0;
-        assert!((a.value() - 42.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 42.0).abs() < 0.001);
     }
 
     #[test]
@@ -835,7 +834,7 @@ mod tests {
         let mut a = anim;
         a.elapsed = 0.25;
         // Should still work correctly
-        assert!((a.value() - 25.0).abs() < 0.001);
+        assert!((a.value().unwrap() - 25.0).abs() < 0.001);
     }
 
     #[test]

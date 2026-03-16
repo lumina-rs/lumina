@@ -2321,7 +2321,9 @@ impl Compositor {
             device,
             glyph_atlas.texture_view(),
         );
-        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+        let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+            return Ok(());
+        };
 
         // Create render pass
         let load_op = if is_first {
@@ -2400,7 +2402,9 @@ impl Compositor {
             device,
             glyph_atlas.texture_view(),
         );
-        let atlas_bind_group = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+        let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+            return Ok(());
+        };
 
         // Create render pass
         let load_op = if is_first {
@@ -2703,15 +2707,15 @@ impl Compositor {
                         None => true,
                     };
                     if needs_recreate {
-                        resources.clip_stencil_buffer = Some(
-                            crate::backend::render_targets::DepthStencilBuffer::new(
-                                device,
-                                phys_w,
-                                phys_h,
-                                DepthStencilMode::StencilOnly,
-                                Some("Clip Shape Stencil Buffer"),
-                            ).expect("StencilOnly mode is always valid"),
-                        );
+                        if let Ok(buf) = crate::backend::render_targets::DepthStencilBuffer::new(
+                            device,
+                            phys_w,
+                            phys_h,
+                            DepthStencilMode::StencilOnly,
+                            Some("Clip Shape Stencil Buffer"),
+                        ) {
+                            resources.clip_stencil_buffer = Some(buf);
+                        }
                     }
                 }
             }
@@ -3049,7 +3053,9 @@ impl Compositor {
                     continue;
                 }
 
-                let mask_region = gr.alpha_mask.as_ref().unwrap();
+                let Some(mask_region) = gr.alpha_mask.as_ref() else {
+                    continue;
+                };
 
                 let mask_x = (mask_region.bounds[0] * scale) as u32;
                 let mask_y = (mask_region.bounds[1] * scale) as u32;
@@ -3626,7 +3632,9 @@ impl Compositor {
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
         // Borrow cache for reading during render pass
-        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(cache_key);
+        let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(cache_key) else {
+            return Ok(());
+        };
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
@@ -3708,7 +3716,9 @@ impl Compositor {
 
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
-        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(cache_key);
+        let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(cache_key) else {
+            return Ok(());
+        };
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
@@ -4365,7 +4375,9 @@ impl Compositor {
         render_pass.set_pipeline(text_pipeline.pipeline());
         // Use RTT-specific uniform bind group (bound to RTT uniform buffer, not shared one)
         render_pass.set_bind_group(0, rtt_text_uniform_bind_group, &[]);
-        let atlas_bind_group = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key);
+        let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+            return Ok(());
+        };
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, rtt_text_instance_buffer.slice(..));

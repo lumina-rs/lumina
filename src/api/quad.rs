@@ -714,7 +714,7 @@ impl Quad {
                             1 => (x + w - *bw, y, *bw, h),      // right
                             2 => (x, y + h - *bw, w, *bw),      // bottom
                             3 => (x, y, *bw, h),                 // left
-                            _ => unreachable!(),
+                            _ => continue,
                         };
                         let edge_quad = Quad::new()
                             .at(ex, ey)

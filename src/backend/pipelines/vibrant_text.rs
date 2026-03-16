@@ -389,22 +389,12 @@ impl VibrantTextPipeline {
 
     /// Gets a cached atlas bind group by key.
     pub fn get_cached_atlas_bind_group(&self, key: usize) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
-        let cache = self.cached_atlas_bind_groups.borrow();
-        if cache.contains_key(&key) {
-            Some(std::cell::Ref::map(cache, |c| c.get(&key).unwrap()))
-        } else {
-            None
-        }
+        std::cell::Ref::filter_map(self.cached_atlas_bind_groups.borrow(), |c| c.get(&key)).ok()
     }
 
     /// Gets a cached backdrop bind group by key.
     pub fn get_cached_backdrop_bind_group(&self, key: usize) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
-        let cache = self.cached_backdrop_bind_groups.borrow();
-        if cache.contains_key(&key) {
-            Some(std::cell::Ref::map(cache, |c| c.get(&key).unwrap()))
-        } else {
-            None
-        }
+        std::cell::Ref::filter_map(self.cached_backdrop_bind_groups.borrow(), |c| c.get(&key)).ok()
     }
 
     /// Clears all cached bind groups.

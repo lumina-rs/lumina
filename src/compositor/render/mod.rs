@@ -921,10 +921,11 @@ impl Compositor {
         // Build and execute render plan (with caching)
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Feedback) {
             cached.clone()
-        } else {
-            let new_plan = self.plan_feedback(request.clear_color, &render_data);
+        } else if let Some(new_plan) = self.plan_feedback(request.clear_color, &render_data) {
             self.state.cache_plan(new_plan.clone(), CachedPlanType::Feedback);
             new_plan
+        } else {
+            return Ok(());
         };
 
         let ctx = ExecutionContext {
