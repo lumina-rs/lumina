@@ -268,17 +268,22 @@ impl GbmBuffer {
             return Err(DrmError::Buffer("buffer dimensions must be non-zero".to_string()));
         }
 
-        // Create GBM device from DRM fd
-        // Note: This requires the file descriptor, which we need to access differently
+        // Create GBM device from a duplicated DRM file descriptor.
+        //
+        // SAFETY: `libc::dup` returns a new file descriptor that we take
+        // exclusive ownership of via `OwnedFd::from_raw_fd`. The original fd
+        // remains valid and owned by `device`. If `dup` fails (returns < 0),
+        // we return an error before reaching `from_raw_fd`. The `OwnedFd` is
+        // immediately consumed by `gbm::Device::new`, transferring ownership.
         let gbm_device = unsafe {
-            // We need to duplicate the fd for GBM
-            let raw_fd = std::os::unix::io::AsRawFd::as_raw_fd(&device.as_fd());
+            use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+            let raw_fd = AsRawFd::as_raw_fd(&device.as_fd());
             let dup_fd = libc::dup(raw_fd);
             if dup_fd < 0 {
                 return Err(DrmError::Buffer("failed to duplicate DRM fd".to_string()));
             }
-            let file = std::fs::File::from_raw_fd(dup_fd);
-            gbm::Device::new(file)
+            let owned = OwnedFd::from_raw_fd(dup_fd);
+            gbm::Device::new(owned)
                 .map_err(|e| DrmError::Buffer(format!("failed to create GBM device: {:?}", e)))?
         };
 

@@ -34,7 +34,7 @@ Work through items top-to-bottom (critical first). For each fix:
 
 ### S1. Add `cargo-deny` with `deny.toml`
 
-- [ ] **Fix:** Create `deny.toml` at project root with advisory, license, and duplicate crate checks.
+- [x] **Fix:** Create `deny.toml` at project root with advisory, license, and duplicate crate checks.
 
 The crates.io Security Tab RFC (#3872, merged Dec 2025) exists because supply chain visibility matters. Lumina has 20+ dependencies with zero automated vulnerability checking — no `cargo-audit`, no `cargo-deny`, no CI at all.
 
@@ -81,7 +81,7 @@ allow-git = []
 
 ### S2. Install and run `cargo-audit`
 
-- [ ] **Fix:** `cargo install cargo-audit && cargo audit`
+- [x] **Fix:** `cargo install cargo-audit && cargo audit`
 
 This checks `Cargo.lock` against the RustSec advisory database. Should be run before every release at minimum.
 
@@ -91,7 +91,7 @@ This checks `Cargo.lock` against the RustSec advisory database. Should be run be
 
 ### U1. Add `// SAFETY:` comment to the DRM unsafe block
 
-- [ ] **Fix:** `src/platform/drm/buffer.rs:273–283`
+- [x] **Fix:** `src/platform/drm/buffer.rs:273–283`
 
 Both the Google Android Rust post and the formal methods article mandate safety comments on every unsafe block. The current block has implementation comments but no `// SAFETY:` documentation of invariants.
 
@@ -108,7 +108,7 @@ let gbm_device = unsafe {
 
 ### U2. Use `OwnedFd` instead of `File::from_raw_fd`
 
-- [ ] **Fix:** `src/platform/drm/buffer.rs:280`
+- [x] **Fix:** `src/platform/drm/buffer.rs:280`
 
 The current pattern uses `File::from_raw_fd(dup_fd)` as an intermediate to transfer ownership to GBM. `std::os::unix::io::OwnedFd` is the idiomatic RAII wrapper for file descriptors since Rust 1.63, and makes the ownership transfer explicit without the `File` indirection.
 
@@ -132,7 +132,7 @@ This also eliminates the theoretical FD leak if anything between `from_raw_fd` a
 
 ### CI1. Create a basic CI workflow
 
-- [ ] **Fix:** Create `.github/workflows/ci.yml`
+- [x] **Fix:** Create `.github/workflows/ci.yml`
 
 There is currently no `.github/` directory at all. A minimal security-relevant CI should include:
 
@@ -163,7 +163,7 @@ jobs:
 
 ### CI2. Enable security-relevant Clippy lints
 
-- [ ] **Fix:** Add to `Cargo.toml` or `.cargo/config.toml`:
+- [x] **Fix:** Add to `Cargo.toml` or `.cargo/config.toml`:
 
 ```toml
 [lints.clippy]
