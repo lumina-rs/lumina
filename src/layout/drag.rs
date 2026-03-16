@@ -33,6 +33,9 @@ pub(crate) struct DragInteraction {
     /// Pointer position at the initial press (window coordinates).
     start_x: f32,
     start_y: f32,
+    /// Current pointer position (window coordinates), updated on every move.
+    current_x: f32,
+    current_y: f32,
     /// Distance the pointer must travel before the drag activates.
     threshold: f32,
     /// Current phase: Pending (waiting for threshold) or Active (dragging).
@@ -119,6 +122,8 @@ impl DragInteraction {
             data,
             start_x,
             start_y,
+            current_x: start_x,
+            current_y: start_y,
             threshold,
             phase: Phase::Pending,
             current_target: None,
@@ -152,6 +157,11 @@ impl DragInteraction {
     /// Returns the current drop target ViewId, if any.
     pub(crate) fn current_target_id(&self) -> Option<ViewId> {
         self.current_target
+    }
+
+    /// Returns the current pointer position in window coordinates.
+    pub(crate) fn position(&self) -> [f32; 2] {
+        [self.current_x, self.current_y]
     }
 
     /// Remaps ViewIds after a tree rebuild.
@@ -188,6 +198,8 @@ impl DragInteraction {
         y: f32,
         target_under_cursor: Option<ViewId>,
     ) -> Vec<DragAction> {
+        self.current_x = x;
+        self.current_y = y;
         let mut actions = Vec::new();
 
         match self.phase {

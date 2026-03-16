@@ -1064,6 +1064,27 @@ impl ViewTree {
             .unwrap_or_default()
     }
 
+    /// Returns the current pointer position during an active drag, or `None`
+    /// if no drag is in progress.
+    ///
+    /// Coordinates are in window-level logical pixels.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// if let Some([x, y]) = tree.drag_position() {
+    ///     // Position a preview overlay at the cursor
+    /// }
+    /// ```
+    pub fn drag_position(&self) -> Option<[f32; 2]> {
+        let di = self.drag_interaction.as_ref()?;
+        if di.phase() == crate::api::drag::DragState::Active {
+            Some(di.position())
+        } else {
+            None
+        }
+    }
+
     // ==========================================================================
     // Drag and Drop (Internal Handlers)
     // ==========================================================================
