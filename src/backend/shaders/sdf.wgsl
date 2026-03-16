@@ -1121,47 +1121,23 @@ const LIGHTING_ANIMATED: u32 = 2u;
 
 // Calculate surface normal from SDF gradient
 // Uses central differences to approximate the gradient at the sample point
-fn calculate_surface_normal(
-    local_pos: vec2<f32>,
-    half_size: vec2<f32>,
-    radii: vec4<f32>,
-    shape_type: u32,
-    polygon_id: u32,
-    vertex_count: u32,
-    corner_smoothing: f32
-) -> vec2<f32> {
-    let eps = 0.5;  // Sample offset for gradient calculation
-
-    let dx = calculate_shape_sdf(local_pos + vec2<f32>(eps, 0.0), half_size, radii, shape_type, polygon_id, vertex_count, corner_smoothing) -
-             calculate_shape_sdf(local_pos - vec2<f32>(eps, 0.0), half_size, radii, shape_type, polygon_id, vertex_count, corner_smoothing);
-    let dy = calculate_shape_sdf(local_pos + vec2<f32>(0.0, eps), half_size, radii, shape_type, polygon_id, vertex_count, corner_smoothing) -
-             calculate_shape_sdf(local_pos - vec2<f32>(0.0, eps), half_size, radii, shape_type, polygon_id, vertex_count, corner_smoothing);
-
-    let grad = vec2<f32>(dx, dy);
-    let len = length(grad);
-    if len < 0.001 {
-        return vec2<f32>(0.0, -1.0);  // Default: pointing up
-    }
-    return grad / len;
-}
-
 // Fresnel-Schlick approximation for rim lighting
 fn fresnel_schlick(cos_theta: f32, f0: f32) -> f32 {
     return f0 + (1.0 - f0) * pow(1.0 - cos_theta, 5.0);
 }
 
-// Calculate specular highlight: positional highlight + Fresnel rim.
+// Calculate specular highlight: positional Gaussian + Fresnel rim.
 //
-// The highlight is a soft Gaussian centered on the light position (smooth
-// across the whole shape), NOT dot(sdf_normal, light_dir) which produces
-// hard triangular facets on rectangles. Fresnel-Schlick adds edge
-// brightening using SDF normal magnitude as an edge-proximity proxy,
-// simulating glass IOR ~1.5 (f0 = 0.04).
+// The highlight is a soft Gaussian centered on the light position.
+// Fresnel-Schlick adds edge brightening using SDF distance for edge
+// proximity and position-based direction for light alignment — both are
+// continuous everywhere, avoiding the Voronoi-boundary artifacts that
+// SDF gradient direction produces on rectangles.
 fn calculate_specular(
-    surface_normal: vec2<f32>,
     light_pos: vec2<f32>,
     frag_pos: vec2<f32>,
     size: vec2<f32>,
+    sdf_dist: f32,
     intensity: f32,
     power: f32,
     fresnel_weight_override: f32
@@ -1175,19 +1151,25 @@ fn calculate_specular(
     let sigma = 0.4 / sqrt(max(power, 1.0));
     let highlight = exp(-dist_sq / (2.0 * sigma * sigma));
 
-    // Fresnel: edges of the shape reflect more light (glass-like)
-    // normal_magnitude is a proxy for surface tilt — edges have stronger
-    // SDF gradients than the flat center, giving more Fresnel reflection
-    let normal_magnitude = length(surface_normal);
-    let cos_theta = clamp(1.0 - normal_magnitude * 0.5, 0.0, 1.0);
-    let fresnel = fresnel_schlick(cos_theta, 0.04);
+    // Fresnel: edges of the shape reflect more light (glass-like).
+    // Use the SDF distance for true edge proximity: dist=0 at edge,
+    // negative in interior. Multiply by edge_proximity so the f0 base
+    // reflectance (0.04) doesn't bleed into the flat interior — on a 2D
+    // surface, only glancing-angle edges should reflect, not the normal-
+    // incidence interior. Without this, the ~1% interior contribution
+    // causes visible 8-bit quantization banding along directional_weight
+    // iso-lines.
+    let edge_band = min(size.x, size.y) * 0.15;
+    let edge_proximity = 1.0 - smoothstep(0.0, edge_band, abs(sdf_dist));
+    let cos_theta = clamp(1.0 - edge_proximity, 0.0, 1.0);
+    let fresnel = fresnel_schlick(cos_theta, 0.04) * edge_proximity;
 
-    // Directional Fresnel: weight rim brightness by alignment with light direction.
-    // Creates dome-like specular on circles (bright arc facing light) and
-    // subtle directional bias on rects. Physically more correct than uniform rim.
-    let normal_dir = normalize(surface_normal + vec2<f32>(0.0001));
+    // Directional Fresnel: weight rim brightness by alignment with light.
+    // Use position-based direction (smooth) instead of SDF gradient (faceted).
+    // Same approach as inset's wall_dir — no Voronoi boundary artifacts.
+    let wall_dir = normalize(frag_pos + vec2<f32>(0.0001, 0.0001));
     let light_dir = normalize(light_pos - vec2<f32>(0.5));
-    let directional_weight = dot(normal_dir, light_dir) * 0.5 + 0.5;
+    let directional_weight = dot(wall_dir, light_dir) * 0.5 + 0.5;
     let weighted_fresnel = fresnel * mix(0.3, 1.0, directional_weight);
 
     // When fresnel_weight_override > 0, use it; otherwise default 0.3
@@ -1544,22 +1526,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // -------------------------------------------------------------------------
-    // 2b. Shared lighting: surface normal + light position
+    // 2b. Effective light position
     //     Computed once, used by both inset and specular.
     // -------------------------------------------------------------------------
-    var surface_normal = vec2<f32>(0.0, -1.0);
     var effective_light_pos = vec2<f32>(0.5, 0.0);
 
     if mat.inset_intensity > 0.0 || mat.specular_intensity > 0.0 || mat.fresnel_intensity > 0.0 || mat.lighting_mode != 0u {
-        surface_normal = calculate_surface_normal(
-            skewed_pos,
-            half_size,
-            radii,
-            in.shape_type,
-            in.polygon_id,
-            in.vertex_count,
-            mat.corner_smoothing
-        );
         effective_light_pos = get_effective_light_position(
             vec2<f32>(mat.light_position_x, mat.light_position_y),
             mat.lighting_mode,
@@ -1626,12 +1598,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let effective_specular = select(mat.specular_intensity, 0.3, mat.specular_intensity == 0.0);
         let effective_power = select(mat.specular_power, 16.0, mat.specular_power == 0.0);
 
-        // Surface normal and light position already computed in step 2b
+        // Light position already computed in step 2b
         let spec = calculate_specular(
-            surface_normal,
             effective_light_pos,
             in.local_pos,
             in.size,
+            dist,
             effective_specular,
             effective_power,
             mat.fresnel_intensity
