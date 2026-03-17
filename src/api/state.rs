@@ -212,7 +212,7 @@ impl<T: Clone> Signal<T> {
                 }
             });
         } else {
-            // Run effects immediately
+            // Run effects immediately (with tracking so new dependencies are captured)
             for weak in weak_effects {
                 if let Some(effect) = weak.upgrade() {
                     effect.run();
@@ -293,36 +293,36 @@ impl Effect {
         });
 
         // Run the effect immediately to track dependencies
-        inner.run_with_tracking(&inner);
+        inner.run();
 
         Self { inner }
     }
 }
 
 impl EffectInner {
-    fn run(&self) {
+    /// Runs the effect callback with dependency tracking.
+    ///
+    /// Sets `CURRENT_EFFECT` so that any `Signal::get()` calls during the
+    /// callback register this effect as an observer. Saves and restores the
+    /// previous tracking context to support nested effects.
+    fn run(self: &Rc<Self>) {
         // Prevent recursive runs (e.g., if an effect modifies a signal it reads)
         if self.running.get() {
             return;
         }
 
+        // Save and restore the previous tracking context so nested effects
+        // (Effect::new inside a callback) don't clobber the outer context.
+        let prev = CURRENT_EFFECT.with(|current| {
+            current.borrow_mut().replace(Rc::downgrade(self))
+        });
+
         self.running.set(true);
         (self.callback.borrow())();
         self.running.set(false);
-    }
 
-    fn run_with_tracking(self: &Rc<Self>, effect_rc: &Rc<EffectInner>) {
-        // Set this effect as the current one being tracked
-        let weak = Rc::downgrade(effect_rc);
         CURRENT_EFFECT.with(|current| {
-            *current.borrow_mut() = Some(weak);
-        });
-
-        self.run();
-
-        // Clear current effect
-        CURRENT_EFFECT.with(|current| {
-            *current.borrow_mut() = None;
+            *current.borrow_mut() = prev;
         });
     }
 }
@@ -875,5 +875,49 @@ mod tests {
         });
 
         assert_eq!(run_count.get(), 1); // No additional runs
+    }
+
+    #[test]
+    fn effect_retracks_dynamic_dependencies() {
+        // Simulates a UI where the build function conditionally reads different
+        // signals depending on a "branch" signal (like an active tab).
+        let branch = Signal::new(0usize);
+        let sig_a = Signal::new(10);
+        let sig_b = Signal::new(20);
+        let output = Rc::new(Cell::new(0));
+
+        let _effect = Effect::new({
+            let branch = branch.clone();
+            let sig_a = sig_a.clone();
+            let sig_b = sig_b.clone();
+            let output = output.clone();
+            move || {
+                let val = if branch.get() == 0 {
+                    sig_a.get()
+                } else {
+                    sig_b.get()
+                };
+                output.set(val);
+            }
+        });
+
+        // Initial: branch=0, reads sig_a
+        assert_eq!(output.get(), 10);
+
+        // sig_a change triggers re-run (tracked from initial run)
+        sig_a.set(11);
+        assert_eq!(output.get(), 11);
+
+        // sig_b change does NOT trigger re-run (not tracked yet)
+        sig_b.set(21);
+        assert_eq!(output.get(), 11);
+
+        // Switch branch — Effect re-runs, now reads sig_b instead of sig_a
+        branch.set(1);
+        assert_eq!(output.get(), 21);
+
+        // sig_b change NOW triggers re-run (tracked after branch switch)
+        sig_b.set(22);
+        assert_eq!(output.get(), 22);
     }
 }
