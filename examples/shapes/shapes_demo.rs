@@ -217,8 +217,8 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     for (i, (edge, color)) in edges.iter().zip(callout_colors.iter()).enumerate() {
         let callout = CalloutConfig::new(*edge)
             .position(0.3 + (i as f32 * 0.15))
-            .pointer_size(0.15, 0.12)
-            .build();
+            .pointer_size(14.0, 10.0)
+            .build(150.0, 90.0);
         quads.push(
             Quad::new()
                 .at(50.0 + (i as f32 * 170.0), row_3_y)

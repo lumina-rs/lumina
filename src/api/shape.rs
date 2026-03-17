@@ -19,9 +19,10 @@
 //!     .size(48.0, 48.0);
 //!
 //! // macOS-style tooltip with pointer
+//! let (w, h) = (200.0, 100.0);
 //! Style::new()
-//!     .shape(CalloutConfig::new(Edge::Bottom).build())
-//!     .size(200.0, 100.0);
+//!     .shape(CalloutConfig::new(Edge::Bottom).build(w, h))
+//!     .size(w, h);
 //!
 //! // Horizontal separator line
 //! Style::new()
@@ -52,17 +53,11 @@ pub const CALLOUT_POSITION_MIN: f32 = 0.1;
 /// Maximum position along edge for callout pointer (prevents clipping at corners).
 pub const CALLOUT_POSITION_MAX: f32 = 0.9;
 
-/// Minimum pointer width as fraction of edge length.
-pub const CALLOUT_POINTER_WIDTH_MIN: f32 = 0.05;
+/// Minimum pointer width in logical pixels.
+pub const CALLOUT_POINTER_WIDTH_MIN: f32 = 2.0;
 
-/// Maximum pointer width as fraction of edge length.
-pub const CALLOUT_POINTER_WIDTH_MAX: f32 = 0.5;
-
-/// Minimum pointer height as fraction of perpendicular dimension.
-pub const CALLOUT_POINTER_HEIGHT_MIN: f32 = 0.05;
-
-/// Maximum pointer height as fraction of perpendicular dimension.
-pub const CALLOUT_POINTER_HEIGHT_MAX: f32 = 0.3;
+/// Minimum pointer height in logical pixels.
+pub const CALLOUT_POINTER_HEIGHT_MIN: f32 = 2.0;
 
 // ============================================================================
 // Error Type
@@ -283,32 +278,30 @@ impl Default for StrokePattern {
 
 /// Configuration for callout shapes (tooltips, dropdowns, popovers).
 ///
-/// Use the builder pattern to construct, then call `.build()` to get the `Shape`.
+/// All dimensions are in logical pixels. Call `.build(width, height)` with
+/// the element dimensions to produce the `Shape`.
 ///
 /// # Example
 ///
 /// ```ignore
-/// use lumina::{CalloutConfig, Edge, Shape};
+/// use lumina::{CalloutConfig, Edge};
 ///
-/// // macOS-style dropdown menu with centered pointer on top
-/// let shape = CalloutConfig::new(Edge::Top)
-///     .position(0.5)           // Centered
-///     .pointer_size(0.12, 0.08) // 12% wide, 8% tall
-///     .corner_radius(8.0)
-///     .build();
+/// let shape = CalloutConfig::new(Edge::Bottom)
+///     .pointer_size(12.0, 8.0) // 12px wide, 8px tall
+///     .corner_radius(6.0)      // 6px rounded corners
+///     .build(200.0, 100.0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CalloutConfig {
     /// Which edge the pointer extends from.
     pub edge: Edge,
     /// Position along edge (0.0 = start, 0.5 = center, 1.0 = end).
-    /// Clamped to [CALLOUT_POSITION_MIN, CALLOUT_POSITION_MAX] to prevent corner clipping.
     pub position: f32,
-    /// Width of pointer base as fraction of edge length.
+    /// Width of pointer base in logical pixels.
     pub pointer_width: f32,
-    /// Height of pointer as fraction of perpendicular dimension.
+    /// Height of pointer in logical pixels.
     pub pointer_height: f32,
-    /// Corner radius for the rectangle body (pointer apex gets half this).
+    /// Corner radius for the rectangle body in logical pixels.
     pub corner_radius: f32,
 }
 
@@ -317,17 +310,17 @@ impl CalloutConfig {
     ///
     /// Default values:
     /// - position: 0.5 (centered)
-    /// - pointer_width: 0.12 (12% of edge)
-    /// - pointer_height: 0.08 (8% of perpendicular)
-    /// - corner_radius: 8.0
+    /// - pointer_width: 12.0px
+    /// - pointer_height: 8.0px
+    /// - corner_radius: 0.0px (sharp corners)
     #[inline]
     pub const fn new(edge: Edge) -> Self {
         Self {
             edge,
             position: 0.5,
-            pointer_width: 0.12,
-            pointer_height: 0.08,
-            corner_radius: 8.0,
+            pointer_width: 12.0,
+            pointer_height: 8.0,
+            corner_radius: 0.0,
         }
     }
 
@@ -341,12 +334,7 @@ impl CalloutConfig {
         self
     }
 
-    /// Set the pointer dimensions as fractions of the shape size.
-    ///
-    /// # Arguments
-    ///
-    /// * `width` - Pointer base width as fraction of edge length (0.05-0.5)
-    /// * `height` - Pointer height as fraction of perpendicular dimension (0.05-0.3)
+    /// Set the pointer dimensions in logical pixels.
     #[inline]
     pub const fn pointer_size(mut self, width: f32, height: f32) -> Self {
         self.pointer_width = width;
@@ -354,21 +342,23 @@ impl CalloutConfig {
         self
     }
 
-    /// Set the corner radius for the rectangle body.
+    /// Set the corner radius in logical pixels.
     ///
-    /// The pointer apex receives half this radius for a smooth appearance.
+    /// The pointer apex receives half this radius for a smooth tip.
     #[inline]
     pub const fn corner_radius(mut self, radius: f32) -> Self {
         self.corner_radius = radius;
         self
     }
 
-    /// Build the callout shape.
+    /// Build the callout shape for the given element dimensions.
     ///
-    /// Parameters are clamped to valid ranges during construction.
+    /// The dimensions are needed to convert pixel values to normalized
+    /// polygon coordinates and to ensure the pointer has the same visual
+    /// shape regardless of which edge it's on.
     #[inline]
-    pub fn build(self) -> Shape {
-        Shape::callout_from_config(self)
+    pub fn build(self, width: f32, height: f32) -> Shape {
+        Shape::callout_from_config_sized(self, width, height)
     }
 }
 
@@ -1352,22 +1342,19 @@ impl Shape {
     ///
     /// ```ignore
     /// let shape = CalloutConfig::new(Edge::Top)
-    ///     .position(0.5)
-    ///     .pointer_size(0.15, 0.1)
-    ///     .corner_radius(8.0)
-    ///     .build();
+    ///     .pointer_size(12.0, 8.0)
+    ///     .corner_radius(6.0)
+    ///     .build(200.0, 100.0);
     /// ```
-    ///
-    /// This creates a unified shape where shadows and borders wrap the entire
-    /// form, matching macOS tooltip/dropdown appearance.
     ///
     /// # Arguments
     ///
     /// * `edge` - Which edge the pointer extends from
     /// * `position` - Position along edge, clamped to [0.1, 0.9]
-    /// * `pointer_width` - Width of pointer base as fraction of edge (0.05-0.5)
-    /// * `pointer_height` - Height of pointer as fraction of perpendicular (0.05-0.3)
-    /// * `corner_radius` - Radius for rectangle corners (pointer apex gets half)
+    /// * `pointer_width` - Pointer base width in logical pixels
+    /// * `pointer_height` - Pointer height in logical pixels
+    /// * `corner_radius` - Corner radius in logical pixels (pointer apex gets half)
+    /// * `width` / `height` - Element dimensions
     #[inline]
     pub fn callout(
         edge: Edge,
@@ -1375,27 +1362,60 @@ impl Shape {
         pointer_width: f32,
         pointer_height: f32,
         corner_radius: f32,
+        width: f32,
+        height: f32,
     ) -> Self {
-        Self::callout_from_config(CalloutConfig {
-            edge,
-            position,
-            pointer_width,
-            pointer_height,
-            corner_radius,
-        })
+        Self::callout_from_config_sized(
+            CalloutConfig {
+                edge,
+                position,
+                pointer_width,
+                pointer_height,
+                corner_radius,
+            },
+            width,
+            height,
+        )
     }
 
-    /// Build a callout shape from a configuration struct.
-    pub(crate) fn callout_from_config(config: CalloutConfig) -> Self {
+    /// Build a callout shape from pixel-based config and element dimensions.
+    ///
+    /// Converts pixel values to normalized (0–1) polygon coordinates.
+    pub(crate) fn callout_from_config_sized(
+        config: CalloutConfig,
+        width: f32,
+        height: f32,
+    ) -> Self {
         let pos = config.position.clamp(CALLOUT_POSITION_MIN, CALLOUT_POSITION_MAX);
-        let pw = config
-            .pointer_width
-            .clamp(CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POINTER_WIDTH_MAX);
-        let ph = config
-            .pointer_height
-            .clamp(CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_HEIGHT_MAX);
+        let pw_px = config.pointer_width.max(CALLOUT_POINTER_WIDTH_MIN);
+        let ph_px = config.pointer_height.max(CALLOUT_POINTER_HEIGHT_MIN);
+
+        // Convert pixel dimensions to normalized (0–1) coordinates.
+        // For Top/Bottom: pointer base is along x-axis, height along y-axis.
+        // For Left/Right: pointer base is along y-axis, height along x-axis.
+        let (pw, ph) = match config.edge {
+            Edge::Top | Edge::Bottom => {
+                let pw_norm = (pw_px / width).min(0.5);
+                let ph_norm = (ph_px / height).min(0.4);
+                (pw_norm, ph_norm)
+            }
+            Edge::Left | Edge::Right => {
+                let pw_norm = (pw_px / height).min(0.5);
+                let ph_norm = (ph_px / width).min(0.4);
+                (pw_norm, ph_norm)
+            }
+        };
+
         let half_pw = pw / 2.0;
-        let corner_radius = config.corner_radius;
+
+        // Corner radius: convert from pixels to fraction of min dimension
+        // (matches how the shader scales radii).
+        let min_dim = width.min(height);
+        let corner_radius = if min_dim > 0.0 {
+            config.corner_radius / min_dim
+        } else {
+            0.0
+        };
 
         // Build 7-vertex polygon: rectangle with one edge having a triangular notch
         let (vertices, count) = match config.edge {
@@ -2026,9 +2046,9 @@ mod tests {
     fn test_callout_config() {
         let shape = CalloutConfig::new(Edge::Top)
             .position(0.5)
-            .pointer_size(0.12, 0.08)
-            .corner_radius(8.0)
-            .build();
+            .pointer_size(12.0, 8.0)
+            .corner_radius(6.0)
+            .build(200.0, 100.0);
 
         assert_eq!(shape.vertex_count(), 7);
         assert_eq!(shape.shape_type_id(), 2);
@@ -2037,14 +2057,14 @@ mod tests {
     #[test]
     fn test_callout_position_clamping() {
         // Position too low should clamp to 0.1
-        let low = CalloutConfig::new(Edge::Top).position(0.0).build();
+        let low = CalloutConfig::new(Edge::Top).position(0.0).build(100.0, 100.0);
         if let Shape::Polygon { vertices, .. } = low {
             // The apex vertex should be at clamped position
             assert!((vertices[2].0 - 0.1).abs() < 0.001);
         }
 
         // Position too high should clamp to 0.9
-        let high = CalloutConfig::new(Edge::Top).position(1.0).build();
+        let high = CalloutConfig::new(Edge::Top).position(1.0).build(100.0, 100.0);
         if let Shape::Polygon { vertices, .. } = high {
             assert!((vertices[2].0 - 0.9).abs() < 0.001);
         }

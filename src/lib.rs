@@ -81,8 +81,8 @@ pub use api::{
     Quad,
     // Shape primitives
     CalloutConfig, CapStyle, Edge, JoinStyle, Shape, ShapeError, StrokePattern, TriangleDirection,
-    CALLOUT_POINTER_HEIGHT_MAX, CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MAX,
-    CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX, CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO,
+    CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
+    CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO,
     MAX_POLYGON_VERTICES,
     // Text content types
     FontStyle, FontWeight, RichText, SpanStyle, TextAlign, TextBody, TextContent, TextOutline,

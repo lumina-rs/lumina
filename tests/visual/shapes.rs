@@ -257,12 +257,13 @@ fn golden_shape_callouts() {
         Color::srgb(0.3, 0.25, 0.2),
     ];
 
+    let (w, h) = (130.0, 100.0);
     let mut quads = Vec::new();
     for (i, (edge, x, y)) in edges.iter().enumerate() {
         let shape = CalloutConfig::new(*edge)
             .position(0.5)
-            .pointer_size(0.15, 0.1)
-            .build();
+            .pointer_size(15.0, 10.0)
+            .build(w, h);
 
         let vertex_count = match &shape {
             Shape::Polygon { count, .. } => *count,
@@ -278,7 +279,7 @@ fn golden_shape_callouts() {
         quads.push(
             QuadInstance::new()
                 .at(*x, *y)
-                .size(130.0, 100.0)
+                .size(w, h)
                 .color(colors[i])
                 .with_shape_type(2) // Polygon
                 .with_polygon(polygon_id)
@@ -288,6 +289,76 @@ fn golden_shape_callouts() {
 
     let result = harness
         .render_and_compare("shapes/callouts", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Test callouts with visible rounded corners and aspect-ratio-independent pointers.
+///
+/// Uses `build(w, h)` so the pointer shape is consistent across all
+/// edges. All callouts use the same element size for direct visual comparison.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shape_callouts_rounded() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(600, 300))
+        .expect("Failed to create harness");
+
+    // All callouts use the same element size so pointer proportions
+    // are directly comparable across edges.
+    let configs = [
+        // (edge, position, corner_radius_px, x, y, w, h)
+        (Edge::Bottom, 0.5, 8.0, 30.0, 30.0, 150.0, 100.0),
+        (Edge::Top, 0.5, 8.0, 210.0, 40.0, 150.0, 100.0),
+        (Edge::Bottom, 0.3, 6.0, 390.0, 30.0, 150.0, 100.0),
+        (Edge::Left, 0.5, 8.0, 30.0, 170.0, 150.0, 100.0),
+        (Edge::Right, 0.5, 8.0, 210.0, 170.0, 150.0, 100.0),
+    ];
+
+    let colors = [
+        Color::srgb(0.2, 0.5, 0.8),
+        Color::srgb(0.8, 0.3, 0.4),
+        Color::srgb(0.3, 0.7, 0.4),
+        Color::srgb(0.6, 0.4, 0.8),
+        Color::srgb(0.8, 0.6, 0.2),
+    ];
+
+    let mut quads = Vec::new();
+    for (i, (edge, pos, cr, x, y, w, h)) in configs.iter().enumerate() {
+        let shape = CalloutConfig::new(*edge)
+            .position(*pos)
+            .pointer_size(10.0, 12.0)
+            .corner_radius(*cr)
+            .build(*w, *h);
+
+        let vertex_count = match &shape {
+            Shape::Polygon { count, .. } => *count,
+            _ => 7,
+        };
+
+        let polygon_id = harness
+            .compositor_mut()
+            .polygons_mut()
+            .expect("No polygon buffer")
+            .add_shape(&shape);
+
+        quads.push(
+            QuadInstance::new()
+                .at(*x, *y)
+                .size(*w, *h)
+                .color(colors[i])
+                .with_shape_type(2) // Polygon
+                .with_polygon(polygon_id)
+                .with_vertex_count(vertex_count),
+        );
+    }
+
+    let result = harness
+        .render_and_compare("shapes/callouts_rounded", &quads, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(

@@ -870,24 +870,69 @@ fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 24>, n: i32) -> f32 {
     return s * sqrt(d);
 }
 
-// Polygon SDF with per-vertex corner rounding
+// Polygon SDF with per-vertex corner rounding.
+// Each vertex with r[i] > 0 gets its sharp corner replaced by a circular arc.
+// The arc center is at the intersection of the two adjacent edges inset by r[i],
+// producing tangent-continuous transitions between straight edges and arcs.
 fn sd_polygon_rounded(
     p: vec2<f32>,
     v: array<vec2<f32>, 24>,
     r: array<f32, 24>,
     n: i32
 ) -> f32 {
-    // Get base polygon distance
     var base_dist = sd_polygon_general(p, v, n);
 
-    // Apply corner rounding by subtracting radius from corners
     for (var i = 0; i < n; i++) {
-        if r[i] > 0.0 {
-            let to_vertex = length(p - v[i]);
-            if to_vertex < r[i] * 2.0 {
-                let corner_dist = to_vertex - r[i];
-                base_dist = max(base_dist, corner_dist * 0.5);
-            }
+        if r[i] <= 0.0 {
+            continue;
+        }
+
+        let prev_idx = (i + n - 1) % n;
+        let next_idx = (i + 1) % n;
+
+        // Directions from vertex i toward its neighbors
+        let dp = v[prev_idx] - v[i];
+        let dn = v[next_idx] - v[i];
+        let lp = length(dp);
+        let ln = length(dn);
+        if lp < 1e-6 || ln < 1e-6 {
+            continue;
+        }
+        let dp_n = dp / lp;
+        let dn_n = dn / ln;
+
+        // Interior angle at this vertex
+        let cos_theta = dot(dp_n, dn_n);
+        let sin_half = sqrt(max((1.0 - cos_theta) * 0.5, 0.0));
+        if sin_half < 1e-4 {
+            continue;
+        }
+        let cos_half = sqrt(max((1.0 + cos_theta) * 0.5, 1e-12));
+
+        // Clamp radius so tangent points don't exceed half of either adjacent edge.
+        let max_tangent = min(lp, ln) * 0.5;
+        let ri = min(r[i], max_tangent * sin_half / cos_half);
+
+        // Arc center: vertex offset inward along the angle bisector
+        let bis = dp_n + dn_n;
+        let bis_len = length(bis);
+        if bis_len < 1e-6 {
+            continue;
+        }
+        let offset = ri / sin_half;
+        let center = v[i] + (bis / bis_len) * offset;
+
+        // Corner region test: p must be closer to the vertex than
+        // the tangent point on both adjacent edges.
+        let tangent_offset = ri * cos_half / sin_half;
+
+        let w = p - v[i];
+        let proj_prev = dot(w, dp_n);
+        let proj_next = dot(w, dn_n);
+
+        if proj_prev < tangent_offset && proj_next < tangent_offset {
+            let arc_dist = length(p - center) - ri;
+            base_dist = max(base_dist, arc_dist);
         }
     }
 

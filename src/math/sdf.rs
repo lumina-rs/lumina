@@ -267,20 +267,74 @@ pub fn sd_polygon_general(p: [f32; 2], v: &[[f32; 2]], n: usize) -> f32 {
 /// Mirror of `sd_polygon_rounded` in `sdf.wgsl`. Parameters:
 /// - `p`: point relative to polygon center
 /// - `v`: slice of vertex positions
-/// - `r`: slice of per-vertex radii
+/// - `r`: slice of per-vertex radii (in the same coordinate space as vertices)
 /// - `n`: number of active vertices
+///
+/// For each vertex with `r[i] > 0`, the sharp corner is replaced by a circular
+/// arc of radius `r[i]`. The arc center is computed at the intersection of the
+/// two adjacent edges each inset by `r[i]`, producing tangent-continuous
+/// transitions between straight edges and arcs.
 pub fn sd_polygon_rounded(p: [f32; 2], v: &[[f32; 2]], r: &[f32], n: usize) -> f32 {
     let mut base_dist = sd_polygon_general(p, v, n);
 
     for i in 0..n {
-        if r[i] > 0.0 {
-            let dx = p[0] - v[i][0];
-            let dy = p[1] - v[i][1];
-            let to_vertex = (dx * dx + dy * dy).sqrt();
-            if to_vertex < r[i] * 2.0 {
-                let corner_dist = to_vertex - r[i];
-                base_dist = base_dist.max(corner_dist * 0.5);
-            }
+        if r[i] <= 0.0 {
+            continue;
+        }
+
+        let prev = (i + n - 1) % n;
+        let next = (i + 1) % n;
+
+        // Directions from vertex i toward its neighbors
+        let dp = [v[prev][0] - v[i][0], v[prev][1] - v[i][1]];
+        let dn = [v[next][0] - v[i][0], v[next][1] - v[i][1]];
+        let lp = (dp[0] * dp[0] + dp[1] * dp[1]).sqrt();
+        let ln = (dn[0] * dn[0] + dn[1] * dn[1]).sqrt();
+        if lp < 1e-6 || ln < 1e-6 {
+            continue;
+        }
+        let dp_n = [dp[0] / lp, dp[1] / lp];
+        let dn_n = [dn[0] / ln, dn[1] / ln];
+
+        // Interior angle at this vertex
+        let cos_theta = dp_n[0] * dn_n[0] + dp_n[1] * dn_n[1];
+        let sin_half = ((1.0 - cos_theta) * 0.5).max(0.0).sqrt();
+        if sin_half < 1e-4 {
+            continue; // Near-straight angle, rounding has no visible effect
+        }
+        let cos_half = ((1.0 + cos_theta) * 0.5).max(0.0).sqrt().max(1e-6);
+
+        // Clamp radius so tangent points don't exceed half of either adjacent edge.
+        // tangent_offset = ri * cos_half / sin_half, must be <= min(lp, ln) * 0.5
+        let max_tangent = lp.min(ln) * 0.5;
+        let ri = r[i].min(max_tangent * sin_half / cos_half);
+
+        // Arc center: vertex offset inward along the angle bisector
+        let bx = dp_n[0] + dn_n[0];
+        let by = dp_n[1] + dn_n[1];
+        let bis_len = (bx * bx + by * by).sqrt();
+        if bis_len < 1e-6 {
+            continue;
+        }
+        let offset = ri / sin_half;
+        let cx = v[i][0] + (bx / bis_len) * offset;
+        let cy = v[i][1] + (by / bis_len) * offset;
+
+        // Corner region test: p must be closer to the vertex than
+        // the tangent point on BOTH adjacent edges.
+        // Tangent offset = r / tan(θ/2).
+        let tangent_offset = ri * cos_half / sin_half;
+
+        let wx = p[0] - v[i][0];
+        let wy = p[1] - v[i][1];
+        let proj_prev = wx * dp_n[0] + wy * dp_n[1];
+        let proj_next = wx * dn_n[0] + wy * dn_n[1];
+
+        if proj_prev < tangent_offset && proj_next < tangent_offset {
+            let dx = p[0] - cx;
+            let dy = p[1] - cy;
+            let arc_dist = (dx * dx + dy * dy).sqrt() - ri;
+            base_dist = base_dist.max(arc_dist);
         }
     }
 
@@ -1099,5 +1153,170 @@ mod tests {
         let r = vec![15.0; 4];
         let d = sd_polygon_rounded([0.0, 0.0], &v, &r, 4);
         assert_inside(d, "rounded square center");
+    }
+
+    // ====================================================================
+    // sd_polygon_rounded property tests
+    // ====================================================================
+
+}
+
+/// Build a 7-vertex callout polygon (Edge::Bottom) in element-local coords
+/// centered at origin, matching the shader's coordinate system.
+#[cfg(test)]
+fn callout_bottom(width: f32, height: f32, corner_radius_frac: f32) -> (Vec<[f32; 2]>, Vec<f32>) {
+    let ph = 0.1_f32;
+    let pw = 0.12_f32;
+    let pos = 0.5_f32;
+    let half_pw = pw / 2.0;
+    let inset = 1.0 - ph;
+
+    let half_w = width / 2.0;
+    let half_h = height / 2.0;
+
+    // Normalized vertices → element-local coords
+    let verts_norm: [[f32; 2]; 7] = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, inset],
+        [pos + half_pw, inset],
+        [pos, 1.0],
+        [pos - half_pw, inset],
+        [0.0, inset],
+    ];
+    let verts: Vec<[f32; 2]> = verts_norm
+        .iter()
+        .map(|v| [v[0] * width - half_w, v[1] * height - half_h])
+        .collect();
+
+    // Radii scaled same as shader: stored_frac * min(width, height)
+    let scale = width.min(height);
+    let r = corner_radius_frac * scale;
+    let apex_r = corner_radius_frac * 0.5 * scale;
+    let radii = vec![r, r, r, 0.0, apex_r, 0.0, r];
+
+    (verts, radii)
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Points on polygon edges that are beyond the rounding zone must
+        /// remain on the boundary (SDF ≈ 0) after rounding.  Rounding should
+        /// only curve the corner itself, never carve into straight edges.
+        ///
+        /// This catches the class of bug where the rounding algorithm
+        /// incorrectly displaces edge points (e.g. using a circle centered
+        /// at the vertex instead of the proper inset arc center).
+        #[test]
+        fn rounding_preserves_straight_edges(
+            half_size in 30.0_f32..100.0,
+            radius in 2.0_f32..20.0,
+            edge in 0u32..4,
+            t in 0.0_f32..1.0,
+        ) {
+            prop_assume!(radius < half_size * 0.4);
+
+            let v = vec![
+                [-half_size, -half_size],
+                [half_size, -half_size],
+                [half_size, half_size],
+                [-half_size, half_size],
+            ];
+            let r = vec![radius; 4];
+
+            // Sample a point on the edge
+            let i = edge as usize;
+            let j = (i + 1) % 4;
+            let p = [
+                v[i][0] + t * (v[j][0] - v[i][0]),
+                v[i][1] + t * (v[j][1] - v[i][1]),
+            ];
+
+            // Distance to nearest vertex
+            let dist_start = ((p[0] - v[i][0]).powi(2) + (p[1] - v[i][1]).powi(2)).sqrt();
+            let dist_end = ((p[0] - v[j][0]).powi(2) + (p[1] - v[j][1]).powi(2)).sqrt();
+            let min_dist = dist_start.min(dist_end);
+
+            // Only test points comfortably beyond the arc zone.
+            // For a 90° corner the arc extends R along each edge from the vertex,
+            // so points with min_dist > R should be on the straight edge.
+            if min_dist > radius * 1.5 {
+                let sdf = sd_polygon_rounded(p, &v, &r, 4);
+                prop_assert!(
+                    sdf.abs() < 0.5,
+                    "Edge point at ({:.1}, {:.1}) should be on boundary (SDF ≈ 0) \
+                    but got {:.4}. Nearest vertex dist: {:.1}, radius: {:.1}",
+                    p[0], p[1], sdf, min_dist, radius
+                );
+            }
+        }
+
+        /// Points well inside the polygon must remain inside after rounding.
+        #[test]
+        fn rounding_preserves_interior(
+            half_size in 30.0_f32..100.0,
+            radius in 2.0_f32..15.0,
+            px in -0.5_f32..0.5,
+            py in -0.5_f32..0.5,
+        ) {
+            prop_assume!(radius < half_size * 0.4);
+
+            let v = vec![
+                [-half_size, -half_size],
+                [half_size, -half_size],
+                [half_size, half_size],
+                [-half_size, half_size],
+            ];
+            let r = vec![radius; 4];
+
+            // Point in the inner 50% of the polygon
+            let p = [px * half_size, py * half_size];
+
+            let sdf = sd_polygon_rounded(p, &v, &r, 4);
+            prop_assert!(
+                sdf < 0.0,
+                "Interior point ({:.1}, {:.1}) should be inside (SDF < 0) but got {:.4}",
+                p[0], p[1], sdf
+            );
+        }
+
+        /// For a callout polygon, the four rectangle corners have rounding
+        /// applied. Points on the top edge (far from corners) must remain
+        /// on the boundary.
+        #[test]
+        fn callout_rounding_preserves_rect_edges(
+            width in 80.0_f32..200.0,
+            height in 40.0_f32..150.0,
+            cr_frac in 0.05_f32..0.2,
+            t in 0.15_f32..0.85, // stay away from corners
+        ) {
+            let (verts, radii) = super::callout_bottom(width, height, cr_frac);
+            let effective_r = cr_frac * width.min(height);
+
+            // Point on the top edge: v[0] to v[1]
+            let p = [
+                verts[0][0] + t * (verts[1][0] - verts[0][0]),
+                verts[0][1],
+            ];
+
+            // Verify we're far enough from the corner vertices
+            let dist_v0 = ((p[0] - verts[0][0]).powi(2) + (p[1] - verts[0][1]).powi(2)).sqrt();
+            let dist_v1 = ((p[0] - verts[1][0]).powi(2) + (p[1] - verts[1][1]).powi(2)).sqrt();
+            let min_dist = dist_v0.min(dist_v1);
+
+            if min_dist > effective_r * 1.5 {
+                let sdf = sd_polygon_rounded(p, &verts, &radii, 7);
+                prop_assert!(
+                    sdf.abs() < 1.0,
+                    "Callout top edge at ({:.1}, {:.1}) should be on boundary (SDF ≈ 0) \
+                    but got {:.4}. Nearest vertex: {:.1}, effective radius: {:.1}",
+                    p[0], p[1], sdf, min_dist, effective_r
+                );
+            }
+        }
     }
 }

@@ -44,9 +44,8 @@ pub use platform_output::PlatformOutput;
 pub use rotation3d::Rotation3D;
 pub use shape::{
     CalloutConfig, CapStyle, Edge, JoinStyle, Shape, ShapeError, StrokePattern,
-    TriangleDirection, CALLOUT_POINTER_HEIGHT_MAX, CALLOUT_POINTER_HEIGHT_MIN,
-    CALLOUT_POINTER_WIDTH_MAX, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
-    CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, MAX_POLYGON_VERTICES,
+    TriangleDirection, CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN,
+    CALLOUT_POSITION_MAX, CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, MAX_POLYGON_VERTICES,
 };
 pub use drag::{DragConfig, DragData, DragEffect, DragEvent, DragSource, DragState, DropResult, DropTarget, DEFAULT_DRAG_THRESHOLD};
 pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
