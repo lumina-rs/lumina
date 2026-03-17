@@ -106,6 +106,17 @@ impl Spring {
         self.velocity += acceleration * dt;
         self.current += self.velocity * dt;
 
+        // Guard against numerical instability (NaN/infinity from extreme inputs)
+        if !self.current.x.is_finite()
+            || !self.current.y.is_finite()
+            || !self.velocity.x.is_finite()
+            || !self.velocity.y.is_finite()
+        {
+            self.current = self.target;
+            self.velocity = Vec2::ZERO;
+            return false;
+        }
+
         true
     }
 
@@ -350,7 +361,7 @@ mod proptests {
             dt in 0.0001_f32..0.1,
         ) {
             let (pos, vel) = spring_step(current, velocity, target, stiffness, damping, dt);
-            prop_assert!(!pos.is_nan(), "position is NaN for inputs: current={current}, vel={velocity}, target={target}, stiffness={stiffness}, damping={damping}, dt={dt}");
+            prop_assert!(!pos.is_nan(), "position is NaN for inputs: current={}, vel={}, target={}, stiffness={}, damping={}, dt={}", current, velocity, target, stiffness, damping, dt);
             prop_assert!(!vel.is_nan(), "velocity is NaN");
         }
 
@@ -366,7 +377,7 @@ mod proptests {
             for _ in 0..300 {
                 (pos, vel) = spring_step(pos, vel, target, stiffness, damping, 1.0 / 60.0);
             }
-            prop_assert!((pos - target).abs() < 1.0, "spring did not converge: pos={pos}, target={target}");
+            prop_assert!((pos - target).abs() < 1.0, "spring did not converge: pos={}, target={}", pos, target);
         }
 
         #[test]
@@ -383,6 +394,114 @@ mod proptests {
             }
             prop_assert!(!spring.position().is_nan(), "Spring1D position is NaN");
             prop_assert!(!spring.velocity.is_nan(), "Spring1D velocity is NaN");
+        }
+
+        // --- Spring (2D) property tests ---
+
+        #[test]
+        fn spring_never_nan(
+            start_x in -1000.0_f32..1000.0,
+            start_y in -1000.0_f32..1000.0,
+            target_x in -1000.0_f32..1000.0,
+            target_y in -1000.0_f32..1000.0,
+            stiffness in 10.0_f32..500.0,
+            damping in 1.0_f32..50.0,
+            dt in 0.001_f32..0.02,
+        ) {
+            let mut spring = Spring::new(Vec2::new(start_x, start_y))
+                .configure(stiffness, damping);
+            spring.set_target(Vec2::new(target_x, target_y));
+            for _ in 0..120 {
+                spring.update(dt);
+                let pos = spring.position();
+                prop_assert!(pos.x.is_finite(), "Spring x is not finite: {}", pos.x);
+                prop_assert!(pos.y.is_finite(), "Spring y is not finite: {}", pos.y);
+                prop_assert!(spring.velocity.x.is_finite(), "Spring vel.x not finite");
+                prop_assert!(spring.velocity.y.is_finite(), "Spring vel.y not finite");
+            }
+        }
+
+        #[test]
+        fn spring_converges_to_target(
+            start_x in -1000.0_f32..1000.0,
+            start_y in -1000.0_f32..1000.0,
+            target_x in -1000.0_f32..1000.0,
+            target_y in -1000.0_f32..1000.0,
+            stiffness in 10.0_f32..500.0,
+            damping in 1.0_f32..50.0,
+        ) {
+            let start = Vec2::new(start_x, start_y);
+            let target = Vec2::new(target_x, target_y);
+            let mut spring = Spring::new(start).configure(stiffness, damping);
+            spring.set_target(target);
+            // 60 seconds at 60fps — very generous for highly overdamped springs
+            for _ in 0..3600 {
+                spring.update(1.0 / 60.0);
+            }
+            let distance = (spring.position() - target).length();
+            prop_assert!(distance < 1.0,
+                "Spring did not converge: distance={}, pos={:?}, target={:?}",
+                distance, spring.position(), target);
+        }
+
+        #[test]
+        fn spring_settled_means_at_target(
+            start_x in -1000.0_f32..1000.0,
+            start_y in -1000.0_f32..1000.0,
+            target_x in -1000.0_f32..1000.0,
+            target_y in -1000.0_f32..1000.0,
+            stiffness in 10.0_f32..500.0,
+            damping in 1.0_f32..50.0,
+        ) {
+            let mut spring = Spring::new(Vec2::new(start_x, start_y))
+                .configure(stiffness, damping);
+            spring.set_target(Vec2::new(target_x, target_y));
+            for _ in 0..5000 {
+                let animating = spring.update(1.0 / 60.0);
+                if !animating {
+                    let pos = spring.position();
+                    let tgt = spring.target;
+                    prop_assert!(
+                        (pos - tgt).length() < 1e-4,
+                        "Settled spring position != target: pos={:?}, tgt={:?}", pos, tgt
+                    );
+                    prop_assert!(
+                        spring.velocity.length() < 1e-4,
+                        "Settled spring velocity != zero: {:?}", spring.velocity
+                    );
+                    break;
+                }
+            }
+        }
+
+        #[test]
+        fn spring_retarget_preserves_position(
+            start_x in -1000.0_f32..1000.0,
+            start_y in -1000.0_f32..1000.0,
+            target1_x in -1000.0_f32..1000.0,
+            target1_y in -1000.0_f32..1000.0,
+            target2_x in -1000.0_f32..1000.0,
+            target2_y in -1000.0_f32..1000.0,
+            stiffness in 10.0_f32..500.0,
+            damping in 1.0_f32..50.0,
+            steps_before in 1_usize..30,
+        ) {
+            let mut spring = Spring::new(Vec2::new(start_x, start_y))
+                .configure(stiffness, damping);
+            spring.set_target(Vec2::new(target1_x, target1_y));
+            for _ in 0..steps_before {
+                spring.update(1.0 / 60.0);
+            }
+            let pos_before = spring.position();
+            spring.set_target(Vec2::new(target2_x, target2_y));
+            let pos_after = spring.position();
+            // Position must not change on retarget (use is_finite check since
+            // NaN != NaN would fail equality, but NaN is now prevented by the
+            // instability guard in update())
+            prop_assert!(
+                pos_before == pos_after,
+                "Retarget teleported position: before={:?}, after={:?}", pos_before, pos_after
+            );
         }
     }
 }

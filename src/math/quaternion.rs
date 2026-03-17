@@ -319,3 +319,146 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn quat_len_sq(q: [f32; 4]) -> f32 {
+        q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]
+    }
+
+    /// Two quaternions are approximately equal (accounting for sign ambiguity: q == -q).
+    fn quat_approx_eq(a: [f32; 4], b: [f32; 4], eps: f32) -> bool {
+        let same = (0..4).all(|i| (a[i] - b[i]).abs() < eps);
+        let neg = (0..4).all(|i| (a[i] + b[i]).abs() < eps);
+        same || neg
+    }
+
+    fn any_f32() -> impl Strategy<Value = f32> {
+        -1e3f32..1e3f32
+    }
+
+    fn any_quat_raw() -> impl Strategy<Value = [f32; 4]> {
+        [any_f32(), any_f32(), any_f32(), any_f32()]
+    }
+
+    fn any_axis_raw() -> impl Strategy<Value = [f32; 3]> {
+        [any_f32(), any_f32(), any_f32()]
+    }
+
+    proptest! {
+        #[test]
+        fn axis_angle_produces_normalized(
+            axis in any_axis_raw(),
+            degrees in -720.0f32..720.0f32,
+        ) {
+            let q = axis_angle_to_quaternion(axis, degrees);
+            let len_sq = quat_len_sq(q);
+            prop_assert!((len_sq - 1.0).abs() < 1e-5,
+                "axis_angle_to_quaternion not normalized: len_sq={}", len_sq);
+        }
+
+        #[test]
+        fn euler_produces_normalized(
+            x in -720.0f32..720.0f32,
+            y in -720.0f32..720.0f32,
+            z in -720.0f32..720.0f32,
+        ) {
+            let q = euler_to_quaternion(x, y, z);
+            let len_sq = quat_len_sq(q);
+            prop_assert!((len_sq - 1.0).abs() < 1e-5,
+                "euler_to_quaternion not normalized: len_sq={}", len_sq);
+        }
+
+        #[test]
+        fn slerp_at_zero_returns_start(
+            a_raw in any_quat_raw(),
+            b_raw in any_quat_raw(),
+        ) {
+            let a = normalize(a_raw);
+            let b = normalize(b_raw);
+            let result = slerp(a, b, 0.0);
+            prop_assert!(quat_approx_eq(result, a, 1e-4),
+                "slerp(a, b, 0) != a: result={:?}, a={:?}", result, a);
+        }
+
+        #[test]
+        fn slerp_at_one_returns_end(
+            a_raw in any_quat_raw(),
+            b_raw in any_quat_raw(),
+        ) {
+            let a = normalize(a_raw);
+            let b = normalize(b_raw);
+            let result = slerp(a, b, 1.0);
+            prop_assert!(quat_approx_eq(result, b, 1e-4),
+                "slerp(a, b, 1) != b: result={:?}, b={:?}", result, b);
+        }
+
+        #[test]
+        fn slerp_produces_normalized(
+            a_raw in any_quat_raw(),
+            b_raw in any_quat_raw(),
+            t in 0.0f32..=1.0f32,
+        ) {
+            let a = normalize(a_raw);
+            let b = normalize(b_raw);
+            let result = slerp(a, b, t);
+            let len_sq = quat_len_sq(result);
+            prop_assert!((len_sq - 1.0).abs() < 1e-4,
+                "slerp output not normalized: len_sq={}, t={}", len_sq, t);
+        }
+
+        #[test]
+        fn multiply_with_identity(q_raw in any_quat_raw()) {
+            let q = normalize(q_raw);
+            let right = multiply(q, IDENTITY);
+            let left = multiply(IDENTITY, q);
+            prop_assert!(quat_approx_eq(right, q, 1e-5),
+                "q * identity != q: result={:?}, q={:?}", right, q);
+            prop_assert!(quat_approx_eq(left, q, 1e-5),
+                "identity * q != q: result={:?}, q={:?}", left, q);
+        }
+
+        #[test]
+        fn normalize_is_idempotent(q_raw in any_quat_raw()) {
+            let n1 = normalize(q_raw);
+            let n2 = normalize(n1);
+            prop_assert!(quat_approx_eq(n1, n2, 1e-6),
+                "normalize not idempotent: n1={:?}, n2={:?}", n1, n2);
+        }
+
+        #[test]
+        fn to_mat3_produces_orthogonal_matrix(q_raw in any_quat_raw()) {
+            let q = normalize(q_raw);
+            let m = to_mat3(q);
+
+            // Extract columns (matrix is column-major)
+            let c0 = [m[0], m[1], m[2]];
+            let c1 = [m[3], m[4], m[5]];
+            let c2 = [m[6], m[7], m[8]];
+
+            let dot = |a: [f32; 3], b: [f32; 3]| -> f32 {
+                a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+            };
+            let col_len = |c: [f32; 3]| -> f32 { dot(c, c).sqrt() };
+
+            // Each column should have unit length
+            prop_assert!((col_len(c0) - 1.0).abs() < 1e-4,
+                "column 0 length: {}", col_len(c0));
+            prop_assert!((col_len(c1) - 1.0).abs() < 1e-4,
+                "column 1 length: {}", col_len(c1));
+            prop_assert!((col_len(c2) - 1.0).abs() < 1e-4,
+                "column 2 length: {}", col_len(c2));
+
+            // Distinct columns should be orthogonal
+            prop_assert!(dot(c0, c1).abs() < 1e-4,
+                "c0·c1 = {}", dot(c0, c1));
+            prop_assert!(dot(c0, c2).abs() < 1e-4,
+                "c0·c2 = {}", dot(c0, c2));
+            prop_assert!(dot(c1, c2).abs() < 1e-4,
+                "c1·c2 = {}", dot(c1, c2));
+        }
+    }
+}

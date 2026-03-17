@@ -1318,5 +1318,282 @@ mod proptests {
                 );
             }
         }
+
+        // ================================================================
+        // sd_rounded_box property tests
+        // ================================================================
+
+        /// sd_rounded_box must never return NaN for reasonable inputs.
+        #[test]
+        fn rounded_box_never_nan(
+            px in -200.0_f32..200.0,
+            py in -200.0_f32..200.0,
+            hx in 1.0_f32..100.0,
+            hy in 1.0_f32..100.0,
+            r0 in 0.0_f32..50.0,
+            r1 in 0.0_f32..50.0,
+            r2 in 0.0_f32..50.0,
+            r3 in 0.0_f32..50.0,
+        ) {
+            let d = sd_rounded_box([px, py], [hx, hy], [r0, r1, r2, r3]);
+            prop_assert!(!d.is_nan(), "sd_rounded_box returned NaN for p=({px},{py}), half=({hx},{hy}), r=({r0},{r1},{r2},{r3})");
+            prop_assert!(!d.is_infinite(), "sd_rounded_box returned Inf for p=({px},{py}), half=({hx},{hy}), r=({r0},{r1},{r2},{r3})");
+        }
+
+        /// The center of any non-degenerate rounded box must be inside (SDF < 0).
+        /// Radii are scaled as fractions of min(hx,hy) to avoid degenerate shapes.
+        #[test]
+        fn rounded_box_center_is_inside(
+            hx in 1.0_f32..100.0,
+            hy in 1.0_f32..100.0,
+            r0f in 0.0_f32..0.99,
+            r1f in 0.0_f32..0.99,
+            r2f in 0.0_f32..0.99,
+            r3f in 0.0_f32..0.99,
+        ) {
+            let max_r = hx.min(hy);
+            let d = sd_rounded_box([0.0, 0.0], [hx, hy], [r0f*max_r, r1f*max_r, r2f*max_r, r3f*max_r]);
+            prop_assert!(d < 0.0, "center should be inside, got {d:.4} for half=({hx},{hy})");
+        }
+
+        /// sd_rounded_box with uniform radii must be symmetric: f(x,y) == f(-x,y).
+        #[test]
+        fn rounded_box_x_symmetry(
+            px in 0.1_f32..200.0,
+            py in -200.0_f32..200.0,
+            hx in 1.0_f32..100.0,
+            hy in 1.0_f32..100.0,
+            r in 0.0_f32..50.0,
+        ) {
+            let d_pos = sd_rounded_box([px, py], [hx, hy], [r, r, r, r]);
+            let d_neg = sd_rounded_box([-px, py], [hx, hy], [r, r, r, r]);
+            prop_assert!(
+                (d_pos - d_neg).abs() < 1e-5,
+                "x-symmetry broken: f({px},{py})={d_pos:.6} vs f({},{py})={d_neg:.6}",
+                -px
+            );
+        }
+
+        /// sd_rounded_box with uniform radii must be symmetric: f(x,y) == f(x,-y).
+        #[test]
+        fn rounded_box_y_symmetry(
+            px in -200.0_f32..200.0,
+            py in 0.1_f32..200.0,
+            hx in 1.0_f32..100.0,
+            hy in 1.0_f32..100.0,
+            r in 0.0_f32..50.0,
+        ) {
+            let d_pos = sd_rounded_box([px, py], [hx, hy], [r, r, r, r]);
+            let d_neg = sd_rounded_box([px, -py], [hx, hy], [r, r, r, r]);
+            prop_assert!(
+                (d_pos - d_neg).abs() < 1e-5,
+                "y-symmetry broken: f({px},{py})={d_pos:.6} vs f({px},{})={d_neg:.6}",
+                -py
+            );
+        }
+
+        // ================================================================
+        // sd_ellipse property tests
+        // ================================================================
+
+        /// sd_ellipse must report center as inside for any non-degenerate ellipse.
+        #[test]
+        fn ellipse_center_is_inside(
+            ax in 1.0_f32..100.0,
+            ay in 1.0_f32..100.0,
+        ) {
+            let d = sd_ellipse([0.0, 0.0], [ax, ay]);
+            prop_assert!(d < 0.0, "ellipse center should be inside, got {d:.4} for axes=({ax},{ay})");
+        }
+
+        /// sd_ellipse must be symmetric in all four quadrants.
+        #[test]
+        fn ellipse_four_quadrant_symmetry(
+            px in 0.1_f32..200.0,
+            py in 0.1_f32..200.0,
+            ax in 1.0_f32..100.0,
+            ay in 1.0_f32..100.0,
+        ) {
+            let d_pp = sd_ellipse([px, py], [ax, ay]);
+            let d_np = sd_ellipse([-px, py], [ax, ay]);
+            let d_pn = sd_ellipse([px, -py], [ax, ay]);
+            let d_nn = sd_ellipse([-px, -py], [ax, ay]);
+            prop_assert!(
+                (d_pp - d_np).abs() < 1e-5,
+                "ellipse symmetry broken: (+,+)={d_pp:.6} vs (-,+)={d_np:.6}"
+            );
+            prop_assert!(
+                (d_pp - d_pn).abs() < 1e-5,
+                "ellipse symmetry broken: (+,+)={d_pp:.6} vs (+,-)={d_pn:.6}"
+            );
+            prop_assert!(
+                (d_pp - d_nn).abs() < 1e-5,
+                "ellipse symmetry broken: (+,+)={d_pp:.6} vs (-,-)={d_nn:.6}"
+            );
+        }
+
+        /// When half_size = [r, r], sd_ellipse should match sqrt(x^2+y^2) - r exactly.
+        #[test]
+        fn ellipse_circle_matches_exact(
+            px in -100.0_f32..100.0,
+            py in -100.0_f32..100.0,
+            r in 5.0_f32..50.0,
+        ) {
+            let d = sd_ellipse([px, py], [r, r]);
+            let exact = (px * px + py * py).sqrt() - r;
+            prop_assert!(
+                (d - exact).abs() < 0.01,
+                "circle case: sd_ellipse={d:.4} vs exact={exact:.4} at ({px},{py}) r={r}"
+            );
+        }
+
+        // ================================================================
+        // sd_arc property tests
+        // ================================================================
+
+        /// sd_arc must never return NaN for valid angle ranges and radii.
+        #[test]
+        fn arc_never_nan(
+            px in -200.0_f32..200.0,
+            py in -200.0_f32..200.0,
+            start in 0.0_f32..TAU,
+            sweep in 0.1_f32..TAU,
+            inner in 0.1_f32..50.0,
+            thickness in 0.1_f32..50.0,
+        ) {
+            let outer = inner + thickness;
+            let d = sd_arc([px, py], start, sweep, inner, outer);
+            prop_assert!(!d.is_nan(), "sd_arc returned NaN at ({px},{py}) start={start} sweep={sweep} r=({inner},{outer})");
+            prop_assert!(!d.is_infinite(), "sd_arc returned Inf at ({px},{py}) start={start} sweep={sweep} r=({inner},{outer})");
+        }
+
+        /// A point at the midpoint of the ring within the sweep angle must be inside.
+        #[test]
+        fn arc_midpoint_is_inside(
+            start in 0.0_f32..TAU,
+            sweep in 0.2_f32..(TAU - 0.01),
+            inner in 0.1_f32..40.0,
+            thickness in 2.0_f32..40.0,
+        ) {
+            let outer = inner + thickness;
+            let mid_r = (inner + outer) / 2.0;
+            let mid_angle = start + sweep / 2.0;
+            // Point at mid-radius, mid-sweep (clockwise from top convention)
+            let p = [mid_r * mid_angle.sin(), -mid_r * mid_angle.cos()];
+            let d = sd_arc(p, start, sweep, inner, outer);
+            prop_assert!(
+                d < 0.0,
+                "arc midpoint should be inside, got {d:.4} at start={start:.2} sweep={sweep:.2} r=({inner:.1},{outer:.1})"
+            );
+        }
+
+        // ================================================================
+        // sd_line property tests
+        // ================================================================
+
+        /// sd_line must never return NaN for any of the 3 cap styles.
+        #[test]
+        fn line_never_nan(
+            px in -200.0_f32..200.0,
+            py in -200.0_f32..200.0,
+            sx in -100.0_f32..100.0,
+            sy in -100.0_f32..100.0,
+            ex in -100.0_f32..100.0,
+            ey in -100.0_f32..100.0,
+            hw in 0.1_f32..50.0,
+            cap in 0i32..3,
+        ) {
+            let d = sd_line([px, py], [sx, sy], [ex, ey], hw, cap);
+            prop_assert!(!d.is_nan(), "sd_line returned NaN cap={cap} at ({px},{py}) line=({sx},{sy})->({ex},{ey}) hw={hw}");
+        }
+
+        /// The midpoint of a non-degenerate line must be inside (for round and flat caps).
+        #[test]
+        fn line_midpoint_is_inside(
+            sx in -100.0_f32..100.0,
+            sy in -100.0_f32..100.0,
+            ex in -100.0_f32..100.0,
+            ey in -100.0_f32..100.0,
+            hw in 1.0_f32..50.0,
+            cap in 0i32..3,
+        ) {
+            let dx = ex - sx;
+            let dy = ey - sy;
+            // Require non-degenerate line
+            prop_assume!(dx * dx + dy * dy > 1.0);
+            // Skip square caps (cap=1) which use a box distance model
+            prop_assume!(cap != 1);
+
+            let mid = [(sx + ex) / 2.0, (sy + ey) / 2.0];
+            let d = sd_line(mid, [sx, sy], [ex, ey], hw, cap);
+            prop_assert!(
+                d < 0.0,
+                "line midpoint should be inside, got {d:.4} cap={cap} line=({sx},{sy})->({ex},{ey}) hw={hw}"
+            );
+        }
+
+        // ================================================================
+        // sd_polygon_general property tests
+        // ================================================================
+
+        /// sd_polygon_general must never return NaN for a valid regular polygon.
+        #[test]
+        fn polygon_general_never_nan(
+            px in -200.0_f32..200.0,
+            py in -200.0_f32..200.0,
+            n in 3u32..9,
+            radius in 10.0_f32..100.0,
+            rotation in 0.0_f32..TAU,
+        ) {
+            let n = n as usize;
+            let verts: Vec<[f32; 2]> = (0..n)
+                .map(|i| {
+                    let angle = rotation + i as f32 * TAU / n as f32;
+                    [radius * angle.cos(), radius * angle.sin()]
+                })
+                .collect();
+            let d = sd_polygon_general([px, py], &verts, n);
+            prop_assert!(!d.is_nan(), "sd_polygon_general returned NaN for {n}-gon at ({px},{py})");
+            prop_assert!(!d.is_infinite(), "sd_polygon_general returned Inf for {n}-gon at ({px},{py})");
+        }
+
+        /// The centroid of a regular convex polygon (at origin) must be inside.
+        #[test]
+        fn polygon_general_centroid_inside(
+            n in 3u32..9,
+            radius in 10.0_f32..100.0,
+            rotation in 0.0_f32..TAU,
+        ) {
+            let n = n as usize;
+            let verts: Vec<[f32; 2]> = (0..n)
+                .map(|i| {
+                    let angle = rotation + i as f32 * TAU / n as f32;
+                    [radius * angle.cos(), radius * angle.sin()]
+                })
+                .collect();
+            let d = sd_polygon_general([0.0, 0.0], &verts, n);
+            prop_assert!(d < 0.0, "centroid of {n}-gon should be inside, got {d:.4}");
+        }
+
+        /// Points far outside (3x radius) a regular polygon must have SDF > 0.
+        #[test]
+        fn polygon_general_far_outside(
+            n in 3u32..9,
+            radius in 10.0_f32..50.0,
+            rotation in 0.0_f32..TAU,
+            angle in 0.0_f32..TAU,
+        ) {
+            let n = n as usize;
+            let verts: Vec<[f32; 2]> = (0..n)
+                .map(|i| {
+                    let a = rotation + i as f32 * TAU / n as f32;
+                    [radius * a.cos(), radius * a.sin()]
+                })
+                .collect();
+            let far_r = radius * 3.0;
+            let p = [far_r * angle.cos(), far_r * angle.sin()];
+            let d = sd_polygon_general(p, &verts, n);
+            prop_assert!(d > 0.0, "point at 3x radius should be outside {n}-gon, got {d:.4}");
+        }
     }
 }
