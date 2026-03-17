@@ -11,6 +11,21 @@ use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
 use super::view_tree::ViewTree;
 
 // ==========================================================================
+// Deferred Shape Resolution
+// ==========================================================================
+
+/// Resolves any deferred shape on a style using the view's layout dimensions.
+///
+/// If the style has a [`DeferredShape`], it is resolved to a concrete [`Shape`]
+/// and set as the style's shape. The deferred_shape field is then cleared.
+#[inline]
+fn resolve_deferred_shape(style: &mut Style, width: f32, height: f32) {
+    if let Some(deferred) = style.deferred_shape.take() {
+        style.shape = deferred.resolve(width, height);
+    }
+}
+
+// ==========================================================================
 // Quad Generation
 // ==========================================================================
 
@@ -98,6 +113,8 @@ fn generate_quads_recursive(
     let has_visible_border = style.has_visible_border();
     if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
         let mut quad_style = style.clone();
+        // Resolve deferred shape now that layout dimensions are known
+        resolve_deferred_shape(&mut quad_style, width, height);
         // Apply opacity transform to per-edge border colors
         quad_style.background.a *= opacity_mult;
         apply_opacity_to_borders(&mut quad_style, opacity_mult);
@@ -256,6 +273,8 @@ fn generate_clipped_quads_recursive(
     let has_visible_border = style.has_visible_border();
     if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
         let mut quad_style = style.clone();
+        // Resolve deferred shape now that layout dimensions are known
+        resolve_deferred_shape(&mut quad_style, width, height);
         // Apply opacity transform
         quad_style.background.a *= opacity_mult;
         apply_opacity_to_borders(&mut quad_style, opacity_mult);
@@ -463,6 +482,9 @@ fn generate_animated_quads_recursive(
     // Compute effective style with animations applied (using external state)
     let mut effective_style = tree.compute_effective_style(view, state);
 
+    // Resolve deferred shape now that layout dimensions are known
+    resolve_deferred_shape(&mut effective_style, width, height);
+
     // Apply post-layout translation offset (from style overrides like selected_style)
     let tx = effective_style.translation[0] * scale;
     let ty = effective_style.translation[1] * scale;
@@ -639,6 +661,9 @@ fn generate_animated_clipped_quads_recursive(
 
     // Compute effective style with animations applied (using external state)
     let mut effective_style = tree.compute_effective_style(view, state);
+
+    // Resolve deferred shape now that layout dimensions are known
+    resolve_deferred_shape(&mut effective_style, width, height);
 
     // Apply post-layout translation offset (from style overrides like selected_style)
     let tx = effective_style.translation[0] * scale;
@@ -1635,5 +1660,118 @@ mod tests {
 
         generate_outline_quad(&style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, &mut quads);
         assert!(quads.is_empty());
+    }
+
+    // ==========================================================================
+    // Deferred Shape Resolution Tests
+    // ==========================================================================
+
+    #[test]
+    fn resolve_deferred_shape_sets_polygon_shape() {
+        use crate::api::{CalloutConfig, DeferredShape, Edge, Shape};
+
+        let config = CalloutConfig::new(Edge::Bottom).corner_radius(6.0);
+        let mut style = Style::new()
+            .callout(config)
+            .background(Color::WHITE);
+
+        // Before resolution, shape is still the default (RoundedRect)
+        assert_eq!(style.shape, Shape::RoundedRect);
+        assert!(style.deferred_shape.is_some());
+
+        // Resolve with known dimensions
+        resolve_deferred_shape(&mut style, 200.0, 100.0);
+
+        // After resolution, shape is a polygon and deferred_shape is cleared
+        assert!(style.deferred_shape.is_none());
+        assert_eq!(style.shape.shape_type_id(), 2); // Polygon
+        assert_eq!(style.shape.vertex_count(), 7);
+
+        // Should match direct build
+        let expected = config.build(200.0, 100.0);
+        assert_eq!(style.shape, expected);
+    }
+
+    #[test]
+    fn resolve_deferred_shape_noop_when_none() {
+        use crate::api::Shape;
+
+        let mut style = Style::new().background(Color::RED);
+
+        // No deferred shape set
+        assert!(style.deferred_shape.is_none());
+        assert_eq!(style.shape, Shape::RoundedRect);
+
+        // Resolution should be a no-op
+        resolve_deferred_shape(&mut style, 100.0, 50.0);
+        assert_eq!(style.shape, Shape::RoundedRect);
+    }
+
+    #[test]
+    fn resolve_deferred_shape_preserves_other_style_properties() {
+        use crate::api::{CalloutConfig, Edge};
+
+        let config = CalloutConfig::new(Edge::Top).pointer_size(16.0, 10.0);
+        let mut style = Style::new()
+            .callout(config)
+            .background(Color::BLUE)
+            .corner_radius(8.0)
+            .padding(12.0);
+
+        resolve_deferred_shape(&mut style, 150.0, 80.0);
+
+        // Shape resolved, but other style properties are unchanged
+        assert_eq!(style.background, Color::BLUE);
+        assert_eq!(style.corner_radii, [8.0, 8.0, 8.0, 8.0]);
+        assert_eq!(style.padding, [12.0, 12.0, 12.0, 12.0]);
+    }
+
+    #[test]
+    fn deferred_shape_resolves_in_generate_quads() {
+        use crate::api::{CalloutConfig, Edge};
+
+        let view = View::new().with_style(|s| {
+            s.callout(CalloutConfig::new(Edge::Bottom).corner_radius(4.0))
+                .background(Color::WHITE)
+                .width(200.0)
+                .height(100.0)
+        });
+
+        let mut tree = super::ViewTree::new(view).expect("tree");
+        tree.compute_layout(200.0, 100.0).unwrap();
+
+        let quads = generate_quads(&tree, false);
+        assert_eq!(quads.len(), 1);
+
+        // The quad should have a resolved polygon shape, not the default RoundedRect
+        let quad = &quads[0];
+        assert_eq!(quad.style.shape.shape_type_id(), 2); // Polygon
+        assert_eq!(quad.style.shape.vertex_count(), 7);
+        // Deferred shape should be cleared after resolution
+        assert!(quad.style.deferred_shape.is_none());
+    }
+
+    #[test]
+    fn deferred_shape_resolves_in_animated_quads() {
+        use crate::api::{CalloutConfig, Edge};
+
+        let view = View::new().with_style(|s| {
+            s.callout(CalloutConfig::new(Edge::Top).corner_radius(6.0))
+                .background(Color::WHITE)
+                .width(150.0)
+                .height(80.0)
+        });
+
+        let mut tree = super::ViewTree::new(view).expect("tree");
+        tree.compute_layout(150.0, 80.0).unwrap();
+        let state = InteractionContext::new();
+
+        let quads = generate_animated_quads(&tree, &state, false);
+        assert_eq!(quads.len(), 1);
+
+        let quad = &quads[0];
+        assert_eq!(quad.style.shape.shape_type_id(), 2); // Polygon
+        assert_eq!(quad.style.shape.vertex_count(), 7);
+        assert!(quad.style.deferred_shape.is_none());
     }
 }
