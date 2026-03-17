@@ -5,3 +5,6 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 2ee82de1041390d788d535203798bb8cd655b54753c743ae045e14af094e7294 # shrinks to start = 0.0, target = 188151.4, stiffness = 102.06888, damping = 54.091316
+cc a7c2946a20d9638752279cd36d23b49a489ebcde8a8769a6c432373748d30b25 # shrinks to start_x = 0.0, start_y = 0.0, target_x = 0.0, target_y = 358.05307, stiffness = 10.0, damping = 12.125077
+cc e9d88cf551a103a4d7317ae5c1b7b0dee889d0aae359f97c405bde0f12f9d39b # shrinks to start_x = 0.0, start_y = 0.0, target_x = 0.0, target_y = -368.4167, stiffness = 146.54352, damping = 18.603245, dt = 0.011876965
+cc b5d41b5c20a2b65ee67802d799e61bd2c8e9600dab5b094c3969effd6c58f2b3 # shrinks to start_x = 0.0, start_y = 0.0, target1_x = 0.0, target1_y = -873.45233, target2_x = 0.0, target2_y = 0.0, stiffness = 374.89026, damping = 49.688282, steps_before = 25

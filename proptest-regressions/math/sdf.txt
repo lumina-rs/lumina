@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc d66403aecb043620e4f13567fe4509c592d0b66c320fa4beb453165983222532 # shrinks to half_size = 71.65973, radius = 16.003532, edge = 0, t = 0.8116336
 cc 704d16ba1bdfa03677d57802c850df5f32ff8d4d27a725459f76818a0f61fdd3 # shrinks to width = 80.0, height = 131.49825, cr_frac = 0.18614925, t = 0.37061992
+cc bcc3da7bb2e39c7b4fc340c2416d5791eb743152d50385b9d4f48784b36c6170 # shrinks to hx = 1.0, hy = 1.0, r0 = 41.22373, r1 = 0.0, r2 = 0.0, r3 = 0.0

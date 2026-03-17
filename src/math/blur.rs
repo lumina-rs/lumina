@@ -86,3 +86,61 @@ mod tests {
         assert_eq!(weights[center], max_weight);
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn weights_sum_to_one(sigma in 0.1_f32..50.0) {
+            let weights = calculate_gaussian_weights(sigma);
+            prop_assert!(!weights.is_empty());
+            let sum: f32 = weights.iter().sum();
+            prop_assert!(
+                (sum - 1.0).abs() < 0.01,
+                "sigma={}: sum={}, expected ~1.0", sigma, sum
+            );
+        }
+
+        #[test]
+        fn weights_are_symmetric(sigma in 0.1_f32..50.0) {
+            let weights = calculate_gaussian_weights(sigma);
+            let n = weights.len();
+            for i in 0..n / 2 {
+                prop_assert!(
+                    (weights[i] - weights[n - 1 - i]).abs() < 1e-6,
+                    "sigma={}: asymmetric at index {}", sigma, i
+                );
+            }
+        }
+
+        #[test]
+        fn weights_are_non_negative(sigma in 0.1_f32..50.0) {
+            let weights = calculate_gaussian_weights(sigma);
+            for (i, &w) in weights.iter().enumerate() {
+                prop_assert!(w >= 0.0, "sigma={}: negative weight at {}", sigma, i);
+            }
+        }
+
+        #[test]
+        fn center_weight_is_maximum(sigma in 0.1_f32..50.0) {
+            let weights = calculate_gaussian_weights(sigma);
+            let center = weights.len() / 2;
+            let max_weight = weights.iter().cloned().fold(0.0_f32, f32::max);
+            prop_assert!(
+                (weights[center] - max_weight).abs() < 1e-10,
+                "sigma={}: center={} but max={}", sigma, weights[center], max_weight
+            );
+        }
+
+        #[test]
+        fn no_nan_weights(sigma in 0.1_f32..50.0) {
+            let weights = calculate_gaussian_weights(sigma);
+            for (i, &w) in weights.iter().enumerate() {
+                prop_assert!(!w.is_nan(), "sigma={}: NaN at index {}", sigma, i);
+            }
+        }
+    }
+}
