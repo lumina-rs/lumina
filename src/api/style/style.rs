@@ -2,7 +2,7 @@
 
 use crate::api::cursor::CursorStyle;
 use crate::api::rotation3d::Rotation3D;
-use crate::api::shape::{Shape, StrokePattern};
+use crate::api::shape::{DeferredShape, Shape, StrokePattern};
 use crate::api::Color;
 use crate::backend::materials::Material;
 
@@ -118,6 +118,16 @@ pub struct Style {
     /// or `Shape::Polygon` (via constructors like `Shape::triangle()`) for
     /// custom shapes.
     pub shape: Shape,
+
+    /// Deferred shape that resolves after layout when the view's dimensions are known.
+    ///
+    /// When set, this takes precedence over [`shape`](Self::shape) during rendering.
+    /// The deferred shape is resolved to a concrete [`Shape`] using the view's
+    /// final layout dimensions.
+    ///
+    /// This is useful for shapes like callouts that need pixel-to-normalized
+    /// coordinate conversion, which requires knowing the element size.
+    pub deferred_shape: Option<DeferredShape>,
 
     /// Stroke pattern for dashed/dotted lines and borders.
     ///
@@ -426,6 +436,7 @@ impl Style {
             inset_left: Dimension::Auto,
             // Visual defaults
             shape: Shape::RoundedRect,
+            deferred_shape: None,
             stroke_pattern: StrokePattern::SOLID,
             background: Color::TRANSPARENT,
             corner_radii: [0.0; 4],
@@ -970,6 +981,29 @@ impl Style {
     #[inline]
     pub const fn ellipse(mut self) -> Self {
         self.shape = Shape::Ellipse;
+        self
+    }
+
+    /// Sets a deferred callout shape that resolves after layout.
+    ///
+    /// The callout's polygon vertices are computed from the view's resolved
+    /// pixel dimensions, so there's no need to know the size up front.
+    /// This is the preferred way to create callout shapes for auto-sized views.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Style, CalloutConfig, Edge, Color};
+    ///
+    /// // Tooltip with bottom pointer — no hardcoded dimensions needed
+    /// Style::new()
+    ///     .callout(CalloutConfig::new(Edge::Bottom).corner_radius(6.0))
+    ///     .background(Color::WHITE)
+    ///     .padding(12.0)
+    /// ```
+    #[inline]
+    pub fn callout(mut self, config: crate::api::shape::CalloutConfig) -> Self {
+        self.deferred_shape = Some(DeferredShape::Callout(config));
         self
     }
 

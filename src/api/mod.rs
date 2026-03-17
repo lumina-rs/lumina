@@ -43,7 +43,7 @@ pub use display::DisplayConfig;
 pub use platform_output::PlatformOutput;
 pub use rotation3d::Rotation3D;
 pub use shape::{
-    CalloutConfig, CapStyle, Edge, JoinStyle, Shape, ShapeError, StrokePattern,
+    CalloutConfig, CapStyle, DeferredShape, Edge, JoinStyle, Shape, ShapeError, StrokePattern,
     TriangleDirection, CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN,
     CALLOUT_POSITION_MAX, CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, MAX_POLYGON_VERTICES,
 };

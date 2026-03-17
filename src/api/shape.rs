@@ -363,6 +363,50 @@ impl CalloutConfig {
 }
 
 // ============================================================================
+// DeferredShape
+// ============================================================================
+
+/// A shape whose final geometry depends on the view's resolved dimensions.
+///
+/// Some shapes (like callouts) need to convert pixel-based parameters to
+/// normalized polygon coordinates, which requires knowing the element's width
+/// and height. Views that auto-size to content don't know their dimensions
+/// until after layout.
+///
+/// `DeferredShape` stores the shape parameters and is resolved to a concrete
+/// [`Shape::Polygon`] during quad generation, when the view's final bounds
+/// are available.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::{Style, CalloutConfig, Edge, Color};
+///
+/// // No need to know dimensions up front — the shape resolves after layout
+/// Style::new()
+///     .callout(CalloutConfig::new(Edge::Bottom).corner_radius(6.0))
+///     .background(Color::WHITE)
+///     .padding(12.0)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DeferredShape {
+    /// A callout shape that will be built with the view's resolved dimensions.
+    Callout(CalloutConfig),
+}
+
+impl DeferredShape {
+    /// Resolve the deferred shape using the view's final layout dimensions.
+    ///
+    /// Returns the concrete [`Shape`] to use for rendering.
+    #[inline]
+    pub fn resolve(self, width: f32, height: f32) -> Shape {
+        match self {
+            DeferredShape::Callout(config) => config.build(width, height),
+        }
+    }
+}
+
+// ============================================================================
 // Shape Enum
 // ============================================================================
 
@@ -2434,5 +2478,68 @@ mod tests {
         } else {
             panic!("Expected Arc variant");
         }
+    }
+
+    // ==========================================================================
+    // DeferredShape Tests
+    // ==========================================================================
+
+    #[test]
+    fn test_deferred_shape_callout_resolve() {
+        let config = CalloutConfig::new(Edge::Top)
+            .position(0.5)
+            .pointer_size(12.0, 8.0)
+            .corner_radius(6.0);
+        let deferred = DeferredShape::Callout(config);
+
+        let resolved = deferred.resolve(200.0, 100.0);
+
+        // Should produce the same shape as direct CalloutConfig::build
+        let direct = config.build(200.0, 100.0);
+        assert_eq!(resolved, direct);
+    }
+
+    #[test]
+    fn test_deferred_shape_callout_all_edges() {
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let config = CalloutConfig::new(edge).corner_radius(4.0);
+            let deferred = DeferredShape::Callout(config);
+            let shape = deferred.resolve(150.0, 80.0);
+            assert_eq!(shape.vertex_count(), 7);
+            assert_eq!(shape.shape_type_id(), 2); // Polygon
+        }
+    }
+
+    #[test]
+    fn test_deferred_shape_callout_matches_direct_build() {
+        let config = CalloutConfig::new(Edge::Bottom)
+            .position(0.3)
+            .pointer_size(16.0, 10.0)
+            .corner_radius(8.0);
+
+        let deferred = DeferredShape::Callout(config);
+        let from_deferred = deferred.resolve(300.0, 200.0);
+        let from_direct = config.build(300.0, 200.0);
+
+        // The two paths should produce identical shapes
+        assert_eq!(from_deferred, from_direct);
+    }
+
+    #[test]
+    fn test_deferred_shape_equality() {
+        let config_a = CalloutConfig::new(Edge::Top).corner_radius(4.0);
+        let config_b = CalloutConfig::new(Edge::Top).corner_radius(4.0);
+        let config_c = CalloutConfig::new(Edge::Bottom).corner_radius(4.0);
+
+        assert_eq!(DeferredShape::Callout(config_a), DeferredShape::Callout(config_b));
+        assert_ne!(DeferredShape::Callout(config_a), DeferredShape::Callout(config_c));
+    }
+
+    #[test]
+    fn test_deferred_shape_clone() {
+        let config = CalloutConfig::new(Edge::Left).pointer_size(20.0, 12.0);
+        let deferred = DeferredShape::Callout(config);
+        let cloned = deferred;
+        assert_eq!(deferred, cloned);
     }
 }

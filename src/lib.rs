@@ -80,7 +80,7 @@ pub use api::{
     // Quad (direct GPU rendering with fluent API)
     Quad,
     // Shape primitives
-    CalloutConfig, CapStyle, Edge, JoinStyle, Shape, ShapeError, StrokePattern, TriangleDirection,
+    CalloutConfig, CapStyle, DeferredShape, Edge, JoinStyle, Shape, ShapeError, StrokePattern, TriangleDirection,
     CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
     CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO,
     MAX_POLYGON_VERTICES,
