@@ -818,6 +818,7 @@ pub(crate) fn add_quad_to_group(
         clip_shapes,
         alpha_mask,
         quads: vec![quad],
+        overlay_index: None,
     });
 }
 
@@ -1405,6 +1406,7 @@ mod tests {
                     style: Style::new().background(Color::RED),
                     render_layer: Default::default(),
                 }],
+                overlay_index: None,
             },
             ClippedQuadGroup {
                 clip_rect: Some([0.0, 0.0, 100.0, 100.0]),
@@ -1416,6 +1418,7 @@ mod tests {
                     style: Style::new().background(Color::BLUE),
                     render_layer: Default::default(),
                 }],
+                overlay_index: None,
             },
         ];
         let merged = merge_clip_groups(groups);
@@ -1435,6 +1438,7 @@ mod tests {
                     style: Style::new().background(Color::RED),
                     render_layer: Default::default(),
                 }],
+                overlay_index: None,
             },
             ClippedQuadGroup {
                 clip_rect: None,
@@ -1446,6 +1450,7 @@ mod tests {
                     style: Style::new().background(Color::BLUE),
                     render_layer: Default::default(),
                 }],
+                overlay_index: None,
             },
         ];
         let merged = merge_clip_groups(groups);

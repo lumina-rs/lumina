@@ -70,6 +70,10 @@ pub struct ClippedQuadGroup {
     pub alpha_mask: Option<AlphaMaskRegion>,
     /// Quads that should be rendered with this clip rect.
     pub quads: Vec<Quad>,
+    /// Overlay index for phased rendering. `None` = main tree content,
+    /// `Some(i)` = overlay layer `i`. Overlays are rendered in separate phases
+    /// so that overlay backgrounds occlude main-tree text.
+    pub overlay_index: Option<usize>,
 }
 
 /// A rectangle defined by position and size.

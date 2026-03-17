@@ -91,6 +91,22 @@ pub struct Compositor {
     frame_number: u64,
 }
 
+/// Metadata for a clipped quad group during rendering.
+///
+/// Tracks buffer ranges and clipping state for a single group within
+/// [`render_clipped_quads`](Compositor::render_clipped_quads).
+struct ClippedGroupRange {
+    clip_rect: Option<[f32; 4]>,
+    has_stencil: bool,
+    has_alpha_mask: bool,
+    alpha_mask: Option<crate::layout::AlphaMaskRegion>,
+    stencil_start: u32,
+    stencil_count: u32,
+    content_start: u32,
+    content_count: u32,
+    overlay_index: Option<usize>,
+}
+
 
 impl Compositor {
     /// Creates a new compositor with STANDARD pipelines pre-warmed.
@@ -2632,11 +2648,12 @@ impl Compositor {
             Option<[f32; 4]>,
             Vec<crate::layout::ClipRegion>,
             Option<crate::layout::AlphaMaskRegion>,
+            Option<usize>,
             Vec<crate::backend::buffers::QuadInstance>,
         )> = Vec::with_capacity(groups.len());
         for group in groups {
             let instances = self.convert_quads(&group.quads);
-            converted_groups.push((group.clip_rect, group.clip_shapes.clone(), group.alpha_mask.clone(), instances));
+            converted_groups.push((group.clip_rect, group.clip_shapes.clone(), group.alpha_mask.clone(), group.overlay_index, instances));
         }
 
         // Build clip shape quads and convert them too (so materials/polygons are registered)
@@ -2731,31 +2748,23 @@ impl Compositor {
         // Compute global max_z across all groups for consistent normalization
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, _, instances)| instances.iter().map(|q| q.position[2]))
+            .flat_map(|(_, _, _, _, instances)| instances.iter().map(|q| q.position[2]))
             .fold(1.0_f32, |acc, z| acc.max(z));
+
+        // Store global max_z so text rendering normalizes z-values against the same
+        // range as quads, preventing overlay text from using a disconnected z-scale.
+        self.state.current_max_z = Some(max_z);
 
         // =========================================================================
         // Pre-accumulate ALL instances before any render passes
         // =========================================================================
         self.state.scaled_quad_buffer.clear();
 
-        // Track group ranges: (clip_rect, clip_shapes_indices, start, count)
-        // clip_shapes_indices = range into clip_shape_buffer for this group's stencil shapes
-        struct GroupRange {
-            clip_rect: Option<[f32; 4]>,
-            has_stencil: bool,
-            has_alpha_mask: bool,
-            alpha_mask: Option<crate::layout::AlphaMaskRegion>,
-            stencil_start: u32,
-            stencil_count: u32,
-            content_start: u32,
-            content_count: u32,
-        }
-        let mut group_ranges: Vec<GroupRange> = Vec::with_capacity(converted_groups.len());
+        let mut group_ranges: Vec<ClippedGroupRange> = Vec::with_capacity(converted_groups.len());
 
         // First, accumulate clip shape instances (stencil write quads)
         let mut clip_shape_offset = 0usize;
-        for (clip_rect, clip_shapes, alpha_mask, instances) in &converted_groups {
+        for (clip_rect, clip_shapes, alpha_mask, overlay_index, instances) in &converted_groups {
             if instances.is_empty() {
                 continue;
             }
@@ -2793,7 +2802,7 @@ impl Compositor {
             }));
             let content_count = self.state.scaled_quad_buffer.len() as u32 - content_start;
 
-            group_ranges.push(GroupRange {
+            group_ranges.push(ClippedGroupRange {
                 clip_rect: *clip_rect,
                 has_stencil,
                 has_alpha_mask: alpha_mask.is_some(),
@@ -2802,6 +2811,7 @@ impl Compositor {
                 stencil_count,
                 content_start,
                 content_count,
+                overlay_index: *overlay_index,
             });
         }
 
@@ -2834,12 +2844,303 @@ impl Compositor {
         };
 
         // =========================================================================
-        // Render groups without stencil or alpha mask first (fast path)
+        // Phased rendering: main tree → main text → overlay 0 → text 0 → ...
+        //
+        // The non-clipped path interleaves quads and text by z-index via
+        // SortedRenderData. The clipped path can't do that (needs per-group
+        // scissor/stencil state), so we render in explicit phases to achieve
+        // the same visual ordering. Each overlay's quads must occlude all
+        // previously-rendered text, and each overlay's text renders on top
+        // of that overlay's quads.
+        //
+        // Text instances are pre-accumulated into a single buffer and uploaded
+        // once to avoid wgpu's staged write clobbering (multiple queue.write_buffer
+        // calls to the same offset before submit would cause only the last write
+        // to be visible to all render passes). Each phase draws its own sub-range.
         // =========================================================================
-        let has_non_stencil = group_ranges.iter().any(|g| !g.has_stencil && !g.has_alpha_mask);
+
+        let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+        let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+
+        // Determine overlay count from group metadata
+        let num_overlays = group_ranges.iter()
+            .filter_map(|g| g.overlay_index)
+            .map(|i| i + 1)
+            .max()
+            .unwrap_or(0);
+
+        // Take all queued text for partitioning between phases
+        let all_text = std::mem::take(&mut self.state.queued_text);
+
+        const OVERLAY_Z_OFFSET: f32 = 1000.0;
+        let (main_text, overlay_text): (Vec<_>, Vec<_>) = all_text
+            .into_iter()
+            .partition(|t| t.z_index < OVERLAY_Z_OFFSET);
+
+        // =====================================================================
+        // PREPARE: Accumulate ALL text instances across all phases into one
+        // buffer, tracking per-phase clip groups for later draw calls.
+        // This mirrors the non-clipped path's accumulate_text_instances pattern.
+        // =====================================================================
+
+        // Per-phase text data: Vec of (clip_bounds, instance_start, instance_count)
+        type ClipGroups = Vec<(Option<[f32; 4]>, u32, u32)>;
+        type VibrantGroups = Vec<(u32, u32, crate::compositor::state::VibrantTextConfig)>;
+        let num_phases = 1 + num_overlays;
+        let mut phase_plain_groups: Vec<ClipGroups> = Vec::with_capacity(num_phases);
+        let mut phase_styled_groups: Vec<ClipGroups> = Vec::with_capacity(num_phases);
+        let mut phase_vibrant_groups: Vec<VibrantGroups> = Vec::with_capacity(num_phases);
+
+        self.state.scaled_text_buffer.clear();
+        self.state.scaled_styled_text_buffer.clear();
+        self.state.scaled_vibrant_text_buffer.clear();
+
+        // Helper: accumulate text items for one phase, returning clip groups
+        // for plain and styled text.
+        let accumulate_phase = |
+            items: &[crate::compositor::state::QueuedText],
+            state: &mut crate::compositor::state::CompositorState,
+            resources: &mut crate::compositor::resources::CompositorResources,
+            queue: &wgpu::Queue,
+            scale: f32,
+        | -> Result<(ClipGroups, ClipGroups, VibrantGroups), CompositorError> {
+            let mut plain_groups: ClipGroups = Vec::new();
+            let mut styled_groups: ClipGroups = Vec::new();
+            let mut vibrant_groups: VibrantGroups = Vec::new();
+            let mut current_plain_clip: Option<Option<[f32; 4]>> = None;
+            let mut current_styled_clip: Option<Option<[f32; 4]>> = None;
+            let mut plain_group_start: u32 = state.scaled_text_buffer.len() as u32;
+            let mut styled_group_start: u32 = state.scaled_styled_text_buffer.len() as u32;
+
+            for text in items {
+                if let Some(config) = text.vibrant {
+                    let vibrant_before = state.scaled_vibrant_text_buffer.len() as u32;
+                    crate::compositor::render::text_helpers::accumulate_vibrant_text_instances(
+                        state, resources, queue, text, scale,
+                    )?;
+                    let vibrant_after = state.scaled_vibrant_text_buffer.len() as u32;
+                    if vibrant_after > vibrant_before {
+                        vibrant_groups.push((vibrant_before, vibrant_after - vibrant_before, config));
+                    }
+                    continue;
+                }
+
+                let plain_before = state.scaled_text_buffer.len() as u32;
+                let styled_before = state.scaled_styled_text_buffer.len() as u32;
+
+                crate::compositor::render::text_helpers::accumulate_text_instances(
+                    state, resources, queue, text, scale,
+                )?;
+
+                let plain_after = state.scaled_text_buffer.len() as u32;
+                let styled_after = state.scaled_styled_text_buffer.len() as u32;
+
+                // Track plain text clip groups
+                if plain_after > plain_before {
+                    if current_plain_clip != Some(text.clip_bounds) {
+                        if let Some(prev) = current_plain_clip {
+                            let count = plain_before - plain_group_start;
+                            if count > 0 {
+                                plain_groups.push((prev, plain_group_start, count));
+                            }
+                        }
+                        current_plain_clip = Some(text.clip_bounds);
+                        plain_group_start = plain_before;
+                    }
+                }
+
+                // Track styled text clip groups
+                if styled_after > styled_before {
+                    if current_styled_clip != Some(text.clip_bounds) {
+                        if let Some(prev) = current_styled_clip {
+                            let count = styled_before - styled_group_start;
+                            if count > 0 {
+                                styled_groups.push((prev, styled_group_start, count));
+                            }
+                        }
+                        current_styled_clip = Some(text.clip_bounds);
+                        styled_group_start = styled_before;
+                    }
+                }
+            }
+
+            // Finalize last groups
+            if let Some(bounds) = current_plain_clip {
+                let count = state.scaled_text_buffer.len() as u32 - plain_group_start;
+                if count > 0 {
+                    plain_groups.push((bounds, plain_group_start, count));
+                }
+            }
+            if let Some(bounds) = current_styled_clip {
+                let count = state.scaled_styled_text_buffer.len() as u32 - styled_group_start;
+                if count > 0 {
+                    styled_groups.push((bounds, styled_group_start, count));
+                }
+            }
+
+            Ok((plain_groups, styled_groups, vibrant_groups))
+        };
+
+        // Phase 0: main text
+        {
+            let (pg, sg, vg) = accumulate_phase(
+                &main_text, &mut self.state,
+                self.resources.as_mut().ok_or(CompositorError::NotInitialized)?,
+                &queue_arc, scale,
+            )?;
+            phase_plain_groups.push(pg);
+            phase_styled_groups.push(sg);
+            phase_vibrant_groups.push(vg);
+        }
+
+        // Phases 1..N: per-overlay text
+        let mut remaining_overlay_text = overlay_text;
+        for overlay_idx in 0..num_overlays {
+            let z_lo = OVERLAY_Z_OFFSET * (overlay_idx + 1) as f32;
+            let z_hi = OVERLAY_Z_OFFSET * (overlay_idx + 2) as f32;
+            let (this_text, rest): (Vec<_>, Vec<_>) = remaining_overlay_text
+                .into_iter()
+                .partition(|t| t.z_index >= z_lo && t.z_index < z_hi);
+            remaining_overlay_text = rest;
+
+            let (pg, sg, vg) = accumulate_phase(
+                &this_text, &mut self.state,
+                self.resources.as_mut().ok_or(CompositorError::NotInitialized)?,
+                &queue_arc, scale,
+            )?;
+            phase_plain_groups.push(pg);
+            phase_styled_groups.push(sg);
+            phase_vibrant_groups.push(vg);
+        }
+
+        // =====================================================================
+        // Z-NORMALIZE all accumulated instances once
+        // =====================================================================
+        let global_max_z = self.state.current_max_z.unwrap_or_else(|| {
+            let plain_max = self.state.scaled_text_buffer.iter()
+                .map(|i| i.z_index[0]).fold(1.0_f32, f32::max);
+            let styled_max = self.state.scaled_styled_text_buffer.iter()
+                .map(|i| i.z_index[0]).fold(1.0_f32, f32::max);
+            plain_max.max(styled_max)
+        });
+
+        if global_max_z > 0.0 {
+            let z_scale = 0.999 / global_max_z;
+            for inst in &mut self.state.scaled_text_buffer {
+                inst.z_index[0] *= z_scale;
+            }
+            for inst in &mut self.state.scaled_styled_text_buffer {
+                inst.z_index[0] *= z_scale;
+            }
+            for inst in &mut self.state.scaled_vibrant_text_buffer {
+                inst.z_index[0] *= z_scale;
+            }
+        }
+
+        // =====================================================================
+        // UPLOAD: Single write per buffer type
+        // =====================================================================
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let buffer_capacity = self.state.buffer_capacity;
+
+            if !self.state.scaled_text_buffer.is_empty() {
+                if let Some(buf) = resources.text_instance_buffer.as_ref() {
+                    let count = self.state.scaled_text_buffer.len().min(buffer_capacity);
+                    queue_arc.write_buffer(buf, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..count]));
+                }
+            }
+            if !self.state.scaled_styled_text_buffer.is_empty() {
+                if let Some(buf) = resources.styled_text_instance_buffer.as_ref() {
+                    let count = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
+                    queue_arc.write_buffer(buf, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..count]));
+                }
+            }
+            if !self.state.scaled_vibrant_text_buffer.is_empty() {
+                if let Some(buf) = resources.vibrant_text_instance_buffer.as_ref() {
+                    let count = self.state.scaled_vibrant_text_buffer.len().min(buffer_capacity);
+                    queue_arc.write_buffer(buf, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..count]));
+                }
+            }
+        }
+
+        // =====================================================================
+        // EXECUTE: Interleaved quad passes and text draw calls
+        // =====================================================================
+
+        // Phase 0: Main tree quads, then main text
+        self.render_clipped_quad_groups(
+            encoder, target, &group_ranges, load_op, frame_uniforms_offset,
+            width, height, scale, time, textures, needs_stencil,
+            |gr| gr.overlay_index.is_none(),
+        )?;
+        self.draw_clipped_text_phase(
+            &device, encoder, target, &phase_plain_groups[0], &phase_styled_groups[0],
+            &phase_vibrant_groups[0],
+            width, height, scale,
+        )?;
+
+        // Phases 1..N: Per-overlay quads, then overlay text
+        for overlay_idx in 0..num_overlays {
+            self.render_clipped_quad_groups(
+                encoder, target, &group_ranges, wgpu::LoadOp::Load, frame_uniforms_offset,
+                width, height, scale, time, textures, needs_stencil,
+                |gr| gr.overlay_index == Some(overlay_idx),
+            )?;
+            self.draw_clipped_text_phase(
+                &device, encoder, target,
+                &phase_plain_groups[1 + overlay_idx], &phase_styled_groups[1 + overlay_idx],
+                &phase_vibrant_groups[1 + overlay_idx],
+                width, height, scale,
+            )?;
+        }
+
+        // =========================================================================
+        // Alpha mask cleanup (pool reset)
+        // =========================================================================
+        if needs_alpha_mask {
+            if let Some(resources) = self.resources.as_mut() {
+                if let Some(pool) = resources.alpha_mask_pool.as_mut() {
+                    pool.reset();
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Renders a filtered subset of clipped quad groups (non-stencil, stencil, and alpha-mask).
+    ///
+    /// This is the inner rendering loop extracted from `render_clipped_quads` to support
+    /// phased rendering. The `filter` predicate selects which groups to render in this call.
+    #[allow(clippy::too_many_arguments)]
+    fn render_clipped_quad_groups(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        group_ranges: &[ClippedGroupRange],
+        load_op: wgpu::LoadOp<wgpu::Color>,
+        frame_uniforms_offset: u32,
+        width: u32,
+        height: u32,
+        scale: f32,
+        time: f32,
+        textures: Option<&crate::backend::textures::TextureManager>,
+        needs_stencil: bool,
+        filter: impl Fn(&ClippedGroupRange) -> bool,
+    ) -> Result<(), CompositorError> {
+        use crate::backend::pipelines::SdfFrameUniforms;
+
+        // Check if any filtered group needs each rendering mode
+        let has_non_stencil = group_ranges.iter().any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
+        let has_stencil_groups = needs_stencil && group_ranges.iter().any(|g| filter(g) && g.has_stencil);
+        let has_alpha_mask_groups = group_ranges.iter().any(|g| filter(g) && g.has_alpha_mask);
+
+        // --- Non-stencil groups (fast path) ---
         if has_non_stencil {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Clipped Overlay Pass"),
+                label: Some("Lumina Clipped Quad Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
@@ -2854,12 +3155,11 @@ impl Compositor {
                 occlusion_query_set: None,
             });
 
-            for gr in &group_ranges {
-                if gr.has_stencil || gr.has_alpha_mask {
+            for gr in group_ranges {
+                if !filter(gr) || gr.has_stencil || gr.has_alpha_mask {
                     continue;
                 }
 
-                // Set scissor rect if clipping is enabled
                 if let Some([x, y, w, h]) = gr.clip_rect {
                     let px = (x * scale) as u32;
                     let py = (y * scale) as u32;
@@ -2895,10 +3195,9 @@ impl Compositor {
             drop(render_pass);
         }
 
-        // =========================================================================
-        // Render groups with stencil clipping
-        // =========================================================================
-        if needs_stencil {
+        // --- Stencil-clipped groups ---
+        if has_stencil_groups {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let stencil_write = resources.sdf_stencil_write.as_ref()
                 .ok_or_else(|| CompositorError::RenderFailed("stencil write pipeline not initialized".into()))?;
             let stencil_test = resources.sdf_stencil_test.as_ref()
@@ -2906,8 +3205,8 @@ impl Compositor {
             let ds = resources.clip_stencil_buffer.as_ref()
                 .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?;
 
-            for gr in &group_ranges {
-                if !gr.has_stencil || gr.stencil_count == 0 {
+            for gr in group_ranges {
+                if !filter(gr) || !gr.has_stencil || gr.stencil_count == 0 {
                     continue;
                 }
 
@@ -2919,7 +3218,6 @@ impl Compositor {
                             view: target,
                             resolve_target: None,
                             ops: wgpu::Operations {
-                                // Don't clear color — we want to preserve what's been rendered
                                 load: wgpu::LoadOp::Load,
                                 store: wgpu::StoreOp::Store,
                             },
@@ -2938,7 +3236,6 @@ impl Compositor {
                     stencil_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
-                    // Draw all clip shapes for this group
                     stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
                 }
 
@@ -2960,7 +3257,6 @@ impl Compositor {
                         occlusion_query_set: None,
                     });
 
-                    // Apply scissor rect if present
                     if let Some([x, y, w, h]) = gr.clip_rect {
                         let px = (x * scale) as u32;
                         let py = (y * scale) as u32;
@@ -2997,14 +3293,12 @@ impl Compositor {
             }
         }
 
-        // =========================================================================
-        // Render groups with alpha masks (RTT + mask texture + masked blit)
-        // =========================================================================
-        if needs_alpha_mask {
+        // --- Alpha-masked groups (RTT + mask texture + masked blit) ---
+        if has_alpha_mask_groups {
             let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
             let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
 
-            // Lazily initialize mask write pipeline, masked blit pipeline, and target pool
+            // Lazily initialize pipelines
             if let Some(resources) = self.resources.as_mut() {
                 if resources.sdf_mask_write.is_none() {
                     resources.sdf_mask_write = Some(
@@ -3028,13 +3322,7 @@ impl Compositor {
                 }
             }
 
-            // =================================================================
-            // Phase 1: Pre-build all mask quads and accumulate instances
-            // =================================================================
-            // Must happen BEFORE any render passes because queue.write_buffer()
-            // is immediate but render passes are deferred. Writing to the same
-            // buffer offset in a loop would cause only the last write to survive.
-
+            // Pre-build mask quads
             struct AlphaMaskWork {
                 group_idx: usize,
                 mask_x: u32,
@@ -3049,7 +3337,7 @@ impl Compositor {
             let mut all_mask_instances: Vec<crate::backend::buffers::QuadInstance> = Vec::new();
 
             for (gi, gr) in group_ranges.iter().enumerate() {
-                if !gr.has_alpha_mask || gr.content_count == 0 {
+                if !filter(gr) || !gr.has_alpha_mask || gr.content_count == 0 {
                     continue;
                 }
 
@@ -3066,7 +3354,6 @@ impl Compositor {
                     continue;
                 }
 
-                // Acquire pooled textures
                 let target_idx = {
                     let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                     let pool = resources.alpha_mask_pool.as_mut()
@@ -3075,7 +3362,6 @@ impl Compositor {
                         .ok_or_else(|| CompositorError::RenderFailed("alpha mask target pool exhausted".into()))?
                 };
 
-                // Build and convert mask quad (requires &mut self for material/polygon registration)
                 let mask_quad = crate::api::Quad {
                     position: [0.0, 0.0, 0.5],
                     size: [mask_w as f32, mask_h as f32],
@@ -3107,7 +3393,7 @@ impl Compositor {
                 });
             }
 
-            // Sync all materials/polygons registered by mask quads in one batch
+            // Sync materials/polygons
             if !mask_work.is_empty() {
                 if let Some(resources) = self.resources.as_mut() {
                     let _ = resources.materials.sync(&device, &queue);
@@ -3127,7 +3413,7 @@ impl Compositor {
                 }
             }
 
-            // Single upload of all mask instances
+            // Upload mask instances
             if !all_mask_instances.is_empty() {
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 trace_quad_upload(&all_mask_instances, 1, "foreground");
@@ -3138,10 +3424,7 @@ impl Compositor {
                 );
             }
 
-            // =================================================================
-            // Phase 2: Issue render passes (all buffer writes are done)
-            // =================================================================
-
+            // Issue render passes
             for work in &mask_work {
                 let gr = &group_ranges[work.group_idx];
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -3153,7 +3436,6 @@ impl Compositor {
                 let masked_blit = resources.masked_blit.as_ref()
                     .ok_or_else(|| CompositorError::RenderFailed("masked blit pipeline not initialized".into()))?;
 
-                // --- Step 1: Render children to offscreen RGBA texture ---
                 let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
                     [work.mask_w as f32, work.mask_h as f32],
                     time,
@@ -3196,7 +3478,6 @@ impl Compositor {
                     );
                 }
 
-                // --- Step 2: Render mask shape to R8 texture ---
                 let mask_uniforms = SdfFrameUniforms::without_cursor(
                     [work.mask_w as f32, work.mask_h as f32],
                     time,
@@ -3229,7 +3510,6 @@ impl Compositor {
                     mask_pass.draw(0..6, work.mask_instance_start..work.mask_instance_start + work.mask_instance_count);
                 }
 
-                // --- Step 3: Masked blit — composite RTT × mask → main target ---
                 masked_blit.encode(
                     encoder,
                     &device,
@@ -3251,19 +3531,175 @@ impl Compositor {
                     },
                 );
             }
+        }
 
-            // Return all alpha mask targets to the pool for reuse next frame
-            if let Some(resources) = self.resources.as_mut() {
-                if let Some(pool) = resources.alpha_mask_pool.as_mut() {
-                    pool.reset();
+        Ok(())
+    }
+
+    /// Draws pre-accumulated text instances for one phase of clipped rendering.
+    ///
+    /// Text instances must already be in the GPU buffer (uploaded once for all phases).
+    /// Each phase's clip groups define scissor rects and instance ranges to draw.
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_clipped_text_phase(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        plain_groups: &[(Option<[f32; 4]>, u32, u32)],
+        styled_groups: &[(Option<[f32; 4]>, u32, u32)],
+        vibrant_groups: &[(u32, u32, crate::compositor::state::VibrantTextConfig)],
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+        let buffer_capacity = self.state.buffer_capacity;
+
+        // Draw plain text groups
+        if !plain_groups.is_empty() {
+            let text_pipeline = resources.text_pipeline.as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let glyph_atlas = resources.glyph_atlas.as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let text_instance_buffer = resources.text_instance_buffer.as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+
+            let text_uniforms = crate::TextUniforms {
+                viewport_size: [width as f32, height as f32],
+                _padding: [0.0, 0.0],
+            };
+            text_pipeline.update_uniforms(&queue, &text_uniforms);
+
+            let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
+                device, glyph_atlas.texture_view(),
+            );
+            if let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Clipped Text Phase"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+
+                render_pass.set_pipeline(text_pipeline.pipeline());
+                render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+
+                for &(clip_bounds, start, count) in plain_groups {
+                    let clamped_start = start.min(buffer_capacity as u32);
+                    let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                    if clamped_count == 0 { continue; }
+
+                    if let Some([x, y, w, h]) = clip_bounds {
+                        let px = (x * scale).round() as u32;
+                        let py = (y * scale).round() as u32;
+                        let pw = (w * scale).round() as u32;
+                        let ph = (h * scale).round() as u32;
+                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                            render_pass.set_scissor_rect(cx, cy, cw, ch);
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        render_pass.set_scissor_rect(0, 0, width, height);
+                    }
+
+                    render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
                 }
             }
         }
 
-        // Render queued text (high-level text API)
-        let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
-        let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
-        self.render_queued_text(&device, &queue, encoder, target)?;
+        // Draw styled text groups
+        if !styled_groups.is_empty() {
+            let styled_pipeline = resources.styled_text_pipeline.as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let glyph_atlas = resources.glyph_atlas.as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let styled_instance_buffer = resources.styled_text_instance_buffer.as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+
+            let text_uniforms = crate::TextUniforms {
+                viewport_size: [width as f32, height as f32],
+                _padding: [0.0, 0.0],
+            };
+            styled_pipeline.update_uniforms(&queue, &text_uniforms);
+
+            let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(
+                device, glyph_atlas.texture_view(),
+            );
+            if let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Clipped Styled Text Phase"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+
+                render_pass.set_pipeline(styled_pipeline.pipeline());
+                render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+
+                for &(clip_bounds, start, count) in styled_groups {
+                    let clamped_start = start.min(buffer_capacity as u32);
+                    let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                    if clamped_count == 0 { continue; }
+
+                    if let Some([x, y, w, h]) = clip_bounds {
+                        let px = (x * scale).round() as u32;
+                        let py = (y * scale).round() as u32;
+                        let pw = (w * scale).round() as u32;
+                        let ph = (h * scale).round() as u32;
+                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                            render_pass.set_scissor_rect(cx, cy, cw, ch);
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        render_pass.set_scissor_rect(0, 0, width, height);
+                    }
+
+                    render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                }
+            }
+        }
+
+        // Draw vibrant text groups
+        for &(start, count, ref config) in vibrant_groups {
+            if count == 0 { continue; }
+
+            // Blit current output to scene texture so the vibrant shader can sample the backdrop
+            self.blit_output_to_scene(device, &queue, encoder, target, width, height)?;
+
+            // Render vibrant text instances
+            self.render_vibrant_text_instance_range(
+                device, encoder, target, start, count, config, false, width, height,
+            )?;
+        }
 
         Ok(())
     }

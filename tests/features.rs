@@ -42,3 +42,6 @@ mod text_quad_z_ordering;
 
 #[path = "features/rtt.rs"]
 mod rtt;
+
+#[path = "features/clipped_overlay_z_order.rs"]
+mod clipped_overlay_z_order;
