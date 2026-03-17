@@ -17,7 +17,7 @@ use crate::compositor::state::{CompositorState, QueuedText};
 /// (for plain text) or `scaled_styled_text_buffer` (for styled text) based on
 /// whether a style is specified.
 #[cfg(feature = "text")]
-pub(super) fn accumulate_text_instances(
+pub(crate) fn accumulate_text_instances(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
     queue: &wgpu::Queue,
@@ -103,7 +103,7 @@ pub(super) fn accumulate_text_instances(
 /// for vibrancy effects. This function prepares those instances separately
 /// from regular text.
 #[cfg(feature = "text")]
-pub(super) fn accumulate_vibrant_text_instances(
+pub(crate) fn accumulate_vibrant_text_instances(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
     queue: &wgpu::Queue,
@@ -171,7 +171,7 @@ pub(super) fn accumulate_vibrant_text_instances(
 ///
 /// This function merges them into a single `HashMap<batch_idx, TextBatchRange>`.
 #[cfg(feature = "text")]
-pub(super) fn convert_batch_ranges(
+pub(crate) fn convert_batch_ranges(
     text_batch_ranges: &[(usize, u32, u32, u32, u32)],
     vibrant_batch_ranges: &[(usize, u32, u32, crate::compositor::state::VibrantTextConfig)],
 ) -> HashMap<usize, TextBatchRange> {

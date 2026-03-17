@@ -1874,6 +1874,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.renderer.compositor.queue_positioned_text(&text);
 
         self.clipped_groups = Some(groups);
+
+        // Render overlays as separate per-overlay clipped groups.
+        // Each overlay gets its own group with overlay_index set, so that
+        // render_clipped_quads can interleave overlay quads and text correctly
+        // (overlay backgrounds must occlude main-tree text).
+        let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
+        self.render_overlay_groups(tree, viewport_w, viewport_h);
+
         self
     }
 
@@ -2030,6 +2038,144 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.compositor.queue_positioned_text(&offset_text);
 
             // Capture cursor from overlay tree (overlays are on top, so they take priority)
+            let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
+            if overlay_cursor != crate::api::CursorStyle::Default {
+                self.platform_cursor = Some(overlay_cursor);
+            }
+        }
+    }
+
+    /// Renders overlay layers as separate [`ClippedQuadGroup`]s for the clipped path.
+    ///
+    /// Unlike [`render_overlays`] which appends to a flat `Vec<Quad>`, this method
+    /// creates one `ClippedQuadGroup` per overlay with `overlay_index` set. This
+    /// allows [`render_clipped_quads`] to interleave overlay quads and text in
+    /// per-overlay phases, ensuring overlay backgrounds occlude main-tree text.
+    #[cfg(feature = "text")]
+    fn render_overlay_groups(
+        &mut self,
+        tree: &crate::layout::ViewTree,
+        viewport_w: f32,
+        viewport_h: f32,
+    ) {
+        use crate::api::Style;
+
+        const OVERLAY_Z_OFFSET: f32 = 1000.0;
+
+        for (i, overlay) in tree.overlays().enumerate() {
+            let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
+
+            let transition = overlay.current_transition();
+            let (opacity, scale, offset_x, offset_y) =
+                transition.interpolate(overlay.animation_progress);
+            let scale_anchor = transition.scale_anchor;
+
+            if opacity < 0.001 {
+                continue;
+            }
+
+            let mut overlay_quads = Vec::new();
+
+            // 1. Backdrop quad (dim/blur)
+            if let Some(backdrop) = &overlay.backdrop {
+                let mut backdrop_style = Style::new();
+
+                if let Some(mut color) = backdrop.color {
+                    color.a *= opacity;
+                    backdrop_style = backdrop_style.background(color);
+                }
+
+                if backdrop.blur_radius > 0.0 {
+                    let blur = backdrop.blur_radius * opacity;
+                    backdrop_style = backdrop_style.backdrop(blur);
+                }
+
+                if backdrop.color.is_some() || backdrop.blur_radius > 0.0 {
+                    let backdrop_quad = Quad::new()
+                        .at(0.0, 0.0)
+                        .z(base_z)
+                        .size(viewport_w, viewport_h)
+                        .with_style(backdrop_style);
+                    overlay_quads.push(backdrop_quad);
+                }
+            }
+
+            // 2. Overlay tree content
+            let (content_quads, overlay_text) = overlay
+                .tree
+                .generate_animated_render_data(&self.renderer.interaction_state);
+
+            let overlay_bounds = overlay
+                .tree
+                .cached_bounds()
+                .unwrap_or(crate::layout::Rect::new(0.0, 0.0, viewport_w, viewport_h));
+            let anchor_x = overlay_bounds.x + overlay_bounds.width * scale_anchor[0];
+            let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
+
+            let z_offset = base_z + 1.0;
+
+            for mut quad in content_quads {
+                if (scale - 1.0).abs() > 0.001 {
+                    let dx = quad.position[0] - anchor_x;
+                    let dy = quad.position[1] - anchor_y;
+                    quad.position[0] = anchor_x + dx * scale;
+                    quad.position[1] = anchor_y + dy * scale;
+                    quad.size[0] *= scale;
+                    quad.size[1] *= scale;
+                }
+
+                quad.position[0] += offset_x;
+                quad.position[1] += offset_y;
+                quad.style.background.a *= opacity;
+                for edge in [
+                    &mut quad.style.border_top,
+                    &mut quad.style.border_right,
+                    &mut quad.style.border_bottom,
+                    &mut quad.style.border_left,
+                ] {
+                    if let Some((_, c)) = edge {
+                        c.a *= opacity;
+                    }
+                }
+                quad.position[2] += z_offset;
+                overlay_quads.push(quad);
+            }
+
+            // 3. Queue overlay text
+            let offset_text: Vec<_> = overlay_text
+                .into_iter()
+                .map(|mut t| {
+                    if (scale - 1.0).abs() > 0.001 {
+                        let dx = t.x - anchor_x;
+                        let dy = t.y - anchor_y;
+                        t.x = anchor_x + dx * scale;
+                        t.y = anchor_y + dy * scale;
+                        t.font_size *= scale;
+                        t.line_height *= scale;
+                    }
+                    t.x += offset_x;
+                    t.y += offset_y;
+                    t.color[3] *= opacity;
+                    t.z_index += z_offset;
+                    t
+                })
+                .collect();
+            self.renderer.compositor.queue_positioned_text(&offset_text);
+
+            // 4. Push as a separate clipped group
+            if !overlay_quads.is_empty() {
+                if let Some(ref mut groups) = self.clipped_groups {
+                    groups.push(crate::layout::ClippedQuadGroup {
+                        clip_rect: None,
+                        clip_shapes: Vec::new(),
+                        alpha_mask: None,
+                        quads: overlay_quads,
+                        overlay_index: Some(i),
+                    });
+                }
+            }
+
+            // Capture cursor
             let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
             if overlay_cursor != crate::api::CursorStyle::Default {
                 self.platform_cursor = Some(overlay_cursor);

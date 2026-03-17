@@ -494,6 +494,10 @@ name = "clip_shape_demo"
 path = "examples/effects/clip_shape_demo.rs"
 
 [[example]]
+name = "clipped_overlay_test"
+path = "examples/effects/clipped_overlay_test.rs"
+
+[[example]]
 name = "hdr_demo"
 path = "examples/effects/hdr_demo.rs"
 required-features = ["hdr"]

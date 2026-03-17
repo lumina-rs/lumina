@@ -947,4 +947,186 @@ impl HeadlessContext {
         self.queue.submit(std::iter::once(encoder.finish()));
         self.read_pixels()
     }
+
+    /// Renders a ViewTree using the clipped rendering path.
+    ///
+    /// Unlike [`render_view_tree`](Self::render_view_tree) which uses the flat
+    /// `render_to_view_with_rtt` / `render_with_auto_backdrop` path, this method
+    /// uses [`Compositor::render_clipped_quads`] which processes
+    /// [`ClippedQuadGroup`](crate::layout::ClippedQuadGroup)s with per-group
+    /// scissor rects and stencil clipping.
+    ///
+    /// Overlay layers are handled by generating a separate `ClippedQuadGroup` per
+    /// overlay (with `overlay_index` set), matching the pattern used by
+    /// `Renderer::Frame::render_overlay_groups`. This ensures overlay backgrounds
+    /// occlude main-tree text in the phased rendering pipeline.
+    ///
+    /// Use this method in golden tests that need to verify overlay z-ordering
+    /// through the clipped code path.
+    ///
+    /// # Arguments
+    /// * `tree` - The ViewTree to render (may contain overlay layers)
+    /// * `clear_color` - Background clear color
+    ///
+    /// # Returns
+    /// Rendered pixels as RGBA bytes.
+    #[cfg(feature = "text")]
+    pub fn render_clipped_view_tree(
+        &mut self,
+        tree: &ViewTree,
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, HeadlessError> {
+        use crate::api::{Quad, Style};
+        use crate::layout::ClippedQuadGroup;
+        use crate::Color;
+
+        const OVERLAY_Z_OFFSET: f32 = 1000.0;
+
+        let clear = Some(Color::linear(
+            clear_color.r as f32,
+            clear_color.g as f32,
+            clear_color.b as f32,
+            clear_color.a as f32,
+        ));
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Headless Clipped ViewTree Render Encoder"),
+        });
+
+        // 1. Generate clipped quad groups from the main tree
+        let mut groups = tree.generate_animated_clipped_quads(&self.interaction_state, 0.0);
+
+        // 2. Generate clipped positioned text from the main tree and queue it
+        let text = tree.generate_clipped_positioned_text(None, 0.0);
+        self.compositor.queue_positioned_text(&text);
+
+        // 3. Handle overlay layers (same pattern as render_overlay_groups in renderer.rs)
+        let viewport_w = self.width as f32;
+        let viewport_h = self.height as f32;
+
+        for (i, overlay) in tree.overlays().enumerate() {
+            let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
+
+            let transition = overlay.current_transition();
+            let (opacity, scale, offset_x, offset_y) =
+                transition.interpolate(overlay.animation_progress);
+            let scale_anchor = transition.scale_anchor;
+
+            if opacity < 0.001 {
+                continue;
+            }
+
+            let mut overlay_quads: Vec<Quad> = Vec::new();
+
+            // 3a. Backdrop quad (dim/blur)
+            if let Some(backdrop) = &overlay.backdrop {
+                let mut backdrop_style = Style::new();
+
+                if let Some(mut color) = backdrop.color {
+                    color.a *= opacity;
+                    backdrop_style = backdrop_style.background(color);
+                }
+
+                if backdrop.blur_radius > 0.0 {
+                    let blur = backdrop.blur_radius * opacity;
+                    backdrop_style = backdrop_style.backdrop(blur);
+                }
+
+                if backdrop.color.is_some() || backdrop.blur_radius > 0.0 {
+                    let backdrop_quad = Quad::new()
+                        .at(0.0, 0.0)
+                        .z(base_z)
+                        .size(viewport_w, viewport_h)
+                        .with_style(backdrop_style);
+                    overlay_quads.push(backdrop_quad);
+                }
+            }
+
+            // 3b. Overlay tree content
+            let (content_quads, overlay_text) = overlay
+                .tree
+                .generate_animated_render_data(&self.interaction_state);
+
+            let overlay_bounds = overlay
+                .tree
+                .cached_bounds()
+                .unwrap_or(Rect::new(0.0, 0.0, viewport_w, viewport_h));
+            let anchor_x = overlay_bounds.x + overlay_bounds.width * scale_anchor[0];
+            let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
+
+            let z_offset = base_z + 1.0;
+
+            for mut quad in content_quads {
+                if (scale - 1.0).abs() > 0.001 {
+                    let dx = quad.position[0] - anchor_x;
+                    let dy = quad.position[1] - anchor_y;
+                    quad.position[0] = anchor_x + dx * scale;
+                    quad.position[1] = anchor_y + dy * scale;
+                    quad.size[0] *= scale;
+                    quad.size[1] *= scale;
+                }
+
+                quad.position[0] += offset_x;
+                quad.position[1] += offset_y;
+                quad.style.background.a *= opacity;
+                for edge in [
+                    &mut quad.style.border_top,
+                    &mut quad.style.border_right,
+                    &mut quad.style.border_bottom,
+                    &mut quad.style.border_left,
+                ] {
+                    if let Some((_, c)) = edge {
+                        c.a *= opacity;
+                    }
+                }
+                quad.position[2] += z_offset;
+                overlay_quads.push(quad);
+            }
+
+            // 3c. Queue overlay text with transforms applied
+            let offset_text: Vec<_> = overlay_text
+                .into_iter()
+                .map(|mut t| {
+                    if (scale - 1.0).abs() > 0.001 {
+                        let dx = t.x - anchor_x;
+                        let dy = t.y - anchor_y;
+                        t.x = anchor_x + dx * scale;
+                        t.y = anchor_y + dy * scale;
+                        t.font_size *= scale;
+                        t.line_height *= scale;
+                    }
+                    t.x += offset_x;
+                    t.y += offset_y;
+                    t.color[3] *= opacity;
+                    t.z_index += z_offset;
+                    t
+                })
+                .collect();
+            self.compositor.queue_positioned_text(&offset_text);
+
+            // 3d. Push overlay as a separate clipped group
+            if !overlay_quads.is_empty() {
+                groups.push(ClippedQuadGroup {
+                    clip_rect: None,
+                    clip_shapes: Vec::new(),
+                    alpha_mask: None,
+                    quads: overlay_quads,
+                    overlay_index: Some(i),
+                });
+            }
+        }
+
+        // 4. Render all clipped groups
+        self.compositor.render_clipped_quads(
+            &mut encoder,
+            &self.render_target.view,
+            &groups,
+            clear,
+            0.0,
+            Some(&self.textures),
+        )?;
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.read_pixels()
+    }
 }

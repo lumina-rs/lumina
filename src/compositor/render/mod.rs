@@ -5,7 +5,7 @@
 //! `render_with_backdrop_regions`).
 
 #[cfg(feature = "text")]
-mod text_helpers;
+pub(crate) mod text_helpers;
 
 mod composite;
 mod plan;
