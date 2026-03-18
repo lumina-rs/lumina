@@ -440,6 +440,57 @@ impl ViewTree {
         Ok(())
     }
 
+    /// Applies value spring overrides to Taffy node styles before layout.
+    ///
+    /// Walks the view tree looking for views with `value_style` containing
+    /// layout properties (e.g., `width_percent`). For each, computes the
+    /// interpolated style using the value spring position and updates the
+    /// corresponding Taffy node.
+    ///
+    /// Call this after initial layout (which builds Taffy nodes) and before
+    /// a re-layout pass. Returns `true` if any overrides were applied,
+    /// indicating that layout should be re-run.
+    pub fn apply_value_overrides_to_layout(
+        &mut self,
+        state: &super::InteractionContext,
+    ) -> bool {
+        let mut any_applied = false;
+        Self::apply_value_overrides_recursive(
+            &self.root,
+            state,
+            &self.view_to_node,
+            &mut self.layout,
+            &mut any_applied,
+        );
+        any_applied
+    }
+
+    fn apply_value_overrides_recursive(
+        view: &View,
+        state: &super::InteractionContext,
+        view_to_node: &std::collections::HashMap<crate::api::ViewId, taffy::NodeId>,
+        layout: &mut super::taffy_layout::Layout,
+        any_applied: &mut bool,
+    ) {
+        if let Some(interactive) = &view.interactive
+            && let Some(value_override) = &interactive.value
+            && value_override.width_percent.is_some()
+            && let Some(key) = view.get_key()
+            && let Some(anim) = state.get_animation(key)
+            && let Some(&node) = view_to_node.get(&view.id())
+        {
+            let effective = view.style.apply_override(value_override, anim.value.position());
+            let taffy_style = super::style_convert::convert_style_to_taffy(&effective);
+            if layout.set_style(node, taffy_style).is_ok() {
+                *any_applied = true;
+            }
+        }
+
+        for child in &view.children {
+            Self::apply_value_overrides_recursive(child, state, view_to_node, layout, any_applied);
+        }
+    }
+
     /// Computes layout with text measurement support.
     ///
     /// This method extends [`compute_layout`](Self::compute_layout) by measuring
@@ -1682,6 +1733,11 @@ impl ViewTree {
             && let Some(key) = view.get_key()
             && let Some(anim_state) = state.get_animation(key)
         {
+            // Apply value-driven override first (lowest precedence)
+            if let Some(value_override) = &interactive.value {
+                style = style.apply_override(value_override, anim_state.value.position());
+            }
+
             // Apply in precedence order (later overrides earlier)
             // The order matches CSS specificity: more specific states win
             if let Some(selected) = &interactive.selected {

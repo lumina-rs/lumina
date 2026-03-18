@@ -97,14 +97,22 @@ impl Spring {
         let critical_damping = 2.0 * self.stiffness.sqrt();
         let damping_force = critical_damping * self.damping;
 
-        // Spring force: F = -kx - cv
-        let spring_force = delta * self.stiffness;
-        let damping = self.velocity * damping_force;
-        let acceleration = spring_force - damping;
+        // Sub-step to maintain stability with large dt or high stiffness
+        let max_dt = 1.0 / (self.stiffness.sqrt() + damping_force * 0.5).max(1.0);
+        let steps = ((dt / max_dt).ceil() as usize).max(1);
+        let sub_dt = dt / steps as f32;
 
-        // Semi-implicit Euler integration
-        self.velocity += acceleration * dt;
-        self.current += self.velocity * dt;
+        for _ in 0..steps {
+            let d = self.target - self.current;
+            if d.length() < 0.01 && self.velocity.length() < 0.01 {
+                self.current = self.target;
+                self.velocity = Vec2::ZERO;
+                return false;
+            }
+            let a = d * self.stiffness - self.velocity * damping_force;
+            self.velocity += a * sub_dt;
+            self.current += self.velocity * sub_dt;
+        }
 
         // Guard against numerical instability (NaN/infinity from extreme inputs)
         if !self.current.x.is_finite()
@@ -195,16 +203,32 @@ pub fn spring_step(
     let damping_term = velocity * damping_force;
     let acceleration = spring_force - damping_term;
 
-    // Semi-implicit Euler integration
-    let new_velocity = velocity + acceleration * dt;
-    let new_position = current + new_velocity * dt;
+    // Sub-step to maintain stability with large dt or high stiffness.
+    // Semi-implicit Euler is stable when dt < 2/sqrt(stiffness). We use
+    // a conservative limit and subdivide into smaller steps as needed.
+    let max_dt = 1.0 / (stiffness.sqrt() + damping_force * 0.5).max(1.0);
+    let steps = ((dt / max_dt).ceil() as usize).max(1);
+    let sub_dt = dt / steps as f32;
+
+    let mut pos = current;
+    let mut vel = velocity;
+
+    for _ in 0..steps {
+        let d = target - pos;
+        if d.abs() < 0.001 && vel.abs() < 0.001 {
+            return (target, 0.0);
+        }
+        let a = d * stiffness - vel * damping_force;
+        vel += a * sub_dt;
+        pos += vel * sub_dt;
+    }
 
     // Guard against numerical instability (NaN/infinity from extreme inputs)
-    if !new_position.is_finite() || !new_velocity.is_finite() {
+    if !pos.is_finite() || !vel.is_finite() {
         return (target, 0.0);
     }
 
-    (new_position, new_velocity)
+    (pos, vel)
 }
 
 /// A 1D damped spring for smooth, interruptible scalar animations.
@@ -367,17 +391,24 @@ mod proptests {
 
         #[test]
         fn spring_step_converges_to_target(
-            stiffness in 50.0_f32..500.0,
+            stiffness in 50.0_f32..1000.0,
             damping in 0.5_f32..2.0,
         ) {
-            let mut pos = 0.0_f32;
-            let mut vel = 0.0_f32;
             let target = 100.0;
-            // Simulate 5 seconds at 60fps — should always converge
-            for _ in 0..300 {
-                (pos, vel) = spring_step(pos, vel, target, stiffness, damping, 1.0 / 60.0);
+            // Must converge at multiple framerates (5 seconds simulated)
+            for fps in [20.0_f32, 30.0, 60.0, 120.0, 240.0] {
+                let dt = 1.0 / fps;
+                let frames = (5.0 * fps) as usize;
+                let mut pos = 0.0_f32;
+                let mut vel = 0.0_f32;
+                for _ in 0..frames {
+                    (pos, vel) = spring_step(pos, vel, target, stiffness, damping, dt);
+                }
+                prop_assert!(
+                    (pos - target).abs() < 1.0,
+                    "spring did not converge at {fps}fps: pos={pos}, target={target}, stiffness={stiffness}, damping={damping}"
+                );
             }
-            prop_assert!((pos - target).abs() < 1.0, "spring did not converge: pos={}, target={}", pos, target);
         }
 
         #[test]

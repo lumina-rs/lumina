@@ -55,6 +55,12 @@ pub struct ViewAnimationState {
     pub pressed: Spring1D,
     /// Progress toward disabled state.
     pub disabled: Spring1D,
+    /// Generic animated value (0.0–1.0) for continuous-range animations.
+    ///
+    /// Unlike the other springs which target 0.0 or 1.0 based on boolean state,
+    /// this spring can target any value in [0, 1]. Used for widgets like
+    /// progress bars where the visual state is a continuous range.
+    pub value: Spring1D,
 }
 
 impl ViewAnimationState {
@@ -68,6 +74,7 @@ impl ViewAnimationState {
         selected_t: Transition,
         pressed_t: Transition,
         disabled_t: Transition,
+        value_t: Transition,
     ) -> Self {
         Self {
             hover: Spring1D::new(0.0).configure(hover_t.stiffness, hover_t.damping),
@@ -75,12 +82,13 @@ impl ViewAnimationState {
             selected: Spring1D::new(0.0).configure(selected_t.stiffness, selected_t.damping),
             pressed: Spring1D::new(0.0).configure(pressed_t.stiffness, pressed_t.damping),
             disabled: Spring1D::new(0.0).configure(disabled_t.stiffness, disabled_t.damping),
+            value: Spring1D::new(0.0).configure(value_t.stiffness, value_t.damping),
         }
     }
 
     /// Creates animation state with uniform transition for all states.
     pub fn uniform(transition: Transition) -> Self {
-        Self::new(transition, transition, transition, transition, transition)
+        Self::new(transition, transition, transition, transition, transition, transition)
     }
 
     /// Updates all springs with the given delta time.
@@ -94,7 +102,8 @@ impl ViewAnimationState {
         let s = self.selected.update(dt);
         let p = self.pressed.update(dt);
         let d = self.disabled.update(dt);
-        h || f || s || p || d
+        let v = self.value.update(dt);
+        h || f || s || p || d || v
     }
 
     /// Sets target values based on current view state.
@@ -123,6 +132,7 @@ impl ViewAnimationState {
             || self.selected.is_animating()
             || self.pressed.is_animating()
             || self.disabled.is_animating()
+            || self.value.is_animating()
     }
 
     /// Immediately snaps all springs to their targets without animation.
@@ -132,6 +142,7 @@ impl ViewAnimationState {
         self.selected.snap_to_target();
         self.pressed.snap_to_target();
         self.disabled.snap_to_target();
+        self.value.snap_to_target();
     }
 }
 
@@ -219,6 +230,7 @@ mod tests {
             Transition::BOUNCY,  // ~300ms response
             Transition::INSTANT, // ~50ms response
             Transition::GENTLE,  // ~400ms response
+            Transition::SMOOTH,  // value spring
         );
 
         assert_eq!(state.hover.stiffness, 630.0);

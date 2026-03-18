@@ -13,7 +13,7 @@
 //! UPDATE_GOLDEN=1 cargo test --features testing --test visual animations -- --ignored
 //! ```
 
-use lumina::api::{Color, Quad, Style, StyleOverride, Transition, View};
+use lumina::api::{Color, ContinuousAnimation, Quad, Style, StyleOverride, Transition, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::math::{Spring1D, KeyframeAnimation, RepeatMode, TimingFunction};
 use lumina::testing::CompositorTestHarness;
@@ -391,6 +391,218 @@ fn golden_spring_interrupt() {
                 &pixels,
             )
             .expect("Golden comparison failed");
+
+        assert!(
+            result.matches,
+            "Frame {frame}: {:.2}% different",
+            result.diff_percentage()
+        );
+    }
+}
+
+// ============================================================================
+// ContinuousAnimation::Rotate
+// ============================================================================
+
+/// Golden test: ContinuousAnimation::Rotate on a view.
+///
+/// A rounded-rect view with asymmetric corners rotates at 1 rev/sec.
+/// Each frame advances time, verifying the rotation angle is correctly
+/// applied during animated quad generation.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_continuous_rotate() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
+        .expect("Failed to create harness");
+
+    let dt = 1.0 / FPS;
+    let mut ctx = InteractionContext::new();
+
+    for frame in 0..FRAME_COUNT {
+        let time = (frame + 1) as f32 * dt;
+        ctx.set_time(time);
+
+        let view = View::new()
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(200.0)
+                    .background(Color::srgb(0.95, 0.95, 0.97))
+                    .center(),
+            )
+            .child(
+                View::new()
+                    .style(
+                        Style::new()
+                            .size(80.0, 80.0)
+                            .background(Color::srgb(0.2, 0.5, 1.0))
+                            .corner_radii([4.0, 4.0, 4.0, 30.0]),
+                    )
+                    .animate(ContinuousAnimation::Rotate(1.0)),
+            );
+
+        let mut tree = ViewTree::new(view).expect("Failed to create ViewTree");
+        tree.compute_layout(200.0, 200.0).expect("Layout failed");
+
+        let quads = tree.generate_animated_quads(&ctx);
+        let result = harness
+            .render_quads_and_compare(
+                &format!("animations/continuous_rotate_{frame:02}"),
+                &quads,
+                wgpu::Color::WHITE,
+            )
+            .expect("Render failed");
+
+        assert!(
+            result.matches,
+            "Frame {frame}: {:.2}% different",
+            result.diff_percentage()
+        );
+    }
+}
+
+// ============================================================================
+// ContinuousAnimation::Pulse
+// ============================================================================
+
+/// Golden test: ContinuousAnimation::Pulse on a dot.
+///
+/// A green dot pulses opacity between 0.2 and 1.0 at 2 Hz.
+/// Each frame advances time, verifying smooth opacity oscillation.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_continuous_pulse() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(100, 100))
+        .expect("Failed to create harness");
+
+    let dt = 1.0 / FPS;
+    let mut ctx = InteractionContext::new();
+
+    for frame in 0..FRAME_COUNT {
+        let time = (frame + 1) as f32 * dt;
+        ctx.set_time(time);
+
+        let view = View::new()
+            .style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::srgb(0.95, 0.95, 0.97))
+                    .center(),
+            )
+            .child(
+                View::new()
+                    .style(
+                        Style::new()
+                            .size(40.0, 40.0)
+                            .background(Color::srgb(0.2, 0.8, 0.3))
+                            .corner_radius(20.0),
+                    )
+                    .animate(ContinuousAnimation::Pulse {
+                        frequency: 2.0,
+                        min: 0.2,
+                        max: 1.0,
+                    }),
+            );
+
+        let mut tree = ViewTree::new(view).expect("Failed to create ViewTree");
+        tree.compute_layout(100.0, 100.0).expect("Layout failed");
+
+        let quads = tree.generate_animated_quads(&ctx);
+        let result = harness
+            .render_quads_and_compare(
+                &format!("animations/continuous_pulse_{frame:02}"),
+                &quads,
+                wgpu::Color::WHITE,
+            )
+            .expect("Render failed");
+
+        assert!(
+            result.matches,
+            "Frame {frame}: {:.2}% different",
+            result.diff_percentage()
+        );
+    }
+}
+
+// ============================================================================
+// Value spring (animated width via value_style)
+// ============================================================================
+
+/// Golden test: value spring animating width_percent via value_style.
+///
+/// A fill bar starts at 20% width and springs toward 80%. Each frame
+/// captures the interpolated width, verifying the value spring integration
+/// with StyleOverride::width_percent.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_value_spring_width() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 60))
+        .expect("Failed to create harness");
+
+    let dt = 1.0 / FPS;
+    let mut ctx = InteractionContext::new();
+
+    // Set initial value (will be snapped on init)
+    ctx.set_value("fill", 0.2);
+
+    let fill = View::new()
+        .key("fill")
+        .style(
+            Style::new()
+                .width_percent(0.0)
+                .height_percent(100.0)
+                .background(Color::srgb(0.2, 0.6, 1.0))
+                .corner_radius(4.0),
+        )
+        .value_style(StyleOverride::new().width_percent(100.0))
+        .value_transition(Transition::SMOOTH);
+
+    let track = View::new()
+        .style(
+            Style::new()
+                .width(260.0)
+                .height(12.0)
+                .background(Color::srgb(0.9, 0.9, 0.9))
+                .corner_radius(4.0),
+        )
+        .child(fill);
+
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(60.0)
+                .background(Color::WHITE)
+                .center(),
+        )
+        .child(track);
+
+    let mut tree = ViewTree::new(root).expect("Failed to create ViewTree");
+    tree.compute_layout(300.0, 60.0).expect("Layout failed");
+
+    // Initialize animations — snaps value spring to 0.2
+    ctx.init_animations_from_tree(&tree, Transition::SMOOTH);
+
+    // Change target to 0.8 — spring will animate from 0.2 toward 0.8
+    ctx.set_value("fill", 0.8);
+
+    for frame in 0..FRAME_COUNT {
+        ctx.update_animations(dt);
+
+        // Apply value spring to Taffy nodes and re-layout
+        if tree.apply_value_overrides_to_layout(&ctx) {
+            tree.compute_layout(300.0, 60.0).expect("Re-layout failed");
+        }
+
+        let quads = tree.generate_animated_quads(&ctx);
+        let result = harness
+            .render_quads_and_compare(
+                &format!("animations/value_spring_width_{frame:02}"),
+                &quads,
+                wgpu::Color::WHITE,
+            )
+            .expect("Render failed");
 
         assert!(
             result.matches,

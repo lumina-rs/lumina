@@ -88,6 +88,14 @@ pub struct StyleOverride {
     /// When the interpolated blur is > 0, backdrop is automatically enabled.
     pub backdrop_blur: Option<f32>,
 
+    // === Layout Properties ===
+
+    /// Width as percentage of parent.
+    ///
+    /// Unlike visual properties, layout overrides must be applied before
+    /// layout runs. The renderer handles this automatically for `value_style`.
+    pub width_percent: Option<f32>,
+
     // === Outline (Focus Ring) Properties ===
 
     /// Outline width in pixels (for focus rings).
@@ -119,6 +127,7 @@ impl StyleOverride {
             saturation: None,
             opacity: None,
             backdrop_blur: None,
+            width_percent: None,
             outline_width: None,
             outline_color: None,
             outline_offset: None,
@@ -339,6 +348,13 @@ impl StyleOverride {
         self
     }
 
+    /// Sets the width as percentage of parent.
+    #[inline]
+    pub const fn width_percent(mut self, percent: f32) -> Self {
+        self.width_percent = Some(percent);
+        self
+    }
+
     /// Sets the outline width override.
     #[inline]
     pub const fn outline_width(mut self, width: f32) -> Self {
@@ -379,6 +395,7 @@ impl StyleOverride {
             && self.saturation.is_none()
             && self.opacity.is_none()
             && self.backdrop_blur.is_none()
+            && self.width_percent.is_none()
             && self.outline_width.is_none()
             && self.outline_color.is_none()
             && self.outline_offset.is_none()

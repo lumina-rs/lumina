@@ -123,6 +123,14 @@ pub struct InteractiveStyles {
     /// Override transition for disabled state (None = use default).
     pub disabled_transition: Option<Transition>,
 
+    /// Style override interpolated by the generic animated value (0.0–1.0).
+    ///
+    /// Used for continuous-range widgets like progress bars where the visual
+    /// state is a proportion, not a binary on/off.
+    pub value: Option<StyleOverride>,
+    /// Override transition for the value spring (None = use default).
+    pub value_transition: Option<Transition>,
+
     /// Additional keys to mark as pressed when this view is pressed.
     ///
     /// This enables compound widgets (e.g., sliders) where a container owns
@@ -1635,6 +1643,40 @@ impl View {
     #[inline]
     pub fn disabled_transition(mut self, transition: Transition) -> Self {
         self.ensure_interactive().disabled_transition = Some(transition);
+        self
+    }
+
+    /// Sets the style override driven by an animated value (0.0–1.0).
+    ///
+    /// The value spring target is set via
+    /// [`InteractionContext::set_value()`](crate::layout::InteractionContext::set_value).
+    /// The override is interpolated at `t = value_spring.position()`.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Progress bar fill: full-width in layout, scaled by value spring.
+    /// // scaleX=0 at spring=0, scaleX=1 at spring=1. transform_origin at
+    /// // the left edge so the fill grows left-to-right.
+    /// View::new()
+    ///     .key("progress-fill")
+    ///     .style(Style::new()
+    ///         .width_percent(100.0).height_percent(100.0)
+    ///         .scale_3d(0.0, 1.0, 1.0)
+    ///         .transform_origin(0.0, 0.5))
+    ///     .value_style(StyleOverride::new().scale_3d(1.0, 1.0, 1.0))
+    ///     .value_transition(Transition::SMOOTH)
+    /// ```
+    #[inline]
+    pub fn value_style(mut self, style: StyleOverride) -> Self {
+        self.ensure_interactive().value = Some(style);
+        self
+    }
+
+    /// Sets the transition for the value spring (overrides default).
+    #[inline]
+    pub fn value_transition(mut self, transition: Transition) -> Self {
+        self.ensure_interactive().value_transition = Some(transition);
         self
     }
 

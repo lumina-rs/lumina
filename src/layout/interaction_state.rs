@@ -103,6 +103,10 @@ pub struct InteractionContext {
     /// When set, this takes precedence over the view's cursor style.
     cursor_override: Option<crate::api::CursorStyle>,
 
+    /// Animated value targets for views with value-based animations.
+    /// Keyed by stable view key. Values are arbitrary f32 (typically 0.0–1.0).
+    values: HashMap<Cow<'static, str>, f32>,
+
     /// Current frame time in seconds, set before quad generation.
     /// Used by [`ContinuousAnimation`](crate::api::view::ContinuousAnimation) evaluation.
     time: f32,
@@ -135,6 +139,7 @@ impl InteractionContext {
             timers: TimerManager::new(),
             drag_over: None,
             cursor_override: None,
+            values: HashMap::new(),
             time: 0.0,
         }
     }
@@ -335,6 +340,22 @@ impl InteractionContext {
     }
 
     // =========================================================================
+    // Animated Value
+    // =========================================================================
+
+    /// Sets an animated value target for a view.
+    ///
+    /// The value spring will smoothly animate toward `target` using the
+    /// transition configured via `View::value_transition()`. Used for
+    /// continuous-range widgets like progress bars.
+    ///
+    /// Typically called from a `register_post_build` callback to sync
+    /// a signal value with the animation system each frame.
+    pub fn set_value(&mut self, key: impl Into<Cow<'static, str>>, target: f32) {
+        self.values.insert(key.into(), target);
+    }
+
+    // =========================================================================
     // Selected State
     // =========================================================================
 
@@ -463,6 +484,11 @@ impl InteractionContext {
 
             anim.set_targets(is_hovered, is_focused, is_selected, is_pressed, is_disabled);
 
+            // Set value spring target (not part of set_targets — managed externally)
+            if let Some(&target) = self.values.get(key) {
+                anim.value.set_target(target);
+            }
+
             if anim.update(dt) {
                 any_animating = true;
             }
@@ -491,19 +517,33 @@ impl InteractionContext {
     /// This walks the tree and creates animation state for any view that has
     /// hover, focused, selected, pressed, or disabled style overrides.
     pub fn init_animations_from_tree(&mut self, tree: &ViewTree, default_transition: Transition) {
+        // Collect new entries first to avoid borrowing conflicts with self.values
+        let mut new_entries: Vec<(Cow<'static, str>, ViewAnimationState)> = Vec::new();
+
         tree.for_each_view(|view| {
             if let (Some(key), Some(interactive)) = (view.get_key(), view.interactive_styles()) {
-                self.animations.entry(Cow::Owned(key.to_owned())).or_insert_with(|| {
-                    ViewAnimationState::new(
+                let key_cow: Cow<'static, str> = Cow::Owned(key.to_owned());
+                if !self.animations.contains_key(&key_cow) {
+                    new_entries.push((key_cow, ViewAnimationState::new(
                         interactive.hover_transition.unwrap_or(default_transition),
                         interactive.focused_transition.unwrap_or(default_transition),
                         interactive.selected_transition.unwrap_or(default_transition),
                         interactive.pressed_transition.unwrap_or(default_transition),
                         interactive.disabled_transition.unwrap_or(default_transition),
-                    )
-                });
+                        interactive.value_transition.unwrap_or(default_transition),
+                    )));
+                }
             }
         });
+
+        // Insert new entries, snapping value springs to pre-set targets
+        for (key, mut anim) in new_entries {
+            if let Some(&target) = self.values.get(&key) {
+                anim.value.set_target(target);
+                anim.value.snap_to_target();
+            }
+            self.animations.insert(key, anim);
+        }
     }
 
     // =========================================================================

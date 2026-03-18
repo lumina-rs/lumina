@@ -3719,3 +3719,98 @@ mod drag_drop_tests {
         assert_eq!(tree.drag_phase(), DragState::Idle);
     }
 }
+
+// === Value Spring Layout Override Tests ===
+
+#[test]
+fn value_spring_width_animates_layout() {
+    use crate::api::{StyleOverride, Transition};
+
+    // Build a track (200px wide) with a fill child using value_style
+    let fill = View::new()
+        .key("fill")
+        .style(Style::new().width_percent(0.0).height_percent(100.0).background(Color::RED))
+        .value_style(StyleOverride::new().width_percent(100.0))
+        .value_transition(Transition::SMOOTH);
+
+    let track = View::new()
+        .style(Style::new().width(200.0).height(20.0))
+        .child(fill);
+
+    let mut tree = ViewTree::new(track).expect("tree");
+    tree.compute_layout(200.0, 20.0).expect("layout");
+
+    let mut ctx = InteractionContext::new();
+    ctx.set_value("fill", 0.5);
+    ctx.init_animations_from_tree(&tree, Transition::SMOOTH);
+
+    // Value spring should be snapped to 0.5 (initial)
+    let anim = ctx.get_animation("fill").expect("animation should exist");
+    assert_eq!(anim.value.position(), 0.5, "spring should snap to initial value");
+
+    // Apply override and re-layout
+    assert!(tree.apply_value_overrides_to_layout(&ctx));
+    tree.compute_layout(200.0, 20.0).expect("relayout");
+
+    // Fill should be 50% of 200px = 100px
+    let fill_id = tree.find_view_by_key("fill").expect("fill view");
+    let fill_node = tree.get_node_for_view(fill_id).expect("fill node");
+    let fill_layout = tree.get_layout(fill_node).expect("fill layout");
+    let width_50 = fill_layout.size.width;
+    assert!(
+        (width_50 - 100.0).abs() < 1.0,
+        "fill should be ~100px at value=0.5, got {width_50}"
+    );
+
+    // Change target to 0.8 and tick
+    ctx.set_value("fill", 0.8);
+    ctx.update_animations(1.0 / 60.0);
+
+    let anim = ctx.get_animation("fill").unwrap();
+    let pos = anim.value.position();
+    assert!(pos > 0.5, "spring should have moved toward 0.8, got {pos}");
+    assert!(pos < 0.81, "spring should not have overshot 0.8, got {pos}");
+
+    // Apply and relayout again
+    assert!(tree.apply_value_overrides_to_layout(&ctx));
+    tree.compute_layout(200.0, 20.0).expect("relayout 2");
+
+    let fill_layout = tree.get_layout(fill_node).expect("fill layout 2");
+    let width_after = fill_layout.size.width;
+    assert!(
+        width_after > width_50,
+        "fill should have grown: was {width_50}, now {width_after}"
+    );
+
+    // Run 10 more frames, width should keep growing toward 160px (80%)
+    let mut prev_width = width_after;
+    for i in 0..10 {
+        ctx.update_animations(1.0 / 60.0);
+        assert!(tree.apply_value_overrides_to_layout(&ctx));
+        tree.compute_layout(200.0, 20.0).expect("relayout");
+
+        let fill_layout = tree.get_layout(fill_node).expect("fill layout");
+        let w = fill_layout.size.width;
+        assert!(
+            w >= prev_width - 0.01,
+            "frame {i}: width should not decrease: was {prev_width}, now {w}"
+        );
+        prev_width = w;
+    }
+
+    assert!(
+        prev_width > 150.0,
+        "fill should be near 160px (80%) after 10 frames, got {prev_width}"
+    );
+
+    // Also verify quads reflect the layout
+    let quads = tree.generate_animated_quads(&ctx);
+    let fill_quad = quads.iter().find(|q| {
+        (q.size[0] - prev_width).abs() < 1.0 && q.size[1] > 0.0
+    });
+    assert!(
+        fill_quad.is_some(),
+        "should find a quad with width ~{prev_width}, got widths: {:?}",
+        quads.iter().map(|q| q.size[0]).collect::<Vec<_>>()
+    );
+}

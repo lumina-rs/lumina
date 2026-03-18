@@ -1238,6 +1238,13 @@ impl<'window> Renderer<'window> {
                 .init_animations_from_tree(&overlay.tree, crate::Transition::SMOOTH);
         }
 
+        // Apply value spring overrides to layout properties (e.g., width_percent)
+        // and re-layout if any were applied. This is the pre-layout pass that
+        // ensures animated layout properties affect Taffy node dimensions.
+        if tree.apply_value_overrides_to_layout(&self.interaction_state) {
+            tree.compute_layout(width, height)?;
+        }
+
         Ok(())
     }
 
