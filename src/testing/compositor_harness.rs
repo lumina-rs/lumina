@@ -450,6 +450,7 @@ impl CompositorTestHarness {
                 textures: None,
                 cursor: None,
                 rtt_composites: None,
+                foreign_composites: None,
             },
         )?;
 

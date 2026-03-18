@@ -1845,8 +1845,8 @@ impl Compositor {
                             text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
                         }
                     }
-                    RenderBatch::TextureQuad { .. } => {
-                        // TextureQuad has no text to accumulate - rendered via blit in the render loop
+                    RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {
+                        // Texture quads have no text to accumulate - rendered via blit in the render loop
                     }
                     RenderBatch::VibrantText(text_items) => {
                         let vibrant_start = self.state.scaled_vibrant_text_buffer.len() as u32;
@@ -2095,6 +2095,25 @@ impl Compositor {
                         } else {
                             tracing::warn!(target_index, "TextureQuad references invalid target_index");
                         }
+                    }
+                    RenderBatch::ForeignTextureQuad { view, dest_rect, opacity, .. } => {
+                        // Blit foreign texture to output at its z-position
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        resources.blit_pipeline.encode_positioned(
+                            encoder,
+                            &device,
+                            &crate::backend::pipelines::BlitPositionedParams {
+                                source: view,
+                                target,
+                                source_rect: [0.0, 0.0, 1.0, 1.0],
+                                dest_rect: *dest_rect,
+                                viewport_size: [width as f32, height as f32],
+                                opacity: *opacity,
+                                corner_radii: [0.0; 4],
+                                clear: first_batch,
+                            },
+                        );
+                        first_batch = false;
                     }
                 }
             }
@@ -2491,6 +2510,60 @@ impl Compositor {
                 viewport_height: height,
             },
         );
+
+        Ok(())
+    }
+
+    /// Composites foreign textures into the output.
+    ///
+    /// For each foreign texture with a destination rectangle, encodes a
+    /// positioned blit from the foreign texture to the output view.
+    /// Foreign textures are blitted in z-index order.
+    ///
+    /// This is called automatically by `Frame::present()` for `Renderer` users.
+    /// Compositor-level users (game engines, OS shells) can call this directly.
+    pub fn composite_foreign_textures(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        mut composites: Vec<crate::api::ForeignComposite>,
+        viewport_size: [f32; 2],
+    ) -> Result<(), CompositorError> {
+        use crate::backend::pipelines::BlitPositionedParams;
+
+        if composites.is_empty() {
+            return Ok(());
+        }
+
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        // Sort by z-index so they layer correctly
+        composites.sort_by(|a, b| {
+            a.z_index
+                .partial_cmp(&b.z_index)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        for composite in &composites {
+            resources.blit_pipeline.encode_positioned(
+                encoder,
+                device,
+                &BlitPositionedParams {
+                    source: &composite.view,
+                    target: output,
+                    source_rect: [0.0, 0.0, 1.0, 1.0], // Full source texture
+                    dest_rect: composite.dest_rect,
+                    viewport_size,
+                    opacity: composite.opacity,
+                    corner_radii: [0.0; 4],
+                    clear: false, // Load existing content
+                },
+            );
+        }
 
         Ok(())
     }
@@ -4477,9 +4550,10 @@ impl Compositor {
                     // Vibrant text not supported in RTT - would need scene texture
                     tracing::debug!("VibrantText batch skipped in RTT render");
                 }
-                crate::compositor::state::RenderBatch::TextureQuad { .. } => {
-                    // Nested TextureQuad not supported in RTT
-                    tracing::debug!("Nested TextureQuad skipped in RTT render");
+                crate::compositor::state::RenderBatch::TextureQuad { .. }
+                | crate::compositor::state::RenderBatch::ForeignTextureQuad { .. } => {
+                    // Nested texture quads not supported in RTT
+                    tracing::debug!("Nested texture quad skipped in RTT render");
                 }
             }
         }
@@ -4664,7 +4738,7 @@ impl Compositor {
                     self.render_rtt_text_batch(encoder, target_index, texts, width, height, is_first, render_data.max_z)?;
                     is_first = false;
                 }
-                RenderBatch::VibrantText(_) | RenderBatch::TextureQuad { .. } => {
+                RenderBatch::VibrantText(_) | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {
                     // Skip vibrant text and nested texture quads in RTT
                 }
             }

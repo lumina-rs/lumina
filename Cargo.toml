@@ -443,6 +443,10 @@ name = "compositor_demo"
 path = "examples/integration/compositor_demo.rs"
 
 [[example]]
+name = "foreign_texture_demo"
+path = "examples/integration/foreign_texture_demo.rs"
+
+[[example]]
 name = "desktop_compositor"
 path = "examples/integration/desktop_compositor.rs"
 

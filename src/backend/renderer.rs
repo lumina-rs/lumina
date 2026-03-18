@@ -63,7 +63,10 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use std::collections::HashMap;
+
 use crate::api::Quad;
+use crate::api::{ForeignComposite, ForeignTextureEntry, ForeignTextureError, ForeignTextureId};
 use crate::backend::textures::TextureManager;
 use crate::compositor::{
     Compositor, CompositorBuilder, CompositorError, FeedbackConfig, OpaqueRegion,
@@ -261,6 +264,19 @@ pub struct Renderer<'window> {
     /// HDR rendering configuration (exposure, operator, peak luminance).
     #[cfg(feature = "hdr")]
     hdr_config: crate::api::HdrConfig,
+
+    // === Foreign Texture Compositing ===
+
+    /// Registered foreign textures keyed by their unique ID.
+    foreign_textures: HashMap<ForeignTextureId, ForeignTextureEntry>,
+
+    /// Next foreign texture ID to assign.
+    next_foreign_id: u32,
+
+    /// Pre-render callbacks invoked before each frame.
+    /// Foreign renderers use these to encode GPU commands that produce the
+    /// content Lumina will composite.
+    pre_render_callbacks: Vec<Box<dyn FnMut(&wgpu::Device, &wgpu::Queue) -> Option<wgpu::CommandBuffer>>>,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -492,6 +508,9 @@ impl<'window> Renderer<'window> {
             hdr_tonemap,
             #[cfg(feature = "hdr")]
             hdr_config,
+            foreign_textures: HashMap::new(),
+            next_foreign_id: 1,
+            pre_render_callbacks: Vec::new(),
         })
     }
 
@@ -664,6 +683,174 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn queue_arc(&self) -> std::sync::Arc<wgpu::Queue> {
         self.queue.clone()
+    }
+
+    // === Foreign Texture Compositing ===
+
+    /// Returns the renderer's active render target format.
+    ///
+    /// Foreign textures must be created in this format. The format is
+    /// `Bgra8UnormSrgb` for SDR rendering and `Rgba16Float` for HDR.
+    #[inline]
+    pub fn render_target_format(&self) -> wgpu::TextureFormat {
+        self.render_format
+    }
+
+    /// Registers an externally-created texture for compositing.
+    ///
+    /// The texture must be created on the same `wgpu::Device` as this renderer
+    /// and its format must match [`render_target_format()`](Self::render_target_format).
+    /// The application is responsible for rendering content to it before each frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ForeignTextureError::FormatMismatch`] if the texture format
+    /// doesn't match the renderer's render target format.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let device = renderer.device_arc();
+    /// let format = renderer.render_target_format();
+    ///
+    /// let texture = device.create_texture(&wgpu::TextureDescriptor {
+    ///     size: wgpu::Extent3d { width: 1280, height: 720, depth_or_array_layers: 1 },
+    ///     format,
+    ///     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    ///     // ...
+    /// });
+    /// let view = Arc::new(texture.create_view(&Default::default()));
+    ///
+    /// let id = renderer.register_foreign_texture(view, (1280, 720), format)?;
+    /// ```
+    pub fn register_foreign_texture(
+        &mut self,
+        view: Arc<wgpu::TextureView>,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> Result<ForeignTextureId, ForeignTextureError> {
+        if format != self.render_format {
+            return Err(ForeignTextureError::FormatMismatch {
+                expected: self.render_format,
+                got: format,
+            });
+        }
+
+        let id = ForeignTextureId(self.next_foreign_id);
+        self.next_foreign_id += 1;
+
+        self.foreign_textures.insert(
+            id,
+            ForeignTextureEntry {
+                view,
+                size,
+                format,
+                dest_rect: None,
+                opacity: 1.0,
+                z_index: 0.0,
+            },
+        );
+
+        Ok(id)
+    }
+
+    /// Updates a registered foreign texture's view and size.
+    ///
+    /// Call this after the foreign renderer recreates its texture (e.g., on
+    /// resize or format change).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ForeignTextureError::NotFound`] if the ID is not registered,
+    /// or [`ForeignTextureError::FormatMismatch`] if the new format doesn't match.
+    pub fn update_foreign_texture(
+        &mut self,
+        id: ForeignTextureId,
+        view: Arc<wgpu::TextureView>,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> Result<(), ForeignTextureError> {
+        if format != self.render_format {
+            return Err(ForeignTextureError::FormatMismatch {
+                expected: self.render_format,
+                got: format,
+            });
+        }
+
+        let entry = self
+            .foreign_textures
+            .get_mut(&id)
+            .ok_or(ForeignTextureError::NotFound { id })?;
+
+        entry.view = view;
+        entry.size = size;
+        entry.format = format;
+
+        Ok(())
+    }
+
+    /// Removes a foreign texture registration.
+    ///
+    /// After this call, the ID is invalid and any views referencing it will
+    /// render without the foreign texture.
+    pub fn unregister_foreign_texture(&mut self, id: ForeignTextureId) {
+        self.foreign_textures.remove(&id);
+    }
+
+    /// Sets the screen-space destination rectangle for a foreign texture.
+    ///
+    /// This is typically called by the layout system when a View with a
+    /// `foreign_texture_id` is laid out. The dest_rect is in logical pixels:
+    /// `[x, y, width, height]`.
+    pub fn set_foreign_texture_dest(
+        &mut self,
+        id: ForeignTextureId,
+        dest_rect: [f32; 4],
+        opacity: f32,
+        z_index: f32,
+    ) {
+        if let Some(entry) = self.foreign_textures.get_mut(&id) {
+            entry.dest_rect = Some(dest_rect);
+            entry.opacity = opacity;
+            entry.z_index = z_index;
+        }
+    }
+
+    /// Registers a callback invoked before each frame render.
+    ///
+    /// Foreign renderers should encode their GPU commands here. The callback
+    /// can optionally return a `CommandBuffer` that Lumina includes in the
+    /// same `queue.submit()` batch, guaranteeing execution order.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// renderer.on_pre_render(move |device, queue| {
+    ///     let mut encoder = device.create_command_encoder(&Default::default());
+    ///     // Render foreign content to shared texture...
+    ///     Some(encoder.finish())
+    /// });
+    /// ```
+    pub fn on_pre_render<F>(&mut self, callback: F)
+    where
+        F: FnMut(&wgpu::Device, &wgpu::Queue) -> Option<wgpu::CommandBuffer> + 'static,
+    {
+        self.pre_render_callbacks.push(Box::new(callback));
+    }
+
+    /// Collects foreign textures that have viewport bounds for compositing.
+    fn collect_foreign_composites(&self) -> Vec<ForeignComposite> {
+        self.foreign_textures
+            .values()
+            .filter_map(|entry| {
+                entry.dest_rect.map(|dest_rect| ForeignComposite {
+                    view: entry.view.clone(),
+                    dest_rect,
+                    opacity: entry.opacity,
+                    z_index: entry.z_index,
+                })
+            })
+            .collect()
     }
 
     /// Returns the current surface configuration.
@@ -1695,6 +1882,17 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.platform_ime_allowed = tree.focused_view_wants_ime(&self.renderer.interaction_state);
     }
 
+    /// Updates foreign texture destination rects from ViewTree layout positions.
+    ///
+    /// Scans the view tree for views with `foreign_texture_id` set and
+    /// automatically configures their screen-space compositing rects.
+    fn sync_foreign_viewports(&mut self, tree: &crate::layout::ViewTree) {
+        let viewports = tree.collect_foreign_viewports();
+        for vp in viewports {
+            self.renderer.set_foreign_texture_dest(vp.id, vp.dest_rect, vp.opacity, vp.z_index);
+        }
+    }
+
     /// Renders a ViewTree, including both quads and positioned text.
     ///
     /// Automatically re-layouts the tree before rendering.
@@ -1727,6 +1925,8 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Capture cursor and IME state for platform output
         self.capture_platform_state(tree);
+        // Auto-sync foreign texture viewports from layout
+        self.sync_foreign_viewports(tree);
 
         // Generate main tree data
         let (mut quads, text) = tree.generate_render_data();
@@ -1782,6 +1982,8 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Capture cursor and IME state for platform output
         self.capture_platform_state(tree);
+        // Auto-sync foreign texture viewports from layout
+        self.sync_foreign_viewports(tree);
 
         // Set frame time for ContinuousAnimation evaluation
         self.renderer.interaction_state.set_time(self.time);
@@ -2239,6 +2441,8 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // IME: any tree with a focused IME view enables it
         self.platform_ime_allowed |= tree.focused_view_wants_ime(&self.renderer.interaction_state);
+        // Auto-sync foreign texture viewports from layout
+        self.sync_foreign_viewports(tree);
 
         // Check if this tree needs render-to-texture (has active RenderTransform)
         if tree.needs_rtt() {
@@ -2308,6 +2512,8 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // IME: any tree with a focused IME view enables it
         self.platform_ime_allowed |= tree.focused_view_wants_ime(&self.renderer.interaction_state);
+        // Auto-sync foreign texture viewports from layout
+        self.sync_foreign_viewports(tree);
 
         // Set frame time for ContinuousAnimation evaluation
         self.renderer.interaction_state.set_time(self.time);
@@ -2482,6 +2688,16 @@ impl<'r, 'window> Frame<'r, 'window> {
     pub fn present(mut self) -> Result<crate::api::PlatformOutput, RenderError> {
         let _span = tracing::trace_span!("Frame::present").entered();
         use crate::compositor::AutoBackdropRequest;
+
+        // =================================================================
+        // Invoke pre-render callbacks (foreign renderers encode GPU commands)
+        // =================================================================
+        let mut foreign_command_buffers: Vec<wgpu::CommandBuffer> = Vec::new();
+        for callback in &mut self.renderer.pre_render_callbacks {
+            if let Some(cmd_buf) = callback(&self.renderer.device, &self.renderer.queue) {
+                foreign_command_buffers.push(cmd_buf);
+            }
+        }
 
         // Create command encoder
         let mut encoder = self
@@ -2661,6 +2877,9 @@ impl<'r, 'window> Frame<'r, 'window> {
                 Some(&self.renderer.textures),
             )?;
         } else {
+            // Collect foreign composites for z-ordered inline rendering
+            let foreign_composites = self.renderer.collect_foreign_composites();
+
             // Use auto-backdrop rendering which automatically detects materials
             // with backdrop blur and handles them correctly
             self.renderer.compositor.render_with_auto_backdrop(
@@ -2676,12 +2895,15 @@ impl<'r, 'window> Frame<'r, 'window> {
                     textures: Some(&self.renderer.textures),
                     cursor: Some(cursor),
                     rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
+                    foreign_composites: if foreign_composites.is_empty() { None } else { Some(&foreign_composites) },
                 },
             )?;
         }
 
         #[cfg(not(feature = "text"))]
         {
+            let foreign_composites = self.renderer.collect_foreign_composites();
+
             // Non-text path always uses auto-backdrop
             self.renderer.compositor.render_with_auto_backdrop(
                 &self.renderer.device,
@@ -2696,6 +2918,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     textures: Some(&self.renderer.textures),
                     cursor: Some(cursor),
                     rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
+                    foreign_composites: if foreign_composites.is_empty() { None } else { Some(&foreign_composites) },
                 },
             )?;
         }
@@ -2736,9 +2959,10 @@ impl<'r, 'window> Frame<'r, 'window> {
         }
 
         // Submit and present
-        self.renderer
-            .queue
-            .submit(std::iter::once(encoder.finish()));
+        // Include foreign command buffers before Lumina's encoder so foreign
+        // content is ready before compositing reads it.
+        foreign_command_buffers.push(encoder.finish());
+        self.renderer.queue.submit(foreign_command_buffers);
         self.output.present();
 
         // Reset RTT target pool for next frame

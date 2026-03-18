@@ -4,7 +4,7 @@
 //! extracted from view_tree.rs for maintainability. All functions take
 //! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
 
-use crate::api::{ContinuousAnimation, Quad, Style, View};
+use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
 use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
@@ -50,6 +50,101 @@ fn apply_continuous_animation(style: &mut Style, animation: &ContinuousAnimation
             style.scale_3d[0] *= scale;
             style.scale_3d[1] *= scale;
         }
+    }
+}
+
+// ==========================================================================
+// Foreign Texture Viewport Collection
+// ==========================================================================
+
+/// Screen-space metadata for a View with a foreign texture.
+///
+/// Collected during layout traversal so the renderer can automatically
+/// set destination rects for foreign texture compositing.
+#[derive(Debug, Clone)]
+pub struct ForeignViewport {
+    /// The foreign texture to composite.
+    pub id: ForeignTextureId,
+    /// Destination rectangle [x, y, width, height] in logical pixels.
+    pub dest_rect: [f32; 4],
+    /// Compositing opacity (accumulated from ancestors).
+    pub opacity: f32,
+    /// Z-index for layering.
+    pub z_index: f32,
+}
+
+/// Collects screen-space viewports for all views with `foreign_texture_id` set.
+///
+/// Traverses the view tree using the computed layout positions. Returns
+/// one [`ForeignViewport`] per view that has a foreign texture associated.
+pub fn collect_foreign_viewports(tree: &ViewTree) -> Vec<ForeignViewport> {
+    let mut viewports = Vec::new();
+    if tree.has_root_node() {
+        collect_foreign_viewports_recursive(tree, tree.root(), 0.0, 0.0, 0.0, 1.0, &mut viewports);
+    }
+    viewports
+}
+
+fn collect_foreign_viewports_recursive(
+    tree: &ViewTree,
+    view: &View,
+    parent_x: f32,
+    parent_y: f32,
+    parent_z: f32,
+    parent_opacity: f32,
+    viewports: &mut Vec<ForeignViewport>,
+) {
+    let Some(node) = tree.get_node_for_view(view.id()) else {
+        return;
+    };
+
+    let Ok(layout) = tree.get_layout(node) else {
+        return;
+    };
+
+    let x = parent_x + layout.location.x;
+    let y = parent_y + layout.location.y;
+    let width = layout.size.width;
+    let height = layout.size.height;
+
+    let effective_z = parent_z + view.style.z_index;
+
+    // Apply render transform if present
+    let (tx, ty, tw, th, opacity) = if let Some(transform) = tree.render_transform() {
+        let bounds = tree
+            .cached_root_bounds()
+            .unwrap_or(Rect::new(0.0, 0.0, width, height));
+        let (sx, sy) = transform.apply_scale(x, y, &bounds);
+        (
+            sx,
+            sy,
+            width * transform.scale,
+            height * transform.scale,
+            parent_opacity * transform.opacity,
+        )
+    } else {
+        (x, y, width, height, parent_opacity)
+    };
+
+    if let Some(foreign_id) = view.foreign_texture_id {
+        viewports.push(ForeignViewport {
+            id: foreign_id,
+            dest_rect: [tx, ty, tw, th],
+            opacity,
+            z_index: effective_z,
+        });
+    }
+
+    // Apply scroll offset for children
+    let (child_x, child_y) = tree
+        .get_scroll_offset_current(view.id())
+        .map(|(scroll_x, scroll_y)| (x + scroll_x, y + scroll_y))
+        .unwrap_or((x, y));
+
+    for child in &view.children {
+        collect_foreign_viewports_recursive(
+            tree, child, child_x, child_y, effective_z, opacity, viewports,
+        );
     }
 }
 

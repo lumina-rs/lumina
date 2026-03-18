@@ -15,6 +15,9 @@
 //!   embedded game engine overlays
 //! - **Future Proofing**: Built on Signed Distance Fields for infinite resolution
 //!   scaling and Ray Tracing compatibility
+//! - **Foreign Texture Compositing**: Embed content from external GPU renderers
+//!   (web engines, terminals, game viewports) via shared `wgpu::Device` — zero-copy
+//!   compositing with a single draw call per viewport
 
 #![warn(missing_docs)]
 #![warn(clippy::all)]
@@ -72,7 +75,9 @@ pub use api::{
     batch, effect, memo, srgb_u8_to_linear, AlignItems, BlendMode, Color, Computed, ContinuousAnimation, CursorStyle, Dimension,
     DisplayConfig, DragConfig, DragData, DragEffect, DragEvent,
     DragSource, DragState, DropResult, DropTarget, Effect, EventHandlers, EventResult,
-    FileDropHandler, FileDropState, FlexDirection, DEFAULT_DRAG_THRESHOLD,
+    FileDropHandler, FileDropState, FlexDirection, ForeignComposite, ForeignTextureError,
+    ForeignTextureId,
+    DEFAULT_DRAG_THRESHOLD,
     ImageFit, ImageFitTransform, InteractionState, InteractiveStyles, JustifyContent, Key, KeyEvent, Modifier,
     Modifiers, Overflow, PointerEvent, PointerEventKind, PointerType, Position, Rotation3D,
     ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId,
@@ -164,7 +169,7 @@ pub use engine::{
 };
 
 // Layout re-exports (always available)
-pub use layout::{AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, FocusDirection, FocusState, InteractionContext, Layout, LayoutError, OverlayLayer, OverlayResolver, PositionedText, Rect, RenderTransform, TextMeasurer, TimerHandle, ViewAnimationState, ViewTree};
+pub use layout::{AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, FocusDirection, FocusState, ForeignViewport, InteractionContext, Layout, LayoutError, OverlayLayer, OverlayResolver, PositionedText, Rect, RenderTransform, TextMeasurer, TimerHandle, ViewAnimationState, ViewTree};
 
 // Ripple re-exports (always available)
 pub use ripple::{RevealState, RippleInstance, ViewRipples};
