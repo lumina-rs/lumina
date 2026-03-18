@@ -62,7 +62,7 @@ use crate::api::view::ViewId;
 /// # Example
 ///
 /// ```
-/// use lumina::drag::DragData;
+/// use lumina::DragData;
 ///
 /// let data = DragData::new(42u32);
 /// assert_eq!(data.get::<u32>(), Some(&42));
