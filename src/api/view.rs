@@ -12,6 +12,53 @@ use crate::api::transition::Transition;
 use crate::api::style::StyleOverride;
 use crate::api::{Color, Shape, Style, TextureId};
 
+/// A continuous animation evaluated each frame during quad generation.
+///
+/// Unlike spring-based [`Transition`]s that animate between discrete interaction
+/// states, continuous animations run indefinitely based on wall-clock time.
+/// They modify style properties during quad emission, requiring no view rebuilds.
+///
+/// # Example
+///
+/// ```ignore
+/// // Spinning loading indicator
+/// View::new()
+///     .style(Style::new().size(24.0, 24.0).shape(Shape::arc(0.0, TAU * 0.75, 0.7, 1.0)))
+///     .animate(ContinuousAnimation::Rotate(1.0))
+///
+/// // Pulsing notification dot
+/// View::new()
+///     .style(Style::new().size(8.0, 8.0).corner_radius(4.0).background(Color::GREEN))
+///     .animate(ContinuousAnimation::Pulse { frequency: 1.5, min: 0.3, max: 1.0 })
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContinuousAnimation {
+    /// Continuous rotation at the given speed in revolutions per second.
+    /// Positive values rotate clockwise.
+    Rotate(f32),
+
+    /// Opacity oscillation between `min` and `max` at the given frequency (Hz).
+    Pulse {
+        /// Oscillation frequency in Hz.
+        frequency: f32,
+        /// Minimum opacity (0.0–1.0).
+        min: f32,
+        /// Maximum opacity (0.0–1.0).
+        max: f32,
+    },
+
+    /// Scale oscillation between `min` and `max` at the given frequency (Hz).
+    /// Modifies scale uniformly on X and Y axes.
+    Breathe {
+        /// Oscillation frequency in Hz.
+        frequency: f32,
+        /// Minimum scale factor.
+        min: f32,
+        /// Maximum scale factor.
+        max: f32,
+    },
+}
+
 /// Interaction states for views.
 ///
 /// These states are used to determine which style overrides to apply
@@ -294,6 +341,10 @@ pub struct View {
     /// Drag-and-drop configuration (None for most views to save memory).
     /// Contains drag source and/or drop target registrations.
     pub(crate) drag: Option<Box<crate::api::drag::DragConfig>>,
+
+    /// Continuous animation for this view (None for most views to save memory).
+    /// Evaluated during quad generation each frame without view rebuilds.
+    pub(crate) animation: Option<ContinuousAnimation>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -319,6 +370,7 @@ impl View {
             focusable: None,
             user_data: None,
             drag: None,
+            animation: None,
         }
     }
 
@@ -368,6 +420,31 @@ impl View {
     #[inline]
     pub fn rotate(mut self, radians: f32) -> Self {
         self.style.rotation = radians;
+        self
+    }
+
+    /// Sets a continuous animation for this view.
+    ///
+    /// Continuous animations are evaluated during quad generation each frame,
+    /// modifying style properties (rotation, opacity, scale) without rebuilding
+    /// the view tree.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Spinning loading indicator
+    /// View::new()
+    ///     .animate(ContinuousAnimation::Rotate(1.0))
+    ///
+    /// // Pulsing notification dot
+    /// View::new()
+    ///     .animate(ContinuousAnimation::Pulse {
+    ///         frequency: 1.5, min: 0.3, max: 1.0,
+    ///     })
+    /// ```
+    #[inline]
+    pub fn animate(mut self, animation: ContinuousAnimation) -> Self {
+        self.animation = Some(animation);
         self
     }
 

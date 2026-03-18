@@ -4,7 +4,7 @@
 //! extracted from view_tree.rs for maintainability. All functions take
 //! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
 
-use crate::api::{Overflow, Quad, Style, View};
+use crate::api::{ContinuousAnimation, Overflow, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
 use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
@@ -22,6 +22,34 @@ use super::view_tree::ViewTree;
 fn resolve_deferred_shape(style: &mut Style, width: f32, height: f32) {
     if let Some(deferred) = style.deferred_shape.take() {
         style.shape = deferred.resolve(width, height);
+    }
+}
+
+// ==========================================================================
+// Continuous Animation
+// ==========================================================================
+
+/// Applies a [`ContinuousAnimation`] to a style using the current frame time.
+///
+/// Called during quad generation, after `compute_effective_style` and before
+/// the quad is emitted. Modifies the style in-place.
+#[inline]
+fn apply_continuous_animation(style: &mut Style, animation: &ContinuousAnimation, time: f32) {
+    match *animation {
+        ContinuousAnimation::Rotate(rps) => {
+            style.rotation += rps * std::f32::consts::TAU * time;
+        }
+        ContinuousAnimation::Pulse { frequency, min, max } => {
+            let t = (std::f32::consts::TAU * frequency * time).sin() * 0.5 + 0.5;
+            let opacity = min + (max - min) * t;
+            style.background.a *= opacity;
+        }
+        ContinuousAnimation::Breathe { frequency, min, max } => {
+            let t = (std::f32::consts::TAU * frequency * time).sin() * 0.5 + 0.5;
+            let scale = min + (max - min) * t;
+            style.scale_3d[0] *= scale;
+            style.scale_3d[1] *= scale;
+        }
     }
 }
 
@@ -482,6 +510,11 @@ fn generate_animated_quads_recursive(
     // Compute effective style with animations applied (using external state)
     let mut effective_style = tree.compute_effective_style(view, state);
 
+    // Apply continuous animation (rotation, pulse, etc.) before shape resolution
+    if let Some(ref animation) = view.animation {
+        apply_continuous_animation(&mut effective_style, animation, state.time());
+    }
+
     // Resolve deferred shape now that layout dimensions are known
     resolve_deferred_shape(&mut effective_style, width, height);
 
@@ -661,6 +694,11 @@ fn generate_animated_clipped_quads_recursive(
 
     // Compute effective style with animations applied (using external state)
     let mut effective_style = tree.compute_effective_style(view, state);
+
+    // Apply continuous animation (rotation, pulse, etc.) before shape resolution
+    if let Some(ref animation) = view.animation {
+        apply_continuous_animation(&mut effective_style, animation, state.time());
+    }
 
     // Resolve deferred shape now that layout dimensions are known
     resolve_deferred_shape(&mut effective_style, width, height);

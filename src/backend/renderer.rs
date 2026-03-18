@@ -1776,6 +1776,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Capture cursor and IME state for platform output
         self.capture_platform_state(tree);
 
+        // Set frame time for ContinuousAnimation evaluation
+        self.renderer.interaction_state.set_time(self.time);
+
         // Generate main tree data with animations using external interaction state
         let (mut quads, text) = tree
             .generate_animated_render_data(&self.renderer.interaction_state);
@@ -1859,6 +1862,9 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Capture cursor and IME state for platform output
         self.capture_platform_state(tree);
+
+        // Set frame time for ContinuousAnimation evaluation
+        self.renderer.interaction_state.set_time(self.time);
 
         // Generate clipped quad groups with animations and interpolated scroll offsets
         // using external interaction state
@@ -2295,6 +2301,9 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // IME: any tree with a focused IME view enables it
         self.platform_ime_allowed |= tree.focused_view_wants_ime(&self.renderer.interaction_state);
+
+        // Set frame time for ContinuousAnimation evaluation
+        self.renderer.interaction_state.set_time(self.time);
 
         // Check if this tree needs render-to-texture (has active RenderTransform)
         if tree.needs_rtt() {

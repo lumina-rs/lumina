@@ -102,6 +102,10 @@ pub struct InteractionContext {
     /// Cursor override during drag operations.
     /// When set, this takes precedence over the view's cursor style.
     cursor_override: Option<crate::api::CursorStyle>,
+
+    /// Current frame time in seconds, set before quad generation.
+    /// Used by [`ContinuousAnimation`](crate::api::view::ContinuousAnimation) evaluation.
+    time: f32,
 }
 
 impl Default for InteractionContext {
@@ -131,6 +135,7 @@ impl InteractionContext {
             timers: TimerManager::new(),
             drag_over: None,
             cursor_override: None,
+            time: 0.0,
         }
     }
 
@@ -307,6 +312,26 @@ impl InteractionContext {
     #[must_use]
     pub fn cursor_override(&self) -> Option<crate::api::CursorStyle> {
         self.cursor_override
+    }
+
+    // =========================================================================
+    // Frame Time
+    // =========================================================================
+
+    /// Sets the current frame time in seconds.
+    ///
+    /// Called by the renderer before quad generation so that
+    /// [`ContinuousAnimation`](crate::api::view::ContinuousAnimation)
+    /// can evaluate time-dependent transforms.
+    #[inline]
+    pub fn set_time(&mut self, time: f32) {
+        self.time = time;
+    }
+
+    /// Returns the current frame time in seconds.
+    #[inline]
+    pub fn time(&self) -> f32 {
+        self.time
     }
 
     // =========================================================================

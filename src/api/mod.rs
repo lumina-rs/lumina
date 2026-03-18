@@ -64,7 +64,7 @@ pub use text_content::{
     TextOverflow, TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
 };
 pub use quad::Quad;
-pub use view::{EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, PointerHandler, ScrollHandler, View, ViewId};
+pub use view::{ContinuousAnimation, EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, PointerHandler, ScrollHandler, View, ViewId};
 
 #[cfg(feature = "hdr")]
 pub use hdr::{HdrConfig, ToneMapOperator};
