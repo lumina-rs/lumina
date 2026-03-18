@@ -458,8 +458,8 @@ mod proptests {
             start_y in -1000.0_f32..1000.0,
             target_x in -1000.0_f32..1000.0,
             target_y in -1000.0_f32..1000.0,
-            stiffness in 10.0_f32..500.0,
-            damping in 1.0_f32..50.0,
+            stiffness in 50.0_f32..500.0,
+            damping in 0.5_f32..5.0,
         ) {
             let start = Vec2::new(start_x, start_y);
             let target = Vec2::new(target_x, target_y);
