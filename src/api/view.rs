@@ -10,7 +10,7 @@ use crate::api::ime::ImeEvent;
 use crate::api::text_content::{FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::transition::Transition;
 use crate::api::style::StyleOverride;
-use crate::api::{Color, Shape, Style, TextureId};
+use crate::api::{Color, ForeignTextureId, Shape, Style, TextureId};
 
 /// A continuous animation evaluated each frame during quad generation.
 ///
@@ -353,6 +353,11 @@ pub struct View {
     /// Continuous animation for this view (None for most views to save memory).
     /// Evaluated during quad generation each frame without view rebuilds.
     pub(crate) animation: Option<ContinuousAnimation>,
+
+    /// Foreign texture to composite into this view's layout bounds.
+    /// When set, the renderer blits the registered foreign texture into this
+    /// view's screen-space rectangle during compositing.
+    pub(crate) foreign_texture_id: Option<ForeignTextureId>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -379,6 +384,7 @@ impl View {
             user_data: None,
             drag: None,
             animation: None,
+            foreign_texture_id: None,
         }
     }
 
@@ -453,6 +459,25 @@ impl View {
     #[inline]
     pub fn animate(mut self, animation: ContinuousAnimation) -> Self {
         self.animation = Some(animation);
+        self
+    }
+
+    /// Associates a foreign texture with this view for compositing.
+    ///
+    /// During rendering, Lumina composites the registered foreign texture into
+    /// this view's layout bounds. The foreign renderer is responsible for
+    /// rendering content to the texture before each frame.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .foreign_texture(viewport_id)
+    ///     .flex(1.0)
+    /// ```
+    #[inline]
+    pub fn foreign_texture(mut self, id: ForeignTextureId) -> Self {
+        self.foreign_texture_id = Some(id);
         self
     }
 

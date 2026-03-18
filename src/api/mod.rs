@@ -18,6 +18,7 @@ mod color;
 mod cursor;
 mod display;
 pub mod drag;
+mod foreign_texture;
 pub mod file_drop;
 pub mod events;
 pub mod ime;
@@ -58,6 +59,8 @@ pub use style::{
     AlignItems, BlendMode, Dimension, FlexDirection, ImageFit, ImageFitTransform, JustifyContent,
     Overflow, Position, Style, StyleOverride, TextureId,
 };
+pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureId};
+pub(crate) use foreign_texture::ForeignTextureEntry;
 pub use transition::Transition;
 pub use text_content::{
     FontStyle, FontWeight, RichText, SpanStyle, TextAlign, TextBody, TextContent, TextOutline,

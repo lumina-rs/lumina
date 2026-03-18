@@ -166,6 +166,21 @@ pub enum RenderBatch {
         /// Used to calculate source UV rect since the texture may be larger (power-of-2).
         content_size: [f32; 2],
     },
+    /// A foreign texture to composite at a specific z-position.
+    ///
+    /// Unlike `TextureQuad` which references a pool target by index, this holds
+    /// a direct reference to an externally-owned texture view. Used for foreign
+    /// texture compositing (web engines, terminals, game viewports).
+    ForeignTextureQuad {
+        /// Direct reference to the foreign texture view.
+        view: std::sync::Arc<wgpu::TextureView>,
+        /// Destination rect in logical pixels (x, y, width, height).
+        dest_rect: [f32; 4],
+        /// Opacity (0.0 to 1.0).
+        opacity: f32,
+        /// Z-index for batch ordering.
+        z_index: f32,
+    },
 }
 
 #[cfg(feature = "text")]
@@ -181,6 +196,7 @@ impl RenderBatch {
             RenderBatch::Text(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
             RenderBatch::VibrantText(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
             RenderBatch::TextureQuad { z_index, .. } => *z_index,
+            RenderBatch::ForeignTextureQuad { z_index, .. } => *z_index,
         }
     }
 }
@@ -487,6 +503,36 @@ impl SortedRenderData {
         }
     }
 
+    /// Inserts a ForeignTextureQuad batch at the appropriate z-position.
+    ///
+    /// Foreign texture quads are composited inline with other content,
+    /// respecting z-ordering so shell chrome renders on top.
+    pub fn insert_foreign_texture_quad(
+        &mut self,
+        view: std::sync::Arc<wgpu::TextureView>,
+        dest_rect: [f32; 4],
+        opacity: f32,
+        z_index: f32,
+    ) {
+        let batch = RenderBatch::ForeignTextureQuad {
+            view,
+            dest_rect,
+            opacity,
+            z_index,
+        };
+
+        let pos = self.batches.iter()
+            .enumerate()
+            .position(|(i, _)| self.batch_min_z(i) > z_index)
+            .unwrap_or(self.batches.len());
+
+        self.batches.insert(pos, batch);
+
+        if z_index > self.max_z {
+            self.max_z = z_index;
+        }
+    }
+
     /// Selects batches matching a content selector.
     ///
     /// Returns `BatchRef`s with pre-computed buffer ranges for text batches.
@@ -571,7 +617,7 @@ impl SortedRenderData {
                             batch_type: "VibrantText",
                         })?
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {
                         // Quad batches don't need text ranges - use default
                         text_ranges.get(&idx).cloned().unwrap_or_default()
                     }
@@ -871,6 +917,10 @@ pub struct CompositorState {
     /// Set by render_with_auto_backdrop, consumed by render_simple.
     pub pending_rtt_composites: Vec<crate::compositor::request::RttComposite>,
 
+    /// Pending foreign texture composites to inject into SortedRenderData.
+    /// Set by render_with_auto_backdrop, consumed by render_simple.
+    pub pending_foreign_composites: Vec<crate::api::ForeignComposite>,
+
     /// Tracks which ping-pong buffer contains the blur result for each region.
     /// Key: pool region index, Value: true = result in buffer A, false = buffer B.
     /// Cleared at the start of each render frame.
@@ -947,6 +997,7 @@ impl CompositorState {
             feedback_buffer_index: 0,
             feedback_needs_clear: true,
             pending_rtt_composites: Vec::new(),
+            pending_foreign_composites: Vec::new(),
             blur_results_in_a: HashMap::new(),
             region_indices: Vec::new(),
             cached_plan: None,

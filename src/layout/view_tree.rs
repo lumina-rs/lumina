@@ -936,6 +936,18 @@ impl ViewTree {
         view_tree_render::generate_clipped_quads(self)
     }
 
+    /// Collects screen-space viewports for views with foreign textures.
+    ///
+    /// After layout is computed, call this to discover which views have
+    /// `foreign_texture_id` set and where they are positioned. The renderer
+    /// uses this to automatically set destination rects for compositing.
+    ///
+    /// This is called automatically by `Frame::view_tree()` and related methods.
+    /// You only need to call this directly when using the `Compositor` API.
+    pub fn collect_foreign_viewports(&self) -> Vec<view_tree_render::ForeignViewport> {
+        view_tree_render::collect_foreign_viewports(self)
+    }
+
     // ==========================================================================
     // Animated Clipped Quad Generation
     // ==========================================================================

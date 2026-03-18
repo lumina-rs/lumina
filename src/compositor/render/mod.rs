@@ -355,6 +355,12 @@ impl Compositor {
             self.state.pending_rtt_composites.extend_from_slice(composites);
         }
 
+        // Store foreign composites for injection into SortedRenderData
+        self.state.pending_foreign_composites.clear();
+        if let Some(composites) = request.foreign_composites {
+            self.state.pending_foreign_composites.extend_from_slice(composites);
+        }
+
         // Convert Quads to QuadInstances, auto-registering materials
         let instances = self.convert_quads(request.quads);
 
@@ -528,6 +534,17 @@ impl Compositor {
                 );
             }
 
+            // Inject foreign texture composites at their z-positions
+            let pending_foreign = std::mem::take(&mut self.state.pending_foreign_composites);
+            for composite in pending_foreign {
+                render_data.insert_foreign_texture_quad(
+                    composite.view,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.z_index,
+                );
+            }
+
             // Store global z range for text rendering functions to use
             self.state.current_min_z = Some(render_data.min_z);
             self.state.current_max_z = Some(render_data.max_z);
@@ -581,7 +598,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {}
                 }
             }
 
@@ -806,6 +823,17 @@ impl Compositor {
                 );
             }
 
+            // Inject foreign texture composites at their z-positions
+            let pending_foreign = std::mem::take(&mut self.state.pending_foreign_composites);
+            for composite in pending_foreign {
+                render_data.insert_foreign_texture_quad(
+                    composite.view,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.z_index,
+                );
+            }
+
             // Store global z range for text rendering functions to use
             self.state.current_min_z = Some(render_data.min_z);
             self.state.current_max_z = Some(render_data.max_z);
@@ -857,7 +885,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {}
                 }
             }
 
@@ -1126,7 +1154,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {}
                 }
             }
 
@@ -1460,7 +1488,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {}
                 }
             }
 

@@ -59,6 +59,7 @@ pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
 pub use types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
 pub use view_tree::ViewTree;
+pub use view_tree_render::ForeignViewport;
 
 #[cfg(test)]
 mod tests {
@@ -697,5 +698,88 @@ mod tests {
 
         let quads = tree.generate_quads();
         assert_eq!(quads[0].style.material_id, 42);
+    }
+
+    // ==========================================================================
+    // Foreign Texture Viewport Tests
+    // ==========================================================================
+
+    #[test]
+    fn collect_foreign_viewports_empty_when_no_foreign_textures() {
+        let view = View::new().with_style(|mut s| {
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
+            s.width = 200.0.into();
+            s.height = 100.0.into();
+            s
+        });
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let viewports = tree.collect_foreign_viewports();
+        assert!(viewports.is_empty());
+    }
+
+    #[test]
+    fn collect_foreign_viewports_finds_view_with_foreign_texture() {
+        use crate::api::ForeignTextureId;
+
+        let foreign_id = ForeignTextureId(42);
+        let view = View::new()
+            .with_style(|mut s| {
+                s.width = 800.0.into();
+                s.height = 600.0.into();
+                s
+            })
+            .children(vec![
+                View::new()
+                    .foreign_texture(foreign_id)
+                    .with_style(|mut s| {
+                        s.width = 400.0.into();
+                        s.height = 300.0.into();
+                        s
+                    }),
+            ]);
+
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let viewports = tree.collect_foreign_viewports();
+        assert_eq!(viewports.len(), 1);
+        assert_eq!(viewports[0].id, foreign_id);
+        assert_eq!(viewports[0].dest_rect[2], 400.0); // width
+        assert_eq!(viewports[0].dest_rect[3], 300.0); // height
+        assert!((viewports[0].opacity - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn collect_foreign_viewports_inherits_z_index() {
+        use crate::api::ForeignTextureId;
+
+        let foreign_id = ForeignTextureId(1);
+        let view = View::new()
+            .with_style(|mut s| {
+                s.width = 800.0.into();
+                s.height = 600.0.into();
+                s.z_index = 5.0;
+                s
+            })
+            .children(vec![
+                View::new()
+                    .foreign_texture(foreign_id)
+                    .with_style(|mut s| {
+                        s.width = 100.0.into();
+                        s.height = 100.0.into();
+                        s.z_index = 3.0;
+                        s
+                    }),
+            ]);
+
+        let mut tree = ViewTree::new(view).expect("failed to create view tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let viewports = tree.collect_foreign_viewports();
+        assert_eq!(viewports.len(), 1);
+        // z_index should be accumulated: parent 5.0 + child 3.0
+        assert!((viewports[0].z_index - 8.0).abs() < f32::EPSILON);
     }
 }

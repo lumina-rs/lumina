@@ -936,6 +936,7 @@ impl HeadlessContext {
                 textures: Some(&self.textures),
                 cursor: None,
                 rtt_composites: rtt_refs,
+                foreign_composites: None,
             },
         ) {
             tracing::error!(error = %e, "Headless Frame API path render failed");

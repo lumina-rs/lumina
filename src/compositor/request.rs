@@ -100,6 +100,13 @@ pub struct AutoBackdropRequest<'a> {
     /// `RenderTransform`s (scale, opacity). They are composited at their
     /// z-index positions, interleaved with quads and text.
     pub rtt_composites: Option<&'a [RttComposite]>,
+
+    /// Optional foreign textures to composite at their z-positions.
+    ///
+    /// Foreign textures are interleaved with quads and text by z-index,
+    /// so shell chrome (toolbars, status bars) with higher z-indices
+    /// renders on top of foreign content.
+    pub foreign_composites: Option<&'a [crate::api::ForeignComposite]>,
 }
 
 /// Request for a single render pass.
