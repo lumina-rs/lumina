@@ -101,31 +101,43 @@ impl BlendMode {
 
 /// Controls how content that overflows a View's bounds is handled.
 ///
-/// This affects how children are rendered when they extend beyond the
-/// parent View's boundaries. Used primarily for scroll containers and
-/// clipped regions.
+/// This affects both layout and rendering. For layout, `Hidden` and `Scroll`
+/// create scroll containers whose children don't force the parent to grow.
+/// For rendering, both clip children to the container's bounds.
 ///
 /// # Example
 /// ```ignore
-/// // Create a scrollable container that clips overflow
+/// // Create a scrollable container
 /// View::new()
 ///     .width(200.0)
 ///     .height(100.0)
-///     .overflow(Overflow::Hidden)
+///     .overflow(Overflow::Scroll)
 ///     .children(vec![
-///         // This large child will be clipped to parent bounds
+///         // This large child will be clipped and scrollable
 ///         View::new().width(400.0).height(200.0)
 ///     ]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Overflow {
     /// Content that overflows the View bounds is visible (default).
-    /// No clipping is applied.
+    /// No clipping is applied. Children contribute to parent sizing.
     #[default]
     Visible,
     /// Content that overflows the View bounds is clipped/hidden.
-    /// Uses scissor rect for rectangular clipping.
+    /// Children don't force the container to grow (auto min size is 0).
     Hidden,
+    /// Content that overflows the View bounds is clipped and scrollable.
+    /// Like `Hidden`, children don't force the container to grow.
+    /// After layout, use [`ViewTree::content_size()`] to read the content
+    /// extent for scroll physics.
+    Scroll,
+}
+
+impl Overflow {
+    /// Returns `true` if this overflow mode clips children to the container bounds.
+    pub fn clips(self) -> bool {
+        matches!(self, Self::Hidden | Self::Scroll)
+    }
 }
 
 /// Flex direction for layout.

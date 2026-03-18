@@ -4,7 +4,7 @@
 
 use taffy::prelude::*;
 
-use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, Position};
+use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, Overflow, Position};
 
 /// Converts a Lumina Style to a Taffy Style.
 pub fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
@@ -49,6 +49,10 @@ pub fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
             right: LengthPercentageAuto::length(style.margin[1]),
             bottom: LengthPercentageAuto::length(style.margin[2]),
             left: LengthPercentageAuto::length(style.margin[3]),
+        },
+        overflow: {
+            let o = convert_overflow(style.overflow);
+            taffy::Point { x: o, y: o }
         },
         ..Default::default()
     }
@@ -109,5 +113,42 @@ pub fn convert_align_items(ai: AlignItems) -> taffy::AlignItems {
         AlignItems::Start => taffy::AlignItems::Start,
         AlignItems::End => taffy::AlignItems::End,
         AlignItems::Center => taffy::AlignItems::Center,
+    }
+}
+
+/// Converts Lumina Overflow to Taffy Overflow.
+pub fn convert_overflow(overflow: Overflow) -> taffy::Overflow {
+    match overflow {
+        Overflow::Visible => taffy::Overflow::Visible,
+        Overflow::Hidden => taffy::Overflow::Hidden,
+        Overflow::Scroll => taffy::Overflow::Scroll,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_overflow_maps_all_variants() {
+        assert_eq!(convert_overflow(Overflow::Visible), taffy::Overflow::Visible);
+        assert_eq!(convert_overflow(Overflow::Hidden), taffy::Overflow::Hidden);
+        assert_eq!(convert_overflow(Overflow::Scroll), taffy::Overflow::Scroll);
+    }
+
+    #[test]
+    fn convert_style_includes_overflow() {
+        let style = crate::api::Style::new().overflow(Overflow::Scroll);
+        let taffy_style = convert_style_to_taffy(&style);
+        assert_eq!(taffy_style.overflow.x, taffy::Overflow::Scroll);
+        assert_eq!(taffy_style.overflow.y, taffy::Overflow::Scroll);
+    }
+
+    #[test]
+    fn convert_style_default_overflow_is_visible() {
+        let style = crate::api::Style::new();
+        let taffy_style = convert_style_to_taffy(&style);
+        assert_eq!(taffy_style.overflow.x, taffy::Overflow::Visible);
+        assert_eq!(taffy_style.overflow.y, taffy::Overflow::Visible);
     }
 }

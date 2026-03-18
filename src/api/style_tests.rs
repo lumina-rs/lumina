@@ -88,6 +88,15 @@ fn overflow_default_is_visible() {
 #[test]
 fn overflow_variants() {
     assert_ne!(Overflow::Visible, Overflow::Hidden);
+    assert_ne!(Overflow::Hidden, Overflow::Scroll);
+    assert_ne!(Overflow::Visible, Overflow::Scroll);
+}
+
+#[test]
+fn overflow_clips() {
+    assert!(!Overflow::Visible.clips());
+    assert!(Overflow::Hidden.clips());
+    assert!(Overflow::Scroll.clips());
 }
 
 // === FlexDirection Tests ===
@@ -539,6 +548,9 @@ fn style_padding_vh() {
 fn style_overflow() {
     let style = Style::new().overflow(Overflow::Hidden);
     assert_eq!(style.overflow, Overflow::Hidden);
+
+    let style = Style::new().overflow(Overflow::Scroll);
+    assert_eq!(style.overflow, Overflow::Scroll);
 }
 
 #[test]

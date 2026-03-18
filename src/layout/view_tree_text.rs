@@ -964,7 +964,7 @@ mod tests {
         let root = View::new()
             .style(Style::new().width(200.0).height(100.0))
             .child(child);
-        let mut tree = make_tree_with_text(root, 200.0, 100.0);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
 
         let mut ctx = InteractionContext::new();
         ctx.init_animations_from_tree(&tree, crate::api::Transition::default());

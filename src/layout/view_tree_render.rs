@@ -4,7 +4,7 @@
 //! extracted from view_tree.rs for maintainability. All functions take
 //! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
 
-use crate::api::{ContinuousAnimation, Overflow, Quad, Style, View};
+use crate::api::{ContinuousAnimation, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
 use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
@@ -330,7 +330,7 @@ fn generate_clipped_quads_recursive(
     }
 
     // Determine clip rect for children (in transformed space)
-    let child_clip = if style.overflow == Overflow::Hidden {
+    let child_clip = if style.overflow.clips() {
         let view_bounds = [x, y, width, height];
         Some(intersect_clip_rects(current_clip, view_bounds))
     } else {
@@ -789,7 +789,7 @@ fn generate_animated_clipped_quads_recursive(
     }
 
     // Determine clip rect for children (in transformed space)
-    let child_clip = if view.style.overflow == Overflow::Hidden {
+    let child_clip = if view.style.overflow.clips() {
         let view_bounds = [x, y, width, height];
         Some(intersect_clip_rects(current_clip, view_bounds))
     } else {
@@ -1711,7 +1711,7 @@ mod tests {
 
     #[test]
     fn resolve_deferred_shape_sets_polygon_shape() {
-        use crate::api::{CalloutConfig, DeferredShape, Edge, Shape};
+        use crate::api::{CalloutConfig, Edge, Shape};
 
         let config = CalloutConfig::new(Edge::Bottom).corner_radius(6.0);
         let mut style = Style::new()

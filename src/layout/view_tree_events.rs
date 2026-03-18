@@ -1285,7 +1285,7 @@ mod tests {
     use super::*;
     use crate::api::events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
     use crate::api::shortcuts::Key;
-    use crate::api::{Color, Style, View};
+    use crate::api::{Style, View};
     use crate::layout::InteractionContext;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Arc;

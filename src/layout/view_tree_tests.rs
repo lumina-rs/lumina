@@ -3,7 +3,7 @@
 //! Separated from view_tree.rs to keep the main module under 1500 lines.
 
 use super::*;
-use crate::api::{Color, Style, View};
+use crate::api::{Color, Overflow, Style, View};
 use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
 use crate::layout::InteractionContext;
 use std::time::Duration;
@@ -981,8 +981,6 @@ fn focus_next_returns_none_without_focusable() {
 
 #[test]
 fn focus_next_finds_focusable_view() {
-    use crate::api::EventResult;
-
     let btn = View::new()
         .style(Style::new().width(100.0).height(50.0))
         .on_click(|| {});
@@ -1001,8 +999,6 @@ fn focus_next_finds_focusable_view() {
 
 #[test]
 fn focus_next_respects_tab_index_order() {
-    use crate::api::EventResult;
-
     let btn3 = View::new()
         .key("btn3")
         .tab_index(3)
@@ -1044,8 +1040,6 @@ fn focus_next_respects_tab_index_order() {
 
 #[test]
 fn focus_next_skips_negative_tab_index() {
-    use crate::api::EventResult;
-
     let btn1 = View::new()
         .key("btn1")
         .tab_index(1)
@@ -1084,8 +1078,6 @@ fn focus_next_skips_negative_tab_index() {
 
 #[test]
 fn focus_next_reverse_navigates_backward() {
-    use crate::api::EventResult;
-
     let btn1 = View::new()
         .key("btn1")
         .tab_index(1)
@@ -1122,8 +1114,6 @@ fn focus_next_reverse_navigates_backward() {
 
 #[test]
 fn focusable_false_excludes_from_navigation() {
-    use crate::api::EventResult;
-
     let btn1 = View::new()
         .key("btn1")
         .tab_index(1)
@@ -1183,7 +1173,6 @@ fn focusable_true_makes_view_focusable() {
 fn focus_visible_tracks_keyboard_navigation() {
     // focus_visible is now tracked in InteractionContext, not ViewTree
     // This test verifies handle_key_event sets it properly
-    use crate::api::EventResult;
     use crate::api::events::KeyEvent;
     use crate::api::Key;
 
@@ -1758,6 +1747,88 @@ fn scroll_offsets_survive_set_root() {
     let new_scroller_id = tree.find_view_by_key("scroller").unwrap();
     assert_ne!(new_scroller_id, scroller_id); // ViewId changed
     assert_eq!(tree.scroll_offset(new_scroller_id), Some((0.0, 50.0)));
+}
+
+#[test]
+fn content_size_reports_child_extent_for_scroll_container() {
+    // A scroll container (overflow: scroll) whose child is taller than the
+    // viewport should report the child's full height via content_size().
+    let child = View::new()
+        .style(Style::new().width(200.0).height(500.0));
+    let viewport = View::new()
+        .key("viewport")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(300.0)
+                .overflow(Overflow::Scroll),
+        )
+        .child(child);
+    let root = View::new()
+        .style(Style::new().width(200.0).height(300.0))
+        .child(viewport);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(200.0, 300.0).unwrap();
+
+    let (_, h) = tree.content_size_by_key("viewport").unwrap();
+    // content_size should reflect the child's 500px height, not the viewport's 300px
+    assert!(h > 300.0, "content_size height ({h}) should exceed viewport height (300)");
+}
+
+#[test]
+fn content_size_when_content_fits() {
+    // When content fits within the scroll container, content_size should
+    // still report the actual content extent (not inflated to viewport size).
+    let child = View::new()
+        .style(Style::new().width(200.0).height(100.0));
+    let viewport = View::new()
+        .key("viewport")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(300.0)
+                .overflow(Overflow::Scroll),
+        )
+        .child(child);
+    let root = View::new()
+        .style(Style::new().width(200.0).height(300.0))
+        .child(viewport);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(200.0, 300.0).unwrap();
+
+    let (_, h) = tree.content_size_by_key("viewport").unwrap();
+    assert!(h <= 300.0, "content_size height ({h}) should not exceed viewport when content fits");
+}
+
+#[test]
+fn scroll_overflow_does_not_grow_parent() {
+    // With overflow: scroll, the container should stay at its defined size
+    // even when its child is taller.
+    let child = View::new()
+        .style(Style::new().width(200.0).height(800.0));
+    let scroll_container = View::new()
+        .key("scroll")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(400.0)
+                .overflow(Overflow::Scroll),
+        )
+        .child(child);
+    let root = View::new()
+        .style(Style::new().width(200.0).height(400.0))
+        .child(scroll_container);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(200.0, 400.0).unwrap();
+
+    // The scroll container itself should be 400px, not stretched to 800px
+    let scroll_id = tree.find_view_by_key("scroll").unwrap();
+    let node = tree.get_node_for_view(scroll_id).unwrap();
+    let layout = tree.get_layout(node).unwrap();
+    assert_eq!(layout.size.height, 400.0);
 }
 
 #[test]

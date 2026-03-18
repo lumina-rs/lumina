@@ -411,6 +411,29 @@ impl ViewTree {
         self.text_measurements.get(&id).copied()
     }
 
+    /// Returns the content size of a view after layout.
+    ///
+    /// For views with `Overflow::Visible`, this is the total extent of child
+    /// content (which may exceed the view's own size). For `Overflow::Scroll`
+    /// or `Hidden`, taffy clamps this to the view's own size — use
+    /// [`computed_size()`](Self::computed_size) on child views instead to
+    /// determine the scrollable extent.
+    ///
+    /// Returns `None` if the view is not found or layout hasn't been computed.
+    pub fn content_size(&self, id: ViewId) -> Option<(f32, f32)> {
+        let node = self.view_to_node.get(&id)?;
+        let layout = self.layout.get_layout(*node).ok()?;
+        Some((layout.content_size.width, layout.content_size.height))
+    }
+
+    /// Returns the content size of a view identified by its stable key.
+    ///
+    /// This is the key-based equivalent of [`content_size()`](Self::content_size).
+    pub fn content_size_by_key(&self, key: &str) -> Option<(f32, f32)> {
+        let id = self.key_to_id.get(key)?;
+        self.content_size(*id)
+    }
+
     /// Finds a view by its ID.
     pub(crate) fn find_view(&self, view_id: ViewId) -> Option<&View> {
         self.find_view_recursive(&self.root, view_id)

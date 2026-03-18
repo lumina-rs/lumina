@@ -6,6 +6,9 @@
 //! - SDF text for resolution-independent scaling (SdfTextPipeline)
 //! - Vibrant text that adapts to backdrop luminance (VibrantTextPipeline)
 
+// These functions are the high-level text() API, not yet wired into the render executor.
+#![allow(dead_code)]
+
 use crate::backend::pipelines::{TextUniforms, VibrantTextUniforms};
 use crate::compositor::diagnostics::trace_text_upload;
 use crate::compositor::error::CompositorError;

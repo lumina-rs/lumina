@@ -198,11 +198,6 @@ pub fn spring_step(
     let critical_damping = 2.0 * stiffness.sqrt();
     let damping_force = critical_damping * damping;
 
-    // Spring force: F = kx - cv
-    let spring_force = delta * stiffness;
-    let damping_term = velocity * damping_force;
-    let acceleration = spring_force - damping_term;
-
     // Sub-step to maintain stability with large dt or high stiffness.
     // Semi-implicit Euler is stable when dt < 2/sqrt(stiffness). We use
     // a conservative limit and subdivide into smaller steps as needed.

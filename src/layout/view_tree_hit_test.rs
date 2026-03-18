@@ -285,7 +285,7 @@ where
 mod tests {
     use super::*;
     use crate::api::events::EventResult;
-    use crate::api::{Color, Style, View};
+    use crate::api::{Style, View};
 
     // ======================================================================
     // node_at

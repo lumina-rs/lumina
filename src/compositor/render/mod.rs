@@ -1588,6 +1588,7 @@ impl Compositor {
     ///
     /// Requires the `text` feature. When disabled, this is a no-op.
     #[cfg(feature = "text")]
+    #[allow(dead_code)]
     pub(crate) fn render_queued_text(
         &mut self,
         device: &wgpu::Device,

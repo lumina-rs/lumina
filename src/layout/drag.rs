@@ -154,11 +154,6 @@ impl DragInteraction {
         self.current_target
     }
 
-    /// Returns the current drop target ViewId, if any.
-    pub(crate) fn current_target_id(&self) -> Option<ViewId> {
-        self.current_target
-    }
-
     /// Returns the current pointer position in window coordinates.
     pub(crate) fn position(&self) -> [f32; 2] {
         [self.current_x, self.current_y]
