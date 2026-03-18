@@ -202,6 +202,22 @@ When choosing between implementation approaches:
 4. **Standard patterns are not over-engineering.** GPU: single upload + instance ranges. Data structures: appropriate for access patterns. These are correct, not complex.
 5. **Follow the money (data).** Trace where data flows. If approach A writes to GPU 5 times and approach B writes once, B is probably better regardless of "bookkeeping."
 
+### Missing Primitives Over Workarounds
+
+If an implementation requires working around a limitation in the architecture, stop and name the missing primitive. Do not propose workarounds as implementation options — they are technical debt proposals.
+
+**Wrong:** "Container rotation doesn't propagate to children. We could use transform_origin on each child, or restructure the dots as single views, or..."
+
+**Right:** "Lumina doesn't propagate parent transforms to children. We need to either add that primitive or rethink the spinner approach. Which direction?"
+
+If the correct solution requires something the engine doesn't have yet, say so immediately and let the project lead decide the direction. Workarounds waste time even to discuss if they're not the proper path.
+
+### Validate Assumptions With Unit Tests First
+
+Before building on an architectural assumption (e.g., "StyleOverride width_percent will affect layout"), write a unit test that proves the assumption. A test that asserts layout dimensions, quad sizes, or spring values catches architectural mismatches in seconds. Golden image tests are for visual regression — they are not a substitute for behavioral verification.
+
+When debugging visual issues, write a unit test that checks the data pipeline (spring position → layout dimensions → quad sizes) before inspecting rendered images.
+
 ### Debugging Visual Issues
 
 When something isn't rendering correctly:
@@ -240,6 +256,14 @@ UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Update baselines
 ```
 
 **Golden tests are mandatory for visual features.** A feature without golden tests is incomplete. Visually inspect generated PNGs—don't trust that "it runs."
+
+#### Spring Physics Stability
+
+Springs must converge at any reasonable framerate (20–240 fps). The `spring_step` function uses sub-stepping to maintain stability with large dt or high stiffness. When modifying spring physics or adding new spring-driven features, run the convergence proptest which verifies stability across multiple framerates:
+
+```bash
+cargo test spring_step_converges  # Tests 20/30/60/120/240 fps, stiffness 50-1000
+```
 
 ### Performance Design
 
