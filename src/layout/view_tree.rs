@@ -587,8 +587,8 @@ impl ViewTree {
         // Collect text measurement info for non-wrapping text, then measure
         // Wrapping text will be measured during layout with available width
         let text_info = collect_text_info_recursive(&self.root);
-        for (view_id, text, font_size, line_height, max_width, letter_spacing) in text_info {
-            let (w, h) = text_measurer.measure_text(&text, font_size, line_height, max_width);
+        for (view_id, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family) in text_info {
+            let (w, h) = text_measurer.measure_text(&text, font_size, line_height, max_width, font_weight, font_family.as_deref());
             // Adjust width for letter spacing: each inter-character gap adds letter_spacing
             let char_count = text.chars().count();
             let spacing_extra = char_count.saturating_sub(1) as f32 * letter_spacing;
@@ -607,8 +607,8 @@ impl ViewTree {
                     width: AvailableSpace::Definite(width),
                     height: AvailableSpace::Definite(height),
                 },
-                |text, font_size, line_height, max_width| {
-                    text_measurer.measure_text(text, font_size, line_height, max_width)
+                |text, font_size, line_height, max_width, font_weight, font_family| {
+                    text_measurer.measure_text(text, font_size, line_height, max_width, font_weight, font_family)
                 },
             )?;
         }

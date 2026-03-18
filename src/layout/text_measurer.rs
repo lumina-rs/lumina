@@ -23,6 +23,8 @@
 ///         font_size: f32,
 ///         line_height: f32,
 ///         max_width: Option<f32>,
+///         font_weight: Option<u16>,
+///         font_family: Option<&str>,
 ///     ) -> (f32, f32) {
 ///         // Simple mock: width = chars * font_size * 0.6, height = line_height
 ///         let width = text.len() as f32 * font_size * 0.6;
@@ -42,6 +44,8 @@ pub trait TextMeasurer {
     /// * `font_size` - Font size in logical pixels
     /// * `line_height` - Line height in logical pixels
     /// * `max_width` - If provided, text wraps to this width
+    /// * `font_weight` - Font weight (100–900), or `None` for default (400)
+    /// * `font_family` - Font family name, or `None` for system default
     ///
     /// # Returns
     ///
@@ -52,6 +56,8 @@ pub trait TextMeasurer {
         font_size: f32,
         line_height: f32,
         max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
     ) -> (f32, f32);
 }
 
@@ -66,7 +72,9 @@ impl TextMeasurer for &mut dyn TextMeasurer {
         font_size: f32,
         line_height: f32,
         max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
     ) -> (f32, f32) {
-        (*self).measure_text(text, font_size, line_height, max_width)
+        (*self).measure_text(text, font_size, line_height, max_width, font_weight, font_family)
     }
 }

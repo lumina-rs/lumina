@@ -95,6 +95,8 @@ pub fn build_node_with_text_recursive(
                 font_size: tc.font_size,
                 line_height: tc.line_height,
                 wrap: true,
+                font_weight: tc.weight.map(|w| w.to_value()),
+                font_family: tc.font_family.clone(),
             };
             layout.create_node_with_context(taffy_style, context)?
         } else {
@@ -108,8 +110,8 @@ pub fn build_node_with_text_recursive(
     Ok(node)
 }
 
-/// Text measurement info tuple: (ViewId, text, font_size, line_height, max_width, letter_spacing).
-pub type TextMeasureInfo = (ViewId, String, f32, f32, Option<f32>, f32);
+/// Text measurement info tuple: (ViewId, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family).
+pub type TextMeasureInfo = (ViewId, String, f32, f32, Option<f32>, f32, Option<u16>, Option<String>);
 
 /// Collects text measurement info from the view tree.
 ///
@@ -127,7 +129,9 @@ pub fn collect_text_info_recursive(view: &View) -> Vec<TextMeasureInfo> {
             _ => None, // Single line for Clip/Ellipsis
         };
 
-        result.push((view.id(), tc.text.clone(), tc.font_size, tc.line_height, max_width, tc.letter_spacing));
+        let font_weight = tc.weight.map(|w| w.to_value());
+        let font_family = tc.font_family.clone();
+        result.push((view.id(), tc.text.clone(), tc.font_size, tc.line_height, max_width, tc.letter_spacing, font_weight, font_family));
     }
 
     // Recurse into children

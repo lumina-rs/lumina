@@ -23,6 +23,10 @@ pub enum NodeContext {
         line_height: f32,
         /// Whether text should wrap.
         wrap: bool,
+        /// Font weight (100–900), or `None` for default (400).
+        font_weight: Option<u16>,
+        /// Font family name, or `None` for system default.
+        font_family: Option<String>,
     },
 }
 
@@ -123,13 +127,13 @@ impl Layout {
         mut measure: F,
     ) -> Result<(), LayoutError>
     where
-        F: FnMut(&str, f32, f32, Option<f32>) -> (f32, f32),
+        F: FnMut(&str, f32, f32, Option<f32>, Option<u16>, Option<&str>) -> (f32, f32),
     {
         self.taffy.compute_layout_with_measure(
             root,
             available_space,
             |known_dimensions, available_space, _node_id, node_context, _style| {
-                let Some(NodeContext::Text { text, font_size, line_height, wrap }) = node_context else {
+                let Some(NodeContext::Text { text, font_size, line_height, wrap, font_weight, font_family }) = node_context else {
                     // No context or non-text node - return zero size
                     return Size { width: 0.0, height: 0.0 };
                 };
@@ -146,13 +150,16 @@ impl Layout {
                     None
                 };
 
+                let fw = *font_weight;
+                let ff = font_family.as_deref();
+
                 // Use known dimensions if already computed
                 let width = known_dimensions.width.unwrap_or_else(|| {
-                    let (w, _) = measure(text, *font_size, *line_height, max_width);
+                    let (w, _) = measure(text, *font_size, *line_height, max_width, fw, ff);
                     w
                 });
                 let height = known_dimensions.height.unwrap_or_else(|| {
-                    let (_, h) = measure(text, *font_size, *line_height, max_width);
+                    let (_, h) = measure(text, *font_size, *line_height, max_width, fw, ff);
                     h
                 });
 

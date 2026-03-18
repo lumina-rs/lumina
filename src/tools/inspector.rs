@@ -1510,6 +1510,8 @@ mod tests {
             font_size: f32,
             line_height: f32,
             _max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
         ) -> (f32, f32) {
             let width = text.len() as f32 * font_size * 0.6;
             (width, line_height)

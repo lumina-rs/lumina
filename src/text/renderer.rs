@@ -2011,10 +2011,30 @@ impl TextMeasurer for TextRenderer {
         font_size: f32,
         line_height: f32,
         max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
     ) -> (f32, f32) {
-        let buffer = match max_width {
-            Some(width) => self.create_buffer_with_width(text, font_size, line_height, width),
-            None => self.create_buffer(text, font_size, line_height),
+        let needs_family_or_weight = font_family.is_some() || font_weight.is_some();
+        let buffer = match (max_width, needs_family_or_weight) {
+            (Some(width), true) => self.create_buffer_with_width_family_weight(
+                text, font_size, line_height, width, font_family, font_weight,
+            ),
+            (Some(width), false) => {
+                self.create_buffer_with_width(text, font_size, line_height, width)
+            }
+            (None, true) => {
+                // No max_width — measure unconstrained with family/weight
+                self.get_or_create_buffer_with_family(
+                    text,
+                    font_size,
+                    line_height,
+                    None,
+                    font_family,
+                    font_weight,
+                    None,
+                )
+            }
+            (None, false) => self.create_buffer(text, font_size, line_height),
         };
         self.measure(&buffer)
     }
@@ -2581,7 +2601,7 @@ mod tests {
     #[test]
     fn text_renderer_implements_text_measurer() {
         let mut renderer = TextRenderer::new();
-        let (width, height) = renderer.measure_text("Test", 14.0, 16.8, None);
+        let (width, height) = renderer.measure_text("Test", 14.0, 16.8, None, None, None);
 
         assert!(width > 0.0);
         assert!(height > 0.0);
@@ -2590,7 +2610,7 @@ mod tests {
     #[test]
     fn text_renderer_measure_text_with_max_width() {
         let mut renderer = TextRenderer::new();
-        let (width, _) = renderer.measure_text("Long text that should wrap", 14.0, 16.8, Some(50.0));
+        let (width, _) = renderer.measure_text("Long text that should wrap", 14.0, 16.8, Some(50.0), None, None);
 
         // Width should be constrained to max_width
         assert!(width <= 60.0, "Width {width} should be constrained to ~max_width 50.0");
