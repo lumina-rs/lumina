@@ -64,8 +64,10 @@ pub struct CompositorBuilder {
     max_backdrop_regions: Option<usize>,
     /// Whether to enable high-level text support.
     enable_text: bool,
-    /// Size of the glyph atlas (default 1024).
+    /// Size of the glyph atlas (default 1024, auto-scaled to 2048 on HiDPI).
     glyph_atlas_size: u32,
+    /// Whether the user explicitly set the glyph atlas size.
+    glyph_atlas_size_explicit: bool,
     /// Whether to enable feedback effects (trails, tunnels, warp).
     enable_feedback: bool,
 }
@@ -82,7 +84,7 @@ impl CompositorBuilder {
     /// - Pre-warm: [`PipelineSet::STANDARD`]
     /// - Buffer capacity: 1024 quads
     /// - Text: disabled (use `with_text()` to enable)
-    /// - Glyph atlas size: 1024
+    /// - Glyph atlas size: 1024 (auto-doubled on HiDPI when scale >= 1.5)
     /// - Feedback: disabled (use `with_feedback()` to enable)
     pub fn new() -> Self {
         Self {
@@ -94,6 +96,7 @@ impl CompositorBuilder {
             max_backdrop_regions: None,
             enable_text: false,
             glyph_atlas_size: 1024,
+            glyph_atlas_size_explicit: false,
             enable_feedback: false,
         }
     }
@@ -277,8 +280,10 @@ impl CompositorBuilder {
     /// The atlas is a square texture that caches rasterized glyphs. Larger sizes
     /// can cache more glyphs but use more VRAM.
     ///
-    /// Default is 1024x1024 (~1MB for R8 format). For text-heavy applications
-    /// with many font sizes, consider 2048x2048 (~4MB).
+    /// Default is 1024x1024 (~1MB for R8 format), automatically doubled to
+    /// 2048x2048 (~4MB) on HiDPI displays (scale >= 1.5) since retina glyphs
+    /// occupy ~4x the atlas area. Calling this method overrides the auto-scaling
+    /// and uses the exact size you specify.
     ///
     /// This only has effect if [`with_text()`](Self::with_text) is also called.
     ///
@@ -295,6 +300,7 @@ impl CompositorBuilder {
     #[must_use]
     pub fn glyph_atlas_size(mut self, size: u32) -> Self {
         self.glyph_atlas_size = size.max(256);  // Minimum 256x256
+        self.glyph_atlas_size_explicit = true;
         self
     }
 
@@ -357,6 +363,8 @@ impl CompositorBuilder {
         queue: std::sync::Arc<wgpu::Queue>,
         surface_format: wgpu::TextureFormat,
     ) -> Result<Compositor, CompositorError> {
+        let glyph_atlas_size = self.effective_glyph_atlas_size();
+
         Compositor::new_with_options(
             device,
             queue,
@@ -368,7 +376,7 @@ impl CompositorBuilder {
             self.buffer_capacity,
             self.max_backdrop_regions,
             self.enable_text,
-            self.glyph_atlas_size,
+            glyph_atlas_size,
             self.enable_feedback,
         )
     }
@@ -376,6 +384,19 @@ impl CompositorBuilder {
     /// Returns whether text support will be enabled.
     pub fn text_enabled(&self) -> bool {
         self.enable_text
+    }
+
+    /// Returns the effective glyph atlas size after auto-scaling.
+    ///
+    /// This is the size that will actually be used when [`build()`](Self::build)
+    /// is called. If no explicit size was set via [`glyph_atlas_size()`](Self::glyph_atlas_size),
+    /// the default (1024) is automatically doubled on HiDPI (scale >= 1.5).
+    pub fn effective_glyph_atlas_size(&self) -> u32 {
+        if !self.glyph_atlas_size_explicit && self.scale >= 1.5 {
+            self.glyph_atlas_size * 2
+        } else {
+            self.glyph_atlas_size
+        }
     }
 }
 
@@ -495,6 +516,44 @@ mod tests {
     fn builder_glyph_atlas_size_clamped_min() {
         let builder = CompositorBuilder::new().glyph_atlas_size(100);
         assert_eq!(builder.glyph_atlas_size, 256); // Clamped to min
+    }
+
+    #[test]
+    fn builder_glyph_atlas_auto_scales_on_hidpi() {
+        let builder = CompositorBuilder::new().scale(2.0);
+        assert_eq!(builder.effective_glyph_atlas_size(), 2048);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_no_auto_scale_at_1x() {
+        let builder = CompositorBuilder::new().scale(1.0);
+        assert_eq!(builder.effective_glyph_atlas_size(), 1024);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_auto_scales_at_threshold() {
+        let builder = CompositorBuilder::new().scale(1.5);
+        assert_eq!(builder.effective_glyph_atlas_size(), 2048);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_no_auto_scale_below_threshold() {
+        let builder = CompositorBuilder::new().scale(1.25);
+        assert_eq!(builder.effective_glyph_atlas_size(), 1024);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_explicit_overrides_auto_scale() {
+        // Explicit size should be respected even on HiDPI
+        let builder = CompositorBuilder::new().scale(2.0).glyph_atlas_size(512);
+        assert_eq!(builder.effective_glyph_atlas_size(), 512);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_explicit_large_on_1x() {
+        // User can request a large atlas on 1x without auto-scaling interfering
+        let builder = CompositorBuilder::new().scale(1.0).glyph_atlas_size(4096);
+        assert_eq!(builder.effective_glyph_atlas_size(), 4096);
     }
 
     #[test]

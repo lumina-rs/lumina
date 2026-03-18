@@ -258,7 +258,11 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         None
     };
 
-    let opacity = None; // Style doesn't have a direct opacity field yet
+    let opacity = if style.opacity < 1.0 {
+        Some(style.opacity)
+    } else {
+        None
+    };
 
     let gap = if style.gap > 0.0 {
         Some(style.gap)

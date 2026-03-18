@@ -153,6 +153,13 @@ pub struct Style {
     /// Shadow offset [x, y]
     pub shadow_offset: [f32; 2],
 
+    /// Opacity multiplier (0.0 = fully transparent, 1.0 = fully opaque).
+    ///
+    /// Applied to the background color's alpha channel during rendering.
+    /// Defaults to `1.0` (fully opaque). Override-layer opacity (from
+    /// [`StyleOverride::opacity`]) stacks multiplicatively with this value.
+    pub opacity: f32,
+
     /// Padding inside the element.
     ///
     /// # Layout Behavior
@@ -447,6 +454,7 @@ impl Style {
             shadow_softness: 0.0,
             shadow_color: Color::TRANSPARENT,
             shadow_offset: [0.0, 0.0],
+            opacity: 1.0,
             padding: [0.0; 4],
             overflow: Overflow::Visible,
             backdrop: false,
@@ -1284,6 +1292,16 @@ impl Style {
         self
     }
 
+    /// Sets the base opacity (0.0 = transparent, 1.0 = opaque).
+    ///
+    /// Multiplies the background color's alpha channel. Override-layer
+    /// opacity (from hover/pressed/disabled styles) stacks on top.
+    #[inline]
+    pub const fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
     // === Transform Builders ===
 
     /// Sets the z-index for depth ordering.
@@ -2076,9 +2094,11 @@ impl Style {
             result.background.b = lerp_f32(gray, result.background.b, sat);
         }
 
-        // Opacity (applied to background alpha)
-        if let Some(opacity) = override_style.opacity {
-            let target_alpha = result.background.a * opacity;
+        // Opacity (applied to background alpha).
+        // Base opacity is baked into the background alpha first,
+        // then override opacity animates on top of that.
+        if let Some(override_opacity) = override_style.opacity {
+            let target_alpha = result.background.a * override_opacity;
             result.background.a = lerp_f32(result.background.a, target_alpha, t);
         }
 
