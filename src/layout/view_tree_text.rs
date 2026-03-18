@@ -135,6 +135,22 @@ fn generate_text_recursive(
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + view.style.z_index;
 
+    // Compute per-view translation from effective style (matches quad pipeline)
+    let translation = if let Some(state) = state {
+        tree.compute_effective_style(view, state).translation
+    } else {
+        view.style.translation
+    };
+
+    // Get render transform scale for translation (matches quad pipeline: tx = translation * scale)
+    let rt_scale = if apply_transform {
+        tree.render_transform().map(|t| t.scale).unwrap_or(1.0)
+    } else {
+        1.0
+    };
+    let tx = translation[0] * rt_scale;
+    let ty = translation[1] * rt_scale;
+
     // Get padding for content area
     let padding = [
         layout.padding.top,
@@ -169,7 +185,7 @@ fn generate_text_recursive(
             TextValign::Bottom => content_y + content_height - text_height,
         };
 
-        // Apply render transform if present AND requested
+        // Apply render transform and per-view translation (matches quad pipeline)
         let (final_text_x, final_text_y, scale, opacity_mult) = if apply_transform {
             if let Some(transform) = tree.render_transform() {
                 let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
@@ -178,13 +194,13 @@ fn generate_text_recursive(
                     view_width,
                     view_height,
                 ));
-                let (tx, ty) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
-                (tx, ty, transform.scale, transform.opacity)
+                let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
+                (rt_x + tx, rt_y + ty, transform.scale, transform.opacity)
             } else {
-                (layout_text_x, layout_text_y, 1.0, 1.0)
+                (layout_text_x + tx, layout_text_y + ty, 1.0, 1.0)
             }
         } else {
-            (layout_text_x, layout_text_y, 1.0, 1.0)
+            (layout_text_x + tx, layout_text_y + ty, 1.0, 1.0)
         };
 
         // For Clip/Ellipsis/MiddleEllipsis modes, use measured text_width to prevent unwanted wrapping.
@@ -205,7 +221,7 @@ fn generate_text_recursive(
             TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
         );
 
-        // Transform clip bounds if requested
+        // Transform clip bounds if requested (translation applied to match quad pipeline)
         let clip_bounds = if needs_clipping {
             if apply_transform {
                 if let Some(transform) = tree.render_transform() {
@@ -217,16 +233,16 @@ fn generate_text_recursive(
                     ));
                     let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
                     Some([
-                        clip_x,
-                        clip_y,
+                        clip_x + tx,
+                        clip_y + ty,
                         content_width * scale,
                         content_height * scale,
                     ])
                 } else {
-                    Some([content_x, content_y, content_width, content_height])
+                    Some([content_x + tx, content_y + ty, content_width, content_height])
                 }
             } else {
-                Some([content_x, content_y, content_width, content_height])
+                Some([content_x + tx, content_y + ty, content_width, content_height])
             }
         } else {
             None
@@ -272,13 +288,13 @@ fn generate_text_recursive(
     // Compute inherited text color for children
     let child_inherited = resolve_inherited_text_color(tree, view, state, inherited_text_color);
 
-    // Apply scroll offset to children's coordinates (if this view is a scroll container)
-    // Non-animated: use current offset directly
+    // Apply scroll offset and per-view translation to children's coordinates
+    // Translation cascades to children (like CSS transform: translate), matching quad pipeline
     let (child_x, child_y) =
         if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-            (base_x + scroll_x, base_y + scroll_y)
+            (base_x + tx + scroll_x, base_y + ty + scroll_y)
         } else {
-            (base_x, base_y)
+            (base_x + tx, base_y + ty)
         };
 
     // Recurse with base coordinates for layout traversal
@@ -360,6 +376,22 @@ fn generate_clipped_text_recursive(
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + view.style.z_index;
 
+    // Compute per-view translation from effective style (matches quad pipeline)
+    let translation = if let Some(state) = state {
+        tree.compute_effective_style(view, state).translation
+    } else {
+        view.style.translation
+    };
+
+    // Get render transform scale for translation (matches quad pipeline: tx = translation * scale)
+    let rt_scale = if apply_transform {
+        tree.render_transform().map(|t| t.scale).unwrap_or(1.0)
+    } else {
+        1.0
+    };
+    let tx = translation[0] * rt_scale;
+    let ty = translation[1] * rt_scale;
+
     // Get padding for content area
     let padding = [
         layout.padding.top,
@@ -374,29 +406,29 @@ fn generate_clipped_text_recursive(
     let content_width = view_width - padding[1] - padding[3];
     let content_height = view_height - padding[0] - padding[2];
 
-    // Apply render transform if present
+    // Apply render transform and per-view translation (matches quad pipeline)
     let (x, y, width, height, scale, opacity_mult) = if apply_transform {
         if let Some(transform) = tree.render_transform() {
             let bounds =
                 tree.cached_root_bounds()
                     .unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
-            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+            let (rt_x, rt_y) = transform.apply_scale(base_x, base_y, &bounds);
             (
-                tx,
-                ty,
+                rt_x + tx,
+                rt_y + ty,
                 view_width * transform.scale,
                 view_height * transform.scale,
                 transform.scale,
                 transform.opacity,
             )
         } else {
-            (base_x, base_y, view_width, view_height, 1.0, 1.0)
+            (base_x + tx, base_y + ty, view_width, view_height, 1.0, 1.0)
         }
     } else {
-        (base_x, base_y, view_width, view_height, 1.0, 1.0)
+        (base_x + tx, base_y + ty, view_width, view_height, 1.0, 1.0)
     };
 
-    // Determine clip rect for children (in transformed space)
+    // Determine clip rect for children (in transformed space, includes translation)
     let child_clip = if view.style.overflow == Overflow::Hidden {
         let view_bounds = [x, y, width, height];
         Some(view_tree_render::intersect_clip_rects(inherited_clip, view_bounds))
@@ -424,7 +456,7 @@ fn generate_clipped_text_recursive(
             TextValign::Bottom => content_y + content_height - text_height,
         };
 
-        // Apply render transform if present AND requested
+        // Apply render transform and per-view translation (matches quad pipeline)
         let (final_text_x, final_text_y) = if apply_transform {
             if let Some(transform) = tree.render_transform() {
                 let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
@@ -433,12 +465,13 @@ fn generate_clipped_text_recursive(
                     view_width,
                     view_height,
                 ));
-                transform.apply_scale(layout_text_x, layout_text_y, &bounds)
+                let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
+                (rt_x + tx, rt_y + ty)
             } else {
-                (layout_text_x, layout_text_y)
+                (layout_text_x + tx, layout_text_y + ty)
             }
         } else {
-            (layout_text_x, layout_text_y)
+            (layout_text_x + tx, layout_text_y + ty)
         };
 
         // For clipped text, use inherited clip bounds (from Overflow::Hidden ancestors)
@@ -463,16 +496,16 @@ fn generate_clipped_text_recursive(
                         let (clip_x, clip_y) =
                             transform.apply_scale(content_x, content_y, &bounds);
                         Some([
-                            clip_x,
-                            clip_y,
+                            clip_x + tx,
+                            clip_y + ty,
                             content_width * scale,
                             content_height * scale,
                         ])
                     } else {
-                        Some([content_x, content_y, content_width, content_height])
+                        Some([content_x + tx, content_y + ty, content_width, content_height])
                     }
                 } else {
-                    Some([content_x, content_y, content_width, content_height])
+                    Some([content_x + tx, content_y + ty, content_width, content_height])
                 }
             } else {
                 None
@@ -523,13 +556,14 @@ fn generate_clipped_text_recursive(
     // Compute inherited text color for children
     let child_inherited = resolve_inherited_text_color(tree, view, state, inherited_text_color);
 
-    // Apply scroll offset to children's coordinates (if this view is a scroll container)
+    // Apply scroll offset and per-view translation to children's coordinates
+    // Translation cascades to children (like CSS transform: translate), matching quad pipeline
     // Interpolate to match quad rendering and prevent text/quad desync
     let (child_x, child_y) =
         if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_interpolated(view.id(), alpha) {
-            (base_x + scroll_x, base_y + scroll_y)
+            (base_x + tx + scroll_x, base_y + ty + scroll_y)
         } else {
-            (base_x, base_y)
+            (base_x + tx, base_y + ty)
         };
 
     // Recurse with updated clip bounds and inherited text color
@@ -1011,5 +1045,154 @@ mod tests {
         let items = generate_positioned_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!(matches!(items[0].overflow, TextOverflow::Ellipsis));
+    }
+
+    // === Style translation applied to text position ===
+
+    #[test]
+    fn translation_offsets_text_position() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0).translation(30.0, 20.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_valign(TextValign::Top);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // Translation should offset text by (30, 20) from the layout position
+        assert!((items[0].x - 30.0).abs() < 0.1, "x={}, expected 30.0", items[0].x);
+        assert!((items[0].y - 20.0).abs() < 0.1, "y={}, expected 20.0", items[0].y);
+    }
+
+    #[test]
+    fn translation_cascades_to_child_text() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("child")
+            .font_size(14.0)
+            .text_valign(TextValign::Top);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).translation(50.0, 40.0))
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // Child text should be offset by parent's translation
+        assert!((items[0].x - 50.0).abs() < 0.1, "x={}, expected 50.0", items[0].x);
+        assert!((items[0].y - 40.0).abs() < 0.1, "y={}, expected 40.0", items[0].y);
+    }
+
+    #[test]
+    fn translation_accumulates_parent_and_child() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0).translation(10.0, 5.0))
+            .text("nested")
+            .font_size(14.0)
+            .text_valign(TextValign::Top);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).translation(20.0, 15.0))
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // Parent translation (20, 15) cascades to child, plus child's own (10, 5)
+        assert!((items[0].x - 30.0).abs() < 0.1, "x={}, expected 30.0", items[0].x);
+        assert!((items[0].y - 20.0).abs() < 0.1, "y={}, expected 20.0", items[0].y);
+    }
+
+    #[test]
+    fn translation_with_padding_and_alignment() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).padding(10.0).translation(25.0, 15.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_valign(TextValign::Top);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        // content_x = 0 + 10 (padding), then translation adds 25 → 35
+        // content_y = 0 + 10 (padding), then translation adds 15 → 25
+        assert!((items[0].x - 35.0).abs() < 0.1, "x={}, expected 35.0", items[0].x);
+        assert!((items[0].y - 25.0).abs() < 0.1, "y={}, expected 25.0", items[0].y);
+    }
+
+    #[test]
+    fn translation_offsets_clip_bounds() {
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0).translation(30.0, 20.0))
+            .text("Hello")
+            .font_size(16.0)
+            .text_overflow(TextOverflow::Clip);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        let clip = items[0].clip_bounds.expect("should have clip bounds");
+        // Clip bounds should be offset by translation
+        assert!((clip[0] - 30.0).abs() < 0.1, "clip_x={}, expected 30.0", clip[0]);
+        assert!((clip[1] - 20.0).abs() < 0.1, "clip_y={}, expected 20.0", clip[1]);
+    }
+
+    #[test]
+    fn zero_translation_matches_no_translation() {
+        let without = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0);
+        let with_zero = View::new()
+            .style(Style::new().width(200.0).height(50.0).translation(0.0, 0.0))
+            .text("Hello")
+            .font_size(16.0);
+        let tree_without = make_tree_with_text(without, 200.0, 50.0);
+        let tree_with = make_tree_with_text(with_zero, 200.0, 50.0);
+        let items_without = generate_positioned_text(&tree_without, None, true);
+        let items_with = generate_positioned_text(&tree_with, None, true);
+        assert!((items_without[0].x - items_with[0].x).abs() < 0.001);
+        assert!((items_without[0].y - items_with[0].y).abs() < 0.001);
+    }
+
+    // === Clipped text with translation ===
+
+    #[test]
+    fn clipped_text_translation_cascades_to_child() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("Hello")
+            .font_size(14.0)
+            .text_valign(TextValign::Top)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).translation(40.0, 30.0))
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        // Child text should be offset by parent's translation
+        assert!((items[0].x - 40.0).abs() < 0.1, "x={}, expected 40.0", items[0].x);
+        assert!((items[0].y - 30.0).abs() < 0.1, "y={}, expected 30.0", items[0].y);
+    }
+
+    #[test]
+    fn clipped_text_translation_with_overflow_hidden() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("Hello")
+            .font_size(14.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .overflow(Overflow::Hidden)
+                    .translation(50.0, 25.0),
+            )
+            .child(child);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        // Clip bounds should include translation offset
+        let clip = items[0].clip_bounds.expect("should have clip bounds from Overflow::Hidden");
+        assert!((clip[0] - 50.0).abs() < 0.1, "clip_x={}, expected 50.0", clip[0]);
+        assert!((clip[1] - 25.0).abs() < 0.1, "clip_y={}, expected 25.0", clip[1]);
     }
 }
