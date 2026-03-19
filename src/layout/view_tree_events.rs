@@ -7,7 +7,8 @@
 use web_time::Instant;
 
 use crate::api::events::{
-    EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent,
+    EventResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType,
+    ScrollEvent,
 };
 use crate::api::shortcuts::Key;
 use crate::api::{View, ViewId};
@@ -96,6 +97,25 @@ impl ViewTree {
         false
     }
 
+    /// Internal magnify event handling for the main tree.
+    ///
+    /// Uses `magnifiable_view_at` to bubble magnify events up to the nearest
+    /// ancestor with a magnify handler. This allows pinch-to-zoom over child
+    /// elements to zoom the parent container.
+    pub(super) fn handle_magnify_event_internal(&mut self, event: MagnifyEvent) -> bool {
+        let Some(view_id) = self.magnifiable_view_at(event.x, event.y) else {
+            return false;
+        };
+
+        if let Some(result) = self.call_magnify_handler(view_id, &event) {
+            return matches!(
+                result,
+                EventResult::Consume | EventResult::ConsumeAndCapture
+            );
+        }
+        false
+    }
+
     pub(super) fn handle_result(&mut self, result: EventResult, view_id: ViewId) -> bool {
         match result {
             EventResult::Propagate => false,
@@ -172,6 +192,13 @@ impl ViewTree {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
         let handler = handlers.on_scroll.as_ref()?;
+        Some(handler(event))
+    }
+
+    pub(super) fn call_magnify_handler(&self, view_id: ViewId, event: &MagnifyEvent) -> Option<EventResult> {
+        let view = self.find_view_recursive(&self.root, view_id)?;
+        let handlers = view.handlers.as_ref()?;
+        let handler = handlers.on_magnify.as_ref()?;
         Some(handler(event))
     }
 
@@ -598,6 +625,52 @@ impl ViewTree {
 
         // Route to main tree
         self.handle_scroll_event_internal(event)
+    }
+
+    /// Handle a magnify (pinch-to-zoom) event using external interaction state.
+    ///
+    /// Routes the event through overlays first (front-to-back), then to the main tree.
+    /// Like scroll events, magnify events bubble up to the nearest ancestor with a
+    /// magnify handler.
+    #[allow(clippy::only_used_in_recursion)]
+    pub fn handle_magnify_event(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: MagnifyEvent,
+    ) -> bool {
+        // Route to overlays first (front to back = reverse order)
+        for i in (0..self.overlays.len()).rev() {
+            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
+            let blocks_pointer = self.overlays[i].blocks_pointer;
+
+            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
+                let (screen_x, screen_y) =
+                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
+                let screen_bounds = Rect::new(
+                    screen_x,
+                    screen_y,
+                    local_bounds.width * transform.scale,
+                    local_bounds.height * transform.scale,
+                );
+                screen_bounds.contains(event.x, event.y)
+            } else {
+                local_bounds.contains(event.x, event.y)
+            };
+
+            if hit {
+                self.overlays[i]
+                    .tree
+                    .handle_magnify_event(state, event);
+                return true;
+            }
+
+            if blocks_pointer {
+                return true;
+            }
+        }
+
+        // Route to main tree
+        self.handle_magnify_event_internal(event)
     }
 
     /// Handle a keyboard event using external interaction state.
@@ -1299,7 +1372,7 @@ impl ViewTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+    use crate::api::events::{EventResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
     use crate::api::shortcuts::Key;
     use crate::api::{Style, View};
     use crate::layout::InteractionContext;
@@ -2143,6 +2216,119 @@ mod tests {
         let handled = tree.handle_scroll_event(&mut state, scroll);
         assert!(handled);
         assert!(scrolled.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // handle_magnify_event
+    // ======================================================================
+
+    #[test]
+    fn magnify_event_dispatched_to_handler() {
+        use crate::api::events::GesturePhase;
+
+        let magnified = Arc::new(AtomicBool::new(false));
+        let flag = magnified.clone();
+        let received_delta = Arc::new(std::sync::Mutex::new(0.0_f32));
+        let delta_out = received_delta.clone();
+
+        let zoom_view = View::new()
+            .key("zoomable")
+            .style(Style::new().width(200.0).height(200.0))
+            .on_magnify(move |e| {
+                flag.store(true, Ordering::SeqCst);
+                *delta_out.lock().unwrap() = e.delta;
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(zoom_view);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        let magnify = MagnifyEvent {
+            x: 100.0,
+            y: 100.0,
+            delta: 0.05,
+            phase: GesturePhase::Changed,
+            modifiers: Modifiers::default(),
+        };
+
+        let handled = tree.handle_magnify_event(&mut state, magnify);
+        assert!(handled);
+        assert!(magnified.load(Ordering::SeqCst));
+        assert!(((*received_delta.lock().unwrap()) - 0.05).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn magnify_event_bubbles_to_magnifiable_parent() {
+        use crate::api::events::GesturePhase;
+
+        let magnified = Arc::new(AtomicBool::new(false));
+        let flag = magnified.clone();
+
+        let child = View::new()
+            .key("child")
+            .style(Style::new().width(100.0).height(100.0))
+            .on_click(|| {});
+
+        let parent = View::new()
+            .key("parent")
+            .style(Style::new().width(200.0).height(200.0))
+            .on_magnify(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            })
+            .child(child);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(parent);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Magnify over child — should bubble to parent
+        let magnify = MagnifyEvent {
+            x: 50.0,
+            y: 50.0,
+            delta: -0.1,
+            phase: GesturePhase::Changed,
+            modifiers: Modifiers::default(),
+        };
+        let handled = tree.handle_magnify_event(&mut state, magnify);
+        assert!(handled);
+        assert!(magnified.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn magnify_event_not_handled_without_handler() {
+        use crate::api::events::GesturePhase;
+
+        let child = View::new()
+            .key("child")
+            .style(Style::new().width(100.0).height(100.0));
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(child);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        let magnify = MagnifyEvent {
+            x: 50.0,
+            y: 50.0,
+            delta: 0.1,
+            phase: GesturePhase::Started,
+            modifiers: Modifiers::default(),
+        };
+        let handled = tree.handle_magnify_event(&mut state, magnify);
+        assert!(!handled);
     }
 
     // ======================================================================

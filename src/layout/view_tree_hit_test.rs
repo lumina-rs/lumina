@@ -219,6 +219,39 @@ fn find_scrollable_ancestor_recursive(view: &View, target: ViewId) -> Option<Vie
     None
 }
 
+/// Finds the nearest ancestor (including itself) that has a magnify handler.
+///
+/// Walks from the target view up toward the root, returning the first view
+/// with an `on_magnify` handler. Used for pinch-to-zoom event bubbling.
+pub fn find_magnifiable_ancestor(root: &View, target: ViewId) -> Option<ViewId> {
+    find_magnifiable_ancestor_recursive(root, target)
+}
+
+fn find_magnifiable_ancestor_recursive(view: &View, target: ViewId) -> Option<ViewId> {
+    if view.id() == target {
+        return if view.has_magnify_handler() {
+            Some(target)
+        } else {
+            None
+        };
+    }
+
+    for child in &view.children {
+        if let Some(found) = find_magnifiable_ancestor_recursive(child, target) {
+            return Some(found);
+        }
+        if view_contains_recursive(child, target) {
+            return if view.has_magnify_handler() {
+                Some(view.id())
+            } else {
+                None
+            };
+        }
+    }
+
+    None
+}
+
 // ==========================================================================
 // Compound Queries
 // ==========================================================================
@@ -231,6 +264,16 @@ fn find_scrollable_ancestor_recursive(view: &View, target: ViewId) -> Option<Vie
 pub fn scrollable_view_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
     let hit = node_at(tree, x, y)?;
     find_scrollable_ancestor(tree.root(), hit)
+}
+
+/// Hit tests and returns the nearest magnifiable view at the given position.
+///
+/// Unlike [`node_at`] which returns the deepest view,
+/// this returns the nearest ancestor with an `on_magnify` handler, suitable
+/// for pinch-to-zoom event dispatch.
+pub fn magnifiable_view_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
+    let hit = node_at(tree, x, y)?;
+    find_magnifiable_ancestor(tree.root(), hit)
 }
 
 /// Hit tests and returns the nearest interactive view at the given position.
@@ -567,6 +610,85 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
 
         assert!(scrollable_view_at(&tree, 50.0, 25.0).is_none());
+    }
+
+    // ======================================================================
+    // find_magnifiable_ancestor / magnifiable_view_at
+    // ======================================================================
+
+    #[test]
+    fn find_magnifiable_ancestor_returns_self_if_magnifiable() {
+        let zoom_view = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .on_magnify(|_| EventResult::Consume);
+        let id = zoom_view.id();
+
+        assert_eq!(find_magnifiable_ancestor(&zoom_view, id), Some(id));
+    }
+
+    #[test]
+    fn find_magnifiable_ancestor_bubbles_to_parent() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0));
+        let child_id = child.id();
+
+        let parent = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .on_magnify(|_| EventResult::Consume)
+            .child(child);
+        let parent_id = parent.id();
+
+        assert_eq!(find_magnifiable_ancestor(&parent, child_id), Some(parent_id));
+    }
+
+    #[test]
+    fn find_magnifiable_ancestor_none_when_no_handler() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0));
+        let child_id = child.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(child);
+
+        assert!(find_magnifiable_ancestor(&root, child_id).is_none());
+    }
+
+    #[test]
+    fn magnifiable_view_at_finds_handler() {
+        let item = View::new()
+            .style(Style::new().width(100.0).height(30.0));
+
+        let zoom_view = View::new()
+            .key("zoomable")
+            .style(Style::new().width(200.0).height(200.0))
+            .on_magnify(|_| EventResult::Consume)
+            .child(item);
+        let zoom_id = zoom_view.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(zoom_view);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert_eq!(magnifiable_view_at(&tree, 50.0, 15.0), Some(zoom_id));
+    }
+
+    #[test]
+    fn magnifiable_view_at_returns_none_without_handler() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0));
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert!(magnifiable_view_at(&tree, 50.0, 25.0).is_none());
     }
 
     // ======================================================================

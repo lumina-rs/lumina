@@ -5,7 +5,7 @@
 
 use web_time::Instant;
 
-use crate::api::events::{KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+use crate::api::events::{GesturePhase, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 use crate::api::shortcuts::Key;
 use crate::api::PlatformOutput;
 
@@ -115,6 +115,7 @@ impl ViewTree {
     /// - `CursorMoved` - dispatches pointer move events
     /// - `MouseInput` - dispatches pointer down/up events with click counting
     /// - `MouseWheel` - dispatches scroll events
+    /// - `PinchGesture` - dispatches magnify (pinch-to-zoom) events
     /// - `KeyboardInput` - dispatches key events
     /// - `Ime` - dispatches IME composition events
     ///
@@ -289,6 +290,27 @@ impl ViewTree {
 
                 // Tab/arrow keys can change focus, which affects IME state
                 Some(self.platform_output(state))
+            }
+
+            WindowEvent::PinchGesture { delta, phase, .. } => {
+                use winit::event::TouchPhase;
+
+                let gesture_phase = match phase {
+                    TouchPhase::Started => GesturePhase::Started,
+                    TouchPhase::Moved => GesturePhase::Changed,
+                    TouchPhase::Ended => GesturePhase::Ended,
+                    TouchPhase::Cancelled => GesturePhase::Cancelled,
+                };
+
+                let magnify_event = MagnifyEvent {
+                    x: self.cursor_position.0,
+                    y: self.cursor_position.1,
+                    delta: *delta as f32,
+                    phase: gesture_phase,
+                    modifiers: self.modifiers,
+                };
+                self.handle_magnify_event(state, magnify_event);
+                Some(PlatformOutput::default())
             }
 
             // IME is handled differently on WASM (via WebIme bridge)

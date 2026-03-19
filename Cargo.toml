@@ -466,6 +466,10 @@ name = "alpha_mask_demo"
 path = "examples/effects/alpha_mask_demo.rs"
 
 [[example]]
+name = "pinch_zoom_demo"
+path = "examples/effects/pinch_zoom_demo.rs"
+
+[[example]]
 name = "ripple_demo"
 path = "examples/effects/ripple_demo.rs"
 

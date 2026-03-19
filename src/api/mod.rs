@@ -50,7 +50,7 @@ pub use shape::{
 };
 pub use drag::{DragConfig, DragData, DragEffect, DragEvent, DragSource, DragState, DropResult, DropTarget, DEFAULT_DRAG_THRESHOLD};
 pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
-pub use events::{EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+pub use events::{EventResult, GesturePhase, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
 pub use ime::{ImeEvent, ImeState, PreeditStyle};
 pub use text_decoration::TextDecoration;
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
@@ -67,7 +67,7 @@ pub use text_content::{
     TextOverflow, TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
 };
 pub use quad::Quad;
-pub use view::{ContinuousAnimation, EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, PointerHandler, ScrollHandler, View, ViewId};
+pub use view::{ContinuousAnimation, EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler, View, ViewId};
 
 #[cfg(feature = "hdr")]
 pub use hdr::{HdrConfig, ToneMapOperator};
