@@ -4,7 +4,7 @@
 
 use taffy::prelude::*;
 
-use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, Overflow, Position};
+use crate::api::{AlignItems, DeferredShape, Dimension, Edge, FlexDirection, JustifyContent, Overflow, Position};
 
 /// Converts a Lumina Style to a Taffy Style.
 pub fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
@@ -38,11 +38,14 @@ pub fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
             width: LengthPercentage::length(style.gap),
             height: LengthPercentage::length(style.gap),
         },
-        padding: taffy::Rect {
-            top: LengthPercentage::length(style.padding[0]),
-            right: LengthPercentage::length(style.padding[1]),
-            bottom: LengthPercentage::length(style.padding[2]),
-            left: LengthPercentage::length(style.padding[3]),
+        padding: {
+            let (pt, pr, pb, pl) = callout_padding_offsets(style);
+            taffy::Rect {
+                top: LengthPercentage::length(style.padding[0] + pt),
+                right: LengthPercentage::length(style.padding[1] + pr),
+                bottom: LengthPercentage::length(style.padding[2] + pb),
+                left: LengthPercentage::length(style.padding[3] + pl),
+            }
         },
         margin: taffy::Rect {
             top: LengthPercentageAuto::length(style.margin[0]),
@@ -116,6 +119,23 @@ pub fn convert_align_items(ai: AlignItems) -> taffy::AlignItems {
     }
 }
 
+/// Returns extra padding (top, right, bottom, left) needed for a callout pointer.
+///
+/// When a style has a callout deferred shape, the pointer region is part of the
+/// rendered polygon but should not contain content. This adds implicit padding
+/// on the pointer's edge so content centers in the body, not body+pointer.
+pub(super) fn callout_padding_offsets(style: &crate::api::Style) -> (f32, f32, f32, f32) {
+    match style.deferred_shape {
+        Some(DeferredShape::Callout(config)) => match config.edge {
+            Edge::Top => (config.pointer_height, 0.0, 0.0, 0.0),
+            Edge::Right => (0.0, config.pointer_height, 0.0, 0.0),
+            Edge::Bottom => (0.0, 0.0, config.pointer_height, 0.0),
+            Edge::Left => (0.0, 0.0, 0.0, config.pointer_height),
+        },
+        _ => (0.0, 0.0, 0.0, 0.0),
+    }
+}
+
 /// Converts Lumina Overflow to Taffy Overflow.
 pub fn convert_overflow(overflow: Overflow) -> taffy::Overflow {
     match overflow {
@@ -150,5 +170,23 @@ mod tests {
         let taffy_style = convert_style_to_taffy(&style);
         assert_eq!(taffy_style.overflow.x, taffy::Overflow::Visible);
         assert_eq!(taffy_style.overflow.y, taffy::Overflow::Visible);
+    }
+
+    #[test]
+    fn callout_adds_implicit_padding_on_pointer_edge() {
+        use crate::api::{CalloutConfig, Edge};
+
+        let style = crate::api::Style::new()
+            .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0))
+            .padding(4.0);
+
+        let taffy_style = convert_style_to_taffy(&style);
+
+        // Top/left/right should be unchanged (4.0)
+        assert_eq!(taffy_style.padding.top, LengthPercentage::length(4.0));
+        assert_eq!(taffy_style.padding.left, LengthPercentage::length(4.0));
+        assert_eq!(taffy_style.padding.right, LengthPercentage::length(4.0));
+        // Bottom should include pointer height (4.0 + 8.0 = 12.0)
+        assert_eq!(taffy_style.padding.bottom, LengthPercentage::length(12.0));
     }
 }

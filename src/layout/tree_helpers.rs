@@ -69,8 +69,9 @@ pub fn build_node_with_text_recursive(
         && let Some(&(text_width, text_height)) = text_measurements.get(&view.id())
     {
         // Add padding to text dimensions for proper sizing
-        let padding_h = view.style.padding[1] + view.style.padding[3]; // right + left
-        let padding_v = view.style.padding[0] + view.style.padding[2]; // top + bottom
+        let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(&view.style);
+        let padding_h = view.style.padding[1] + view.style.padding[3] + cpr + cpl; // right + left
+        let padding_v = view.style.padding[0] + view.style.padding[2] + cpt + cpb; // top + bottom
 
         // Set min_size based on text content + padding
         // Only set if the style doesn't already have explicit min dimensions

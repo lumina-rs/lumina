@@ -709,6 +709,9 @@ pub trait OverlayResolver {
     fn handle_backdrop_click(&self, _tree: &ViewTree, _overlay_key: &str) -> bool {
         false
     }
+
+    /// Updates the currently hovered view for tooltip tracking.
+    fn set_hovered(&self, _view_id: Option<crate::api::ViewId>) {}
 }
 
 #[cfg(test)]
