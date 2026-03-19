@@ -467,6 +467,7 @@ impl Quad {
             || self.style.skew_x != 0.0
             || self.style.distortion != 0.0
             || self.style.gradient_enabled
+            || self.style.inline_gradient.is_some()
             || (self.style.texture_mix > 0.0 && self.style.texture.0 > 0)
             || self.style.backdrop
     }
@@ -592,15 +593,26 @@ impl Quad {
         use crate::api::Rotation3D;
         use crate::backend::buffers::QuadInstance;
 
+        // Resolve inline gradient → gradient_id (auto-register with GradientBuffer)
+        let resolved_gradient_id = if let Some(ref gradient_def) = self.style.inline_gradient {
+            compositor.gradients_mut().map(|g| g.add(**gradient_def)).unwrap_or(0)
+        } else {
+            0
+        };
+
         // Determine material_id: priority order:
         // 1. inline_material (auto-registered from Style)
         // 2. material_id (pre-registered by user)
         // 3. has_effects() (auto-generated from Style properties)
         // 4. 0 (default material)
         let material_id = if let Some(ref mat) = self.style.inline_material {
-            // Inline material from Style - auto-register
+            // Inline material from Style - auto-register, injecting resolved gradient
+            let mut built = mat.clone();
+            if resolved_gradient_id > 0 {
+                built = built.advanced_gradient(resolved_gradient_id);
+            }
             if let Some(cache) = compositor.materials_mut() {
-                cache.get_or_insert(mat.clone().build())
+                cache.get_or_insert(built.build())
             } else {
                 0
             }
@@ -608,9 +620,13 @@ impl Quad {
             // User explicitly set a material_id
             self.style.material_id
         } else if self.has_effects() {
-            // Auto-register material from effects
+            // Auto-register material from effects, injecting resolved gradient_id
+            let mut mat = self.to_material();
+            if resolved_gradient_id > 0 {
+                mat.gradient_id = resolved_gradient_id;
+            }
             if let Some(cache) = compositor.materials_mut() {
-                cache.get_or_insert(self.to_material())
+                cache.get_or_insert(mat)
             } else {
                 0 // Compositor doesn't support materials
             }

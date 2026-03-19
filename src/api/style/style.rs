@@ -262,6 +262,14 @@ pub struct Style {
     /// - Perceptual Oklab color interpolation
     /// - Tile modes (clamp, repeat, mirror)
     pub advanced_gradient_id: u32,
+    /// Inline gradient definition for auto-registration.
+    ///
+    /// When set, the gradient is automatically registered with the GradientBuffer
+    /// during rendering (in `Quad::to_instance()`). This allows widgets to use
+    /// multi-stop gradients without needing direct compositor access.
+    ///
+    /// Takes precedence over both simple 2-color gradients and `advanced_gradient_id`.
+    pub inline_gradient: Option<Box<crate::backend::gradients::GradientDefinition>>,
 
     // === Material Properties ===
 
@@ -481,6 +489,7 @@ impl Style {
             gradient_enabled: false,
             gradient_conic: false,
             advanced_gradient_id: 0,
+            inline_gradient: None,
             // Material defaults
             texture: TextureId::NONE,
             texture_mix: 0.0,
@@ -1678,6 +1687,42 @@ impl Style {
     pub const fn advanced_gradient(mut self, gradient_id: u32) -> Self {
         self.advanced_gradient_id = gradient_id;
         self.gradient_enabled = true; // Enable gradient path
+        self
+    }
+
+    /// Sets an inline multi-stop gradient that is auto-registered during rendering.
+    ///
+    /// Unlike [`advanced_gradient()`](Self::advanced_gradient), this does not require
+    /// pre-registering with a [`GradientBuffer`](crate::GradientBuffer). The gradient
+    /// definition is stored on the style and automatically registered when the quad
+    /// is converted to a GPU instance.
+    ///
+    /// This is the preferred way to use multi-stop gradients in widgets and
+    /// declarative UI code that doesn't have direct compositor access.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Gradient, Style, Color};
+    ///
+    /// let hue_spectrum = Gradient::linear(0.0)
+    ///     .stop(Color::srgb(1.0, 0.0, 0.0), 0.0)
+    ///     .stop(Color::srgb(1.0, 1.0, 0.0), 0.166)
+    ///     .stop(Color::srgb(0.0, 1.0, 0.0), 0.333)
+    ///     .stop(Color::srgb(0.0, 1.0, 1.0), 0.5)
+    ///     .stop(Color::srgb(0.0, 0.0, 1.0), 0.666)
+    ///     .stop(Color::srgb(1.0, 0.0, 1.0), 0.833)
+    ///     .stop(Color::srgb(1.0, 0.0, 0.0), 1.0)
+    ///     .build();
+    ///
+    /// Style::new()
+    ///     .inline_gradient(hue_spectrum)
+    ///     .height(14.0)
+    /// ```
+    #[inline]
+    pub fn inline_gradient(mut self, gradient: crate::backend::gradients::GradientDefinition) -> Self {
+        self.inline_gradient = Some(Box::new(gradient));
+        self.gradient_enabled = true;
         self
     }
 
