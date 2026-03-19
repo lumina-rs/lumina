@@ -324,13 +324,12 @@ fn golden_vibrant_vs_normal_comparison() {
 }
 
 // =============================================================================
-// Test: Debug - single stripe boundary alignment
+// Test: Single stripe boundary alignment
 // =============================================================================
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_vibrant_alignment_debug() {
-    println!("\n=== Vibrant Text Alignment Debug ===\n");
+fn golden_vibrant_alignment() {
 
     // Use simple dimensions to make math easier
     let width: u32 = 400;
@@ -368,10 +367,8 @@ fn golden_vibrant_alignment_debug() {
         .vibrant_auto()
         .queue();
 
-    println!("Boundary at x=200. Watch where text color transitions.");
-
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("Alignment Debug"),
+        label: Some("Alignment Test"),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
@@ -383,7 +380,7 @@ fn golden_vibrant_alignment_debug() {
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Debug Encoder"),
+        label: Some("Alignment Encoder"),
     });
 
     compositor.render(
@@ -411,7 +408,7 @@ fn golden_vibrant_alignment_debug() {
     ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
 
     let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
-    save_image("alignment_debug", &pixels, width, height);
+    save_image("alignment", &pixels, width, height);
 
     // =========================================================================
     // Pixel assertions: verify vibrant text color matches the backdrop side.

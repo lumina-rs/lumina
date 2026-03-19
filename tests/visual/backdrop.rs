@@ -904,14 +904,12 @@ fn golden_preset_liquid_glass() {
     );
 }
 
-/// Debug test for displacement edge clipping issues.
-/// Uses the exact same code path as the optical_materials_demo:
-/// - Material::liquid_glass() with corner_smoothing (squircle)
-/// - Auto-backdrop detection via render_with_auto_backdrop
-/// - Colored circles at edges to show clipping artifacts
+/// Validates displacement edge clipping with liquid_glass material.
+/// Uses squircle corner_smoothing, auto-backdrop detection, and
+/// colored circles at edges to catch clipping artifacts.
 #[test]
 #[ignore = "requires GPU backend"]
-fn debug_displacement_edge_clipping() {
+fn golden_displacement_edge_clipping() {
     use lumina::{Material, Quad};
 
     let mut harness = pollster::block_on(CompositorTestHarness::new(500, 400))
@@ -1047,11 +1045,10 @@ fn debug_displacement_edge_clipping() {
     );
 }
 
-/// Debug test: Colored shapes to clearly show if blur is working.
-/// Uses explicit BackdropRegion - blur should soften the shape edges.
+/// Colored shapes with explicit BackdropRegion - blur should soften shape edges.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_debug_blur_stripes() {
+fn golden_blur_stripes() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
         .expect("Failed to create harness");
 
@@ -1087,7 +1084,7 @@ fn golden_debug_blur_stripes() {
 
     let result = harness
         .render_backdrop_and_compare(
-            "backdrop/debug_blur_stripes",
+            "backdrop/blur_stripes",
             &background,
             &regions,
             &foreground,
@@ -1102,11 +1099,10 @@ fn golden_debug_blur_stripes() {
     );
 }
 
-/// Debug test: Auto-backdrop path with Material::liquid_glass() preset.
-/// This captures the exact behavior of the liquid_glass preset for debugging.
+/// Auto-backdrop path with Material::liquid_glass() preset.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_debug_liquid_glass_preset() {
+fn golden_liquid_glass_preset() {
     use lumina::{Material, Quad};
 
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
@@ -1148,7 +1144,7 @@ fn golden_debug_liquid_glass_preset() {
 
     let result = harness
         .render_auto_backdrop_and_compare(
-            "backdrop/debug_liquid_glass_preset",
+            "backdrop/liquid_glass_preset",
             &quads,
             wgpu::Color::WHITE,
             0.0,
@@ -1162,10 +1158,10 @@ fn golden_debug_liquid_glass_preset() {
     );
 }
 
-/// Debug test: PURE blur without any material effects - should show clean blur
+/// Pure blur without material effects - validates clean blur path isolation.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_debug_liquid_glass_no_displacement() {
+fn golden_liquid_glass_no_displacement() {
     use lumina::{Material, Quad};
 
     let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
@@ -1208,7 +1204,7 @@ fn golden_debug_liquid_glass_no_displacement() {
 
     let result = harness
         .render_auto_backdrop_and_compare(
-            "backdrop/debug_liquid_glass_no_displacement",
+            "backdrop/liquid_glass_no_displacement",
             &quads,
             wgpu::Color::WHITE,
             0.0,

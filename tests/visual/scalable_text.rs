@@ -313,12 +313,11 @@ fn golden_scalable_vs_direct_comparison() {
 }
 
 // =============================================================================
-// Test: Debug the render_sdf_text path
+// Test: SDF text rendering path
 // =============================================================================
 
 #[test]
-fn debug_render_sdf_text_path() {
-    println!("\n=== Debug render_sdf_text Path ===\n");
+fn golden_render_sdf_text_path() {
 
     let config = HeadlessConfig::new(400, 150);
     let ctx = pollster::block_on(HeadlessContext::new(config))
@@ -345,7 +344,7 @@ fn debug_render_sdf_text_path() {
 
     // Create render target
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("Debug Test"),
+        label: Some("SDF Text Test"),
         size: wgpu::Extent3d { width: 400, height: 150, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
@@ -357,7 +356,7 @@ fn debug_render_sdf_text_path() {
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Debug Encoder"),
+        label: Some("SDF Text Encoder"),
     });
 
     let result = compositor.render(
@@ -384,16 +383,14 @@ fn debug_render_sdf_text_path() {
 
     let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 150);
     let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Debug Readback Encoder"),
+        label: Some("Readback Encoder"),
     });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
     ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
 
     let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
 
-    save_image("debug_scalable_text", &pixels, 400, 150);
-
-    println!("Debug image saved");
+    save_image("scalable_text", &pixels, 400, 150);
 }
 
 // =============================================================================
