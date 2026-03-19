@@ -7,7 +7,7 @@
 use web_time::Instant;
 
 use crate::api::events::{
-    EventResult, KeyEvent, PointerEvent, PointerEventKind, PointerType, ScrollEvent,
+    EventResult, KeyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent,
 };
 use crate::api::shortcuts::Key;
 use crate::api::{View, ViewId};
@@ -378,37 +378,31 @@ impl ViewTree {
         }
         state.set_focus_visible(false);
 
-        // Check for drag source — start a pending drag interaction
+        // Check for drag source — start a pending drag interaction.
+        // The drag stays pending until the pointer moves past the threshold.
+        // We still fire on_pointer_down so clicks work on draggable views.
         if event.button == 0 {
-            let has_drag_source = self
+            if let Some(source) = self
                 .find_view_recursive(&self.root, view_id)
                 .and_then(|v| v.drag_config())
                 .and_then(|dc| dc.source.as_ref())
-                .is_some();
+            {
+                let data = source.data.clone();
+                let threshold = source.threshold;
 
-            if has_drag_source {
-                // Extract drag data and threshold from the view
-                if let Some(source) = self
-                    .find_view_recursive(&self.root, view_id)
-                    .and_then(|v| v.drag_config())
-                    .and_then(|dc| dc.source.as_ref())
-                {
-                    let data = source.data.clone();
-                    let threshold = source.threshold;
-
-                    self.drag_interaction = Some(super::drag::DragInteraction::new(
-                        view_id, data, event.x, event.y, threshold,
-                    ));
-                    self.captured_view = Some(view_id);
-                    return true;
-                }
+                self.drag_interaction = Some(super::drag::DragInteraction::new(
+                    view_id, data, event.x, event.y, threshold,
+                ));
+                self.captured_view = Some(view_id);
             }
         }
 
         if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event) {
             return self.handle_result(result, view_id);
         }
-        false
+        // If a drag was started but on_pointer_down didn't consume, still report consumed
+        // so the event loop knows this view is interactive.
+        self.drag_interaction.is_some()
     }
 
     fn handle_pointer_up(
@@ -1151,16 +1145,38 @@ impl ViewTree {
         let Some(drag) = self.drag_interaction.take() else {
             return false;
         };
+        let was_pending = drag.phase() == crate::api::drag::DragState::Pending;
+        let source_id = drag.source_id();
         let actions = drag.handle_up(x, y);
         self.execute_drag_actions(state, actions);
 
-        // Clean up
+        // Clean up drag state
         self.drag_interaction = None;
         self.captured_view = None;
-        self.pointer_down_view = None;
 
-        // Clear pressed state on the source
-        // (pressed was set in handle_pointer_down before the drag was created)
+        // If the drag was still pending (threshold not crossed), this was just
+        // a click. Dispatch a normal pointer_up so on_click fires on the source.
+        if was_pending {
+            let event = PointerEvent {
+                x,
+                y,
+                local_x: 0.0,
+                local_y: 0.0,
+                button: 0,
+                click_count: 0,
+                pointer_type: PointerType::Mouse,
+                modifiers: Modifiers::default(),
+                buttons_down: 0,
+                view_width: 0.0,
+                view_height: 0.0,
+                parent_width: 0.0,
+                parent_height: 0.0,
+            };
+            return self.handle_pointer_up(state, source_id, event);
+        }
+
+        // Active drag that completed or cancelled — full cleanup
+        self.pointer_down_view = None;
         state.clear_pressed();
         true
     }
@@ -1879,6 +1895,106 @@ mod tests {
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
         assert!(up_fired.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // Draggable views: click-through when threshold not crossed
+    // ======================================================================
+
+    #[test]
+    fn draggable_view_fires_on_pointer_down() {
+        use crate::api::drag::DragData;
+
+        let down_fired = Arc::new(AtomicBool::new(false));
+        let flag = down_fired.clone();
+
+        let btn = View::new()
+            .key("drag-btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .draggable(DragData::new("payload"))
+            .on_pointer_down(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        assert!(
+            down_fired.load(Ordering::SeqCst),
+            "on_pointer_down should fire even on draggable views"
+        );
+    }
+
+    #[test]
+    fn draggable_view_fires_on_click_when_threshold_not_crossed() {
+        use crate::api::drag::DragData;
+
+        let click_fired = Arc::new(AtomicBool::new(false));
+        let flag = click_fired.clone();
+
+        let btn = View::new()
+            .key("drag-btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .draggable(DragData::new("payload"))
+            .on_click(move || {
+                flag.store(true, Ordering::SeqCst);
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Click: down then up at same position (no drag threshold crossed)
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+        assert!(
+            click_fired.load(Ordering::SeqCst),
+            "on_click should fire on draggable views when drag threshold is not crossed"
+        );
+    }
+
+    #[test]
+    fn draggable_view_does_not_fire_click_when_drag_activates() {
+        use crate::api::drag::DragData;
+
+        let click_fired = Arc::new(AtomicBool::new(false));
+        let flag = click_fired.clone();
+
+        let btn = View::new()
+            .key("drag-btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .draggable(DragData::new("payload"))
+            .on_click(move || {
+                flag.store(true, Ordering::SeqCst);
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Down, then move far past threshold (default 5px), then up
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(70.0, 25.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, pointer_event(70.0, 25.0), PointerEventKind::Up);
+        assert!(
+            !click_fired.load(Ordering::SeqCst),
+            "on_click should NOT fire when drag threshold was crossed"
+        );
     }
 
     // ======================================================================
