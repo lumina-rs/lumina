@@ -4,7 +4,7 @@
 //! so that overlay backgrounds occlude main-tree text (the fix for the
 //! clipped pipeline z-order bug).
 
-use lumina::api::{AlignItems, Color, Style, View};
+use lumina::api::{AlignItems, Color, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{Backdrop, OverlayLayer, ViewTree};
 

@@ -260,7 +260,7 @@ impl ApplicationHandler for App {
         let vp_logical_h = (logical_h - TOOLBAR_HEIGHT - STATUS_HEIGHT - padding * 2.0).max(1.0);
 
         // Physical pixel dimensions for the actual GPU texture
-        let (phys_w, phys_h) = renderer.physical_size();
+        let (phys_w, _phys_h) = renderer.physical_size();
         let scale = phys_w as f32 / logical_w;
         let vp_phys_w = (vp_logical_w * scale) as u32;
         let vp_phys_h = (vp_logical_h * scale) as u32;

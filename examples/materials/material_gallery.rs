@@ -1159,6 +1159,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                         textures: None,
                         cursor: None,
                         rtt_composites: None,
+                        foreign_composites: None,
                     },
                 )
                 .expect("render failed");

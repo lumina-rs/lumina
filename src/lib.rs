@@ -44,7 +44,9 @@ pub mod a11y;
 #[cfg(feature = "text")]
 pub mod text;
 
-// Pure logic extracted from web module (testable on all platforms)
+// Pure logic extracted from web module (testable on all platforms).
+// Items are consumed by web/bridge.rs on wasm32 but appear unused on native.
+#[allow(dead_code)]
 pub(crate) mod web_interop;
 
 // Web-specific module (only on wasm32)

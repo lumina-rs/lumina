@@ -302,6 +302,7 @@ fn render_glass_test(name: &str, material: Material) {
                 textures: None,
                 cursor: None,
                 rtt_composites: None,
+                foreign_composites: None,
             },
         )
         .expect("Render failed");

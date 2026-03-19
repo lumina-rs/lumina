@@ -146,7 +146,7 @@ fn backdrop_config_reduced_transparency() {
     use lumina::api::Color;
 
     let config = BackdropConfig::frosted_glass()
-        .with_reduced_transparency(Some(Color::srgba(0.9, 0.9, 0.9, 0.95)));
+        .with_reduced_transparency(Some(Color::linear(0.9, 0.9, 0.9, 0.95)));
 
     assert!(config.reduced_transparency);
     assert!(config.uses_solid_fallback());
