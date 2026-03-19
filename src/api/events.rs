@@ -339,6 +339,91 @@ impl ScrollEvent {
     }
 }
 
+/// Phase of a gesture (pinch, rotate, etc.).
+///
+/// Maps to the lifecycle of a trackpad or touch gesture. Use `Started` to
+/// initialize state, `Changed` for incremental updates, and `Ended`/`Cancelled`
+/// to finalize or revert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GesturePhase {
+    /// The gesture just began.
+    Started,
+    /// The gesture value changed incrementally.
+    Changed,
+    /// The gesture completed normally.
+    Ended,
+    /// The gesture was cancelled (e.g., interrupted by the system).
+    Cancelled,
+}
+
+/// Trackpad pinch / magnification events.
+///
+/// Represents a two-finger pinch gesture, typically used for zoom. The `delta`
+/// is an incremental scale factor: positive values mean "zoom in" (fingers
+/// spreading apart), negative values mean "zoom out" (fingers pinching together).
+///
+/// # Example
+///
+/// ```ignore
+/// let scale = Signal::new(1.0_f32);
+///
+/// View::new()
+///     .on_magnify({
+///         let s = scale.clone();
+///         move |e| {
+///             s.update(|v| *v = (*v * (1.0 + e.delta)).clamp(0.1, 10.0));
+///             EventResult::Consume
+///         }
+///     })
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct MagnifyEvent {
+    /// X position where the gesture occurred (logical coordinates).
+    pub x: f32,
+    /// Y position where the gesture occurred (logical coordinates).
+    pub y: f32,
+    /// Incremental magnification delta.
+    ///
+    /// Positive = zoom in (spread), negative = zoom out (pinch).
+    /// A delta of 0.1 means ~10% zoom-in since the last event.
+    pub delta: f32,
+    /// Gesture lifecycle phase.
+    pub phase: GesturePhase,
+    /// Active modifier keys.
+    pub modifiers: Modifiers,
+}
+
+impl Default for MagnifyEvent {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            delta: 0.0,
+            phase: GesturePhase::Started,
+            modifiers: Modifiers::default(),
+        }
+    }
+}
+
+impl MagnifyEvent {
+    /// Creates a new magnify event at the given position.
+    pub fn new(x: f32, y: f32, delta: f32, phase: GesturePhase) -> Self {
+        Self {
+            x,
+            y,
+            delta,
+            phase,
+            ..Default::default()
+        }
+    }
+
+    /// Sets the modifiers for this event.
+    pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+}
+
 /// Modifier key state.
 ///
 /// Tracks which modifier keys are held during an event. This is separate from
@@ -652,5 +737,43 @@ mod tests {
         assert_eq!(PointerEventKind::Down, PointerEventKind::Down);
         assert_ne!(PointerEventKind::Down, PointerEventKind::Up);
         assert_ne!(PointerEventKind::Up, PointerEventKind::Move);
+    }
+
+    // GesturePhase tests
+
+    #[test]
+    fn gesture_phase_equality() {
+        assert_eq!(GesturePhase::Started, GesturePhase::Started);
+        assert_ne!(GesturePhase::Started, GesturePhase::Changed);
+        assert_ne!(GesturePhase::Changed, GesturePhase::Ended);
+        assert_ne!(GesturePhase::Ended, GesturePhase::Cancelled);
+    }
+
+    // MagnifyEvent tests
+
+    #[test]
+    fn magnify_event_default() {
+        let e = MagnifyEvent::default();
+        assert_eq!(e.x, 0.0);
+        assert_eq!(e.y, 0.0);
+        assert_eq!(e.delta, 0.0);
+        assert_eq!(e.phase, GesturePhase::Started);
+        assert!(e.modifiers.is_empty());
+    }
+
+    #[test]
+    fn magnify_event_new() {
+        let e = MagnifyEvent::new(50.0, 100.0, 0.05, GesturePhase::Changed);
+        assert_eq!(e.x, 50.0);
+        assert_eq!(e.y, 100.0);
+        assert_eq!(e.delta, 0.05);
+        assert_eq!(e.phase, GesturePhase::Changed);
+    }
+
+    #[test]
+    fn magnify_event_builder() {
+        let e = MagnifyEvent::new(0.0, 0.0, 0.1, GesturePhase::Started)
+            .with_modifiers(Modifiers::meta());
+        assert!(e.modifiers.meta);
     }
 }

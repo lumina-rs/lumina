@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 #[cfg(feature = "a11y")]
 use crate::a11y::{AccessibilityAttrs, Role};
-use crate::api::events::{EventResult, KeyEvent, PointerEvent, ScrollEvent};
+use crate::api::events::{EventResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent};
 use crate::api::ime::ImeEvent;
 use crate::api::text_content::{FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::transition::Transition;
@@ -179,6 +179,9 @@ pub type KeyHandler = Box<dyn Fn(&KeyEvent) -> EventResult>;
 /// Type alias for focus event handlers.
 pub type FocusHandler = Box<dyn Fn() -> EventResult>;
 
+/// Type alias for magnify (pinch-to-zoom) event handlers.
+pub type MagnifyHandler = Box<dyn Fn(&MagnifyEvent) -> EventResult>;
+
 /// Type alias for IME event handlers.
 pub type ImeHandler = Box<dyn Fn(&ImeEvent) -> EventResult>;
 
@@ -224,6 +227,14 @@ pub struct EventHandlers {
     /// Handler called when scroll/wheel event occurs over this view.
     pub on_scroll: Option<ScrollHandler>,
 
+    // Magnify (pinch-to-zoom)
+    /// Handler called when a trackpad pinch gesture occurs over this view.
+    ///
+    /// The [`MagnifyEvent`] provides an incremental scale delta and gesture phase.
+    /// This handler bubbles up to the nearest ancestor with a magnify handler,
+    /// similar to scroll event dispatch.
+    pub on_magnify: Option<MagnifyHandler>,
+
     // Focus
     /// Handler called when this view gains focus.
     pub on_focus: Option<FocusHandler>,
@@ -257,6 +268,7 @@ impl std::fmt::Debug for EventHandlers {
             .field("on_mouse_enter", &self.on_mouse_enter.as_ref().map(|_| "..."))
             .field("on_mouse_leave", &self.on_mouse_leave.as_ref().map(|_| "..."))
             .field("on_scroll", &self.on_scroll.as_ref().map(|_| "..."))
+            .field("on_magnify", &self.on_magnify.as_ref().map(|_| "..."))
             .field("on_focus", &self.on_focus.as_ref().map(|_| "..."))
             .field("on_blur", &self.on_blur.as_ref().map(|_| "..."))
             .field("on_key_down", &self.on_key_down.as_ref().map(|_| "..."))
@@ -743,6 +755,17 @@ impl View {
         self.handlers
             .as_ref()
             .is_some_and(|h| h.on_scroll.is_some())
+    }
+
+    /// Returns true if this view has a magnify (pinch-to-zoom) handler.
+    ///
+    /// This is used for magnify event bubbling - when a pinch gesture lands on
+    /// a child view, it bubbles up to the nearest ancestor with a magnify handler.
+    #[inline]
+    pub fn has_magnify_handler(&self) -> bool {
+        self.handlers
+            .as_ref()
+            .is_some_and(|h| h.on_magnify.is_some())
     }
 
     // === Text Content Methods ===
@@ -1364,6 +1387,34 @@ impl View {
     #[inline]
     pub fn on_scroll<F: Fn(&ScrollEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
         self.ensure_handlers().on_scroll = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers a magnify (pinch-to-zoom) handler.
+    ///
+    /// Receives trackpad pinch gesture events with incremental scale deltas.
+    /// The handler bubbles up to the nearest ancestor, similar to scroll events.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let zoom = Signal::new(1.0_f32);
+    ///
+    /// View::new()
+    ///     .on_magnify({
+    ///         let z = zoom.clone();
+    ///         move |e| {
+    ///             z.update(|v| *v = (*v * (1.0 + e.delta)).clamp(0.1, 10.0));
+    ///             EventResult::Consume
+    ///         }
+    ///     })
+    /// ```
+    #[inline]
+    pub fn on_magnify<F: Fn(&MagnifyEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_magnify = Some(Box::new(handler));
         self
     }
 
@@ -2328,6 +2379,19 @@ mod tests {
     }
 
     #[test]
+    fn view_on_magnify_sets_handler() {
+        let view = View::new().on_magnify(|_| EventResult::Consume);
+        assert!(view.handlers().unwrap().on_magnify.is_some());
+        assert!(view.has_magnify_handler());
+    }
+
+    #[test]
+    fn view_has_magnify_handler_false_without_handler() {
+        let view = View::new();
+        assert!(!view.has_magnify_handler());
+    }
+
+    #[test]
     fn view_on_focus_sets_handler() {
         let view = View::new().on_focus(|| EventResult::Propagate);
         assert!(view.handlers().unwrap().on_focus.is_some());
@@ -2392,6 +2456,7 @@ mod tests {
         assert!(handlers.on_mouse_enter.is_none());
         assert!(handlers.on_mouse_leave.is_none());
         assert!(handlers.on_scroll.is_none());
+        assert!(handlers.on_magnify.is_none());
         assert!(handlers.on_focus.is_none());
         assert!(handlers.on_blur.is_none());
         assert!(handlers.on_key_down.is_none());

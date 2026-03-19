@@ -1300,6 +1300,24 @@ impl ViewTree {
         view_tree_hit_test::scrollable_view_at(self, x, y)
     }
 
+    /// Finds the nearest magnifiable ancestor of a view (including itself).
+    ///
+    /// This is used for magnify (pinch-to-zoom) event bubbling. When a pinch
+    /// gesture lands on a child view, this finds the parent that has an
+    /// `on_magnify` handler.
+    pub fn find_magnifiable_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
+        view_tree_hit_test::find_magnifiable_ancestor(&self.root, view_id)
+    }
+
+    /// Hit tests and returns the nearest magnifiable view at the given position.
+    ///
+    /// Unlike [`node_at`](Self::node_at) which returns the deepest view,
+    /// this returns the nearest ancestor with an `on_magnify` handler, suitable
+    /// for pinch-to-zoom event dispatch.
+    pub fn magnifiable_view_at(&self, x: f32, y: f32) -> Option<ViewId> {
+        view_tree_hit_test::magnifiable_view_at(self, x, y)
+    }
+
     /// Hit tests and returns the nearest interactive view at the given position.
     ///
     /// Unlike [`node_at`](Self::node_at) which returns the deepest view,
