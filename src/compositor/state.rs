@@ -809,6 +809,12 @@ pub struct QueuedText {
     pub font_weight: Option<u16>,
     /// Font style (Normal, Italic, Oblique). None = default (Normal).
     pub font_style: Option<crate::api::FontStyle>,
+    /// Subtree scale for GPU-level glyph scaling.
+    ///
+    /// When != 1.0, glyph quad positions/sizes are scaled relative to the
+    /// text origin after shaping. This keeps the glyph atlas stable during
+    /// zoom (text is shaped at the base font_size, then scaled on the GPU).
+    pub text_scale: f32,
 }
 
 /// Default buffer capacity for quad instances
@@ -1414,6 +1420,7 @@ mod tests {
                 letter_spacing: 0.0,
                 font_weight: None,
                 font_style: None,
+                text_scale: 1.0,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1459,6 +1466,7 @@ mod tests {
                 letter_spacing: 0.0,
                 font_weight: None,
                 font_style: None,
+                text_scale: 1.0,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1505,6 +1513,7 @@ mod tests {
                 letter_spacing: 0.0,
                 font_weight: None,
                 font_style: None,
+                text_scale: 1.0,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1861,6 +1870,7 @@ mod tests {
             letter_spacing: 0.0,
             font_weight: None,
             font_style: None,
+            text_scale: 1.0,
         };
         let item = RenderItem::Text(text.clone());
         assert_eq!(item.render_layer(), RenderLayer::Background);

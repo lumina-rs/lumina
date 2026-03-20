@@ -9,11 +9,75 @@
 // These functions are the high-level text() API, not yet wired into the render executor.
 #![allow(dead_code)]
 
+use crate::backend::buffers::{StyledTextInstance, TextInstance};
 use crate::backend::pipelines::{TextUniforms, VibrantTextUniforms};
 use crate::compositor::diagnostics::trace_text_upload;
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 use crate::compositor::state::{CompositorState, QueuedText};
+
+/// Scales a plain glyph instance's position and size relative to a text origin.
+///
+/// Glyph offsets from the origin are multiplied by `text_scale`, and glyph
+/// dimensions are uniformly scaled. This enables subtree zoom without
+/// re-shaping text (the glyph atlas stays stable).
+#[inline]
+pub(crate) fn scale_plain_glyph(inst: &TextInstance, text_scale: f32, origin: [f32; 2]) -> TextInstance {
+    TextInstance {
+        position: [
+            origin[0] + (inst.position[0] - origin[0]) * text_scale,
+            origin[1] + (inst.position[1] - origin[1]) * text_scale,
+        ],
+        size: [inst.size[0] * text_scale, inst.size[1] * text_scale],
+        uv: inst.uv,
+        color: inst.color,
+        transform: inst.transform,
+        origin: [
+            inst.origin[0] * text_scale,
+            inst.origin[1] * text_scale,
+            inst.origin[2],
+            inst.origin[3],
+        ],
+        z_index: inst.z_index,
+    }
+}
+
+/// Scales a styled glyph instance's position and size relative to a text origin.
+#[inline]
+pub(crate) fn scale_styled_glyph(inst: &StyledTextInstance, text_scale: f32, origin: [f32; 2]) -> StyledTextInstance {
+    StyledTextInstance {
+        position: [
+            origin[0] + (inst.position[0] - origin[0]) * text_scale,
+            origin[1] + (inst.position[1] - origin[1]) * text_scale,
+        ],
+        size: [inst.size[0] * text_scale, inst.size[1] * text_scale],
+        uv: inst.uv,
+        color: inst.color,
+        transform: inst.transform,
+        origin: [
+            inst.origin[0] * text_scale,
+            inst.origin[1] * text_scale,
+            inst.origin[2],
+            inst.origin[3],
+        ],
+        outline_color: inst.outline_color,
+        outline_params: [
+            inst.outline_params[0] * text_scale,
+            inst.outline_params[1],
+            inst.outline_params[2],
+            inst.outline_params[3],
+        ],
+        shadow_color: inst.shadow_color,
+        shadow_params: [
+            inst.shadow_params[0] * text_scale,
+            inst.shadow_params[1] * text_scale,
+            inst.shadow_params[2] * text_scale,
+            inst.shadow_params[3],
+        ],
+        glyph_uv_bounds: inst.glyph_uv_bounds,
+        z_index: inst.z_index,
+    }
+}
 
 /// Renders text queued via the high-level `text()` API.
 ///
@@ -184,16 +248,31 @@ fn render_plain_text(
             text.letter_spacing,
         );
 
+        // Apply text_scale (subtree zoom) to glyph positions/sizes relative to text origin.
+        // This keeps the glyph atlas stable — text is shaped at base font_size, then
+        // glyph quads are scaled on the CPU for correct visual sizing during zoom.
+        let ts = text.text_scale;
+        let has_text_scale = (ts - 1.0).abs() >= 0.001;
+        let origin = text.position;
+
         // Apply z_index to each glyph instance (normalized later before GPU upload)
         let z = text.z_index;
         if (scale - 1.0).abs() >= 0.001 {
             state.scaled_text_buffer.extend(instances.iter().map(|i| {
-                let mut scaled = i.scaled(scale);
+                let base = if has_text_scale {
+                    scale_plain_glyph(i, ts, origin)
+                } else {
+                    *i
+                };
+                let mut scaled = base.scaled(scale);
                 scaled.z_index[0] = z;
                 scaled
             }));
         } else {
             state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                if has_text_scale {
+                    i = scale_plain_glyph(&i, ts, origin);
+                }
                 i.z_index[0] = z;
                 i
             }));
@@ -405,16 +484,29 @@ fn render_styled_text(
             style,
         );
 
+        // Apply text_scale (subtree zoom) to styled glyph positions/sizes
+        let ts = text.text_scale;
+        let has_text_scale = (ts - 1.0).abs() >= 0.001;
+        let origin = text.position;
+
         // Apply z_index to each glyph instance (normalized later before GPU upload)
         let z = text.z_index;
         if (scale - 1.0).abs() >= 0.001 {
             state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
-                let mut scaled = i.scaled(scale);
+                let base = if has_text_scale {
+                    scale_styled_glyph(i, ts, origin)
+                } else {
+                    *i
+                };
+                let mut scaled = base.scaled(scale);
                 scaled.z_index[0] = z;
                 scaled
             }));
         } else {
             state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                if has_text_scale {
+                    i = scale_styled_glyph(&i, ts, origin);
+                }
                 i.z_index[0] = z;
                 i
             }));
@@ -1072,6 +1164,7 @@ mod tests {
             letter_spacing: 0.0,
             font_weight: None,
             font_style: None,
+            text_scale: 1.0,
         }
     }
 
@@ -1317,5 +1410,105 @@ mod tests {
         let (plain, styled) = partition_plain_styled(&items);
         assert_eq!(plain.len(), 1);
         assert_eq!(styled.len(), 1);
+    }
+
+    // ======================================================================
+    // scale_plain_glyph / scale_styled_glyph
+    // ======================================================================
+
+    #[test]
+    fn scale_plain_glyph_scales_offset_from_origin() {
+        let inst = TextInstance::new(
+            [100.0, 200.0], // position: origin + glyph offset
+            [10.0, 14.0],   // glyph size
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        let origin = [80.0, 190.0]; // text origin
+        let result = scale_plain_glyph(&inst, 2.0, origin);
+
+        // Offset from origin: (20, 10) → scaled: (40, 20)
+        assert!((result.position[0] - 120.0).abs() < 0.001, "x={}", result.position[0]);
+        assert!((result.position[1] - 210.0).abs() < 0.001, "y={}", result.position[1]);
+        // Size doubled
+        assert!((result.size[0] - 20.0).abs() < 0.001);
+        assert!((result.size[1] - 28.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn scale_plain_glyph_at_origin_stays_in_place() {
+        let inst = TextInstance::new(
+            [50.0, 50.0],
+            [8.0, 12.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        // Glyph is exactly at the origin — offset is zero
+        let result = scale_plain_glyph(&inst, 3.0, [50.0, 50.0]);
+        assert!((result.position[0] - 50.0).abs() < 0.001);
+        assert!((result.position[1] - 50.0).abs() < 0.001);
+        // Size still scales
+        assert!((result.size[0] - 24.0).abs() < 0.001);
+        assert!((result.size[1] - 36.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn scale_plain_glyph_scale_one_is_identity() {
+        let inst = TextInstance::new(
+            [100.0, 200.0],
+            [10.0, 14.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        let result = scale_plain_glyph(&inst, 1.0, [0.0, 0.0]);
+        assert_eq!(result.position, inst.position);
+        assert_eq!(result.size, inst.size);
+        assert_eq!(result.uv, inst.uv);
+        assert_eq!(result.color, inst.color);
+    }
+
+    #[test]
+    fn scale_plain_glyph_preserves_uv_and_color() {
+        let inst = TextInstance::new(
+            [100.0, 200.0],
+            [10.0, 14.0],
+            [0.1, 0.2, 0.3, 0.4],
+            [0.5, 0.6, 0.7, 0.8],
+        );
+        let result = scale_plain_glyph(&inst, 2.5, [0.0, 0.0]);
+        assert_eq!(result.uv, [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(result.color, [0.5, 0.6, 0.7, 0.8]);
+    }
+
+    #[test]
+    fn scale_styled_glyph_scales_offset_from_origin() {
+        let inst = StyledTextInstance {
+            position: [110.0, 210.0],
+            size: [12.0, 16.0],
+            uv: [0.0; 4],
+            color: [1.0; 4],
+            transform: [0.0; 4],
+            origin: [0.0; 4],
+            outline_color: [0.0; 4],
+            outline_params: [2.0, 0.0, 0.0, 0.0],
+            shadow_color: [0.0; 4],
+            shadow_params: [3.0, 4.0, 5.0, 0.0],
+            glyph_uv_bounds: [0.0; 4],
+            z_index: [0.0; 4],
+        };
+        let origin = [100.0, 200.0];
+        let result = scale_styled_glyph(&inst, 2.0, origin);
+
+        // Offset (10, 10) → (20, 20)
+        assert!((result.position[0] - 120.0).abs() < 0.001);
+        assert!((result.position[1] - 220.0).abs() < 0.001);
+        assert!((result.size[0] - 24.0).abs() < 0.001);
+        assert!((result.size[1] - 32.0).abs() < 0.001);
+        // Outline width scaled
+        assert!((result.outline_params[0] - 4.0).abs() < 0.001);
+        // Shadow offset scaled
+        assert!((result.shadow_params[0] - 6.0).abs() < 0.001);
+        assert!((result.shadow_params[1] - 8.0).abs() < 0.001);
+        assert!((result.shadow_params[2] - 10.0).abs() < 0.001);
     }
 }

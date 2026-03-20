@@ -11,7 +11,7 @@ mod composite;
 mod plan;
 
 #[cfg(feature = "text")]
-mod text;
+pub(crate) mod text;
 
 mod simple;
 mod feedback;

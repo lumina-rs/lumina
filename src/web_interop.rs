@@ -299,6 +299,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             render_layer: crate::backend::buffers::RenderLayer::Background,
+            text_scale: 1.0,
         }
     }
 

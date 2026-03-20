@@ -59,6 +59,7 @@ fn positioned_text_construction() {
         font_style: None,
         letter_spacing: 0.0,
         render_layer: Default::default(),
+        text_scale: 1.0,
     };
 
     assert_eq!(text.text, "Hello");
@@ -91,6 +92,7 @@ fn positioned_text_with_offset() {
         font_style: None,
         letter_spacing: 0.0,
         render_layer: Default::default(),
+        text_scale: 1.0,
     };
 
     let offset_text = text.with_offset(25.0, 15.0);
@@ -138,6 +140,7 @@ fn golden_positioned_text_only() {
         font_style: None,
         letter_spacing: 0.0,
         render_layer: Default::default(),
+        text_scale: 1.0,
     }];
 
     // Queue text (this is what Frame.positioned_text does)
@@ -218,6 +221,7 @@ fn golden_quads_with_positioned_text() {
         font_style: None,
         letter_spacing: 0.0,
         render_layer: Default::default(),
+        text_scale: 1.0,
     }];
 
     // Queue text first (this is what Frame.add_render_data does)
@@ -283,6 +287,7 @@ fn golden_positioned_text_z_ordering() {
             font_style: None,
             letter_spacing: 0.0,
             render_layer: Default::default(),
+            text_scale: 1.0,
         },
         // Foreground label (should be on top)
         PositionedText {
@@ -306,6 +311,7 @@ fn golden_positioned_text_z_ordering() {
             font_style: None,
             letter_spacing: 0.0,
             render_layer: Default::default(),
+            text_scale: 1.0,
         },
     ];
 
@@ -373,6 +379,7 @@ fn golden_positioned_text_styled() {
             font_style: None,
             letter_spacing: 0.0,
             render_layer: Default::default(),
+            text_scale: 1.0,
         },
         // Text with outline
         PositionedText {
@@ -396,6 +403,7 @@ fn golden_positioned_text_styled() {
             font_style: None,
             letter_spacing: 0.0,
             render_layer: Default::default(),
+            text_scale: 1.0,
         },
     ];
 

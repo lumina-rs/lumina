@@ -92,6 +92,7 @@ pub fn generate_positioned_text(
             &mut text_items,
             apply_transform,
             state,
+            1.0,
         );
     }
     text_items
@@ -117,6 +118,7 @@ fn generate_text_recursive(
     text_items: &mut Vec<PositionedText>,
     apply_transform: bool,
     state: Option<&InteractionContext>,
+    accumulated_scale: f32,
 ) {
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -126,11 +128,11 @@ fn generate_text_recursive(
         return;
     };
 
-    // Base coordinates in layout space
-    let base_x = parent_x + layout.location.x;
-    let base_y = parent_y + layout.location.y;
-    let view_width = layout.size.width;
-    let view_height = layout.size.height;
+    // Base coordinates in layout space (scaled by accumulated subtree scale)
+    let base_x = parent_x + layout.location.x * accumulated_scale;
+    let base_y = parent_y + layout.location.y * accumulated_scale;
+    let view_width = layout.size.width * accumulated_scale;
+    let view_height = layout.size.height * accumulated_scale;
 
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + view.style.z_index;
@@ -148,31 +150,41 @@ fn generate_text_recursive(
     } else {
         1.0
     };
-    let tx = translation[0] * rt_scale;
-    let ty = translation[1] * rt_scale;
+    let combined_scale = rt_scale * accumulated_scale;
+    let tx = translation[0] * combined_scale;
+    let ty = translation[1] * combined_scale;
 
-    // Get padding for content area
-    let padding = [
-        layout.padding.top,
-        layout.padding.right,
-        layout.padding.bottom,
-        layout.padding.left,
+    // Padding in scaled space (for position computation)
+    let padding_scaled = [
+        layout.padding.top * accumulated_scale,
+        layout.padding.right * accumulated_scale,
+        layout.padding.bottom * accumulated_scale,
+        layout.padding.left * accumulated_scale,
     ];
 
-    // Content area after padding (in layout space)
-    let content_x = base_x + padding[3];
-    let content_y = base_y + padding[0];
-    let content_width = view_width - padding[1] - padding[3];
-    let content_height = view_height - padding[0] - padding[2];
+    // Content area in scaled space (for position / alignment)
+    let content_x = base_x + padding_scaled[3];
+    let content_y = base_y + padding_scaled[0];
+    let content_width = view_width - padding_scaled[1] - padding_scaled[3];
+    let content_height = view_height - padding_scaled[0] - padding_scaled[2];
+
+    // Content area at base (for cosmic-text shaping — must match font_size scale)
+    let content_width_base = layout.size.width - layout.padding.right - layout.padding.left;
+    let content_height_base = layout.size.height - layout.padding.top - layout.padding.bottom;
 
     if let Some(tc) = &view.text_content
         && !tc.text.is_empty()
     {
-        let (text_width, text_height) = tree
+        // Base text measurements (unscaled — matches base font_size for cosmic-text)
+        let (text_width_base, text_height_base) = tree
             .get_text_measurement(view.id())
             .unwrap_or((0.0, tc.line_height));
 
-        // Compute text position in layout space
+        // Scaled text measurements for position alignment
+        let text_width = text_width_base * accumulated_scale;
+        let text_height = text_height_base * accumulated_scale;
+
+        // Compute text position in scaled space (for screen placement)
         let layout_text_x = match tc.align {
             TextAlign::Start => content_x,
             TextAlign::Center => content_x + (content_width - text_width) / 2.0,
@@ -203,19 +215,15 @@ fn generate_text_recursive(
             (layout_text_x + tx, layout_text_y + ty, 1.0, 1.0)
         };
 
-        // For Clip/Ellipsis/MiddleEllipsis modes, use measured text_width to prevent unwanted wrapping.
-        // Text will be clipped at view bounds via clip_bounds.
-        // For Wrap mode, clamp to content_width so text wraps at the content boundary.
-        let effective_width = match tc.overflow {
-            TextOverflow::Wrap { .. } => text_width.min(content_width),
+        // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
+        let effective_width_base = match tc.overflow {
+            TextOverflow::Wrap { .. } => text_width_base.min(content_width_base),
             TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-                text_width
+                text_width_base
             }
         };
 
         // Only set clip_bounds for text that actually needs clipping
-        // (Clip/Ellipsis modes where text may exceed container bounds)
-        // For Wrap mode, text wraps within bounds so no scissor needed
         let needs_clipping = matches!(
             tc.overflow,
             TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
@@ -257,17 +265,17 @@ fn generate_text_recursive(
             resolved_color.a * opacity_mult,
         ];
 
-        // When apply_transform is false (RTT mode), scale = 1.0 and all values
-        // stay at their original sizes. The transform is applied later during
-        // compositing via the blit pipeline, avoiding font atlas exhaustion.
+        // Font size and shaping dimensions stay at base * rt_scale (no accumulated_scale).
+        // This keeps the glyph atlas stable during zoom. text_scale carries the
+        // accumulated_scale and is applied to glyph quad positions/sizes on the GPU.
         text_items.push(PositionedText {
             view_id: view.id(),
             text: tc.text.clone(),
             x: final_text_x,
             y: final_text_y,
             z_index: effective_z,
-            width: effective_width * scale,
-            height: text_height.min(content_height) * scale,
+            width: effective_width_base * scale,
+            height: text_height_base.min(content_height_base) * scale,
             font_size: tc.font_size * scale,
             line_height: tc.line_height * scale,
             color,
@@ -275,13 +283,13 @@ fn generate_text_recursive(
             clip_bounds,
             shadow: tc.shadow,
             outline: tc.outline,
-            // Vibrant text is configured through compositor.text() API
             vibrant: None,
             font_family: tc.font_family.clone(),
             letter_spacing: tc.letter_spacing,
             font_weight: tc.weight.map(|w| w.to_value()),
             font_style: tc.style,
             render_layer: Default::default(),
+            text_scale: accumulated_scale,
         });
     }
 
@@ -290,16 +298,17 @@ fn generate_text_recursive(
 
     // Apply scroll offset and per-view translation to children's coordinates
     // Translation cascades to children (like CSS transform: translate), matching quad pipeline
+    let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) =
         if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-            (base_x + tx + scroll_x, base_y + ty + scroll_y)
+            (base_x + tx + scroll_x * accumulated_scale, base_y + ty + scroll_y * accumulated_scale)
         } else {
             (base_x + tx, base_y + ty)
         };
 
     // Recurse with base coordinates for layout traversal
     for child in &view.children {
-        generate_text_recursive(tree, child, child_x, child_y, effective_z, child_inherited, text_items, apply_transform, state);
+        generate_text_recursive(tree, child, child_x, child_y, effective_z, child_inherited, text_items, apply_transform, state, child_scale);
     }
 }
 
@@ -339,6 +348,7 @@ pub fn generate_clipped_positioned_text(
             true,
             alpha,
             state,
+            1.0,
         );
     }
     text_items
@@ -358,6 +368,7 @@ fn generate_clipped_text_recursive(
     apply_transform: bool,
     alpha: f32,
     state: Option<&InteractionContext>,
+    accumulated_scale: f32,
 ) {
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -367,11 +378,11 @@ fn generate_clipped_text_recursive(
         return;
     };
 
-    // Base coordinates in layout space
-    let base_x = parent_x + layout.location.x;
-    let base_y = parent_y + layout.location.y;
-    let view_width = layout.size.width;
-    let view_height = layout.size.height;
+    // Base coordinates in layout space (scaled by accumulated subtree scale)
+    let base_x = parent_x + layout.location.x * accumulated_scale;
+    let base_y = parent_y + layout.location.y * accumulated_scale;
+    let view_width = layout.size.width * accumulated_scale;
+    let view_height = layout.size.height * accumulated_scale;
 
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + view.style.z_index;
@@ -389,22 +400,27 @@ fn generate_clipped_text_recursive(
     } else {
         1.0
     };
-    let tx = translation[0] * rt_scale;
-    let ty = translation[1] * rt_scale;
+    let combined_scale = rt_scale * accumulated_scale;
+    let tx = translation[0] * combined_scale;
+    let ty = translation[1] * combined_scale;
 
-    // Get padding for content area
-    let padding = [
-        layout.padding.top,
-        layout.padding.right,
-        layout.padding.bottom,
-        layout.padding.left,
+    // Padding in scaled space (for position computation)
+    let padding_scaled = [
+        layout.padding.top * accumulated_scale,
+        layout.padding.right * accumulated_scale,
+        layout.padding.bottom * accumulated_scale,
+        layout.padding.left * accumulated_scale,
     ];
 
-    // Content area after padding (in layout space)
-    let content_x = base_x + padding[3];
-    let content_y = base_y + padding[0];
-    let content_width = view_width - padding[1] - padding[3];
-    let content_height = view_height - padding[0] - padding[2];
+    // Content area in scaled space (for position / alignment)
+    let content_x = base_x + padding_scaled[3];
+    let content_y = base_y + padding_scaled[0];
+    let content_width = view_width - padding_scaled[1] - padding_scaled[3];
+    let content_height = view_height - padding_scaled[0] - padding_scaled[2];
+
+    // Content area at base (for cosmic-text shaping — must match font_size scale)
+    let content_width_base = layout.size.width - layout.padding.right - layout.padding.left;
+    let content_height_base = layout.size.height - layout.padding.top - layout.padding.bottom;
 
     // Apply render transform and per-view translation (matches quad pipeline)
     let (x, y, width, height, scale, opacity_mult) = if apply_transform {
@@ -439,11 +455,16 @@ fn generate_clipped_text_recursive(
     if let Some(tc) = &view.text_content
         && !tc.text.is_empty()
     {
-        let (text_width, text_height) = tree
+        // Base text measurements (unscaled — matches base font_size for cosmic-text)
+        let (text_width_base, text_height_base) = tree
             .get_text_measurement(view.id())
             .unwrap_or((0.0, tc.line_height));
 
-        // Compute text position in layout space
+        // Scaled text measurements for position alignment
+        let text_width = text_width_base * accumulated_scale;
+        let text_height = text_height_base * accumulated_scale;
+
+        // Compute text position in scaled space (for screen placement)
         let layout_text_x = match tc.align {
             TextAlign::Start => content_x,
             TextAlign::Center => content_x + (content_width - text_width) / 2.0,
@@ -512,11 +533,11 @@ fn generate_clipped_text_recursive(
             }
         };
 
-        // Effective width based on text overflow mode
-        let effective_width = match tc.overflow {
-            TextOverflow::Wrap { .. } => text_width.min(content_width),
+        // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
+        let effective_width_base = match tc.overflow {
+            TextOverflow::Wrap { .. } => text_width_base.min(content_width_base),
             TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-                text_width
+                text_width_base
             }
         };
 
@@ -529,14 +550,15 @@ fn generate_clipped_text_recursive(
             resolved_color.a * opacity_mult,
         ];
 
+        // Font size and shaping dimensions stay at base * rt_scale (no accumulated_scale).
         text_items.push(PositionedText {
             view_id: view.id(),
             text: tc.text.clone(),
             x: final_text_x,
             y: final_text_y,
             z_index: effective_z,
-            width: effective_width * scale,
-            height: text_height.min(content_height) * scale,
+            width: effective_width_base * scale,
+            height: text_height_base.min(content_height_base) * scale,
             font_size: tc.font_size * scale,
             line_height: tc.line_height * scale,
             color,
@@ -550,6 +572,7 @@ fn generate_clipped_text_recursive(
             font_weight: tc.weight.map(|w| w.to_value()),
             font_style: tc.style,
             render_layer: Default::default(),
+            text_scale: accumulated_scale,
         });
     }
 
@@ -559,9 +582,10 @@ fn generate_clipped_text_recursive(
     // Apply scroll offset and per-view translation to children's coordinates
     // Translation cascades to children (like CSS transform: translate), matching quad pipeline
     // Interpolate to match quad rendering and prevent text/quad desync
+    let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) =
         if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_interpolated(view.id(), alpha) {
-            (base_x + tx + scroll_x, base_y + ty + scroll_y)
+            (base_x + tx + scroll_x * accumulated_scale, base_y + ty + scroll_y * accumulated_scale)
         } else {
             (base_x + tx, base_y + ty)
         };
@@ -580,6 +604,7 @@ fn generate_clipped_text_recursive(
             apply_transform,
             alpha,
             state,
+            child_scale,
         );
     }
 }
@@ -1196,5 +1221,119 @@ mod tests {
         let clip = items[0].clip_bounds.expect("should have clip bounds from Overflow::Hidden");
         assert!((clip[0] - 50.0).abs() < 0.1, "clip_x={}, expected 50.0", clip[0]);
         assert!((clip[1] - 25.0).abs() < 0.1, "clip_y={}, expected 25.0", clip[1]);
+    }
+
+    // === Subtree scale ===
+
+    #[test]
+    fn subtree_scale_keeps_font_size_and_sets_text_scale() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0).subtree_scale(2.0))
+            .child(child);
+        let tree = make_tree_with_text(root, 400.0, 300.0);
+        let items = generate_positioned_text(&tree, None, false);
+        assert_eq!(items.len(), 1);
+        // font_size stays at base (16.0) — glyph atlas stability
+        assert!(
+            (items[0].font_size - 16.0).abs() < 0.01,
+            "font_size={}, expected 16.0",
+            items[0].font_size
+        );
+        // text_scale carries the subtree scale for GPU-level glyph scaling
+        assert!(
+            (items[0].text_scale - 2.0).abs() < 0.01,
+            "text_scale={}, expected 2.0",
+            items[0].text_scale
+        );
+    }
+
+    #[test]
+    fn subtree_scale_scales_text_position() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0))
+            .text("Hi")
+            .font_size(16.0)
+            .text_valign(TextValign::Top);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0).padding(10.0).subtree_scale(2.0))
+            .child(child);
+        let tree = make_tree_with_text(root, 400.0, 300.0);
+        let items = generate_positioned_text(&tree, None, false);
+        assert_eq!(items.len(), 1);
+        // Child at layout offset (10,10) under scale(2.0) → text position offset (20,20)
+        assert!(
+            (items[0].x - 20.0).abs() < 0.1,
+            "x={}, expected 20.0",
+            items[0].x
+        );
+        assert!(
+            (items[0].y - 20.0).abs() < 0.1,
+            "y={}, expected 20.0",
+            items[0].y
+        );
+    }
+
+    #[test]
+    fn subtree_scale_width_stays_at_base_for_wrapping() {
+        // Width must stay at base (not scaled by accumulated_scale) so cosmic-text
+        // wrapping matches font_size. Compare with and without subtree_scale.
+        let make_child = || {
+            View::new()
+                .style(Style::new().width(200.0).height(50.0))
+                .text("Hello World")
+                .font_size(16.0)
+        };
+
+        // Without scale
+        let root_no_scale = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(make_child());
+        let tree1 = make_tree_with_text(root_no_scale, 400.0, 300.0);
+        let items1 = generate_positioned_text(&tree1, None, false);
+
+        // With scale 3x
+        let root_scaled = View::new()
+            .style(Style::new().width(400.0).height(300.0).subtree_scale(3.0))
+            .child(make_child());
+        let tree2 = make_tree_with_text(root_scaled, 400.0, 300.0);
+        let items2 = generate_positioned_text(&tree2, None, false);
+
+        assert_eq!(items1.len(), 1);
+        assert_eq!(items2.len(), 1);
+
+        // Width should be identical — subtree_scale doesn't affect shaping dimensions
+        assert!(
+            (items1[0].width - items2[0].width).abs() < 0.01,
+            "no_scale width={}, scaled width={} — should match",
+            items1[0].width, items2[0].width
+        );
+        // Font size should also match
+        assert!(
+            (items1[0].font_size - items2[0].font_size).abs() < 0.01,
+            "font sizes should match"
+        );
+    }
+
+    #[test]
+    fn subtree_scale_text_scale_one_at_no_zoom() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(50.0))
+            .text("Hello")
+            .font_size(16.0);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(child);
+        let tree = make_tree_with_text(root, 400.0, 300.0);
+        let items = generate_positioned_text(&tree, None, false);
+        assert_eq!(items.len(), 1);
+        assert!(
+            (items[0].text_scale - 1.0).abs() < 0.001,
+            "text_scale={}, expected 1.0 with no subtree_scale",
+            items[0].text_scale
+        );
     }
 }

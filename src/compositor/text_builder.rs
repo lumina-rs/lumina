@@ -567,6 +567,7 @@ impl<'c> TextBuilder<'c> {
             letter_spacing: self.letter_spacing,
             font_weight: self.font_weight,
             font_style: self.font_style,
+            text_scale: 1.0,
         });
     }
 }

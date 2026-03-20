@@ -1790,6 +1790,11 @@ impl Compositor {
 
                             let z = text.z_index;
 
+                            // Subtree scale: scale glyph quads relative to text origin
+                            let ts = text.text_scale;
+                            let has_ts = (ts - 1.0).abs() >= 0.001;
+                            let origin = text.position;
+
                             if let Some(mut style) = text.style {
                                 // Styled text - uses different buffer and pipeline
                                 style.letter_spacing = text.letter_spacing;
@@ -1803,12 +1808,14 @@ impl Compositor {
 
                                 if (scale - 1.0).abs() >= 0.001 {
                                     self.state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
-                                        let mut scaled = i.scaled(scale);
+                                        let base = if has_ts { crate::compositor::render::text::scale_styled_glyph(i, ts, origin) } else { *i };
+                                        let mut scaled = base.scaled(scale);
                                         scaled.z_index[0] = z;
                                         scaled
                                     }));
                                 } else {
                                     self.state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                                        if has_ts { i = crate::compositor::render::text::scale_styled_glyph(&i, ts, origin); }
                                         i.z_index[0] = z;
                                         i
                                     }));
@@ -1826,12 +1833,14 @@ impl Compositor {
 
                                 if (scale - 1.0).abs() >= 0.001 {
                                     self.state.scaled_text_buffer.extend(instances.iter().map(|i| {
-                                        let mut scaled = i.scaled(scale);
+                                        let base = if has_ts { crate::compositor::render::text::scale_plain_glyph(i, ts, origin) } else { *i };
+                                        let mut scaled = base.scaled(scale);
                                         scaled.z_index[0] = z;
                                         scaled
                                     }));
                                 } else {
                                     self.state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
+                                        if has_ts { i = crate::compositor::render::text::scale_plain_glyph(&i, ts, origin); }
                                         i.z_index[0] = z;
                                         i
                                     }));
@@ -1890,15 +1899,20 @@ impl Compositor {
                                 text.letter_spacing,
                             );
 
+                            let ts = text.text_scale;
+                            let has_ts = (ts - 1.0).abs() >= 0.001;
+                            let origin = text.position;
                             let z = text.z_index;
                             if (scale - 1.0).abs() >= 0.001 {
                                 self.state.scaled_vibrant_text_buffer.extend(instances.iter().map(|i| {
-                                    let mut scaled = i.scaled(scale);
+                                    let base = if has_ts { crate::compositor::render::text::scale_plain_glyph(i, ts, origin) } else { *i };
+                                    let mut scaled = base.scaled(scale);
                                     scaled.z_index[0] = z;
                                     scaled
                                 }));
                             } else {
                                 self.state.scaled_vibrant_text_buffer.extend(instances.into_iter().map(|mut i| {
+                                    if has_ts { i = crate::compositor::render::text::scale_plain_glyph(&i, ts, origin); }
                                     i.z_index[0] = z;
                                     i
                                 }));
@@ -3960,6 +3974,7 @@ impl Compositor {
                 letter_spacing: item.letter_spacing,
                 font_weight: item.font_weight,
                 font_style: item.font_style,
+                text_scale: item.text_scale,
             });
         }
     }
@@ -4468,6 +4483,7 @@ impl Compositor {
                 letter_spacing: p.letter_spacing,
                 font_weight: p.font_weight,
                 font_style: p.font_style,
+                text_scale: p.text_scale,
             }
         }).collect();
 
@@ -4649,6 +4665,7 @@ impl Compositor {
                 letter_spacing: p.letter_spacing,
                 font_weight: p.font_weight,
                 font_style: p.font_style,
+                text_scale: p.text_scale,
             }
         }).collect();
 
@@ -4803,8 +4820,13 @@ impl Compositor {
                 text.letter_spacing,
             );
 
+            // Apply subtree scale to glyph quads
+            let ts = text.text_scale;
+            let has_ts = (ts - 1.0).abs() >= 0.001;
+            let origin = text.position;
             // Set z_index on instances (normalized to [0,1] range to avoid GPU clipping)
             text_instances.extend(instances.into_iter().map(|mut i| {
+                if has_ts { i = crate::compositor::render::text::scale_plain_glyph(&i, ts, origin); }
                 i.z_index[0] = if max_z > 0.0 {
                     (text.z_index / max_z) * 0.999 + 0.0005
                 } else {

@@ -2602,6 +2602,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///     text: window.title.clone(),
     ///     x: titlebar_x + 12.0,
     ///     y: titlebar_y + 4.0,
+    ///     text_scale: 1.0,
     ///     // ...
     /// };
     ///

@@ -58,6 +58,9 @@ pub struct StyleOverride {
     /// Translation offset override [x, y] in pixels.
     /// Useful for hover "lift" or press "push" effects.
     pub translation: Option<[f32; 2]>,
+    /// Subtree scale override.
+    /// When animated, smoothly interpolates the cascading scale factor.
+    pub subtree_scale: Option<f32>,
 
     // === Text Properties ===
 
@@ -122,6 +125,7 @@ impl StyleOverride {
             rotation: None,
             skew_x: None,
             translation: None,
+            subtree_scale: None,
             text_color: None,
             brightness: None,
             saturation: None,
@@ -259,6 +263,16 @@ impl StyleOverride {
         self
     }
 
+    /// Sets subtree scale override.
+    ///
+    /// When animated, smoothly interpolates the cascading scale factor
+    /// for all descendants.
+    #[inline]
+    pub const fn subtree_scale(mut self, scale: f32) -> Self {
+        self.subtree_scale = Some(scale);
+        self
+    }
+
     /// Sets text color override.
     ///
     /// Changes the text color for this view's text content during
@@ -390,6 +404,7 @@ impl StyleOverride {
             && self.rotation.is_none()
             && self.skew_x.is_none()
             && self.translation.is_none()
+            && self.subtree_scale.is_none()
             && self.text_color.is_none()
             && self.brightness.is_none()
             && self.saturation.is_none()
@@ -590,6 +605,7 @@ mod tests {
         assert!(!StyleOverride::new().rotation(1.0).is_empty());
         assert!(!StyleOverride::new().skew(1.0).is_empty());
         assert!(!StyleOverride::new().translation(1.0, 1.0).is_empty());
+        assert!(!StyleOverride::new().subtree_scale(2.0).is_empty());
         assert!(!StyleOverride::new().text_color(Color::RED).is_empty());
         assert!(!StyleOverride::new().brightness(0.1).is_empty());
         assert!(!StyleOverride::new().saturation(0.5).is_empty());

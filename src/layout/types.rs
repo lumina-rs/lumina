@@ -407,6 +407,15 @@ pub struct PositionedText {
     pub font_style: Option<crate::api::FontStyle>,
     /// Render layer for compositing order.
     pub render_layer: crate::backend::buffers::RenderLayer,
+    /// Subtree scale factor for GPU-level text scaling.
+    ///
+    /// When `> 1.0` or `< 1.0`, glyphs are shaped at the base `font_size` but
+    /// their quad positions and sizes are scaled by this factor relative to
+    /// the text origin. This keeps the glyph atlas stable during zoom
+    /// (no re-shaping), with slightly soft text at non-1x zoom levels.
+    ///
+    /// Default is `1.0` (no scaling).
+    pub text_scale: f32,
 }
 
 impl PositionedText {
@@ -835,6 +844,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             render_layer: Default::default(),
+            text_scale: 1.0,
         };
 
         let offset = text.with_offset(50.0, 100.0);

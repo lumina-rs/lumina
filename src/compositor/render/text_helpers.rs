@@ -48,6 +48,9 @@ pub(crate) fn accumulate_text_instances(
     };
 
     let z = text.z_index;
+    let ts = text.text_scale;
+    let has_ts = (ts - 1.0).abs() >= 0.001;
+    let origin = text.position;
 
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
@@ -57,7 +60,8 @@ pub(crate) fn accumulate_text_instances(
             state
                 .scaled_styled_text_buffer
                 .extend(instances.iter().map(|i| {
-                    let mut scaled = i.scaled(scale);
+                    let base = if has_ts { super::text::scale_styled_glyph(i, ts, origin) } else { *i };
+                    let mut scaled = base.scaled(scale);
                     scaled.z_index[0] = z;
                     scaled
                 }));
@@ -65,6 +69,7 @@ pub(crate) fn accumulate_text_instances(
             state
                 .scaled_styled_text_buffer
                 .extend(instances.into_iter().map(|mut i| {
+                    if has_ts { i = super::text::scale_styled_glyph(&i, ts, origin); }
                     i.z_index[0] = z;
                     i
                 }));
@@ -80,7 +85,8 @@ pub(crate) fn accumulate_text_instances(
         );
         if (scale - 1.0).abs() >= 0.001 {
             state.scaled_text_buffer.extend(instances.iter().map(|i| {
-                let mut scaled = i.scaled(scale);
+                let base = if has_ts { super::text::scale_plain_glyph(i, ts, origin) } else { *i };
+                let mut scaled = base.scaled(scale);
                 scaled.z_index[0] = z;
                 scaled
             }));
@@ -88,6 +94,7 @@ pub(crate) fn accumulate_text_instances(
             state
                 .scaled_text_buffer
                 .extend(instances.into_iter().map(|mut i| {
+                    if has_ts { i = super::text::scale_plain_glyph(&i, ts, origin); }
                     i.z_index[0] = z;
                     i
                 }));
@@ -143,11 +150,15 @@ pub(crate) fn accumulate_vibrant_text_instances(
     );
 
     let z = text.z_index;
+    let ts = text.text_scale;
+    let has_ts = (ts - 1.0).abs() >= 0.001;
+    let origin = text.position;
     if (scale - 1.0).abs() >= 0.001 {
         state
             .scaled_vibrant_text_buffer
             .extend(instances.iter().map(|i| {
-                let mut scaled = i.scaled(scale);
+                let base = if has_ts { super::text::scale_plain_glyph(i, ts, origin) } else { *i };
+                let mut scaled = base.scaled(scale);
                 scaled.z_index[0] = z;
                 scaled
             }));
@@ -155,6 +166,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         state
             .scaled_vibrant_text_buffer
             .extend(instances.into_iter().map(|mut i| {
+                if has_ts { i = super::text::scale_plain_glyph(&i, ts, origin); }
                 i.z_index[0] = z;
                 i
             }));

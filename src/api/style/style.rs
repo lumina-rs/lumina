@@ -208,6 +208,20 @@ pub struct Style {
     /// Applied after layout, useful for hover "lift" or press "push" effects.
     pub translation: [f32; 2],
 
+    /// Cascading subtree scale factor.
+    ///
+    /// When set to a value other than 1.0, all descendant views' positions, sizes,
+    /// corner radii, border widths, font sizes, and other dimensional properties
+    /// are multiplied by this factor during rendering. Layout (Taffy) is NOT affected —
+    /// this is a paint-phase transform only.
+    ///
+    /// Subtree scales compose multiplicatively through the tree:
+    /// parent `subtree_scale(2.0)` + child `subtree_scale(0.5)` = effective 1.0 for grandchildren.
+    ///
+    /// This is the primitive for zoomable canvases: set `subtree_scale` on the
+    /// canvas container and all content scales around the layout origin.
+    pub subtree_scale: f32,
+
     // === Text Properties ===
 
     /// Default text color for this view's text content.
@@ -473,6 +487,7 @@ impl Style {
             rotation: 0.0,
             transform_origin: [0.5, 0.5], // Center by default
             translation: [0.0, 0.0],
+            subtree_scale: 1.0,
             // Text defaults
             text_color: None,
             // 3D transform defaults
@@ -1418,6 +1433,29 @@ impl Style {
         self
     }
 
+    /// Sets the cascading subtree scale factor.
+    ///
+    /// All descendant views' positions, sizes, corner radii, border widths,
+    /// and font sizes are multiplied by this factor during rendering. Layout
+    /// is not affected — this is a paint-phase-only transform.
+    ///
+    /// Composes multiplicatively: parent `subtree_scale(2.0)` + child
+    /// `subtree_scale(0.5)` = effective 1.0 for grandchildren.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Zoom a canvas container to 150%
+    /// Style::new()
+    ///     .subtree_scale(1.5)
+    ///     .fill()
+    /// ```
+    #[inline]
+    pub const fn subtree_scale(mut self, scale: f32) -> Self {
+        self.subtree_scale = scale;
+        self
+    }
+
     /// Sets the default text color for this view's text content.
     ///
     /// When set, this overrides the TextContent.color during rendering.
@@ -2102,6 +2140,9 @@ impl Style {
         }
         if let Some(trans) = override_style.translation {
             result.translation = lerp_array(result.translation, trans, t);
+        }
+        if let Some(ss) = override_style.subtree_scale {
+            result.subtree_scale = lerp_f32(result.subtree_scale, ss, t);
         }
 
         // Text color

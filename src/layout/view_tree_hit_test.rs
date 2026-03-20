@@ -31,7 +31,7 @@ pub fn node_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
         (x, y)
     };
 
-    node_at_recursive(tree, tree.root(), 0.0, 0.0, test_x, test_y)
+    node_at_recursive(tree, tree.root(), 0.0, 0.0, test_x, test_y, 1.0)
 }
 
 fn node_at_recursive(
@@ -41,28 +41,32 @@ fn node_at_recursive(
     parent_y: f32,
     target_x: f32,
     target_y: f32,
+    accumulated_scale: f32,
 ) -> Option<ViewId> {
     let node = tree.get_node_for_view(view.id())?;
     let layout = tree.get_layout(node).ok()?;
 
-    let x = parent_x + layout.location.x;
-    let y = parent_y + layout.location.y;
-    let bounds = Rect::new(x, y, layout.size.width, layout.size.height);
+    let x = parent_x + layout.location.x * accumulated_scale;
+    let y = parent_y + layout.location.y * accumulated_scale;
+    let w = layout.size.width * accumulated_scale;
+    let h = layout.size.height * accumulated_scale;
+    let bounds = Rect::new(x, y, w, h);
 
     if !bounds.contains(target_x, target_y) {
         return None;
     }
 
     // Apply scroll offset to children's coordinate space (matches rendering)
+    let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-        (x + scroll_x, y + scroll_y)
+        (x + scroll_x * accumulated_scale, y + scroll_y * accumulated_scale)
     } else {
         (x, y)
     };
 
     // Check children first (depth-first, deepest match wins)
     for child in &view.children {
-        if let Some(child_id) = node_at_recursive(tree, child, child_x, child_y, target_x, target_y) {
+        if let Some(child_id) = node_at_recursive(tree, child, child_x, child_y, target_x, target_y, child_scale) {
             return Some(child_id);
         }
     }
@@ -839,5 +843,29 @@ mod tests {
     fn view_contains_recursive_misses_unknown() {
         let root = View::new().child(View::new());
         assert!(!view_contains_recursive(&root, ViewId(999999)));
+    }
+
+    // ======================================================================
+    // subtree_scale hit testing
+    // ======================================================================
+
+    #[test]
+    fn subtree_scale_hit_test_scaled_bounds() {
+        let child = View::new()
+            .style(Style::new().width(50.0).height(50.0));
+        let child_id = child.id();
+
+        let parent = View::new()
+            .style(Style::new().width(400.0).height(300.0).subtree_scale(2.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // Child is 50x50 at (0,0) in layout, but scaled 2x → 100x100 in screen space
+        // (75, 75) should hit the scaled child
+        assert_eq!(node_at(&tree, 75.0, 75.0), Some(child_id));
+        // (125, 125) should miss the scaled child (100x100 max)
+        assert!(node_at(&tree, 125.0, 125.0).is_none() || node_at(&tree, 125.0, 125.0) != Some(child_id));
     }
 }
