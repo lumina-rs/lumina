@@ -323,6 +323,30 @@ fn style_min_height() {
 }
 
 #[test]
+fn style_max_width() {
+    let style = Style::new().max_width(400.0);
+    assert_eq!(style.max_width, Dimension::Px(400.0));
+}
+
+#[test]
+fn style_max_height() {
+    let style = Style::new().max_height(300.0);
+    assert_eq!(style.max_height, Dimension::Px(300.0));
+}
+
+#[test]
+fn style_max_width_default_is_auto() {
+    let style = Style::new();
+    assert_eq!(style.max_width, Dimension::Auto);
+}
+
+#[test]
+fn style_max_height_default_is_auto() {
+    let style = Style::new();
+    assert_eq!(style.max_height, Dimension::Auto);
+}
+
+#[test]
 fn style_flex_direction() {
     let style = Style::new().flex_direction(FlexDirection::Column);
     assert_eq!(style.flex_direction, FlexDirection::Column);

@@ -746,6 +746,20 @@ impl Style {
         self
     }
 
+    /// Sets maximum width in pixels.
+    #[inline]
+    pub const fn max_width(mut self, px: f32) -> Self {
+        self.max_width = Dimension::Px(px);
+        self
+    }
+
+    /// Sets maximum height in pixels.
+    #[inline]
+    pub const fn max_height(mut self, px: f32) -> Self {
+        self.max_height = Dimension::Px(px);
+        self
+    }
+
     /// Sets flex direction for children layout.
     #[inline]
     pub const fn flex_direction(mut self, direction: FlexDirection) -> Self {
