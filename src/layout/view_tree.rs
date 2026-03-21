@@ -18,7 +18,8 @@ use super::overlay::{OverlayLayer, OverlayResolver};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{
-    build_node_recursive, build_node_with_text_recursive, collect_text_info_recursive,
+    build_node_recursive_with_reuse, build_node_with_text_recursive_with_reuse,
+    collect_text_info_with_keys_recursive,
 };
 use super::types::{
     ClippedQuadGroup, LayoutError, PositionedText, Rect, RenderTransform,
@@ -76,6 +77,48 @@ impl InterpolatedOffset {
     }
 }
 
+/// Cached text measurement for a keyed view.
+///
+/// Stores the measurement inputs and output so that unchanged text
+/// can skip re-measurement across tree rebuilds.
+#[derive(Clone, Debug)]
+pub(super) struct CachedTextMeasurement {
+    /// The text content that was measured.
+    pub text: String,
+    /// Font size used for measurement.
+    pub font_size: f32,
+    /// Line height used for measurement.
+    pub line_height: f32,
+    /// Letter spacing used for measurement.
+    pub letter_spacing: f32,
+    /// Font weight used for measurement.
+    pub font_weight: Option<u16>,
+    /// Font family used for measurement.
+    pub font_family: Option<String>,
+    /// The measured result: (width, height).
+    pub size: (f32, f32),
+}
+
+impl CachedTextMeasurement {
+    /// Returns true if the cached measurement inputs match the given parameters.
+    fn matches(
+        &self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        letter_spacing: f32,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
+    ) -> bool {
+        self.text == text
+            && (self.font_size - font_size).abs() < f32::EPSILON
+            && (self.line_height - line_height).abs() < f32::EPSILON
+            && (self.letter_spacing - letter_spacing).abs() < f32::EPSILON
+            && self.font_weight == font_weight
+            && self.font_family.as_deref() == font_family
+    }
+}
+
 /// A tree of views with computed layout and event handling.
 ///
 /// ViewTree manages the synchronization between the View hierarchy and
@@ -101,6 +144,15 @@ pub struct ViewTree {
     pub(super) root_node: Option<NodeId>,
     /// Cached text measurements for views with text content
     pub(super) text_measurements: HashMap<ViewId, (f32, f32)>,
+
+    // === Keyed Subtree Reuse ===
+    /// Maps user-provided keys to their Taffy NodeIds from the previous frame.
+    /// Used during rebuild to find reusable nodes.
+    /// Only populated for keys that don't start with "__" (auto-keys excluded).
+    pub(super) old_key_to_node: HashMap<Cow<'static, str>, NodeId>,
+    /// Cached text measurements keyed by stable user keys.
+    /// Survives across rebuilds — entries are validated against current text content.
+    pub(super) text_measurement_cache: HashMap<Cow<'static, str>, CachedTextMeasurement>,
 
     // === Transient Pointer State (for click/drag detection) ===
     /// View where pointer was pressed (for click detection)
@@ -184,6 +236,9 @@ impl ViewTree {
             key_to_id: HashMap::new(),
             root_node: None,
             text_measurements: HashMap::new(),
+            // Keyed subtree reuse
+            old_key_to_node: HashMap::new(),
+            text_measurement_cache: HashMap::new(),
             // Transient pointer state
             pointer_down_view: None,
             pointer_down_time: now,
@@ -216,24 +271,69 @@ impl ViewTree {
     }
 
     /// Rebuilds the layout tree from the view hierarchy.
+    ///
+    /// Uses keyed subtree reuse: views with user-provided keys reuse their
+    /// existing Taffy layout nodes instead of creating new ones. This avoids
+    /// allocation churn and preserves Taffy's internal layout cache.
     fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
+        // Phase 1: old_key_to_node is already populated by set_root() or empty for new trees
         self.view_to_node.clear();
         self.key_to_id.clear();
 
-        // Auto-assign keys to interactive views that don't have one.
-        // Uses tree path for stability across rebuilds with the same structure.
+        // Phase 2: Auto-key assignment (unchanged)
         Self::assign_auto_keys(&mut self.root, &mut String::new());
 
-        let root_node = build_node_recursive(&self.root, &mut self.layout, &mut self.view_to_node)?;
+        // Phase 3: Build with reuse
+        let root_node = build_node_recursive_with_reuse(
+            &self.root,
+            &mut self.layout,
+            &mut self.view_to_node,
+            &mut self.old_key_to_node,
+        )?;
         self.root_node = Some(root_node);
 
-        // Populate key_to_id mapping (collect into Vec first to avoid borrow issues)
+        // Phase 4: Cleanup orphaned nodes
+        for (_, orphaned_node) in self.old_key_to_node.drain() {
+            let _ = self.layout.remove_node(orphaned_node);
+        }
+
+        // Phase 5: Populate key_to_id mapping
         let keys = Self::collect_keys_from_view(&self.root);
         for (key, id) in keys {
             self.key_to_id.insert(key, id);
         }
 
         Ok(())
+    }
+
+    /// Snapshots user-keyed view-to-node mappings for reuse during rebuild.
+    ///
+    /// Only user-provided keys (not auto-keys starting with "__") participate
+    /// in structural reuse. Auto-keys are positionally unstable.
+    ///
+    /// Called by `set_root()` BEFORE `key_to_id` is cleared.
+    fn snapshot_keyed_nodes(&mut self) {
+        self.old_key_to_node.clear();
+        for (key, view_id) in &self.key_to_id {
+            if !key.starts_with("__") {
+                if let Some(&node_id) = self.view_to_node.get(view_id) {
+                    self.old_key_to_node.insert(key.clone(), node_id);
+                }
+            }
+        }
+    }
+
+    /// Same as `snapshot_keyed_nodes` but called during `rebuild_layout_tree_with_text`
+    /// to snapshot the nodes from the most recent `build_layout_tree()` call.
+    fn snapshot_keyed_nodes_from_current(&mut self) {
+        self.old_key_to_node.clear();
+        for (key, view_id) in &self.key_to_id {
+            if !key.starts_with("__") {
+                if let Some(&node_id) = self.view_to_node.get(view_id) {
+                    self.old_key_to_node.insert(key.clone(), node_id);
+                }
+            }
+        }
     }
 
     /// Assigns path-based keys to interactive views that don't already have one.
@@ -293,6 +393,9 @@ impl ViewTree {
     ///
     /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
     pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
+        // Snapshot keyed nodes for reuse BEFORE clearing key_to_id
+        self.snapshot_keyed_nodes();
+
         // Preserve captured_view, pointer_down_view, and drag_interaction by key across rebuilds
         let old_key_to_id = std::mem::take(&mut self.key_to_id);
         let old_captured_key = self
@@ -581,22 +684,58 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
-        // Clear previous measurements
+        // Clear per-frame measurements (these are by ViewId, ephemeral)
         self.text_measurements.clear();
 
-        // Collect text measurement info for non-wrapping text, then measure
-        // Wrapping text will be measured during layout with available width
-        let text_info = collect_text_info_recursive(&self.root);
-        for (view_id, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family) in text_info {
-            let (w, h) = text_measurer.measure_text(&text, font_size, line_height, max_width, font_weight, font_family.as_deref());
-            // Adjust width for letter spacing: each inter-character gap adds letter_spacing
-            let char_count = text.chars().count();
-            let spacing_extra = char_count.saturating_sub(1) as f32 * letter_spacing;
-            self.text_measurements.insert(view_id, (w + spacing_extra, h));
+        // Collect text measurement info with keys for caching
+        let text_info = collect_text_info_with_keys_recursive(&self.root);
+        for (view_id, key, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family) in text_info {
+            // Check cache for keyed views
+            let cached = key.as_ref().and_then(|k| {
+                if !k.starts_with("__") {
+                    self.text_measurement_cache.get(k.as_ref()).and_then(|cached| {
+                        if cached.matches(&text, font_size, line_height, letter_spacing, font_weight, font_family.as_deref()) {
+                            Some(cached.size)
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                }
+            });
+
+            let size = if let Some(cached_size) = cached {
+                cached_size
+            } else {
+                let (w, h) = text_measurer.measure_text(&text, font_size, line_height, max_width, font_weight, font_family.as_deref());
+                // Adjust width for letter spacing
+                let char_count = text.chars().count();
+                let spacing_extra = char_count.saturating_sub(1) as f32 * letter_spacing;
+                let size = (w + spacing_extra, h);
+
+                // Update cache for keyed views
+                if let Some(k) = &key {
+                    if !k.starts_with("__") {
+                        self.text_measurement_cache.insert(k.clone(), CachedTextMeasurement {
+                            text: text.clone(),
+                            font_size,
+                            line_height,
+                            letter_spacing,
+                            font_weight,
+                            font_family: font_family.clone(),
+                            size,
+                        });
+                    }
+                }
+
+                size
+            };
+
+            self.text_measurements.insert(view_id, size);
         }
 
         // Rebuild layout tree with text measurements applied as min_size
-        // (wrapping text nodes get NodeContext for lazy measurement)
         self.rebuild_layout_tree_with_text()?;
 
         // Compute layout with measure function for wrapping text
@@ -612,23 +751,40 @@ impl ViewTree {
                 },
             )?;
         }
+
+        // Prune stale cache entries — only keep keys still present in the tree
+        let live_keys: HashSet<Cow<'static, str>> = self.key_to_id.keys().cloned().collect();
+        self.text_measurement_cache.retain(|k, _| live_keys.contains(k));
+
         self.update_cached_bounds();
         Ok(())
     }
 
     /// Rebuilds the layout tree, applying text measurements as intrinsic sizes.
+    ///
+    /// Uses keyed subtree reuse when user-provided keys are present.
     fn rebuild_layout_tree_with_text(&mut self) -> Result<(), LayoutError> {
+        // Phase 1: Snapshot old state for reuse (from the most recent build)
+        self.snapshot_keyed_nodes_from_current();
         self.view_to_node.clear();
         self.key_to_id.clear();
-        let root_node = build_node_with_text_recursive(
+
+        // Phase 2: Build with reuse + text measurements
+        let root_node = build_node_with_text_recursive_with_reuse(
             &self.root,
             &mut self.layout,
             &mut self.view_to_node,
             &self.text_measurements,
+            &mut self.old_key_to_node,
         )?;
         self.root_node = Some(root_node);
 
-        // Populate key_to_id mapping
+        // Phase 3: Cleanup orphaned nodes
+        for (_, orphaned_node) in self.old_key_to_node.drain() {
+            let _ = self.layout.remove_node(orphaned_node);
+        }
+
+        // Phase 4: Populate key_to_id mapping
         let keys = Self::collect_keys_from_view(&self.root);
         for (key, id) in keys {
             self.key_to_id.insert(key, id);

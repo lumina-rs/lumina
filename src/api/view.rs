@@ -370,6 +370,11 @@ pub struct View {
     /// When set, the renderer blits the registered foreign texture into this
     /// view's screen-space rectangle during compositing.
     pub(crate) foreign_texture_id: Option<ForeignTextureId>,
+
+    /// Internal marker: this view's children form a keyed collection.
+    /// When true, the engine applies LIS-based diffing instead of positional matching.
+    /// Set by `for_each()` and `for_count()`.
+    pub(crate) collection_tag: bool,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -397,6 +402,7 @@ impl View {
             drag: None,
             animation: None,
             foreign_texture_id: None,
+            collection_tag: false,
         }
     }
 
@@ -679,6 +685,64 @@ impl View {
     #[inline]
     pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
         self.children.extend(children);
+        self
+    }
+
+    /// Builds keyed children from a collection.
+    ///
+    /// This marks the view as a keyed collection, enabling the engine to use
+    /// LIS-based diffing for minimal reorder operations on rebuild.
+    ///
+    /// Each item produces a keyed child view. The key extractor returns any
+    /// `Display` type — `u64`, `String`, `Uuid`, etc. Keys are prefixed with
+    /// `"fe-"` internally to namespace them.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .flex_direction(FlexDirection::Column)
+    ///     .gap(8.0)
+    ///     .for_each(&state.messages, |msg| msg.id, |msg| {
+    ///         message_bubble(msg)
+    ///     })
+    /// ```
+    pub fn for_each<T, K, F>(mut self, items: &[T], key_fn: impl Fn(&T) -> K, view_fn: F) -> Self
+    where
+        K: std::fmt::Display,
+        F: Fn(&T) -> View,
+    {
+        self.children = items
+            .iter()
+            .map(|item| {
+                let key = format!("fe-{}", key_fn(item));
+                view_fn(item).key(key)
+            })
+            .collect();
+        self.collection_tag = true;
+        self
+    }
+
+    /// Builds keyed children by repeating a template N times.
+    ///
+    /// Children are keyed as `"fc-0"`, `"fc-1"`, etc.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .for_count(5, |index| {
+    ///         placeholder_card(index)
+    ///     })
+    /// ```
+    pub fn for_count(mut self, count: usize, view_fn: impl Fn(usize) -> View) -> Self {
+        self.children = (0..count)
+            .map(|i| {
+                let key = format!("fc-{i}");
+                view_fn(i).key(key)
+            })
+            .collect();
+        self.collection_tag = true;
         self
     }
 

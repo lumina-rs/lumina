@@ -1,6 +1,6 @@
 # Keyed List Diffing & Collection Primitives
 
-> **Status:** NOT STARTED
+> **Status:** TIER 1 + TIER 2 COMPLETE
 >
 > **Motivation:** lumina-builder's repeater feature (§1.13) needs efficient rendering of data-driven lists — settings screens with N sliders, chat message lists, dashboard metric cards. The engine needs primitives that make dynamic collections performant and state-preserving.
 >

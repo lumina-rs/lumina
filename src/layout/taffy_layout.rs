@@ -169,6 +169,58 @@ impl Layout {
         Ok(())
     }
 
+    /// Removes a node from the Taffy tree, freeing its memory.
+    ///
+    /// The node must not have a parent (or it must have been detached first).
+    /// This is used during keyed reuse to clean up nodes whose keys are no
+    /// longer present in the new tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeCreation`] if the node could not be removed.
+    pub fn remove_node(&mut self, node: NodeId) -> Result<NodeId, LayoutError> {
+        Ok(self.taffy.remove(node)?)
+    }
+
+    /// Sets the children of an existing node, replacing any previous children.
+    ///
+    /// This handles reparenting automatically — Taffy internally detaches
+    /// nodes from their old parent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeCreation`] if the children could not be set.
+    pub fn set_children(&mut self, parent: NodeId, children: &[NodeId]) -> Result<(), LayoutError> {
+        self.taffy.set_children(parent, children)?;
+        Ok(())
+    }
+
+    /// Returns the style of an existing node.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeNotFound`] if the node doesn't exist.
+    pub fn style(&self, node: NodeId) -> Result<&Style, LayoutError> {
+        self.taffy
+            .style(node)
+            .map_err(|_| LayoutError::NodeNotFound(node))
+    }
+
+    /// Sets the context of an existing node (e.g., for wrapping text).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeCreation`] if the context could not be set.
+    pub fn set_node_context(&mut self, node: NodeId, context: Option<NodeContext>) -> Result<(), LayoutError> {
+        self.taffy.set_node_context(node, context)?;
+        Ok(())
+    }
+
+    /// Returns the total number of nodes in the Taffy tree.
+    pub fn total_node_count(&self) -> usize {
+        self.taffy.total_node_count()
+    }
+
     /// Returns the computed layout for a node.
     ///
     /// # Errors
