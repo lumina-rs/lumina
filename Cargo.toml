@@ -59,8 +59,8 @@ thiserror = "2.0.17"
 # Cross-platform time (re-exports std::time on native, browser Performance.now() on WASM)
 web-time = "1.1"
 
-# Image loading for textures (PNG only by default; HDR/EXR codecs behind `hdr` feature)
-image = { version = "0.25.9", default-features = false, features = ["png"] }
+# Image loading for textures (PNG + JPEG by default; HDR/EXR codecs behind `hdr` feature)
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg"] }
 
 # Half-precision float for HDR texture uploads (f32→f16 conversion)
 half = { version = "2", optional = true, default-features = false }

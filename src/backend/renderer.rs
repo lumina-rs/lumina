@@ -1279,6 +1279,89 @@ impl<'window> Renderer<'window> {
         ))
     }
 
+    /// Loads a texture from encoded image bytes (PNG, JPEG, BMP, GIF, TIFF, etc.).
+    ///
+    /// This is a general-purpose image loader that supports any format the [`image`]
+    /// crate can decode. For PNG-only data, this is equivalent to using `load_png`
+    /// on the texture manager directly.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let photo = renderer.load_image(
+    ///     include_bytes!("assets/photo.jpg"),
+    ///     Some("Photo"),
+    /// )?.unwrap();
+    /// ```
+    pub fn load_image(
+        &mut self,
+        bytes: &[u8],
+        label: Option<&str>,
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(self.textures.load_image(
+            &self.device,
+            &self.queue,
+            layout,
+            bytes,
+            label,
+        ))
+    }
+
+    /// Loads a texture from encoded image bytes with options.
+    ///
+    /// Like [`load_image`](Self::load_image), but accepts [`TextureOptions`] for
+    /// mipmapping and other settings.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    pub fn load_image_with_options(
+        &mut self,
+        bytes: &[u8],
+        label: Option<&str>,
+        options: crate::backend::textures::TextureOptions,
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(self.textures.load_image_with_options(
+            &self.device,
+            &self.queue,
+            layout,
+            bytes,
+            label,
+            options,
+        ))
+    }
+
+    /// Loads a texture from an image file on disk.
+    ///
+    /// Reads the file and decodes it using the [`image`] crate. Supports PNG, JPEG,
+    /// BMP, GIF, TIFF, and other common formats.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let texture = renderer.load_image_file(
+    ///     "assets/background.jpg",
+    ///     Some("Background"),
+    /// )?.unwrap();
+    /// ```
+    pub fn load_image_file(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        label: Option<&str>,
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
+        let bytes = match std::fs::read(path.as_ref()) {
+            Ok(b) => b,
+            Err(e) => return Some(Err(crate::backend::textures::TextureError::Decode(
+                format!("failed to read file: {e}")
+            ))),
+        };
+        self.load_image(&bytes, label)
+    }
+
     /// Begins a new frame for rendering.
     ///
     /// Returns a [`Frame`] builder that collects draw commands. Call `.present()`

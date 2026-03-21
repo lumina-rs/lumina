@@ -281,6 +281,61 @@ impl TextureManager {
         ))
     }
 
+    /// Loads a texture from encoded image bytes.
+    ///
+    /// Supports any format the [`image`] crate can decode: PNG, JPEG, BMP, GIF,
+    /// TIFF, WebP, and more. This is the general-purpose replacement for
+    /// [`load_png`](Self::load_png), which despite its name also accepts multiple
+    /// formats.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the image data cannot be decoded.
+    pub fn load_image(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        bytes: &[u8],
+        label: Option<&str>,
+    ) -> Result<TextureId, TextureError> {
+        self.load_image_with_options(device, queue, bind_group_layout, bytes, label, TextureOptions::default())
+    }
+
+    /// Loads a texture from encoded image bytes with options.
+    ///
+    /// Like [`load_image`](Self::load_image), but accepts [`TextureOptions`] for
+    /// mipmapping and other settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the image data cannot be decoded.
+    pub fn load_image_with_options(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        bytes: &[u8],
+        label: Option<&str>,
+        options: TextureOptions,
+    ) -> Result<TextureId, TextureError> {
+        let img = image::load_from_memory(bytes)
+            .map_err(|e| TextureError::Decode(e.to_string()))?;
+        let rgba = img.to_rgba8();
+        let (width, height) = rgba.dimensions();
+
+        Ok(self.load_rgba_with_options(
+            device,
+            queue,
+            bind_group_layout,
+            width,
+            height,
+            &rgba,
+            label,
+            options,
+        ))
+    }
+
     /// Loads a texture from raw RGBA pixel data.
     ///
     /// This is the preferred method for embedded systems where you want to avoid

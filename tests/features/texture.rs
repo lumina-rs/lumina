@@ -245,6 +245,124 @@ fn remove_invalid_id_returns_error() {
     assert!(matches!(result, Err(TextureError::InvalidId(_))));
 }
 
+// ==================== load_image Tests ====================
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn load_image_decodes_png() {
+    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+
+    // Create a minimal 1x1 PNG in memory
+    let png_bytes = create_test_png(4, 4);
+    let result = textures.load_image(ctx.device(), ctx.queue(), layout, &png_bytes, Some("test png"));
+
+    assert!(result.is_ok());
+    let id = result.unwrap();
+    assert_ne!(id, TextureId::NONE);
+    assert_eq!(textures.dimensions(id), Some((4, 4)));
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn load_image_invalid_data_returns_decode_error() {
+    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+
+    let result = textures.load_image(ctx.device(), ctx.queue(), layout, b"not an image", None);
+    assert!(matches!(result, Err(TextureError::Decode(_))));
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn load_image_with_mipmaps() {
+    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+
+    let png_bytes = create_test_png(64, 64);
+    let result = textures.load_image_with_options(
+        ctx.device(), ctx.queue(), layout,
+        &png_bytes, Some("mipmapped"),
+        TextureOptions { mipmaps: true },
+    );
+
+    assert!(result.is_ok());
+    let id = result.unwrap();
+    assert_eq!(textures.dimensions(id), Some((64, 64)));
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn load_image_from_file_bytes() {
+    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+
+    // Write a test PNG to a temp file, read it back, load via load_image
+    let dir = std::env::temp_dir().join("lumina_test_images");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test_load_image_roundtrip.png");
+    std::fs::write(&path, create_test_png(8, 8)).unwrap();
+
+    let bytes = std::fs::read(&path).unwrap();
+    let result = textures.load_image(ctx.device(), ctx.queue(), layout, &bytes, Some("from disk"));
+    assert!(result.is_ok());
+    let id = result.unwrap();
+    assert_eq!(textures.dimensions(id), Some((8, 8)));
+
+    // Cleanup
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn load_image_empty_data_returns_error() {
+    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+
+    let result = textures.load_image(ctx.device(), ctx.queue(), layout, &[], None);
+    assert!(matches!(result, Err(TextureError::Decode(_))));
+}
+
+/// Helper: creates a valid PNG image of the given dimensions.
+fn create_test_png(width: u32, height: u32) -> Vec<u8> {
+    use std::io::Cursor;
+    let mut buf = Cursor::new(Vec::new());
+    let pixels: Vec<u8> = (0..width * height)
+        .flat_map(|i| [(i % 256) as u8, 128, 64, 255])
+        .collect();
+    let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+    image::ImageEncoder::write_image(
+        encoder,
+        &pixels,
+        width,
+        height,
+        image::ColorType::Rgba8.into(),
+    )
+    .expect("PNG encoding failed");
+    buf.into_inner()
+}
+
 // ==================== Mipmapping Tests ====================
 
 #[test]
