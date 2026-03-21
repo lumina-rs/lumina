@@ -20,19 +20,15 @@
 //! - Call `atlas.clear()` when switching between different text-heavy screens
 //! - Use [`TextTransform::scaled()`](super::TextTransform::scaled) for size animations
 //!
-//! ## No Auto-Growth
+//! ## No Auto-Growth (v1 limitation — fix planned)
 //!
 //! The current implementation does not support automatic atlas growth or
-//! multiple atlas textures. This is a deliberate simplification for v1.
+//! glyph eviction. Once full, new glyphs are silently skipped.
 //!
-//! **Future considerations for auto-growth:**
-//! - Could detect when atlas is full and allocate a larger texture
-//! - Would require re-uploading all cached glyphs to new texture
-//! - Alternative: multiple atlas textures with texture array or bindless
-//! - Trade-off: complexity vs. memory usage vs. draw call batching
-//!
-//! For most UI applications, a 2048x2048 atlas (4MB) should be sufficient
-//! for hundreds of glyphs across multiple font sizes and weights.
+//! This is a known limitation. lumina-builder hits atlas exhaustion with
+//! modest UI complexity (builder chrome + repeater previews). See
+//! `docs/implementation_plans/GLYPH_ATLAS_PLAN.md` for the planned fix:
+//! auto-growth up to a configurable cap, then LRU eviction.
 
 use std::collections::HashMap;
 
