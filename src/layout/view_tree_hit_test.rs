@@ -56,6 +56,11 @@ fn node_at_recursive(
         return None;
     }
 
+    // Inert views and all their descendants are non-interactive
+    if view.style.inert {
+        return None;
+    }
+
     // Apply scroll offset to children's coordinate space (matches rendering)
     let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
@@ -421,6 +426,56 @@ mod tests {
 
         // Child still has pointer_events=true, so it should be hit
         assert_eq!(node_at(&tree, 15.0, 15.0), Some(child_id));
+    }
+
+    // ======================================================================
+    // inert
+    // ======================================================================
+
+    #[test]
+    fn inert_skips_entire_subtree() {
+        let child = View::new()
+            .style(Style::new().width(30.0).height(30.0));
+
+        let container = View::new()
+            .style(Style::new().width(100.0).height(100.0).inert())
+            .child(child);
+
+        let root = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .child(container);
+
+        let root_id = root.id();
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // Click in the child area — inert container skips the entire subtree,
+        // so we should fall through to root
+        assert_eq!(node_at(&tree, 15.0, 15.0), Some(root_id));
+
+        // Click in the container area outside child — also falls through to root
+        assert_eq!(node_at(&tree, 50.0, 50.0), Some(root_id));
+    }
+
+    #[test]
+    fn inert_does_not_affect_siblings() {
+        let inert_child = View::new()
+            .style(Style::new().width(100.0).height(100.0).inert());
+
+        let normal_child = View::new()
+            .style(Style::new().width(100.0).height(100.0));
+        let normal_id = normal_child.id();
+
+        let root = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .children(vec![inert_child, normal_child]);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // normal_child is positioned after inert_child in the row layout.
+        // With row direction and both 100px wide, normal_child starts at x=100.
+        assert_eq!(node_at(&tree, 150.0, 50.0), Some(normal_id));
     }
 
     // ======================================================================

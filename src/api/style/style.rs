@@ -333,6 +333,18 @@ pub struct Style {
     /// Default is `true` (normal hit testing).
     pub pointer_events: bool,
 
+    /// Whether this view and its entire subtree are inert (non-interactive).
+    ///
+    /// When `true`, the view and all descendants are skipped during hit testing,
+    /// focus traversal, and event dispatch. The subtree is rendered normally but
+    /// is entirely non-interactive — no hover, click, scroll, or keyboard focus.
+    ///
+    /// This differs from [`pointer_events`](Self::pointer_events) which only
+    /// affects the view itself while still allowing children to receive events.
+    ///
+    /// Default is `false`.
+    pub inert: bool,
+
     // === Interaction Ripple & Reveal ===
 
     /// Ripple overlay color. When `Some`, enables Material Design-style ripple
@@ -517,6 +529,7 @@ impl Style {
             // Interaction defaults
             cursor: CursorStyle::Default,
             pointer_events: true,
+            inert: false,
             // Ripple/reveal defaults
             ripple_color: None,
             reveal_color: None,
@@ -1943,6 +1956,36 @@ impl Style {
     #[inline]
     pub const fn pointer_events(mut self, enabled: bool) -> Self {
         self.pointer_events = enabled;
+        self
+    }
+
+    /// Makes this view and its entire subtree inert (non-interactive).
+    ///
+    /// An inert subtree is rendered normally but receives no pointer events,
+    /// scroll events, or keyboard focus. Unlike [`pointer_events_none`](Self::pointer_events_none),
+    /// which only skips the view itself, `inert` cascades to all descendants.
+    ///
+    /// This is useful for rendering real widgets purely for visual fidelity
+    /// (e.g., a design tool canvas) without their internal handlers interfering.
+    ///
+    /// ```ignore
+    /// // Render a widget tree that looks real but can't be interacted with
+    /// View::new()
+    ///     .style(Style::new().inert())
+    ///     .child(interactive_widget_tree)
+    /// ```
+    #[inline]
+    pub const fn inert(mut self) -> Self {
+        self.inert = true;
+        self
+    }
+
+    /// Sets whether this view and its entire subtree are inert.
+    ///
+    /// See [`inert`](Self::inert) for details.
+    #[inline]
+    pub const fn set_inert(mut self, inert: bool) -> Self {
+        self.inert = inert;
         self
     }
 

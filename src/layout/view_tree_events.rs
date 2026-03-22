@@ -916,6 +916,11 @@ impl ViewTree {
         tree_order: &mut usize,
         result: &mut Vec<super::view_tree::FocusableViewInfo>,
     ) {
+        // Inert subtrees are entirely non-interactive — skip focus traversal
+        if view.style.inert {
+            return;
+        }
+
         let Some(&node) = self.view_to_node.get(&view.id()) else {
             *tree_order += 1;
             for child in &view.children {
@@ -2867,6 +2872,49 @@ mod tests {
         let prev_view = tree.find_view_recursive(tree.root(), prev_id);
         assert!(prev_view.is_some());
         assert_eq!(prev_view.unwrap().get_key(), Some("btn2"));
+    }
+
+    // ======================================================================
+    // inert skips focus traversal
+    // ======================================================================
+
+    #[test]
+    fn inert_subtree_excluded_from_focus_traversal() {
+        let btn1 = View::new()
+            .key("btn1")
+            .tab_index(1)
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|| {});
+
+        // btn2 is inside an inert container — should not be focusable
+        let btn2 = View::new()
+            .key("btn2")
+            .tab_index(2)
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|| {});
+        let inert_container = View::new()
+            .style(Style::new().width(200.0).height(100.0).inert())
+            .child(btn2);
+
+        let btn3 = View::new()
+            .key("btn3")
+            .tab_index(3)
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|| {});
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .children(vec![btn1, inert_container, btn3]);
+
+        let tree = super::ViewTree::new(root).expect("tree");
+        let mut state = InteractionContext::new();
+
+        // Focus btn1, then tab forward — should skip btn2 and land on btn3
+        state.set_focused(Some("btn1"));
+        let next = tree.focus_next(&state, false);
+        assert!(next.is_some());
+        let next_view = tree.find_view_recursive(tree.root(), next.unwrap());
+        assert_eq!(next_view.unwrap().get_key(), Some("btn3"));
     }
 
     // ======================================================================
