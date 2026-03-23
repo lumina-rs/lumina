@@ -109,7 +109,7 @@ pub use backend::buffers::{StyledTextInstance, TextInstance};
 pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 
 // Backend re-exports - core types
-pub use backend::{Frame, HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, TextureError, TextureInfo, TextureManager, TextureOptions};
+pub use backend::{Frame, HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, RendererConfig, TextureError, TextureInfo, TextureManager, TextureOptions};
 #[cfg(feature = "svg")]
 pub use backend::rasterize_svg_to_straight_alpha;
 // Backend re-exports - advanced texture types

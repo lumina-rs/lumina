@@ -172,6 +172,86 @@ impl PresentationMode {
     }
 }
 
+/// Configuration for creating a [`Renderer`].
+///
+/// All fields are optional and default to sensible values. Use this when you
+/// need to customize atlas sizes or presentation mode.
+///
+/// # Example
+///
+/// ```ignore
+/// let config = RendererConfig::default()
+///     .with_glyph_atlas_max_size(8192);  // CJK app with many glyphs
+///
+/// let (renderer, window) = Renderer::create_window_with_config(attrs, event_loop, config).await?;
+/// ```
+#[derive(Debug, Clone)]
+pub struct RendererConfig {
+    /// Presentation mode. Default: Vsync.
+    pub presentation_mode: PresentationMode,
+    /// Whether to enable feedback effects (trails, tunnels, warp). Default: false.
+    pub enable_feedback: bool,
+    /// Initial glyph atlas size. Default: 1024 (auto-doubled on HiDPI).
+    ///
+    /// Only set this if you know your app has unusual text demands.
+    pub glyph_atlas_size: Option<u32>,
+    /// Maximum glyph atlas size for auto-growth. Default: 4096.
+    ///
+    /// Increase for apps with many font sizes or large character sets.
+    pub glyph_atlas_max_size: Option<u32>,
+    /// Maximum SDF atlas size for auto-growth. Default: 4096.
+    pub sdf_atlas_max_size: Option<u32>,
+}
+
+impl Default for RendererConfig {
+    fn default() -> Self {
+        Self {
+            presentation_mode: PresentationMode::default(),
+            enable_feedback: false,
+            glyph_atlas_size: None,
+            glyph_atlas_max_size: None,
+            sdf_atlas_max_size: None,
+        }
+    }
+}
+
+impl RendererConfig {
+    /// Sets the maximum glyph atlas size for auto-growth.
+    #[must_use]
+    pub fn with_glyph_atlas_max_size(mut self, max_size: u32) -> Self {
+        self.glyph_atlas_max_size = Some(max_size);
+        self
+    }
+
+    /// Sets the maximum SDF atlas size for auto-growth.
+    #[must_use]
+    pub fn with_sdf_atlas_max_size(mut self, max_size: u32) -> Self {
+        self.sdf_atlas_max_size = Some(max_size);
+        self
+    }
+
+    /// Sets the initial glyph atlas size.
+    #[must_use]
+    pub fn with_glyph_atlas_size(mut self, size: u32) -> Self {
+        self.glyph_atlas_size = Some(size);
+        self
+    }
+
+    /// Enables feedback effects.
+    #[must_use]
+    pub fn with_feedback(mut self) -> Self {
+        self.enable_feedback = true;
+        self
+    }
+
+    /// Sets the presentation mode.
+    #[must_use]
+    pub fn with_presentation_mode(mut self, mode: PresentationMode) -> Self {
+        self.presentation_mode = mode;
+        self
+    }
+}
+
 /// The main renderer that manages GPU state and rendering.
 ///
 /// Renderer is a convenience wrapper that owns the GPU context (device, queue,
@@ -347,6 +427,27 @@ impl<'window> Renderer<'window> {
         presentation_mode: PresentationMode,
         enable_feedback: bool,
     ) -> Result<Self, RenderError> {
+        let mut config = RendererConfig::default();
+        config.presentation_mode = presentation_mode;
+        config.enable_feedback = enable_feedback;
+        Self::with_config(window, width, height, config).await
+    }
+
+    /// Creates a new renderer with full configuration control.
+    ///
+    /// Use [`RendererConfig`] to customize atlas sizes, presentation mode,
+    /// and feedback support.
+    ///
+    /// # Errors
+    /// Returns an error if GPU initialization fails.
+    pub async fn with_config(
+        window: impl Into<wgpu::SurfaceTarget<'window>>,
+        width: u32,
+        height: u32,
+        config: RendererConfig,
+    ) -> Result<Self, RenderError> {
+        let presentation_mode = config.presentation_mode;
+        let enable_feedback = config.enable_feedback;
         let _span = tracing::info_span!("Renderer::init", width, height, ?presentation_mode, enable_feedback).entered();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
@@ -444,6 +545,17 @@ impl<'window> Renderer<'window> {
 
         if enable_feedback {
             builder = builder.with_feedback();
+        }
+
+        // Apply atlas config from RendererConfig
+        if let Some(size) = config.glyph_atlas_size {
+            builder = builder.glyph_atlas_size(size);
+        }
+        if let Some(max_size) = config.glyph_atlas_max_size {
+            builder = builder.glyph_atlas_max_size(max_size);
+        }
+        if let Some(max_size) = config.sdf_atlas_max_size {
+            builder = builder.sdf_atlas_max_size(max_size);
         }
 
         // When HDR is enabled, the compositor uses Rgba16Float for all internal
@@ -1701,6 +1813,18 @@ impl Renderer<'static> {
         attrs: winit::window::WindowAttributes,
         event_loop: &winit::event_loop::ActiveEventLoop,
     ) -> Result<(Self, Arc<winit::window::Window>), RenderError> {
+        Self::create_window_with_config(attrs, event_loop, RendererConfig::default()).await
+    }
+
+    /// Creates a window and renderer with custom configuration.
+    ///
+    /// Like [`create_window`](Self::create_window) but accepts a [`RendererConfig`]
+    /// for customizing atlas sizes, presentation mode, and other options.
+    pub async fn create_window_with_config(
+        attrs: winit::window::WindowAttributes,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+        config: RendererConfig,
+    ) -> Result<(Self, Arc<winit::window::Window>), RenderError> {
         let window = Arc::new(
             event_loop
                 .create_window(attrs.with_visible(false))?,
@@ -1708,7 +1832,7 @@ impl Renderer<'static> {
 
         let size = window.inner_size();
         let scale_factor = window.scale_factor() as f32;
-        let mut renderer = Self::new(window.clone(), size.width, size.height).await?;
+        let mut renderer = Self::with_config(window.clone(), size.width, size.height, config).await?;
         renderer.set_scale_factor(scale_factor);
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]

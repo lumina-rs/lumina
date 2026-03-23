@@ -79,7 +79,7 @@ pub use readback::{ReadbackError, TextureReadback};
 pub use render_targets::{
     DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager, TexturePool,
 };
-pub use renderer::{Frame, PresentationMode, RenderError, Renderer};
+pub use renderer::{Frame, PresentationMode, RenderError, Renderer, RendererConfig};
 pub use textures::{
     CompressedFormat, StreamingTexture, TextureArray, TextureError, TextureInfo, TextureManager,
     TextureOptions, TextureStagingBuffer,
