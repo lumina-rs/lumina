@@ -87,8 +87,8 @@ pub struct Compositor {
     /// Optional frame capture callback for rendering diagnostics.
     frame_capture_callback: Option<crate::compositor::frame_capture::FrameCaptureCallback>,
 
-    /// Monotonically increasing frame counter for frame capture.
-    frame_number: u64,
+    /// Monotonically increasing frame counter for frame capture and atlas LRU.
+    pub(crate) frame_number: u64,
 }
 
 /// Metadata for a clipped quad group during rendering.
@@ -2756,6 +2756,19 @@ impl Compositor {
         use crate::api::{Quad, Style};
         use crate::backend::pipelines::StencilMode;
         use crate::backend::render_targets::DepthStencilMode;
+
+        // Advance LRU clock on glyph atlases for this frame
+        #[cfg(feature = "text")]
+        if let Some(ref mut resources) = self.resources {
+            if let Some(ref mut atlas) = resources.glyph_atlas {
+                atlas.begin_frame(self.frame_number);
+            }
+            #[cfg(feature = "text-sdf")]
+            if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
+                sdf_atlas.begin_frame(self.frame_number);
+            }
+        }
+        self.frame_number += 1;
 
         // Clear materials before converting quads (materials are recreated each frame)
         if let Some(resources) = self.resources.as_mut() {

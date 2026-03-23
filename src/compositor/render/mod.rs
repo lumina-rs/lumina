@@ -346,6 +346,19 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
 
+        // Advance LRU clock on glyph atlases for this frame
+        #[cfg(feature = "text")]
+        if let Some(ref mut resources) = self.resources {
+            if let Some(ref mut atlas) = resources.glyph_atlas {
+                atlas.begin_frame(self.frame_number);
+            }
+            #[cfg(feature = "text-sdf")]
+            if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
+                sdf_atlas.begin_frame(self.frame_number);
+            }
+        }
+        self.frame_number += 1;
+
         // NOTE: We do NOT clear materials here. MaterialCache has proper deduplication
         // via content hashing - identical materials return the same ID across frames.
 
