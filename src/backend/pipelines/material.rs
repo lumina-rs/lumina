@@ -537,11 +537,11 @@ impl MaterialPipeline {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Material Pipeline Layout"),
             bind_group_layouts: &[
-                &uniform_bind_group_layout,
-                &texture_bind_group_layout,
-                &auxiliary_bind_group_layout,
+                Some(&uniform_bind_group_layout),
+                Some(&texture_bind_group_layout),
+                Some(&auxiliary_bind_group_layout),
             ],
-            push_constant_ranges: &[],
+            immediate_size: 0,
         });
 
         // Temporal pipeline layout: groups 0 (uniforms), 1 (source), 2 (auxiliary), 3 (temporal)
@@ -549,12 +549,12 @@ impl MaterialPipeline {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Material Temporal Pipeline Layout"),
                 bind_group_layouts: &[
-                    &uniform_bind_group_layout,
-                    &texture_bind_group_layout,
-                    &auxiliary_bind_group_layout,
-                    &temporal_bind_group_layout,
+                    Some(&uniform_bind_group_layout),
+                    Some(&texture_bind_group_layout),
+                    Some(&auxiliary_bind_group_layout),
+                    Some(&temporal_bind_group_layout),
                 ],
-                push_constant_ranges: &[],
+                immediate_size: 0,
             });
 
         // Dynamic pipeline layout: same as above but with dynamic uniform offset support
@@ -562,11 +562,11 @@ impl MaterialPipeline {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Material Dynamic Pipeline Layout"),
                 bind_group_layouts: &[
-                    &dynamic_uniform_bind_group_layout,
-                    &texture_bind_group_layout,
-                    &auxiliary_bind_group_layout,
+                    Some(&dynamic_uniform_bind_group_layout),
+                    Some(&texture_bind_group_layout),
+                    Some(&auxiliary_bind_group_layout),
                 ],
-                push_constant_ranges: &[],
+                immediate_size: 0,
             });
 
         // Dynamic temporal pipeline layout
@@ -574,12 +574,12 @@ impl MaterialPipeline {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Material Dynamic Temporal Pipeline Layout"),
                 bind_group_layouts: &[
-                    &dynamic_uniform_bind_group_layout,
-                    &texture_bind_group_layout,
-                    &auxiliary_bind_group_layout,
-                    &temporal_bind_group_layout,
+                    Some(&dynamic_uniform_bind_group_layout),
+                    Some(&texture_bind_group_layout),
+                    Some(&auxiliary_bind_group_layout),
+                    Some(&temporal_bind_group_layout),
                 ],
-                push_constant_ranges: &[],
+                immediate_size: 0,
             });
 
         // Material composite pipeline (with vibrancy, brightness, noise)
@@ -615,7 +615,7 @@ impl MaterialPipeline {
             },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -652,7 +652,7 @@ impl MaterialPipeline {
             },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -687,7 +687,7 @@ impl MaterialPipeline {
             },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -725,7 +725,7 @@ impl MaterialPipeline {
                 },
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             });
 
@@ -761,7 +761,7 @@ impl MaterialPipeline {
                 },
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             });
 
@@ -797,7 +797,7 @@ impl MaterialPipeline {
                 },
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             });
 
@@ -849,7 +849,7 @@ impl MaterialPipeline {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
 
@@ -1065,6 +1065,7 @@ impl MaterialPipeline {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         // Set scissor rect if provided (for per-element backdrop rendering)
@@ -1147,6 +1148,7 @@ impl MaterialPipeline {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         if let Some(rect) = params.scissor_rect {
@@ -1245,6 +1247,7 @@ impl MaterialPipeline {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         // Set scissor rect if provided
@@ -1333,6 +1336,7 @@ impl MaterialPipeline {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         // Set scissor rect if provided
@@ -1485,6 +1489,7 @@ impl MaterialPipeline {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         if let Some(rect) = params.scissor_rect {
@@ -1572,6 +1577,7 @@ impl MaterialPipeline {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         // Set scissor rect if provided

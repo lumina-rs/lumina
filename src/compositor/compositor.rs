@@ -2148,6 +2148,7 @@ impl Compositor {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
+                    multiview_mask: None,
                 });
             }
         }
@@ -2193,6 +2194,7 @@ impl Compositor {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
 
             if count > 0 {
@@ -2284,6 +2286,7 @@ impl Compositor {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         // Set viewport - important for RTT where texture may be larger
@@ -2395,6 +2398,7 @@ impl Compositor {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         render_pass.set_pipeline(text_pipeline.pipeline());
@@ -2476,6 +2480,7 @@ impl Compositor {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         render_pass.set_pipeline(styled_pipeline.pipeline());
@@ -2676,6 +2681,7 @@ impl Compositor {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         render_pass.set_pipeline(vibrant_pipeline.pipeline());
@@ -3240,6 +3246,7 @@ impl Compositor {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
 
             for gr in group_ranges {
@@ -3313,6 +3320,7 @@ impl Compositor {
                         depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
 
                     stencil_pass.set_pipeline(stencil_write.pipeline());
@@ -3342,6 +3350,7 @@ impl Compositor {
                         depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
 
                     if let Some([x, y, w, h]) = gr.clip_rect {
@@ -3545,6 +3554,7 @@ impl Compositor {
                         depth_stencil_attachment: None,
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
 
                     rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
@@ -3586,6 +3596,7 @@ impl Compositor {
                         depth_stencil_attachment: None,
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
 
                     mask_pass.set_pipeline(mask_write.pipeline());
@@ -3678,6 +3689,7 @@ impl Compositor {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
+                    multiview_mask: None,
                 });
 
                 render_pass.set_pipeline(text_pipeline.pipeline());
@@ -3743,6 +3755,7 @@ impl Compositor {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
+                    multiview_mask: None,
                 });
 
                 render_pass.set_pipeline(styled_pipeline.pipeline());
@@ -4140,6 +4153,7 @@ impl Compositor {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         // Apply damage-aware scissor rect if provided
@@ -4236,6 +4250,7 @@ impl Compositor {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         render_pass.set_pipeline(text_pipeline.pipeline());
@@ -4735,6 +4750,7 @@ impl Compositor {
                         depth_stencil_attachment: None,
                         timestamp_writes: None,
                         occlusion_query_set: None,
+                        multiview_mask: None,
                     });
 
                     // Set viewport to content region - the texture may be larger (power-of-2)
@@ -4899,6 +4915,7 @@ impl Compositor {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         // Set viewport to content region - the texture may be larger (power-of-2)

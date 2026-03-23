@@ -195,8 +195,8 @@ impl StencilMode {
             Self::Disabled => None,
             Self::Write { reference: _ } => Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Stencil8,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: wgpu::StencilState {
                     front: wgpu::StencilFaceState {
                         compare: wgpu::CompareFunction::Always,
@@ -217,8 +217,8 @@ impl StencilMode {
             }),
             Self::Test { compare, .. } => Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Stencil8,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: wgpu::StencilState {
                     front: wgpu::StencilFaceState {
                         compare: compare.to_wgpu(),
@@ -446,11 +446,11 @@ impl SdfPipeline {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Pipeline Layout"),
             bind_group_layouts: &[
-                &texture_bind_group_layout,
-                &materials_gradients_bind_group_layout,
-                &frame_uniforms_bind_group_layout,
+                Some(&texture_bind_group_layout),
+                Some(&materials_gradients_bind_group_layout),
+                Some(&frame_uniforms_bind_group_layout),
             ],
-            push_constant_ranges: &[],
+            immediate_size: 0,
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -485,7 +485,7 @@ impl SdfPipeline {
             // for correct transparency. Depth buffers block transparent content.
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -911,7 +911,7 @@ impl SdfPipeline {
             },
             depth_stencil: mode.to_wgpu_state(),
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -975,7 +975,7 @@ impl SdfPipeline {
             },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 

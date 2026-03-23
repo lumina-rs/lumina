@@ -411,7 +411,7 @@ pub fn create_blue_noise_sampler(device: &wgpu::Device) -> wgpu::Sampler {
         // Use nearest/point sampling to preserve exact noise values
         mag_filter: wgpu::FilterMode::Nearest,
         min_filter: wgpu::FilterMode::Nearest,
-        mipmap_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
         ..Default::default()
     })
 }

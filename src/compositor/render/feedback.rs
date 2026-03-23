@@ -48,6 +48,7 @@ pub(super) fn render_quad_batch_to_feedback_target(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
 
     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
@@ -124,6 +125,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
 
     render_pass.set_pipeline(text_pipeline.pipeline());
@@ -190,6 +192,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
 
     render_pass.set_pipeline(styled_pipeline.pipeline());
@@ -281,6 +284,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
 
     render_pass.set_pipeline(vibrant_pipeline.pipeline());

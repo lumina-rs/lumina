@@ -374,6 +374,7 @@ fn render_plain_text(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
 
     render_pass.set_pipeline(text_pipeline.pipeline());
@@ -608,6 +609,7 @@ fn render_styled_text(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
 
     render_pass.set_pipeline(styled_pipeline.pipeline());
@@ -817,6 +819,7 @@ fn render_sdf_text(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
 
     render_pass.set_pipeline(sdf_text_pipeline.pipeline());
@@ -1019,6 +1022,7 @@ fn render_vibrant_text(
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     });
 
     render_pass.set_pipeline(vibrant_pipeline.pipeline());

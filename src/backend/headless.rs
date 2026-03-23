@@ -177,10 +177,7 @@ impl HeadlessContext {
     pub async fn new(config: HeadlessConfig) -> Result<Self, HeadlessError> {
         tracing::info!(width = config.width, height = config.height, "Creating headless context");
         // Create instance - use all backends to maximize compatibility
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         // Request adapter
         let adapter = if config.force_software {
@@ -627,6 +624,7 @@ impl HeadlessContext {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
         }
 
