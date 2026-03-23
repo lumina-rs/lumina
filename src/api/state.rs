@@ -161,6 +161,15 @@ impl<T: Clone> Signal<T> {
         self.notify_observers();
     }
 
+    /// Writes a new value without notifying observers.
+    ///
+    /// Use this when you need to update internal state (e.g., scroll bounds)
+    /// that should be visible to future `get()` callers but must not trigger
+    /// reactive rebuilds.
+    pub fn set_quiet(&self, value: T) {
+        *self.inner.value.borrow_mut() = value;
+    }
+
     /// Updates the value using a function, notifying observers if changed.
     pub fn update<F>(&self, f: F)
     where
