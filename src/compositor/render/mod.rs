@@ -346,15 +346,15 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
 
-        // Advance LRU clock on glyph atlases for this frame
+        // Advance LRU clock and perform deferred atlas growth before any text work
         #[cfg(feature = "text")]
         if let Some(ref mut resources) = self.resources {
             if let Some(ref mut atlas) = resources.glyph_atlas {
-                atlas.begin_frame(self.frame_number);
+                atlas.begin_frame(self.frame_number, device, queue);
             }
             #[cfg(feature = "text-sdf")]
             if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
-                sdf_atlas.begin_frame(self.frame_number);
+                sdf_atlas.begin_frame(self.frame_number, device, queue);
             }
         }
         self.frame_number += 1;

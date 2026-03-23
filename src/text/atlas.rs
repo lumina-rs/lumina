@@ -258,10 +258,14 @@ impl GlyphAtlas {
         self.size
     }
 
-    /// Advances the LRU clock. Call at the start of each frame before text preparation.
-    #[inline]
-    pub fn begin_frame(&mut self, frame: u64) {
+    /// Advances the LRU clock and performs deferred atlas growth.
+    ///
+    /// Call at the start of each frame before text preparation. Growth is
+    /// performed here (not during `insert()`) so that all UV coordinates
+    /// computed during the frame are consistent with the current atlas size.
+    pub fn begin_frame(&mut self, frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.current_frame = frame;
+        self.grow_if_needed(device, queue);
     }
 
     /// Looks up a cached glyph by its cache key.
@@ -591,9 +595,6 @@ impl GlyphAtlas {
         height: u32,
         data: &[u8],
     ) -> Result<GlyphUv, AtlasError> {
-        // Grow if a previous insert flagged the need
-        self.grow_if_needed(device, queue);
-
         // Check if already cached — update shelf LRU on hit
         if let Some(location) = self.cache.get(&key).copied() {
             if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {

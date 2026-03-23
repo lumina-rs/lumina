@@ -1639,15 +1639,19 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
-        // Advance LRU clock on glyph atlases before any text work this frame
+        // Advance LRU clock and perform deferred atlas growth before any text work
         #[cfg(feature = "text")]
-        if let Some(ref mut resources) = self.resources {
-            if let Some(ref mut atlas) = resources.glyph_atlas {
-                atlas.begin_frame(self.frame_number);
-            }
-            #[cfg(feature = "text-sdf")]
-            if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
-                sdf_atlas.begin_frame(self.frame_number);
+        {
+            let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+            let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+            if let Some(ref mut resources) = self.resources {
+                if let Some(ref mut atlas) = resources.glyph_atlas {
+                    atlas.begin_frame(self.frame_number, &device, &queue);
+                }
+                #[cfg(feature = "text-sdf")]
+                if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
+                    sdf_atlas.begin_frame(self.frame_number, &device, &queue);
+                }
             }
         }
 
@@ -2253,15 +2257,19 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_to_view_with_rtt", quads = quads.len(), rtt_composites = rtt_composites.len()).entered();
 
-        // Advance LRU clock on glyph atlases before any text work this frame
+        // Advance LRU clock and perform deferred atlas growth before any text work
         #[cfg(feature = "text")]
-        if let Some(ref mut resources) = self.resources {
-            if let Some(ref mut atlas) = resources.glyph_atlas {
-                atlas.begin_frame(self.frame_number);
-            }
-            #[cfg(feature = "text-sdf")]
-            if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
-                sdf_atlas.begin_frame(self.frame_number);
+        {
+            let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+            let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+            if let Some(ref mut resources) = self.resources {
+                if let Some(ref mut atlas) = resources.glyph_atlas {
+                    atlas.begin_frame(self.frame_number, &device, &queue);
+                }
+                #[cfg(feature = "text-sdf")]
+                if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
+                    sdf_atlas.begin_frame(self.frame_number, &device, &queue);
+                }
             }
         }
 
@@ -2757,15 +2765,19 @@ impl Compositor {
         use crate::backend::pipelines::StencilMode;
         use crate::backend::render_targets::DepthStencilMode;
 
-        // Advance LRU clock on glyph atlases for this frame
+        // Advance LRU clock and perform deferred atlas growth before any text work
         #[cfg(feature = "text")]
-        if let Some(ref mut resources) = self.resources {
-            if let Some(ref mut atlas) = resources.glyph_atlas {
-                atlas.begin_frame(self.frame_number);
-            }
-            #[cfg(feature = "text-sdf")]
-            if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
-                sdf_atlas.begin_frame(self.frame_number);
+        {
+            let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+            let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+            if let Some(ref mut resources) = self.resources {
+                if let Some(ref mut atlas) = resources.glyph_atlas {
+                    atlas.begin_frame(self.frame_number, &device, &queue);
+                }
+                #[cfg(feature = "text-sdf")]
+                if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
+                    sdf_atlas.begin_frame(self.frame_number, &device, &queue);
+                }
             }
         }
         self.frame_number += 1;
