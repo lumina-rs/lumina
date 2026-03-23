@@ -43,6 +43,8 @@ pub struct GlyphLocation {
     pub width: u32,
     /// Height in pixels
     pub height: u32,
+    /// Index of the shelf this glyph is on (for LRU tracking)
+    pub(crate) shelf_index: usize,
 }
 
 impl GlyphLocation {
@@ -76,6 +78,12 @@ pub struct AtlasStats {
     pub fill_percentage: f32,
     /// Number of times the atlas has grown.
     pub growth_events: u32,
+    /// Number of shelf eviction events.
+    pub eviction_events: u32,
+    /// Total number of shelves evicted over the atlas lifetime.
+    pub shelves_evicted_total: u64,
+    /// Total number of glyphs evicted over the atlas lifetime.
+    pub glyphs_evicted_total: u64,
 }
 
 /// Error when glyph atlas operations fail.
@@ -111,6 +119,9 @@ impl std::fmt::Display for AtlasError {
 
 impl std::error::Error for AtlasError {}
 
+/// Minimum number of frames a shelf must be unused before it can be evicted.
+const EVICTION_MIN_AGE_FRAMES: u64 = 300;
+
 /// A shelf in the bin packing algorithm.
 #[derive(Debug)]
 struct Shelf {
@@ -120,6 +131,8 @@ struct Shelf {
     height: u32,
     /// Current X cursor position
     x_cursor: u32,
+    /// Frame number when this shelf was last accessed (for LRU eviction)
+    last_used: u64,
 }
 
 /// Glyph atlas for caching rasterized glyphs on the GPU.
@@ -155,6 +168,14 @@ pub struct GlyphAtlas {
     needs_growth: bool,
     /// Number of times the atlas has grown
     growth_events: u32,
+    /// Current frame number (set by begin_frame)
+    current_frame: u64,
+    /// Number of shelf eviction events
+    eviction_events: u32,
+    /// Total shelves evicted
+    shelves_evicted_total: u64,
+    /// Total glyphs evicted
+    glyphs_evicted_total: u64,
 }
 
 impl GlyphAtlas {
@@ -187,6 +208,10 @@ impl GlyphAtlas {
             warned_80_percent: false,
             needs_growth: false,
             growth_events: 0,
+            current_frame: 0,
+            eviction_events: 0,
+            shelves_evicted_total: 0,
+            glyphs_evicted_total: 0,
         }
     }
 
@@ -233,14 +258,38 @@ impl GlyphAtlas {
         self.size
     }
 
+    /// Advances the LRU clock. Call at the start of each frame before text preparation.
+    #[inline]
+    pub fn begin_frame(&mut self, frame: u64) {
+        self.current_frame = frame;
+    }
+
     /// Looks up a cached glyph by its cache key.
-    pub fn get(&self, key: &CacheKey) -> Option<GlyphLocation> {
-        self.cache.get(key).copied()
+    ///
+    /// Updates the shelf's LRU timestamp on hit.
+    pub fn get(&mut self, key: &CacheKey) -> Option<GlyphLocation> {
+        if let Some(location) = self.cache.get(key).copied() {
+            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
+                shelf.last_used = self.current_frame;
+            }
+            Some(location)
+        } else {
+            None
+        }
     }
 
     /// Looks up a cached glyph and returns UV coordinates.
-    pub fn get_uv(&self, key: &CacheKey) -> Option<GlyphUv> {
-        self.cache.get(key).map(|loc| loc.to_uv(self.size))
+    ///
+    /// Updates the shelf's LRU timestamp on hit.
+    pub fn get_uv(&mut self, key: &CacheKey) -> Option<GlyphUv> {
+        if let Some(location) = self.cache.get(key).copied() {
+            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
+                shelf.last_used = self.current_frame;
+            }
+            Some(location.to_uv(self.size))
+        } else {
+            None
+        }
     }
 
     /// Allocates space for a glyph and returns its location.
@@ -253,6 +302,7 @@ impl GlyphAtlas {
                 y: 0,
                 width: 0,
                 height: 0,
+                shelf_index: 0,
             });
         }
 
@@ -260,15 +310,17 @@ impl GlyphAtlas {
         let padded_height = height + self.padding;
 
         // Try to find an existing shelf that fits
-        for shelf in &mut self.shelves {
+        for (idx, shelf) in self.shelves.iter_mut().enumerate() {
             if shelf.height >= padded_height && shelf.x_cursor + padded_width <= self.size {
                 let location = GlyphLocation {
                     x: shelf.x_cursor,
                     y: shelf.y,
                     width,
                     height,
+                    shelf_index: idx,
                 };
                 shelf.x_cursor += padded_width;
+                shelf.last_used = self.current_frame;
 
                 // Track pixel usage (actual glyph pixels, not padded)
                 self.pixels_used += width as u64 * height as u64;
@@ -290,17 +342,20 @@ impl GlyphAtlas {
             return None;
         }
 
+        let shelf_index = self.shelves.len();
         let location = GlyphLocation {
             x: 0,
             y,
             width,
             height,
+            shelf_index,
         };
 
         self.shelves.push(Shelf {
             y,
             height: padded_height,
             x_cursor: padded_width,
+            last_used: self.current_frame,
         });
 
         // Track pixel usage (actual glyph pixels, not padded)
@@ -382,6 +437,139 @@ impl GlyphAtlas {
         self.warned_80_percent = false; // Reset so we can warn again at the new size
     }
 
+    /// Evicts the oldest shelf that hasn't been used recently.
+    ///
+    /// Returns `true` if a shelf was evicted, `false` if all shelves are
+    /// too recently used (within [`EVICTION_MIN_AGE_FRAMES`] frames).
+    fn evict_oldest_shelf(&mut self) -> bool {
+        if self.shelves.is_empty() {
+            return false;
+        }
+
+        // Find the shelf with the oldest last_used that's old enough to evict
+        let mut oldest_idx = None;
+        let mut oldest_frame = u64::MAX;
+
+        for (idx, shelf) in self.shelves.iter().enumerate() {
+            // Skip empty shelves (x_cursor == 0 means already evicted)
+            if shelf.x_cursor == 0 {
+                continue;
+            }
+            // Don't evict shelves used within the minimum age
+            let age = self.current_frame.saturating_sub(shelf.last_used);
+            if age < EVICTION_MIN_AGE_FRAMES {
+                continue;
+            }
+            if shelf.last_used < oldest_frame {
+                oldest_frame = shelf.last_used;
+                oldest_idx = Some(idx);
+            }
+        }
+
+        let Some(evict_idx) = oldest_idx else {
+            return false;
+        };
+
+        // Count glyphs on this shelf and remove them from the cache
+        let shelf_y = self.shelves[evict_idx].y;
+        let shelf_height = self.shelves[evict_idx].height;
+        let mut glyphs_removed: u64 = 0;
+        let mut pixels_removed: u64 = 0;
+
+        self.cache.retain(|_key, loc| {
+            if loc.shelf_index == evict_idx {
+                pixels_removed += loc.width as u64 * loc.height as u64;
+                glyphs_removed += 1;
+                false // remove
+            } else {
+                true // keep
+            }
+        });
+
+        // Reset the shelf for reuse
+        self.shelves[evict_idx].x_cursor = 0;
+        self.shelves[evict_idx].last_used = self.current_frame;
+        self.pixels_used = self.pixels_used.saturating_sub(pixels_removed);
+
+        // Try to merge with adjacent empty shelves
+        self.merge_empty_shelves();
+
+        self.eviction_events += 1;
+        self.shelves_evicted_total += 1;
+        self.glyphs_evicted_total += glyphs_removed;
+
+        tracing::debug!(
+            evict_idx,
+            shelf_y,
+            shelf_height,
+            glyphs_removed,
+            "Evicted shelf from glyph atlas"
+        );
+
+        true
+    }
+
+    /// Merges adjacent empty shelves into larger contiguous bands.
+    ///
+    /// This maximizes the usable height of evicted regions, allowing
+    /// taller glyphs to fit.
+    fn merge_empty_shelves(&mut self) {
+        if self.shelves.len() < 2 {
+            return;
+        }
+
+        let mut i = 0;
+        while i + 1 < self.shelves.len() {
+            if self.shelves[i].x_cursor == 0 && self.shelves[i + 1].x_cursor == 0 {
+                // Merge: absorb the next shelf's height into this one
+                let merged_height = self.shelves[i].height + self.shelves[i + 1].height;
+                self.shelves[i].height = merged_height;
+                self.shelves.remove(i + 1);
+
+                // Update shelf_index for all cached glyphs after the removed shelf
+                for loc in self.cache.values_mut() {
+                    if loc.shelf_index > i {
+                        loc.shelf_index -= 1;
+                    }
+                }
+                // Don't increment i — check if we can merge more
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Attempts eviction and re-allocation when the atlas is at max size.
+    ///
+    /// Tries up to 2 eviction rounds (in case the first evicted shelf is too
+    /// short for the requested glyph).
+    fn try_evict_and_allocate(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<GlyphLocation, AtlasError> {
+        for _ in 0..2 {
+            if !self.evict_oldest_shelf() {
+                tracing::warn!(
+                    cached_glyphs = self.cache.len(),
+                    atlas_size = self.size,
+                    "Glyph atlas full at max size, all shelves recently used"
+                );
+                return Err(AtlasError::Full {
+                    cached_glyphs: self.cache.len(),
+                    atlas_size: self.size,
+                });
+            }
+            if let Some(loc) = self.allocate(width, height) {
+                return Ok(loc);
+            }
+        }
+        Err(AtlasError::Full {
+            cached_glyphs: self.cache.len(),
+            atlas_size: self.size,
+        })
+    }
+
     /// Inserts a glyph into the atlas.
     ///
     /// The glyph data should be grayscale (one byte per pixel).
@@ -406,34 +594,33 @@ impl GlyphAtlas {
         // Grow if a previous insert flagged the need
         self.grow_if_needed(device, queue);
 
-        // Check if already cached
-        if let Some(location) = self.cache.get(&key) {
+        // Check if already cached — update shelf LRU on hit
+        if let Some(location) = self.cache.get(&key).copied() {
+            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
+                shelf.last_used = self.current_frame;
+            }
             return Ok(location.to_uv(self.size));
         }
 
-        // Allocate space
+        // Allocate space — try eviction if at max size
         let location = match self.allocate(width, height) {
             Some(loc) => loc,
-            None => {
-                if self.size < self.max_size {
-                    // Flag growth for next insert — this glyph is skipped for one frame
-                    self.needs_growth = true;
-                    tracing::debug!(
-                        atlas_size = self.size,
-                        max_size = self.max_size,
-                        "Glyph atlas full — growth scheduled for next insert"
-                    );
-                } else {
-                    tracing::warn!(
-                        cached_glyphs = self.cache.len(),
-                        atlas_size = self.size,
-                        "Glyph atlas full at max size — new glyphs will not be rendered"
-                    );
-                }
+            None if self.size < self.max_size => {
+                // Flag growth for next insert — this glyph is skipped for one frame
+                self.needs_growth = true;
+                tracing::debug!(
+                    atlas_size = self.size,
+                    max_size = self.max_size,
+                    "Glyph atlas full — growth scheduled for next insert"
+                );
                 return Err(AtlasError::Full {
                     cached_glyphs: self.cache.len(),
                     atlas_size: self.size,
                 });
+            }
+            None => {
+                // At max size — try eviction
+                self.try_evict_and_allocate(width, height)?
             }
         };
 
@@ -481,6 +668,8 @@ impl GlyphAtlas {
         self.pixels_used = 0;
         self.warned_80_percent = false;
         self.needs_growth = false;
+        // Note: current_frame, eviction totals, and growth_events are NOT reset
+        // — they track lifetime stats. Only per-frame state is reset.
     }
 
     /// Returns the number of cached glyphs.
@@ -539,6 +728,9 @@ impl GlyphAtlas {
             shelf_count: self.shelves.len(),
             fill_percentage: self.fill_percentage(),
             growth_events: self.growth_events,
+            eviction_events: self.eviction_events,
+            shelves_evicted_total: self.shelves_evicted_total,
+            glyphs_evicted_total: self.glyphs_evicted_total,
         }
     }
 }
@@ -590,6 +782,7 @@ mod tests {
             y: 20,
             width: 30,
             height: 40,
+            shelf_index: 0,
         };
         assert_eq!(location.x, 10);
         assert_eq!(location.y, 20);
@@ -604,6 +797,7 @@ mod tests {
             y: 20,
             width: 30,
             height: 40,
+            shelf_index: 0,
         };
         let copied = location;
         let cloned = location;
@@ -618,6 +812,7 @@ mod tests {
             y: 0,
             width: 512,
             height: 256,
+            shelf_index: 0,
         };
         let uv = location.to_uv(1024);
         assert_eq!(uv.u0, 0.0);
@@ -633,6 +828,7 @@ mod tests {
             y: 128,
             width: 64,
             height: 32,
+            shelf_index: 0,
         };
         let uv = location.to_uv(1024);
         assert_eq!(uv.u0, 0.25);
@@ -649,6 +845,7 @@ mod tests {
             y: 0,
             width: 1024,
             height: 1024,
+            shelf_index: 0,
         };
         let uv = location.to_uv(1024);
         assert_eq!(uv.u0, 0.0);
@@ -665,6 +862,7 @@ mod tests {
             y: 100,
             width: 0,
             height: 0,
+            shelf_index: 0,
         };
         let uv = location.to_uv(1024);
         // Start and end UVs should be the same
@@ -761,6 +959,9 @@ mod tests {
             shelf_count: 5,
             fill_percentage: 42.0,
             growth_events: 1,
+            eviction_events: 2,
+            shelves_evicted_total: 3,
+            glyphs_evicted_total: 50,
         };
         assert_eq!(stats.current_size, 1024);
         assert_eq!(stats.max_size, 4096);
@@ -768,6 +969,9 @@ mod tests {
         assert_eq!(stats.shelf_count, 5);
         assert!((stats.fill_percentage - 42.0).abs() < 0.001);
         assert_eq!(stats.growth_events, 1);
+        assert_eq!(stats.eviction_events, 2);
+        assert_eq!(stats.shelves_evicted_total, 3);
+        assert_eq!(stats.glyphs_evicted_total, 50);
     }
 
     #[test]
@@ -779,10 +983,14 @@ mod tests {
             shelf_count: 3,
             fill_percentage: 25.0,
             growth_events: 0,
+            eviction_events: 0,
+            shelves_evicted_total: 0,
+            glyphs_evicted_total: 0,
         };
         let cloned = stats.clone();
         assert_eq!(cloned.current_size, stats.current_size);
         assert_eq!(cloned.growth_events, stats.growth_events);
+        assert_eq!(cloned.eviction_events, stats.eviction_events);
     }
 
     // =========================================================================
@@ -829,7 +1037,7 @@ mod tests {
     #[test]
     fn uv_coordinates_change_after_size_increase() {
         // Same pixel location, different atlas size → different UVs
-        let loc = GlyphLocation { x: 512, y: 256, width: 64, height: 32 };
+        let loc = GlyphLocation { x: 512, y: 256, width: 64, height: 32, shelf_index: 0 };
 
         let uv_1024 = loc.to_uv(1024);
         let uv_2048 = loc.to_uv(2048);
@@ -842,5 +1050,57 @@ mod tests {
         // After growth, UVs are half the old values (since atlas doubled)
         assert!((uv_2048.u0 - uv_1024.u0 / 2.0).abs() < 0.001);
         assert!((uv_2048.v0 - uv_1024.v0 / 2.0).abs() < 0.001);
+    }
+
+    // =========================================================================
+    // Eviction Logic Tests
+    // =========================================================================
+
+    #[test]
+    fn eviction_min_age_constant() {
+        assert_eq!(EVICTION_MIN_AGE_FRAMES, 300);
+    }
+
+    #[test]
+    fn shelf_last_used_tracking() {
+        let shelf = Shelf {
+            y: 0,
+            height: 32,
+            x_cursor: 100,
+            last_used: 42,
+        };
+        assert_eq!(shelf.last_used, 42);
+    }
+
+    #[test]
+    fn eviction_age_calculation() {
+        // A shelf at frame 100, current frame 500: age = 400 > 300, eligible
+        let current_frame: u64 = 500;
+        let shelf_frame: u64 = 100;
+        let age = current_frame.saturating_sub(shelf_frame);
+        assert_eq!(age, 400);
+        assert!(age >= EVICTION_MIN_AGE_FRAMES);
+    }
+
+    #[test]
+    fn eviction_age_too_recent() {
+        // A shelf at frame 300, current frame 500: age = 200 < 300, not eligible
+        let current_frame: u64 = 500;
+        let shelf_frame: u64 = 300;
+        let age = current_frame.saturating_sub(shelf_frame);
+        assert_eq!(age, 200);
+        assert!(age < EVICTION_MIN_AGE_FRAMES);
+    }
+
+    #[test]
+    fn glyph_location_has_shelf_index() {
+        let loc = GlyphLocation {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+            shelf_index: 3,
+        };
+        assert_eq!(loc.shelf_index, 3);
     }
 }

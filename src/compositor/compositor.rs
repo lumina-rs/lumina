@@ -1639,6 +1639,18 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
+        // Advance LRU clock on glyph atlases before any text work this frame
+        #[cfg(feature = "text")]
+        if let Some(ref mut resources) = self.resources {
+            if let Some(ref mut atlas) = resources.glyph_atlas {
+                atlas.begin_frame(self.frame_number);
+            }
+            #[cfg(feature = "text-sdf")]
+            if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
+                sdf_atlas.begin_frame(self.frame_number);
+            }
+        }
+
         // Convert clear_color to wgpu::Color
         let wgpu_clear_color = clear_color.map(|c| wgpu::Color {
             r: c.r as f64,
@@ -2238,6 +2250,19 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_to_view_with_rtt", quads = quads.len(), rtt_composites = rtt_composites.len()).entered();
+
+        // Advance LRU clock on glyph atlases before any text work this frame
+        #[cfg(feature = "text")]
+        if let Some(ref mut resources) = self.resources {
+            if let Some(ref mut atlas) = resources.glyph_atlas {
+                atlas.begin_frame(self.frame_number);
+            }
+            #[cfg(feature = "text-sdf")]
+            if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
+                sdf_atlas.begin_frame(self.frame_number);
+            }
+        }
+
         // Inject RTT composites as TextureQuad batches into the sorted render data
         // This ensures proper z-ordering with other content
         for composite in rtt_composites {

@@ -74,6 +74,8 @@ pub struct SdfGlyphLocation {
     pub y: u32,
     /// Glyph metrics
     pub metrics: SdfGlyphMetrics,
+    /// Index of the shelf this glyph is on (for LRU tracking)
+    pub(crate) shelf_index: usize,
 }
 
 impl SdfGlyphLocation {
@@ -136,6 +138,9 @@ impl SdfCacheKey {
     }
 }
 
+/// Minimum number of frames a shelf must be unused before it can be evicted.
+const EVICTION_MIN_AGE_FRAMES: u64 = 300;
+
 /// A shelf in the bin packing algorithm.
 #[derive(Debug)]
 struct Shelf {
@@ -145,6 +150,8 @@ struct Shelf {
     height: u32,
     /// Current X cursor position
     x_cursor: u32,
+    /// Frame number when this shelf was last accessed (for LRU eviction)
+    last_used: u64,
 }
 
 /// SDF glyph atlas for caching MTSDF glyphs on the GPU.
@@ -196,6 +203,14 @@ pub struct SdfAtlas {
     needs_growth: bool,
     /// Number of times the atlas has grown
     growth_events: u32,
+    /// Current frame number (set by begin_frame)
+    current_frame: u64,
+    /// Number of shelf eviction events
+    eviction_events: u32,
+    /// Total shelves evicted
+    shelves_evicted_total: u64,
+    /// Total glyphs evicted
+    glyphs_evicted_total: u64,
 }
 
 impl SdfAtlas {
@@ -230,6 +245,10 @@ impl SdfAtlas {
             warned_80_percent: false,
             needs_growth: false,
             growth_events: 0,
+            current_frame: 0,
+            eviction_events: 0,
+            shelves_evicted_total: 0,
+            glyphs_evicted_total: 0,
         }
     }
 
@@ -276,46 +295,78 @@ impl SdfAtlas {
         self.size
     }
 
+    /// Advances the LRU clock. Call at the start of each frame before text preparation.
+    #[inline]
+    pub fn begin_frame(&mut self, frame: u64) {
+        self.current_frame = frame;
+    }
+
     /// Looks up a cached glyph by its cache key.
-    pub fn get(&self, key: &SdfCacheKey) -> Option<&SdfGlyphLocation> {
-        self.cache.get(key)
+    ///
+    /// Updates the shelf's LRU timestamp on hit.
+    pub fn get(&mut self, key: &SdfCacheKey) -> Option<SdfGlyphLocation> {
+        if let Some(location) = self.cache.get(key).copied() {
+            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
+                shelf.last_used = self.current_frame;
+            }
+            Some(location)
+        } else {
+            None
+        }
     }
 
     /// Looks up a cached glyph and returns UV coordinates.
-    pub fn get_uv(&self, key: &SdfCacheKey) -> Option<SdfGlyphUv> {
-        self.cache.get(key).map(|loc| loc.to_uv(self.size))
+    ///
+    /// Updates the shelf's LRU timestamp on hit.
+    pub fn get_uv(&mut self, key: &SdfCacheKey) -> Option<SdfGlyphUv> {
+        if let Some(location) = self.cache.get(key).copied() {
+            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
+                shelf.last_used = self.current_frame;
+            }
+            Some(location.to_uv(self.size))
+        } else {
+            None
+        }
     }
 
     /// Looks up a cached glyph and returns both UV and metrics.
-    pub fn get_uv_and_metrics(&self, key: &SdfCacheKey) -> Option<(SdfGlyphUv, SdfGlyphMetrics)> {
-        self.cache
-            .get(key)
-            .map(|loc| (loc.to_uv(self.size), loc.metrics))
+    ///
+    /// Updates the shelf's LRU timestamp on hit.
+    pub fn get_uv_and_metrics(&mut self, key: &SdfCacheKey) -> Option<(SdfGlyphUv, SdfGlyphMetrics)> {
+        if let Some(location) = self.cache.get(key).copied() {
+            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
+                shelf.last_used = self.current_frame;
+            }
+            Some((location.to_uv(self.size), location.metrics))
+        } else {
+            None
+        }
     }
 
-    /// Allocates space for a glyph and returns its location.
+    /// Allocates space for a glyph and returns (x, y, shelf_index).
     ///
     /// Returns `None` if the atlas is full.
-    fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+    fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, u32, usize)> {
         if width == 0 || height == 0 {
-            return Some((0, 0));
+            return Some((0, 0, 0));
         }
 
         let padded_width = width + self.padding;
         let padded_height = height + self.padding;
 
         // Try to find an existing shelf that fits
-        for shelf in &mut self.shelves {
+        for (idx, shelf) in self.shelves.iter_mut().enumerate() {
             if shelf.height >= padded_height && shelf.x_cursor + padded_width <= self.size {
                 let x = shelf.x_cursor;
                 let y = shelf.y;
                 shelf.x_cursor += padded_width;
+                shelf.last_used = self.current_frame;
 
                 // Track pixel usage
                 self.pixels_used += width as u64 * height as u64;
                 self.check_usage_warning();
 
-                return Some((x, y));
+                return Some((x, y, idx));
             }
         }
 
@@ -327,17 +378,19 @@ impl SdfAtlas {
             return None;
         }
 
+        let shelf_index = self.shelves.len();
         self.shelves.push(Shelf {
             y,
             height: padded_height,
             x_cursor: padded_width,
+            last_used: self.current_frame,
         });
 
         // Track pixel usage
         self.pixels_used += width as u64 * height as u64;
         self.check_usage_warning();
 
-        Some((0, y))
+        Some((0, y, shelf_index))
     }
 
     /// Checks if we should emit a usage warning (80% threshold).
@@ -408,6 +461,124 @@ impl SdfAtlas {
         self.warned_80_percent = false;
     }
 
+    /// Evicts the oldest shelf that hasn't been used recently.
+    ///
+    /// Returns `true` if a shelf was evicted, `false` if all shelves are
+    /// too recently used.
+    fn evict_oldest_shelf(&mut self) -> bool {
+        if self.shelves.is_empty() {
+            return false;
+        }
+
+        let mut oldest_idx = None;
+        let mut oldest_frame = u64::MAX;
+
+        for (idx, shelf) in self.shelves.iter().enumerate() {
+            if shelf.x_cursor == 0 {
+                continue;
+            }
+            let age = self.current_frame.saturating_sub(shelf.last_used);
+            if age < EVICTION_MIN_AGE_FRAMES {
+                continue;
+            }
+            if shelf.last_used < oldest_frame {
+                oldest_frame = shelf.last_used;
+                oldest_idx = Some(idx);
+            }
+        }
+
+        let Some(evict_idx) = oldest_idx else {
+            return false;
+        };
+
+        let shelf_y = self.shelves[evict_idx].y;
+        let shelf_height = self.shelves[evict_idx].height;
+        let mut glyphs_removed: u64 = 0;
+        let mut pixels_removed: u64 = 0;
+
+        self.cache.retain(|_key, loc| {
+            if loc.shelf_index == evict_idx {
+                pixels_removed += loc.metrics.width as u64 * loc.metrics.height as u64;
+                glyphs_removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+
+        self.shelves[evict_idx].x_cursor = 0;
+        self.shelves[evict_idx].last_used = self.current_frame;
+        self.pixels_used = self.pixels_used.saturating_sub(pixels_removed);
+
+        self.merge_empty_shelves();
+
+        self.eviction_events += 1;
+        self.shelves_evicted_total += 1;
+        self.glyphs_evicted_total += glyphs_removed;
+
+        tracing::debug!(
+            evict_idx,
+            shelf_y,
+            shelf_height,
+            glyphs_removed,
+            "Evicted shelf from SDF atlas"
+        );
+
+        true
+    }
+
+    /// Merges adjacent empty shelves into larger contiguous bands.
+    fn merge_empty_shelves(&mut self) {
+        if self.shelves.len() < 2 {
+            return;
+        }
+
+        let mut i = 0;
+        while i + 1 < self.shelves.len() {
+            if self.shelves[i].x_cursor == 0 && self.shelves[i + 1].x_cursor == 0 {
+                let merged_height = self.shelves[i].height + self.shelves[i + 1].height;
+                self.shelves[i].height = merged_height;
+                self.shelves.remove(i + 1);
+
+                for loc in self.cache.values_mut() {
+                    if loc.shelf_index > i {
+                        loc.shelf_index -= 1;
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Attempts eviction and re-allocation when the atlas is at max size.
+    fn try_evict_and_allocate(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(u32, u32, usize), SdfAtlasError> {
+        for _ in 0..2 {
+            if !self.evict_oldest_shelf() {
+                tracing::warn!(
+                    cached_glyphs = self.cache.len(),
+                    atlas_size = self.size,
+                    "SDF atlas full at max size, all shelves recently used"
+                );
+                return Err(SdfAtlasError::Full {
+                    cached_glyphs: self.cache.len(),
+                    atlas_size: self.size,
+                });
+            }
+            if let Some(result) = self.allocate(width, height) {
+                return Ok(result);
+            }
+        }
+        Err(SdfAtlasError::Full {
+            cached_glyphs: self.cache.len(),
+            atlas_size: self.size,
+        })
+    }
+
     /// Inserts an MTSDF glyph into the atlas.
     ///
     /// The glyph data should be RGBA8 format (4 bytes per pixel).
@@ -433,33 +604,31 @@ impl SdfAtlas {
         // Grow if a previous insert flagged the need
         self.grow_if_needed(device, queue);
 
-        // Check if already cached
-        if let Some(loc) = self.cache.get(&key) {
+        // Check if already cached — update shelf LRU on hit
+        if let Some(loc) = self.cache.get(&key).copied() {
+            if let Some(shelf) = self.shelves.get_mut(loc.shelf_index) {
+                shelf.last_used = self.current_frame;
+            }
             return Ok((loc.to_uv(self.size), loc.metrics));
         }
 
-        // Allocate space
-        let (x, y) = match self.allocate(width, height) {
-            Some(pos) => pos,
-            None => {
-                if self.size < self.max_size {
-                    self.needs_growth = true;
-                    tracing::debug!(
-                        atlas_size = self.size,
-                        max_size = self.max_size,
-                        "SDF atlas full — growth scheduled for next insert"
-                    );
-                } else {
-                    tracing::warn!(
-                        cached_glyphs = self.cache.len(),
-                        atlas_size = self.size,
-                        "SDF atlas full at max size — new glyphs will not be rendered"
-                    );
-                }
+        // Allocate space — try eviction if at max size
+        let (x, y, shelf_index) = match self.allocate(width, height) {
+            Some(result) => result,
+            None if self.size < self.max_size => {
+                self.needs_growth = true;
+                tracing::debug!(
+                    atlas_size = self.size,
+                    max_size = self.max_size,
+                    "SDF atlas full — growth scheduled for next insert"
+                );
                 return Err(SdfAtlasError::Full {
                     cached_glyphs: self.cache.len(),
                     atlas_size: self.size,
                 });
+            }
+            None => {
+                self.try_evict_and_allocate(width, height)?
             }
         };
 
@@ -486,7 +655,7 @@ impl SdfAtlas {
             );
         }
 
-        let location = SdfGlyphLocation { x, y, metrics };
+        let location = SdfGlyphLocation { x, y, metrics, shelf_index };
         let uv = location.to_uv(self.size);
         self.cache.insert(key, location);
 
@@ -503,6 +672,7 @@ impl SdfAtlas {
         self.pixels_used = 0;
         self.warned_80_percent = false;
         self.needs_growth = false;
+        // Note: current_frame, eviction totals, and growth_events are NOT reset
     }
 
     /// Returns the number of cached glyphs.
@@ -551,6 +721,9 @@ impl SdfAtlas {
             shelf_count: self.shelves.len(),
             fill_percentage: self.fill_percentage(),
             growth_events: self.growth_events,
+            eviction_events: self.eviction_events,
+            shelves_evicted_total: self.shelves_evicted_total,
+            glyphs_evicted_total: self.glyphs_evicted_total,
         }
     }
 }
@@ -639,6 +812,7 @@ mod tests {
                 range: 4.0,
                 plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
             },
+            shelf_index: 0,
         };
         assert_eq!(location.x, 100);
         assert_eq!(location.y, 200);
@@ -657,6 +831,7 @@ mod tests {
                 range: 4.0,
                 plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
             },
+            shelf_index: 0,
         };
         let uv = location.to_uv(1024);
         assert_eq!(uv.u0, 0.0);
@@ -677,6 +852,7 @@ mod tests {
                 range: 4.0,
                 plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
             },
+            shelf_index: 0,
         };
         let uv = location.to_uv(1024);
         assert_eq!(uv.u0, 0.5);
@@ -697,6 +873,7 @@ mod tests {
                 range: 4.0,
                 plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
             },
+            shelf_index: 0,
         };
         let copied = location;
         assert_eq!(copied.x, location.x);
@@ -843,6 +1020,7 @@ mod tests {
                 range: 4.0,
                 plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
             },
+            shelf_index: 0,
         };
 
         let uv_2048 = loc.to_uv(2048);
