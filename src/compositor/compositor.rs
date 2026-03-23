@@ -4019,6 +4019,7 @@ impl Compositor {
                 font_weight: item.font_weight,
                 font_style: item.font_style,
                 text_scale: item.text_scale,
+                overflow: item.overflow,
             });
         }
     }
@@ -4530,6 +4531,7 @@ impl Compositor {
                 font_weight: p.font_weight,
                 font_style: p.font_style,
                 text_scale: p.text_scale,
+                overflow: p.overflow,
             }
         }).collect();
 
@@ -4712,6 +4714,7 @@ impl Compositor {
                 font_weight: p.font_weight,
                 font_style: p.font_style,
                 text_scale: p.text_scale,
+                overflow: p.overflow,
             }
         }).collect();
 

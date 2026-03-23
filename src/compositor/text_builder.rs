@@ -568,6 +568,7 @@ impl<'c> TextBuilder<'c> {
             font_weight: self.font_weight,
             font_style: self.font_style,
             text_scale: 1.0,
+            overflow: crate::api::TextOverflow::Clip,
         });
     }
 }

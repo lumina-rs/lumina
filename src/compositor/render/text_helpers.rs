@@ -34,7 +34,24 @@ pub(crate) fn accumulate_text_instances(
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
 
-    let buffer = if let Some(max_width) = text.max_width {
+    let needs_ellipsize = matches!(
+        text.overflow,
+        crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
+    );
+
+    let buffer = if needs_ellipsize {
+        let max_width = text.max_width.unwrap_or(f32::MAX);
+        text_renderer.create_buffer_ellipsized(
+            &text.content,
+            text.font_size,
+            text.line_height,
+            max_width,
+            text.font_family.as_deref(),
+            text.font_weight,
+            text.font_style,
+            text.overflow,
+        )
+    } else if let Some(max_width) = text.max_width {
         text_renderer.create_buffer_with_width_family_weight_style(
             &text.content,
             text.font_size,
@@ -129,7 +146,24 @@ pub(crate) fn accumulate_vibrant_text_instances(
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
 
-    let buffer = if let Some(max_width) = text.max_width {
+    let needs_ellipsize = matches!(
+        text.overflow,
+        crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
+    );
+
+    let buffer = if needs_ellipsize {
+        let max_width = text.max_width.unwrap_or(f32::MAX);
+        text_renderer.create_buffer_ellipsized(
+            &text.content,
+            text.font_size,
+            text.line_height,
+            max_width,
+            text.font_family.as_deref(),
+            text.font_weight,
+            text.font_style,
+            text.overflow,
+        )
+    } else if let Some(max_width) = text.max_width {
         text_renderer.create_buffer_with_width_family_weight_style(
             &text.content,
             text.font_size,

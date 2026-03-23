@@ -64,7 +64,7 @@ use lumina::text::{
 // Platform key conversions (From<KeyCode> for Key, From<ModifiersState> for Modifiers)
 // are automatically available via lumina::api::platform_keys
 use lumina::api::events::Modifiers;
-use lumina::{Clipboard, Color, Quad, RichText, SpanStyle, TextSpan, View};
+use lumina::{Clipboard, Color, Quad, RichText, SpanStyle, TextOverflow, TextSpan, View};
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -572,7 +572,7 @@ fn build_scroll_indicator(scroll_offset: f32, content_height: f32) -> Option<Qua
     )
 }
 
-fn build_file_path_display(path: &str, truncated: &str, w: f32) -> View {
+fn build_file_path_display(path: &str, w: f32) -> View {
     View::new()
         .with_style(|s| {
             s.width(w - 160.0)
@@ -607,9 +607,11 @@ fn build_file_path_display(path: &str, truncated: &str, w: f32) -> View {
                 )
                 .child(
                     View::new()
-                        .text(truncated)
+                        .with_style(|s| s.width(400.0))
+                        .text(path)
                         .font_size(14.0)
-                        .text_color(Color::srgba(0.6, 0.9, 0.6, 1.0)),
+                        .text_color(Color::srgba(0.6, 0.9, 0.6, 1.0))
+                        .text_overflow(TextOverflow::MiddleEllipsis),
                 ),
         )
 }
@@ -677,8 +679,6 @@ struct App {
     state: EditorState,
     start_time: Instant,
     cursor_pos: (f32, f32),
-    /// Cached truncated path for file path sample
-    truncated_path: String,
     /// System clipboard for copy/paste operations
     clipboard: Option<Clipboard>,
     /// Feedback message to show (e.g., "Copied!")
@@ -699,7 +699,6 @@ impl App {
             state: EditorState::new(),
             start_time: Instant::now(),
             cursor_pos: (0.0, 0.0),
-            truncated_path: String::new(),
             clipboard,
             feedback_message: None,
         }
@@ -926,22 +925,8 @@ impl App {
                     .queue();
             }
             TextSample::FilePath(path) => {
-                // Create buffer to get truncated version
-                let text_renderer = renderer
-                    .compositor_mut()
-                    .text_renderer_mut()
-                    .expect("text renderer");
-
-                let (_, truncated) = text_renderer.create_buffer_with_middle_truncation(
-                    path,
-                    14.0,
-                    20.0,
-                    400.0, // Max width for truncation
-                );
-                self.truncated_path = truncated.clone();
-
-                // Build file path display UI
-                let path_ui = build_file_path_display(path, &truncated, w);
+                // Build file path display UI using native ellipsizing
+                let path_ui = build_file_path_display(path, w);
                 let mut path_tree = ViewTree::new(path_ui).expect("failed to create path view tree");
 
                 let text_renderer = renderer

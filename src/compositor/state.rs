@@ -815,6 +815,11 @@ pub struct QueuedText {
     /// text origin after shaping. This keeps the glyph atlas stable during
     /// zoom (text is shaped at the base font_size, then scaled on the GPU).
     pub text_scale: f32,
+    /// Text overflow mode for ellipsizing.
+    ///
+    /// When set to `Ellipsis` or `MiddleEllipsis`, cosmic-text's native
+    /// ellipsizing is applied to the buffer before rasterization.
+    pub overflow: crate::api::TextOverflow,
 }
 
 /// Default buffer capacity for quad instances
@@ -1421,6 +1426,7 @@ mod tests {
                 font_weight: None,
                 font_style: None,
                 text_scale: 1.0,
+                overflow: crate::api::TextOverflow::Clip,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1467,6 +1473,7 @@ mod tests {
                 font_weight: None,
                 font_style: None,
                 text_scale: 1.0,
+                overflow: crate::api::TextOverflow::Clip,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1514,6 +1521,7 @@ mod tests {
                 font_weight: None,
                 font_style: None,
                 text_scale: 1.0,
+                overflow: crate::api::TextOverflow::Clip,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1871,6 +1879,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             text_scale: 1.0,
+            overflow: crate::api::TextOverflow::Clip,
         };
         let item = RenderItem::Text(text.clone());
         assert_eq!(item.render_layer(), RenderLayer::Background);

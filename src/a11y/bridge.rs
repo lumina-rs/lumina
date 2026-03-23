@@ -12,7 +12,7 @@
 //! [`from_arc_window`](crate::backend::Renderer::from_arc_window) and updated
 //! every frame via [`animated_view_tree`](crate::backend::Frame::animated_view_tree).
 
-use accesskit::{ActionRequest, Node, NodeId, Tree, TreeUpdate};
+use accesskit::{ActionRequest, Node, NodeId, Tree, TreeId, TreeUpdate};
 use std::sync::{Arc, Mutex};
 
 use crate::a11y::tree::{build_node, AccessibilityTreeBuilder};
@@ -154,6 +154,7 @@ fn build_tree_update(
     TreeUpdate {
         nodes,
         tree: Some(Tree::new(root_node_id)),
+        tree_id: TreeId::ROOT,
         focus,
     }
 }
