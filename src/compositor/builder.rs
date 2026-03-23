@@ -64,10 +64,14 @@ pub struct CompositorBuilder {
     max_backdrop_regions: Option<usize>,
     /// Whether to enable high-level text support.
     enable_text: bool,
-    /// Size of the glyph atlas (default 1024, auto-scaled to 2048 on HiDPI).
+    /// Initial size of the glyph atlas (default 1024, auto-scaled to 2048 on HiDPI).
     glyph_atlas_size: u32,
     /// Whether the user explicitly set the glyph atlas size.
     glyph_atlas_size_explicit: bool,
+    /// Maximum glyph atlas size for auto-growth (default 4096).
+    glyph_atlas_max_size: u32,
+    /// Maximum SDF atlas size for auto-growth (default 4096).
+    sdf_atlas_max_size: u32,
     /// Whether to enable feedback effects (trails, tunnels, warp).
     enable_feedback: bool,
 }
@@ -97,6 +101,8 @@ impl CompositorBuilder {
             enable_text: false,
             glyph_atlas_size: 1024,
             glyph_atlas_size_explicit: false,
+            glyph_atlas_max_size: 4096,
+            sdf_atlas_max_size: 4096,
             enable_feedback: false,
         }
     }
@@ -304,6 +310,31 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the maximum glyph atlas size for auto-growth.
+    ///
+    /// The atlas starts at the initial size (see [`glyph_atlas_size()`](Self::glyph_atlas_size))
+    /// and automatically doubles when full, up to this cap. Once at max size,
+    /// the atlas cannot grow further (future work: LRU eviction).
+    ///
+    /// Default: 4096. Increase for apps with many simultaneous font sizes or
+    /// large character sets (CJK, emoji). Decrease to limit GPU memory on
+    /// constrained devices.
+    #[must_use]
+    pub fn glyph_atlas_max_size(mut self, max_size: u32) -> Self {
+        self.glyph_atlas_max_size = max_size.max(256);
+        self
+    }
+
+    /// Sets the maximum SDF atlas size for auto-growth.
+    ///
+    /// Same as [`glyph_atlas_max_size()`](Self::glyph_atlas_max_size) but for
+    /// the SDF text atlas. Default: 4096.
+    #[must_use]
+    pub fn sdf_atlas_max_size(mut self, max_size: u32) -> Self {
+        self.sdf_atlas_max_size = max_size.max(256);
+        self
+    }
+
     /// Enables feedback effects (trails, tunnels, warp distortions).
     ///
     /// When enabled, you can use `compositor.enable_feedback(config)` to
@@ -377,6 +408,8 @@ impl CompositorBuilder {
             self.max_backdrop_regions,
             self.enable_text,
             glyph_atlas_size,
+            self.glyph_atlas_max_size,
+            self.sdf_atlas_max_size,
             self.enable_feedback,
         )
     }
@@ -569,6 +602,46 @@ mod tests {
         assert_eq!(builder.scale, 2.0);
         assert!(builder.text_enabled());
         assert_eq!(builder.glyph_atlas_size, 2048);
+    }
+
+    // ========================================================================
+    // Atlas Max Size Builder Tests
+    // ========================================================================
+
+    #[test]
+    fn builder_default_glyph_atlas_max_size() {
+        let builder = CompositorBuilder::new();
+        assert_eq!(builder.glyph_atlas_max_size, 4096);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_max_size_sets_value() {
+        let builder = CompositorBuilder::new().glyph_atlas_max_size(8192);
+        assert_eq!(builder.glyph_atlas_max_size, 8192);
+    }
+
+    #[test]
+    fn builder_glyph_atlas_max_size_clamped_min() {
+        let builder = CompositorBuilder::new().glyph_atlas_max_size(100);
+        assert_eq!(builder.glyph_atlas_max_size, 256);
+    }
+
+    #[test]
+    fn builder_default_sdf_atlas_max_size() {
+        let builder = CompositorBuilder::new();
+        assert_eq!(builder.sdf_atlas_max_size, 4096);
+    }
+
+    #[test]
+    fn builder_sdf_atlas_max_size_sets_value() {
+        let builder = CompositorBuilder::new().sdf_atlas_max_size(8192);
+        assert_eq!(builder.sdf_atlas_max_size, 8192);
+    }
+
+    #[test]
+    fn builder_sdf_atlas_max_size_clamped_min() {
+        let builder = CompositorBuilder::new().sdf_atlas_max_size(128);
+        assert_eq!(builder.sdf_atlas_max_size, 256);
     }
 
     // ========================================================================

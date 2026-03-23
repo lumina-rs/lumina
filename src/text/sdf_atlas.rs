@@ -15,6 +15,12 @@
 //! | Memory | ~1MB for 1024² | ~16MB for 2048² |
 //! | Best for | Body text at fixed size | Headlines, animated text, zoom |
 //!
+//! # Auto-Growth
+//!
+//! Like the raster atlas, the SDF atlas starts at an initial size and
+//! automatically doubles when full, up to a configurable maximum. See
+//! [`GlyphAtlas`](super::GlyphAtlas) for details on the growth mechanism.
+//!
 //! # Resolution Independence
 //!
 //! SDF glyphs are generated at a fixed size (e.g., 48px) but can be rendered
@@ -86,7 +92,7 @@ impl SdfGlyphLocation {
 /// Error when SDF atlas operations fail.
 #[derive(Debug, Clone)]
 pub enum SdfAtlasError {
-    /// Atlas is full and cannot accept more glyphs.
+    /// Atlas is full at its maximum size and cannot accept more glyphs.
     Full {
         /// Current number of glyphs cached
         cached_glyphs: usize,
@@ -143,18 +149,20 @@ struct Shelf {
 
 /// SDF glyph atlas for caching MTSDF glyphs on the GPU.
 ///
-/// Uses shelf-based bin packing similar to [`GlyphAtlas`](super::GlyphAtlas).
-/// The atlas stores RGBA8 MTSDF data where RGB channels contain the multi-channel
-/// SDF for sharp corners, and the A channel contains the true SDF for effects.
+/// Uses shelf-based bin packing similar to [`GlyphAtlas`](super::GlyphAtlas),
+/// with automatic growth when the atlas fills up. The atlas stores RGBA8 MTSDF
+/// data where RGB channels contain the multi-channel SDF for sharp corners,
+/// and the A channel contains the true SDF for effects.
 ///
 /// # Usage
 ///
 /// ```ignore
-/// // Create atlas (2048x2048 = 16MB for RGBA8)
-/// let mut sdf_atlas = SdfAtlas::new(&device, 2048);
+/// // Create atlas (2048x2048 initial, grows up to 4096x4096)
+/// let mut sdf_atlas = SdfAtlas::new(&device, 2048, 4096);
 ///
 /// // Insert generated MTSDF glyph
 /// let location = sdf_atlas.insert(
+///     &device,
 ///     &queue,
 ///     SdfCacheKey::new(font_id, glyph_id),
 ///     width, height,
@@ -170,8 +178,10 @@ pub struct SdfAtlas {
     texture: wgpu::Texture,
     /// Texture view for binding
     texture_view: wgpu::TextureView,
-    /// Atlas size (square texture)
+    /// Current atlas size (square texture)
     size: u32,
+    /// Maximum atlas size for auto-growth
+    max_size: u32,
     /// Cached glyph locations
     cache: HashMap<SdfCacheKey, SdfGlyphLocation>,
     /// Current shelves for bin packing
@@ -182,18 +192,55 @@ pub struct SdfAtlas {
     pixels_used: u64,
     /// Whether we've logged the 80% warning
     warned_80_percent: bool,
+    /// Whether the atlas needs to grow on the next insert
+    needs_growth: bool,
+    /// Number of times the atlas has grown
+    growth_events: u32,
 }
 
 impl SdfAtlas {
-    /// Default atlas size (2048x2048 = 16MB for RGBA8)
+    /// Default initial atlas size (2048×2048 = 16MB for RGBA8).
     pub const DEFAULT_SIZE: u32 = 2048;
 
-    /// Default padding between glyphs (accounts for SDF spread)
+    /// Default maximum atlas size for auto-growth (4096×4096 = 64MB for RGBA8).
+    pub const DEFAULT_MAX_SIZE: u32 = 4096;
+
+    /// Default padding between glyphs (accounts for SDF spread).
     pub const DEFAULT_PADDING: u32 = 2;
 
-    /// Creates a new SDF atlas with the given size.
-    pub fn new(device: &wgpu::Device, size: u32) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    /// Creates a new SDF atlas with the given initial and maximum sizes.
+    ///
+    /// The atlas starts at `size` and automatically doubles when full,
+    /// up to `max_size`. If `max_size < size`, it is clamped to `size`.
+    pub fn new(device: &wgpu::Device, size: u32, max_size: u32) -> Self {
+        let max_size = max_size.max(size);
+        tracing::info!(size, max_size, "Creating SDF atlas");
+        let texture = Self::create_texture(device, size);
+        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        Self {
+            texture,
+            texture_view,
+            size,
+            max_size,
+            cache: HashMap::new(),
+            shelves: Vec::new(),
+            padding: Self::DEFAULT_PADDING,
+            pixels_used: 0,
+            warned_80_percent: false,
+            needs_growth: false,
+            growth_events: 0,
+        }
+    }
+
+    /// Creates a new SDF atlas with default initial and max sizes.
+    pub fn with_default_size(device: &wgpu::Device) -> Self {
+        Self::new(device, Self::DEFAULT_SIZE, Self::DEFAULT_MAX_SIZE)
+    }
+
+    /// Creates the GPU texture for the atlas.
+    fn create_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: Some("SDF Glyph Atlas Texture"),
             size: wgpu::Extent3d {
                 width: size,
@@ -203,29 +250,18 @@ impl SdfAtlas {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            // RGBA8 for MTSDF (RGB = multi-channel SDF, A = true SDF)
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
-
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        Self {
-            texture,
-            texture_view,
-            size,
-            cache: HashMap::new(),
-            shelves: Vec::new(),
-            padding: Self::DEFAULT_PADDING,
-            pixels_used: 0,
-            warned_80_percent: false,
-        }
+        })
     }
 
-    /// Creates a new SDF atlas with default size.
-    pub fn with_default_size(device: &wgpu::Device) -> Self {
-        Self::new(device, Self::DEFAULT_SIZE)
+    /// Returns the maximum atlas size.
+    #[inline]
+    pub fn max_size(&self) -> u32 {
+        self.max_size
     }
 
     /// Returns the atlas texture view.
@@ -317,24 +353,76 @@ impl SdfAtlas {
         }
     }
 
+    /// Performs atlas growth if flagged by a previous failed allocation.
+    ///
+    /// Doubles the atlas size (up to `max_size`), copies existing content via
+    /// GPU blit, and replaces the texture.
+    fn grow_if_needed(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.needs_growth {
+            return;
+        }
+        self.needs_growth = false;
+
+        let new_size = (self.size * 2).min(self.max_size);
+        if new_size == self.size {
+            return;
+        }
+
+        tracing::info!(
+            old_size = self.size,
+            new_size,
+            cached_glyphs = self.cache.len(),
+            "Growing SDF atlas"
+        );
+
+        let new_texture = Self::create_texture(device, new_size);
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("SDF Atlas Growth Copy"),
+        });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &new_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: self.size,
+                height: self.size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+
+        self.texture = new_texture;
+        self.texture_view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.size = new_size;
+        self.growth_events += 1;
+        self.warned_80_percent = false;
+    }
+
     /// Inserts an MTSDF glyph into the atlas.
     ///
     /// The glyph data should be RGBA8 format (4 bytes per pixel).
     /// Returns the UV coordinates and metrics if successful.
     ///
-    /// # Arguments
-    /// * `queue` - GPU command queue for texture upload
-    /// * `key` - Cache key (font_id + glyph_id)
-    /// * `width` - Glyph width in pixels
-    /// * `height` - Glyph height in pixels
-    /// * `data` - RGBA8 pixel data
-    /// * `metrics` - Glyph metrics for positioning
+    /// If the atlas was previously full and can still grow, this call will
+    /// trigger a growth event before attempting allocation.
     ///
     /// # Errors
     ///
-    /// Returns [`SdfAtlasError::Full`] if the atlas cannot accommodate the glyph.
+    /// Returns [`SdfAtlasError::Full`] if the atlas is at its maximum size
+    /// and cannot accommodate the glyph.
     pub fn insert(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: SdfCacheKey,
         width: u32,
@@ -342,6 +430,9 @@ impl SdfAtlas {
         data: &[u8],
         metrics: SdfGlyphMetrics,
     ) -> Result<(SdfGlyphUv, SdfGlyphMetrics), SdfAtlasError> {
+        // Grow if a previous insert flagged the need
+        self.grow_if_needed(device, queue);
+
         // Check if already cached
         if let Some(loc) = self.cache.get(&key) {
             return Ok((loc.to_uv(self.size), loc.metrics));
@@ -351,12 +442,18 @@ impl SdfAtlas {
         let (x, y) = match self.allocate(width, height) {
             Some(pos) => pos,
             None => {
-                if !self.warned_80_percent {
-                    self.warned_80_percent = true;
+                if self.size < self.max_size {
+                    self.needs_growth = true;
+                    tracing::debug!(
+                        atlas_size = self.size,
+                        max_size = self.max_size,
+                        "SDF atlas full — growth scheduled for next insert"
+                    );
+                } else {
                     tracing::warn!(
                         cached_glyphs = self.cache.len(),
                         atlas_size = self.size,
-                        "SDF atlas is full — new glyphs will not be rendered"
+                        "SDF atlas full at max size — new glyphs will not be rendered"
                     );
                 }
                 return Err(SdfAtlasError::Full {
@@ -397,11 +494,15 @@ impl SdfAtlas {
     }
 
     /// Clears the atlas cache (does not clear GPU texture).
+    ///
+    /// The atlas size is not reduced — use this when text content changes
+    /// significantly to reclaim shelf space.
     pub fn clear(&mut self) {
         self.cache.clear();
         self.shelves.clear();
         self.pixels_used = 0;
         self.warned_80_percent = false;
+        self.needs_growth = false;
     }
 
     /// Returns the number of cached glyphs.
@@ -439,6 +540,18 @@ impl SdfAtlas {
     #[inline]
     pub fn is_nearly_full(&self) -> bool {
         self.fill_percentage() > 80.0
+    }
+
+    /// Returns atlas statistics for monitoring.
+    pub fn stats(&self) -> super::AtlasStats {
+        super::AtlasStats {
+            current_size: self.size,
+            max_size: self.max_size,
+            glyph_count: self.cache.len(),
+            shelf_count: self.shelves.len(),
+            fill_percentage: self.fill_percentage(),
+            growth_events: self.growth_events,
+        }
     }
 }
 
@@ -645,6 +758,11 @@ mod tests {
     }
 
     #[test]
+    fn sdf_atlas_default_max_size_constant() {
+        assert_eq!(SdfAtlas::DEFAULT_MAX_SIZE, 4096);
+    }
+
+    #[test]
     fn sdf_atlas_default_padding_constant() {
         assert_eq!(SdfAtlas::DEFAULT_PADDING, 2);
     }
@@ -686,5 +804,56 @@ mod tests {
 
         // 81% should be nearly full
         assert!(81.0 > threshold);
+    }
+
+    // =========================================================================
+    // Auto-Growth Logic Tests
+    // =========================================================================
+
+    #[test]
+    fn sdf_growth_size_calculation() {
+        let size: u32 = 2048;
+        let max_size: u32 = 4096;
+        let new_size = (size * 2).min(max_size);
+        assert_eq!(new_size, 4096);
+
+        // At max, no growth
+        let size: u32 = 4096;
+        let new_size = (size * 2).min(max_size);
+        assert_eq!(new_size, 4096);
+    }
+
+    #[test]
+    fn sdf_max_size_clamped_to_initial() {
+        let size: u32 = 4096;
+        let max_size: u32 = 2048;
+        let effective_max = max_size.max(size);
+        assert_eq!(effective_max, 4096);
+    }
+
+    #[test]
+    fn sdf_uv_coordinates_change_after_size_increase() {
+        let loc = SdfGlyphLocation {
+            x: 512,
+            y: 256,
+            metrics: SdfGlyphMetrics {
+                width: 64,
+                height: 32,
+                sdf_size: 48.0,
+                range: 4.0,
+                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
+            },
+        };
+
+        let uv_2048 = loc.to_uv(2048);
+        let uv_4096 = loc.to_uv(4096);
+
+        // At 2048: 512/2048 = 0.25
+        assert_eq!(uv_2048.u0, 0.25);
+        // At 4096: 512/4096 = 0.125
+        assert_eq!(uv_4096.u0, 0.125);
+
+        // After growth, UVs are half
+        assert!((uv_4096.u0 - uv_2048.u0 / 2.0).abs() < 0.001);
     }
 }

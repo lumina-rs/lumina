@@ -215,7 +215,7 @@ impl Compositor {
     /// Internal: creates a compositor with specified pre-warming options.
     ///
     /// This is the implementation used by [`CompositorBuilder::build`].
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, unused_variables)]
     pub(crate) fn new_with_options(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
@@ -228,6 +228,8 @@ impl Compositor {
         max_backdrop_regions: Option<usize>,
         enable_text: bool,
         glyph_atlas_size: u32,
+        glyph_atlas_max_size: u32,
+        sdf_atlas_max_size: u32,
         enable_feedback: bool,
     ) -> Result<Self, CompositorError> {
         let mut state = CompositorState::with_capacity(width, height, scale_factor, buffer_capacity);
@@ -336,7 +338,7 @@ impl Compositor {
                 let mut tr = TextRenderer::new();
                 tr.set_scale_factor(scale_factor);
 
-                let atlas = GlyphAtlas::new(&device, glyph_atlas_size);
+                let atlas = GlyphAtlas::new(&device, glyph_atlas_size, glyph_atlas_max_size);
 
                 // Create text instance buffer (same capacity as quad buffer)
                 let text_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -379,7 +381,7 @@ impl Compositor {
             #[cfg(feature = "text-sdf")]
             let (sdf_text_pipeline, sdf_atlas, sdf_generator, sdf_text_instance_buffer) = if enable_text {
                 let sdf_text_pipeline = SdfTextPipeline::new(&device, &queue, surface_format);
-                let sdf_atlas = SdfAtlas::new(&device, SdfAtlas::DEFAULT_SIZE);
+                let sdf_atlas = SdfAtlas::new(&device, SdfAtlas::DEFAULT_SIZE, sdf_atlas_max_size);
                 let sdf_generator = SdfGenerator::new();
                 // Create SDF text instance buffer (SdfTextInstance is 160 bytes vs TextInstance's 80)
                 let sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1801,6 +1803,7 @@ impl Compositor {
                                 let instances = text_renderer.prepare_buffer_styled(
                                     &buffer,
                                     glyph_atlas,
+                                    &device,
                                     &queue,
                                     text.position,
                                     style,
@@ -1825,6 +1828,7 @@ impl Compositor {
                                 let instances = text_renderer.prepare_buffer_spaced(
                                     &buffer,
                                     glyph_atlas,
+                                    &device,
                                     &queue,
                                     text.position,
                                     text.color.into(),
@@ -1893,6 +1897,7 @@ impl Compositor {
                             let instances = text_renderer.prepare_buffer_spaced(
                                 &buffer,
                                 glyph_atlas,
+                                &device,
                                 &queue,
                                 text.position,
                                 text.color.into(),
@@ -2988,6 +2993,7 @@ impl Compositor {
             items: &[crate::compositor::state::QueuedText],
             state: &mut crate::compositor::state::CompositorState,
             resources: &mut crate::compositor::resources::CompositorResources,
+            device: &wgpu::Device,
             queue: &wgpu::Queue,
             scale: f32,
         | -> Result<(ClipGroups, ClipGroups, VibrantGroups), CompositorError> {
@@ -3003,7 +3009,7 @@ impl Compositor {
                 if let Some(config) = text.vibrant {
                     let vibrant_before = state.scaled_vibrant_text_buffer.len() as u32;
                     crate::compositor::render::text_helpers::accumulate_vibrant_text_instances(
-                        state, resources, queue, text, scale,
+                        state, resources, device, queue, text, scale,
                     )?;
                     let vibrant_after = state.scaled_vibrant_text_buffer.len() as u32;
                     if vibrant_after > vibrant_before {
@@ -3016,7 +3022,7 @@ impl Compositor {
                 let styled_before = state.scaled_styled_text_buffer.len() as u32;
 
                 crate::compositor::render::text_helpers::accumulate_text_instances(
-                    state, resources, queue, text, scale,
+                    state, resources, device, queue, text, scale,
                 )?;
 
                 let plain_after = state.scaled_text_buffer.len() as u32;
@@ -3073,7 +3079,7 @@ impl Compositor {
             let (pg, sg, vg) = accumulate_phase(
                 &main_text, &mut self.state,
                 self.resources.as_mut().ok_or(CompositorError::NotInitialized)?,
-                &queue_arc, scale,
+                &device, &queue_arc, scale,
             )?;
             phase_plain_groups.push(pg);
             phase_styled_groups.push(sg);
@@ -3093,7 +3099,7 @@ impl Compositor {
             let (pg, sg, vg) = accumulate_phase(
                 &this_text, &mut self.state,
                 self.resources.as_mut().ok_or(CompositorError::NotInitialized)?,
-                &queue_arc, scale,
+                &device, &queue_arc, scale,
             )?;
             phase_plain_groups.push(pg);
             phase_styled_groups.push(sg);
@@ -4781,6 +4787,7 @@ impl Compositor {
             return Ok(());
         }
 
+        let device = self.state.stored_device.as_ref().ok_or(CompositorError::NotInitialized)?;
         let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
 
         // Prepare text instances using existing infrastructure
@@ -4814,6 +4821,7 @@ impl Compositor {
             let instances = text_renderer.prepare_buffer_spaced(
                 &buffer,
                 glyph_atlas,
+                device,
                 queue,
                 text.position,
                 text.color.into(),

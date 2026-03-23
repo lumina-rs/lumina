@@ -1,34 +1,19 @@
 //! GPU texture atlas for glyph caching.
 //!
-//! Uses a simple shelf-based bin packing algorithm to efficiently
-//! pack glyphs of varying sizes into a single texture.
+//! Uses a shelf-based bin packing algorithm to efficiently pack glyphs of
+//! varying sizes into a single texture, with automatic growth when the atlas
+//! fills up.
 //!
-//! # Current Limitations
+//! # Auto-Growth
 //!
-//! ## Fixed Atlas Size
+//! The atlas starts at an initial size (default 1024×1024) and automatically
+//! doubles when full, up to a configurable maximum (default 4096×4096). Growth
+//! is deferred to the next `insert()` call after exhaustion, so at most one
+//! frame of glyphs is skipped per growth event.
 //!
-//! The atlas uses a fixed-size texture (default 1024x1024 = 1MB for R8 format).
-//! Once full, new glyphs cannot be cached and will be skipped during rendering.
-//!
-//! **Symptoms of atlas exhaustion:**
-//! - Characters disappearing from rendered text
-//! - Warning message in stderr: `[lumina::text] WARNING: Glyph atlas is...`
-//!
-//! **Workarounds:**
-//! - Use a larger atlas size via `GlyphAtlas::new(device, 2048)` or larger
-//! - Limit the number of unique font sizes (see [`TextRenderer`](super::TextRenderer) docs)
-//! - Call `atlas.clear()` when switching between different text-heavy screens
-//! - Use [`TextTransform::scaled()`](super::TextTransform::scaled) for size animations
-//!
-//! ## No Auto-Growth (v1 limitation — fix planned)
-//!
-//! The current implementation does not support automatic atlas growth or
-//! glyph eviction. Once full, new glyphs are silently skipped.
-//!
-//! This is a known limitation. lumina-builder hits atlas exhaustion with
-//! modest UI complexity (builder chrome + repeater previews). See
-//! `docs/implementation_plans/GLYPH_ATLAS_PLAN.md` for the planned fix:
-//! auto-growth up to a configurable cap, then LRU eviction.
+//! When the atlas reaches its maximum size and is still full, `insert()` returns
+//! [`AtlasError::Full`]. Future work will add shelf-level LRU eviction for this
+//! case (see `docs/implementation_plans/GLYPH_ATLAS_PLAN.md`).
 
 use std::collections::HashMap;
 
@@ -73,13 +58,34 @@ impl GlyphLocation {
     }
 }
 
+/// Statistics for a glyph atlas (raster or SDF).
+///
+/// Use this to monitor atlas health at runtime. Available via
+/// [`GlyphAtlas::stats()`] and [`SdfAtlas::stats()`](super::SdfAtlas::stats).
+#[derive(Debug, Clone)]
+pub struct AtlasStats {
+    /// Current atlas size in pixels (width = height).
+    pub current_size: u32,
+    /// Maximum atlas size for auto-growth.
+    pub max_size: u32,
+    /// Number of cached glyphs.
+    pub glyph_count: usize,
+    /// Number of shelves in use.
+    pub shelf_count: usize,
+    /// Fill percentage (0.0–100.0).
+    pub fill_percentage: f32,
+    /// Number of times the atlas has grown.
+    pub growth_events: u32,
+}
+
 /// Error when glyph atlas operations fail.
 #[derive(Debug, Clone)]
 pub enum AtlasError {
-    /// Atlas is full and cannot accept more glyphs.
+    /// Atlas is full at its maximum size and cannot accept more glyphs.
     ///
-    /// This typically happens when too many unique font sizes or glyphs are used.
-    /// Consider using a larger atlas size or calling `atlas.clear()` between screens.
+    /// This means auto-growth has already reached the configured cap.
+    /// Consider increasing `max_size` via [`GlyphAtlas::new()`] or reducing
+    /// the number of unique font sizes in use.
     Full {
         /// Current number of glyphs cached
         cached_glyphs: usize,
@@ -119,29 +125,22 @@ struct Shelf {
 /// Glyph atlas for caching rasterized glyphs on the GPU.
 ///
 /// Uses shelf-based bin packing: glyphs are placed left-to-right in rows ("shelves").
-/// When a glyph doesn't fit, a new shelf is started below.
+/// When a glyph doesn't fit, a new shelf is started below. When the atlas is full,
+/// it automatically doubles in size (up to [`max_size`](Self::max_size)).
 ///
-/// # Atlas Exhaustion
+/// # Monitoring
 ///
-/// The atlas has a fixed size (default 1024x1024). When it fills up, new glyphs
-/// cannot be cached and will silently be skipped during rendering. Monitor usage
-/// with [`usage()`](Self::usage) and [`fill_percentage()`](Self::fill_percentage).
-///
-/// **Warning signs:**
-/// - Text characters disappearing (especially after adding new font sizes)
-/// - [`fill_percentage()`](Self::fill_percentage) exceeding 80%
-///
-/// **Prevention:**
-/// - Use fixed font sizes instead of animating font size directly
-/// - Call [`clear()`](Self::clear) if switching to completely different text content
-/// - Consider a larger atlas size via [`new()`](Self::new) for text-heavy applications
+/// Use [`fill_percentage()`](Self::fill_percentage) and [`stats()`](Self::stats) to
+/// monitor atlas health. The atlas logs warnings at 80% capacity and on growth events.
 pub struct GlyphAtlas {
     /// The GPU texture
     texture: wgpu::Texture,
     /// Texture view for binding
     texture_view: wgpu::TextureView,
-    /// Atlas size (square texture)
+    /// Current atlas size (square texture)
     size: u32,
+    /// Maximum atlas size for auto-growth
+    max_size: u32,
     /// Cached glyph locations keyed by cosmic-text CacheKey
     cache: HashMap<CacheKey, GlyphLocation>,
     /// Current shelves for bin packing
@@ -152,16 +151,53 @@ pub struct GlyphAtlas {
     pixels_used: u64,
     /// Whether we've logged the 80% warning
     warned_80_percent: bool,
+    /// Whether the atlas needs to grow on the next insert
+    needs_growth: bool,
+    /// Number of times the atlas has grown
+    growth_events: u32,
 }
 
 impl GlyphAtlas {
-    /// Default atlas size (1024x1024 = 4MB for RGBA8)
+    /// Default initial atlas size (1024×1024 = 1MB for R8).
     pub const DEFAULT_SIZE: u32 = 1024;
 
-    /// Creates a new glyph atlas with the given size.
-    pub fn new(device: &wgpu::Device, size: u32) -> Self {
-        tracing::info!(size, "Creating glyph atlas");
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    /// Default maximum atlas size for auto-growth (4096×4096 = 16MB for R8).
+    pub const DEFAULT_MAX_SIZE: u32 = 4096;
+
+    /// Creates a new glyph atlas with the given initial and maximum sizes.
+    ///
+    /// The atlas starts at `size` and automatically doubles when full,
+    /// up to `max_size`. If `max_size < size`, it is clamped to `size`
+    /// (i.e., no growth).
+    pub fn new(device: &wgpu::Device, size: u32, max_size: u32) -> Self {
+        let max_size = max_size.max(size);
+        tracing::info!(size, max_size, "Creating glyph atlas");
+        let texture = Self::create_texture(device, size);
+        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        Self {
+            texture,
+            texture_view,
+            size,
+            max_size,
+            cache: HashMap::new(),
+            shelves: Vec::new(),
+            padding: 1,
+            pixels_used: 0,
+            warned_80_percent: false,
+            needs_growth: false,
+            growth_events: 0,
+        }
+    }
+
+    /// Creates a new glyph atlas with default initial and max sizes.
+    pub fn with_default_size(device: &wgpu::Device) -> Self {
+        Self::new(device, Self::DEFAULT_SIZE, Self::DEFAULT_MAX_SIZE)
+    }
+
+    /// Creates the GPU texture for the atlas.
+    fn create_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Glyph Atlas Texture"),
             size: wgpu::Extent3d {
                 width: size,
@@ -171,29 +207,18 @@ impl GlyphAtlas {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            // Use R8 for grayscale glyphs (more efficient than RGBA)
             format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
-
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        Self {
-            texture,
-            texture_view,
-            size,
-            cache: HashMap::new(),
-            shelves: Vec::new(),
-            padding: 1,
-            pixels_used: 0,
-            warned_80_percent: false,
-        }
+        })
     }
 
-    /// Creates a new glyph atlas with default size.
-    pub fn with_default_size(device: &wgpu::Device) -> Self {
-        Self::new(device, Self::DEFAULT_SIZE)
+    /// Returns the maximum atlas size.
+    #[inline]
+    pub fn max_size(&self) -> u32 {
+        self.max_size
     }
 
     /// Returns the atlas texture view.
@@ -299,24 +324,88 @@ impl GlyphAtlas {
         }
     }
 
+    /// Performs atlas growth if flagged by a previous failed allocation.
+    ///
+    /// Doubles the atlas size (up to `max_size`), copies existing content via
+    /// GPU blit, and replaces the texture. Shelf state carries over unchanged —
+    /// existing glyphs occupy the top-left of the larger texture.
+    fn grow_if_needed(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.needs_growth {
+            return;
+        }
+        self.needs_growth = false;
+
+        let new_size = (self.size * 2).min(self.max_size);
+        if new_size == self.size {
+            // Already at max — nothing to do, insert will return Full
+            return;
+        }
+
+        tracing::info!(
+            old_size = self.size,
+            new_size,
+            cached_glyphs = self.cache.len(),
+            "Growing glyph atlas"
+        );
+
+        let new_texture = Self::create_texture(device, new_size);
+
+        // Copy old texture content to new texture (top-left corner)
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Glyph Atlas Growth Copy"),
+        });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &new_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: self.size,
+                height: self.size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+
+        self.texture = new_texture;
+        self.texture_view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.size = new_size;
+        self.growth_events += 1;
+        self.warned_80_percent = false; // Reset so we can warn again at the new size
+    }
+
     /// Inserts a glyph into the atlas.
     ///
     /// The glyph data should be grayscale (one byte per pixel).
     /// Returns the UV coordinates if successful.
     ///
+    /// If the atlas was previously full and can still grow, this call will
+    /// trigger a growth event before attempting allocation.
+    ///
     /// # Errors
     ///
-    /// Returns [`AtlasError::Full`] if the atlas cannot accommodate the glyph.
-    /// Monitor atlas usage with [`fill_percentage()`](Self::fill_percentage) to
-    /// detect this condition before it causes visible issues.
+    /// Returns [`AtlasError::Full`] if the atlas is at its maximum size and
+    /// cannot accommodate the glyph.
     pub fn insert(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: CacheKey,
         width: u32,
         height: u32,
         data: &[u8],
     ) -> Result<GlyphUv, AtlasError> {
+        // Grow if a previous insert flagged the need
+        self.grow_if_needed(device, queue);
+
         // Check if already cached
         if let Some(location) = self.cache.get(&key) {
             return Ok(location.to_uv(self.size));
@@ -326,15 +415,19 @@ impl GlyphAtlas {
         let location = match self.allocate(width, height) {
             Some(loc) => loc,
             None => {
-                // Log warning once when atlas becomes full
-                if !self.warned_80_percent {
-                    self.warned_80_percent = true;
+                if self.size < self.max_size {
+                    // Flag growth for next insert — this glyph is skipped for one frame
+                    self.needs_growth = true;
+                    tracing::debug!(
+                        atlas_size = self.size,
+                        max_size = self.max_size,
+                        "Glyph atlas full — growth scheduled for next insert"
+                    );
+                } else {
                     tracing::warn!(
                         cached_glyphs = self.cache.len(),
                         atlas_size = self.size,
-                        "Glyph atlas is full — new glyphs will not be rendered. \
-                         Consider fewer unique font sizes, calling atlas.clear(), \
-                         or using a larger atlas size via GlyphAtlas::new()"
+                        "Glyph atlas full at max size — new glyphs will not be rendered"
                     );
                 }
                 return Err(AtlasError::Full {
@@ -380,12 +473,14 @@ impl GlyphAtlas {
     ///
     /// Call this to force re-rasterization of all glyphs. This also resets
     /// usage tracking and warning state, so warnings can fire again if the
-    /// atlas fills up.
+    /// atlas fills up. The atlas size is not reduced — use this when text
+    /// content changes significantly to reclaim shelf space.
     pub fn clear(&mut self) {
         self.cache.clear();
         self.shelves.clear();
         self.pixels_used = 0;
         self.warned_80_percent = false;
+        self.needs_growth = false;
     }
 
     /// Returns the number of cached glyphs.
@@ -430,14 +525,21 @@ impl GlyphAtlas {
     }
 
     /// Returns true if the atlas is nearly full (>80% capacity).
-    ///
-    /// When this returns true, consider:
-    /// - Reducing the number of unique font sizes in use
-    /// - Calling [`clear()`](Self::clear) if text content has changed significantly
-    /// - Using a larger atlas size
     #[inline]
     pub fn is_nearly_full(&self) -> bool {
         self.fill_percentage() > 80.0
+    }
+
+    /// Returns atlas statistics for monitoring.
+    pub fn stats(&self) -> AtlasStats {
+        AtlasStats {
+            current_size: self.size,
+            max_size: self.max_size,
+            glyph_count: self.cache.len(),
+            shelf_count: self.shelves.len(),
+            fill_percentage: self.fill_percentage(),
+            growth_events: self.growth_events,
+        }
     }
 }
 
@@ -579,6 +681,11 @@ mod tests {
         assert_eq!(GlyphAtlas::DEFAULT_SIZE, 1024);
     }
 
+    #[test]
+    fn glyph_atlas_default_max_size_constant() {
+        assert_eq!(GlyphAtlas::DEFAULT_MAX_SIZE, 4096);
+    }
+
     // =========================================================================
     // Usage Calculation Tests
     // =========================================================================
@@ -639,5 +746,101 @@ mod tests {
 
         // 81% should be nearly full
         assert!(81.0 > threshold);
+    }
+
+    // =========================================================================
+    // AtlasStats Tests
+    // =========================================================================
+
+    #[test]
+    fn atlas_stats_fields() {
+        let stats = AtlasStats {
+            current_size: 1024,
+            max_size: 4096,
+            glyph_count: 100,
+            shelf_count: 5,
+            fill_percentage: 42.0,
+            growth_events: 1,
+        };
+        assert_eq!(stats.current_size, 1024);
+        assert_eq!(stats.max_size, 4096);
+        assert_eq!(stats.glyph_count, 100);
+        assert_eq!(stats.shelf_count, 5);
+        assert!((stats.fill_percentage - 42.0).abs() < 0.001);
+        assert_eq!(stats.growth_events, 1);
+    }
+
+    #[test]
+    fn atlas_stats_clone() {
+        let stats = AtlasStats {
+            current_size: 2048,
+            max_size: 4096,
+            glyph_count: 50,
+            shelf_count: 3,
+            fill_percentage: 25.0,
+            growth_events: 0,
+        };
+        let cloned = stats.clone();
+        assert_eq!(cloned.current_size, stats.current_size);
+        assert_eq!(cloned.growth_events, stats.growth_events);
+    }
+
+    // =========================================================================
+    // Auto-Growth Logic Tests
+    // =========================================================================
+
+    #[test]
+    fn max_size_clamped_to_initial() {
+        // If max_size < size, it should be clamped up to size
+        // We can't construct GlyphAtlas without a device, but we can test
+        // the clamping logic directly
+        let size: u32 = 2048;
+        let max_size: u32 = 1024;
+        let effective_max = max_size.max(size);
+        assert_eq!(effective_max, 2048);
+    }
+
+    #[test]
+    fn growth_size_calculation() {
+        // Growth doubles the size, capped at max
+        let size: u32 = 1024;
+        let max_size: u32 = 4096;
+        let new_size = (size * 2).min(max_size);
+        assert_eq!(new_size, 2048);
+
+        let size: u32 = 2048;
+        let new_size = (size * 2).min(max_size);
+        assert_eq!(new_size, 4096);
+
+        // At max, no growth
+        let size: u32 = 4096;
+        let new_size = (size * 2).min(max_size);
+        assert_eq!(new_size, 4096); // capped
+    }
+
+    #[test]
+    fn growth_stops_at_max() {
+        let size: u32 = 4096;
+        let max_size: u32 = 4096;
+        let new_size = (size * 2).min(max_size);
+        assert_eq!(new_size, size); // No change — at max
+    }
+
+    #[test]
+    fn uv_coordinates_change_after_size_increase() {
+        // Same pixel location, different atlas size → different UVs
+        let loc = GlyphLocation { x: 512, y: 256, width: 64, height: 32 };
+
+        let uv_1024 = loc.to_uv(1024);
+        let uv_2048 = loc.to_uv(2048);
+
+        // At 1024: 512/1024 = 0.5
+        assert_eq!(uv_1024.u0, 0.5);
+        // At 2048: 512/2048 = 0.25
+        assert_eq!(uv_2048.u0, 0.25);
+
+        // After growth, UVs are half the old values (since atlas doubled)
+        assert!((uv_2048.u0 - uv_1024.u0 / 2.0).abs() < 0.001);
+        assert!((uv_2048.v0 - uv_1024.v0 / 2.0).abs() < 0.001);
     }
 }

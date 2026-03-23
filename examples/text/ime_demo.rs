@@ -259,6 +259,7 @@ impl App {
 
         // Phase 2: Prepare text instances using queue_arc and text_resources_mut
         let main_text_instances = {
+            let device = renderer.device_arc();
             let queue = renderer.queue_arc();
             let (text_renderer, glyph_atlas) =
                 renderer.compositor_mut().text_resources_mut().unwrap();
@@ -268,7 +269,7 @@ impl App {
             } else {
                 [1.0, 1.0, 1.0, 1.0]
             };
-            text_renderer.prepare_buffer(&text_buffer, glyph_atlas, &queue, text_origin, text_color)
+            text_renderer.prepare_buffer(&text_buffer, glyph_atlas, &device, &queue, text_origin, text_color)
         };
         // Borrows end here, renderer is free to use
 

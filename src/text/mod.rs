@@ -81,7 +81,7 @@ mod sdf_atlas;
 mod sdf_generator;
 
 // Re-exports
-pub use atlas::{GlyphAtlas, GlyphLocation, GlyphUv};
+pub use atlas::{AtlasStats, GlyphAtlas, GlyphLocation, GlyphUv};
 pub use clipboard::{EditableText, TextClipboard};
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
 pub use field::TextField;
