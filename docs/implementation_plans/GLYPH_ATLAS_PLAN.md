@@ -1,6 +1,6 @@
 # Glyph Atlas: Auto-Growth & Shelf-Level LRU Eviction
 
-> **Status:** NOT STARTED
+> **Status:** COMPLETE — Auto-growth and shelf-level LRU eviction implemented for both raster and SDF atlases.
 >
 > **Scope:** Both `GlyphAtlas` (raster, R8) and `SdfAtlas` (MTSDF, RGBA8). Same design applied to both in one pass.
 >

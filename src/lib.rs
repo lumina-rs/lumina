@@ -185,7 +185,7 @@ pub use math::{animation_signal, AnimationCallbacks, AnimationEvent, AnimationSi
 
 // Text re-exports (requires text feature)
 #[cfg(feature = "text")]
-pub use text::{GlyphAtlas, TextField, TextRenderer, TextStyle, TextTransform};
+pub use text::{AtlasStats, GlyphAtlas, TextField, TextRenderer, TextStyle, TextTransform};
 
 // SDF text re-exports (requires text-sdf feature)
 #[cfg(feature = "text-sdf")]
