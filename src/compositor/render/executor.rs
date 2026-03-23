@@ -396,6 +396,7 @@ impl Compositor {
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
+                    multiview_mask: None,
                 });
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                 render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
@@ -988,6 +989,7 @@ impl Compositor {
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
         Ok(())
     }

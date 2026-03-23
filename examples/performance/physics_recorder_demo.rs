@@ -533,12 +533,8 @@ impl ApplicationHandler for App {
 
                 if let Err(e) = self.render() {
                     match e {
-                        RenderError::Surface(wgpu::SurfaceError::Lost) => {
+                        RenderError::SurfaceAcquire(ref msg) if msg == "lost" => {
                             // Renderer handles surface loss internally
-                        }
-                        RenderError::Surface(wgpu::SurfaceError::OutOfMemory) => {
-                            eprintln!("Out of GPU memory!");
-                            event_loop.exit();
                         }
                         _ => eprintln!("Render error: {e}"),
                     }

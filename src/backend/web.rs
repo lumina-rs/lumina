@@ -73,10 +73,9 @@ impl WebContext {
     /// Returns [`WebError`] if GPU initialization fails.
     pub async fn from_canvas(canvas: HtmlCanvasElement) -> Result<Self, WebError> {
         // Create wgpu instance for web (prefer WebGPU, fallback to WebGL2)
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
-            ..Default::default()
-        });
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL;
+        let instance = wgpu::Instance::new(desc);
 
         // Create surface from canvas using SurfaceTarget
         let surface_target = wgpu::SurfaceTarget::Canvas(canvas.clone());
@@ -243,9 +242,25 @@ impl WebContext {
     ///
     /// Returns [`WebError::SurfaceTexture`] if acquiring the texture fails.
     pub fn get_current_texture(&self) -> Result<wgpu::SurfaceTexture, WebError> {
-        self.surface
-            .get_current_texture()
-            .map_err(WebError::SurfaceTexture)
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                Err(WebError::SurfaceTexture("timeout".into()))
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                Err(WebError::SurfaceTexture("outdated".into()))
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                Err(WebError::SurfaceTexture("lost".into()))
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                Err(WebError::SurfaceTexture("occluded".into()))
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                Err(WebError::SurfaceTexture("validation error".into()))
+            }
+        }
     }
 
     /// Convert physical coordinates to logical coordinates.
@@ -302,7 +317,7 @@ pub enum WebError {
 
     /// Surface texture acquisition failed.
     #[error("Failed to acquire surface texture: {0}")]
-    SurfaceTexture(wgpu::SurfaceError),
+    SurfaceTexture(String),
 }
 
 #[cfg(test)]

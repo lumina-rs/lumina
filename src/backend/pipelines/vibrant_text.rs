@@ -181,11 +181,11 @@ impl VibrantTextPipeline {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vibrant Text Pipeline Layout"),
             bind_group_layouts: &[
-                &uniform_bind_group_layout,
-                &atlas_bind_group_layout,
-                &backdrop_bind_group_layout,
+                Some(&uniform_bind_group_layout),
+                Some(&atlas_bind_group_layout),
+                Some(&backdrop_bind_group_layout),
             ],
-            push_constant_ranges: &[],
+            immediate_size: 0,
         });
 
         // Main vibrant text pipeline - uses both QuadVertex and TextInstance layouts
@@ -221,7 +221,7 @@ impl VibrantTextPipeline {
             // for correct transparency. Depth buffers block transparent content.
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -229,8 +229,8 @@ impl VibrantTextPipeline {
         let simple_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Simple Text Pipeline Layout"),
-                bind_group_layouts: &[&uniform_bind_group_layout, &atlas_bind_group_layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&uniform_bind_group_layout), Some(&atlas_bind_group_layout)],
+                immediate_size: 0,
             });
 
         let simple_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -265,7 +265,7 @@ impl VibrantTextPipeline {
             // for correct transparency. Depth buffers block transparent content.
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -294,7 +294,7 @@ impl VibrantTextPipeline {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
 

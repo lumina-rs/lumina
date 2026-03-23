@@ -47,7 +47,7 @@ pub enum CompositorError {
     NotInitialized,
 
     #[error("Failed to acquire surface texture: {0}")]
-    SurfaceError(#[from] wgpu::SurfaceError),
+    SurfaceAcquire(String),
 }
 ```
 

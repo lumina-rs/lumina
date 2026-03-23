@@ -572,10 +572,7 @@ struct GpuState {
 
 impl GpuState {
     async fn new(window: Arc<Window>, width: u32, height: u32) -> Self {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         let surface = instance.create_surface(window).expect("create surface");
 
@@ -591,8 +588,8 @@ impl GpuState {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
+                required_features: wgpu::Features::IMMEDIATES,
+                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -1117,17 +1114,14 @@ impl ApplicationHandler for MaterialGalleryApp {
                 }
 
                 let output = match gpu.surface.get_current_texture() {
-                    Ok(tex) => tex,
-                    Err(wgpu::SurfaceError::Lost) => {
+                    wgpu::CurrentSurfaceTexture::Success(frame)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                    wgpu::CurrentSurfaceTexture::Lost => {
                         let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
                         gpu.resize(w, h);
                         return;
                     }
-                    Err(wgpu::SurfaceError::OutOfMemory) => {
-                        event_loop.exit();
-                        return;
-                    }
-                    Err(_) => return,
+                    _ => return,
                 };
 
                 let view = output

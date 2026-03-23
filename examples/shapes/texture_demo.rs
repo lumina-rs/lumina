@@ -492,8 +492,8 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 match self.render() {
                     Ok(()) => {}
-                    Err(RenderError::Surface(wgpu::SurfaceError::OutOfMemory)) => {
-                        event_loop.exit();
+                    Err(RenderError::SurfaceAcquire(ref msg)) if msg == "lost" => {
+                        // Surface lost, renderer will reconfigure on next frame
                     }
                     Err(e) => {
                         eprintln!("Render error: {e}");

@@ -19,7 +19,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # GPU Core - Portable, safe graphics abstraction (Vulkan/Metal/DX12/WebGPU)
-wgpu = "27.0.1"
+wgpu = "29.0.0"
 
 # Windowing - Universal cross-platform window handling
 winit = "0.30.12"

@@ -39,10 +39,7 @@ struct GpuState {
 
 impl GpuState {
     async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         let surface = instance.create_surface(window)?;
         let adapter = instance
@@ -57,8 +54,8 @@ impl GpuState {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
-                required_features: wgpu::Features::PUSH_CONSTANTS,
-                required_limits: wgpu::Limits { max_push_constant_size: 128, ..wgpu::Limits::default() },
+                required_features: wgpu::Features::IMMEDIATES,
+                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -405,7 +402,25 @@ impl App {
         }
 
         // Get surface texture and render
-        let output = gpu.surface.get_current_texture()?;
+        let output = match gpu.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                return Err(RenderError::SurfaceAcquire("timeout".into()));
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                return Err(RenderError::SurfaceAcquire("outdated".into()));
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                return Err(RenderError::SurfaceAcquire("lost".into()));
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                return Err(RenderError::SurfaceAcquire("occluded".into()));
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err(RenderError::SurfaceAcquire("validation error".into()));
+            }
+        };
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -546,14 +561,11 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 match self.render() {
                     Ok(()) => {}
-                    Err(RenderError::Surface(wgpu::SurfaceError::Lost)) => {
+                    Err(RenderError::SurfaceAcquire(ref msg)) if msg == "lost" => {
                         if let Some(ref mut gpu) = self.gpu {
                             let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
                             gpu.resize(w, h);
                         }
-                    }
-                    Err(RenderError::Surface(wgpu::SurfaceError::OutOfMemory)) => {
-                        event_loop.exit();
                     }
                     Err(e) => {
                         eprintln!("Render error: {e}");

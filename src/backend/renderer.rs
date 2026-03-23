@@ -85,9 +85,9 @@ pub enum RenderError {
     /// Failed to request GPU device
     #[error("failed to request GPU device: {0}")]
     DeviceRequest(#[from] wgpu::RequestDeviceError),
-    /// Surface error
-    #[error("surface error: {0}")]
-    Surface(#[from] wgpu::SurfaceError),
+    /// Surface texture acquisition failed
+    #[error("surface texture acquisition failed: {0}")]
+    SurfaceAcquire(String),
     /// Failed to create surface
     #[error("failed to create surface: {0}")]
     CreateSurface(#[from] wgpu::CreateSurfaceError),
@@ -449,10 +449,7 @@ impl<'window> Renderer<'window> {
         let presentation_mode = config.presentation_mode;
         let enable_feedback = config.enable_feedback;
         let _span = tracing::info_span!("Renderer::init", width, height, ?presentation_mode, enable_feedback).entered();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         let surface = instance.create_surface(window)?;
 
@@ -1502,7 +1499,25 @@ impl<'window> Renderer<'window> {
         time: f32,
     ) -> Result<Frame<'_, 'window>, RenderError> {
         // Acquire surface texture upfront
-        let output = self.surface.get_current_texture()?;
+        let output = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                return Err(RenderError::SurfaceAcquire("timeout".into()));
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                return Err(RenderError::SurfaceAcquire("outdated".into()));
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                return Err(RenderError::SurfaceAcquire("lost".into()));
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                return Err(RenderError::SurfaceAcquire("occluded".into()));
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err(RenderError::SurfaceAcquire("validation error".into()));
+            }
+        };
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor {

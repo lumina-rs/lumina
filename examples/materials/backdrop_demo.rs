@@ -480,12 +480,7 @@ impl ApplicationHandler for BackdropApp {
                     .present()
                 {
                     match e {
-                        RenderError::Surface(wgpu::SurfaceError::OutOfMemory) => {
-                            eprintln!("Out of GPU memory!");
-                            event_loop.exit();
-                            return;
-                        }
-                        RenderError::Surface(wgpu::SurfaceError::Lost) => {
+                        RenderError::SurfaceAcquire(ref msg) if msg == "lost" => {
                             // Surface lost, renderer will reconfigure on next frame
                         }
                         e => {
