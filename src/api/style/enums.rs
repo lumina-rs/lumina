@@ -156,6 +156,8 @@ pub enum FlexDirection {
 
 /// Alignment along the main axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum JustifyContent {
     /// Items are packed at the start.
     #[default]
@@ -174,6 +176,8 @@ pub enum JustifyContent {
 
 /// Alignment along the cross axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum AlignItems {
     /// Items are stretched to fill the container.
     #[default]
@@ -188,6 +192,8 @@ pub enum AlignItems {
 
 /// Dimension value (fixed, percentage, or auto).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Dimension {
     /// Automatic sizing based on content.
     #[default]

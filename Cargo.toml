@@ -179,6 +179,9 @@ svg = ["dep:resvg"]
 # Exposes PlatformBackend trait that external crates can implement
 platform-trait = []
 
+# Derive Serialize/Deserialize on core style types (Dimension, AlignItems, etc.)
+serde = ["dep:serde"]
+
 # === Testing & Development ===
 
 # Testing utilities for golden image comparison (used by integration tests)
