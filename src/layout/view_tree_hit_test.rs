@@ -923,4 +923,287 @@ mod tests {
         // (125, 125) should miss the scaled child (100x100 max)
         assert!(node_at(&tree, 125.0, 125.0).is_none() || node_at(&tree, 125.0, 125.0) != Some(child_id));
     }
+
+    // ======================================================================
+    // scroll offset hit testing
+    // ======================================================================
+
+    #[test]
+    fn scroll_offset_child_scrolled_into_view() {
+        // 500px viewport with 10 × 100px children (1000px content)
+        // Scroll down 400px → child 8 (layout y=800) appears at screen y=400
+        let mut children = Vec::new();
+        let mut target_id = None;
+        for i in 0..10u8 {
+            let child = View::new()
+                .style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
+            if i == 8 {
+                target_id = Some(child.id());
+            }
+            children.push(child);
+        }
+        let target_id = target_id.unwrap();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(500.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .children(children);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(600.0))
+            .child(scroller);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 600.0).unwrap();
+
+        // Before scroll: child 8 at layout y=800 is not hittable at y=450
+        assert_ne!(node_at(&tree, 100.0, 450.0), Some(target_id));
+
+        // Scroll down 400px (children shift up by 400)
+        assert!(tree.set_scroll_offset_by_key("scroller", 0.0, -400.0));
+
+        // Child 8 at layout y=800, offset -400 → screen y=400
+        // Click at y=450 (middle of child's 400..500 range)
+        assert_eq!(node_at(&tree, 100.0, 450.0), Some(target_id));
+    }
+
+    #[test]
+    fn scroll_offset_child_scrolled_out_of_view() {
+        // 500px viewport with 10 × 100px children
+        // Scroll down 400px → child 1 (layout y=100) appears at screen y=-300
+        let mut children = Vec::new();
+        let mut child1_id = None;
+        for i in 0..10u8 {
+            let child = View::new()
+                .style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
+            if i == 1 {
+                child1_id = Some(child.id());
+            }
+            children.push(child);
+        }
+        let child1_id = child1_id.unwrap();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(500.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .children(children);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(600.0))
+            .child(scroller);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 600.0).unwrap();
+
+        // Before scroll: child 1 at layout y=100 is hittable at y=150
+        assert_eq!(node_at(&tree, 100.0, 150.0), Some(child1_id));
+
+        // Scroll down 400px
+        assert!(tree.set_scroll_offset_by_key("scroller", 0.0, -400.0));
+
+        // Child 1 at screen y = 100 - 400 = -300 (above viewport)
+        // No click in viewport can reach it
+        assert_ne!(node_at(&tree, 100.0, 150.0), Some(child1_id));
+        assert_ne!(node_at(&tree, 100.0, 0.0), Some(child1_id));
+    }
+
+    #[test]
+    fn scroll_offset_independent_scrollers() {
+        // Two side-by-side scroll containers with independent offsets
+        let spacer_a = View::new()
+            .style(Style::new().width(100.0).height(200.0).flex_shrink(0.0));
+        let child_a = View::new()
+            .key("child-a")
+            .style(Style::new().width(100.0).height(100.0).flex_shrink(0.0));
+        let child_a_id = child_a.id();
+
+        let spacer_b = View::new()
+            .style(Style::new().width(100.0).height(300.0).flex_shrink(0.0));
+        let child_b = View::new()
+            .key("child-b")
+            .style(Style::new().width(100.0).height(100.0).flex_shrink(0.0));
+        let child_b_id = child_b.id();
+
+        let scroller_a = View::new()
+            .key("scroller-a")
+            .style(Style::new().width(100.0).height(200.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .children(vec![spacer_a, child_a]);
+
+        let scroller_b = View::new()
+            .key("scroller-b")
+            .style(Style::new().width(100.0).height(200.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .children(vec![spacer_b, child_b]);
+
+        let root = View::new()
+            .style(Style::new().width(300.0).height(300.0).row())
+            .children(vec![scroller_a, scroller_b]);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(300.0, 300.0).unwrap();
+
+        // child_a at layout y=200 (after spacer_a), child_b at layout y=300 (after spacer_b)
+        // Scroll scroller_a by -100, scroller_b by -200
+        assert!(tree.set_scroll_offset_by_key("scroller-a", 0.0, -100.0));
+        assert!(tree.set_scroll_offset_by_key("scroller-b", 0.0, -200.0));
+
+        // child_a: y = 200 - 100 = 100, range [100, 200]. scroller_a at x=[0, 100]
+        assert_eq!(node_at(&tree, 50.0, 150.0), Some(child_a_id));
+
+        // child_b: y = 300 - 200 = 100, range [100, 200]. scroller_b at x=[100, 200]
+        assert_eq!(node_at(&tree, 150.0, 150.0), Some(child_b_id));
+
+        // Offsets don't cross-contaminate: child_a not at scroller_b's position
+        assert_ne!(node_at(&tree, 150.0, 150.0), Some(child_a_id));
+        assert_ne!(node_at(&tree, 50.0, 150.0), Some(child_b_id));
+    }
+
+    #[test]
+    fn scroll_offset_zero_baseline() {
+        // Without scroll offset, hit testing matches raw layout positions.
+        // Setting zero offset is equivalent to no offset.
+        let child = View::new()
+            .key("child")
+            .style(Style::new().width(100.0).height(50.0));
+        let child_id = child.id();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .child(child);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // No scroll offset: child at layout (0, 0)
+        assert_eq!(node_at(&tree, 50.0, 25.0), Some(child_id));
+
+        // Explicitly set zero offset (should behave identically)
+        tree.set_scroll_offset_by_key("scroller", 0.0, 0.0);
+        assert_eq!(node_at(&tree, 50.0, 25.0), Some(child_id));
+    }
+
+    #[test]
+    fn scroll_offset_nested_scrollers() {
+        // Outer scroller scrolls by -50, inner scroller by -30.
+        // Offsets compound: child shifts by total -80.
+        let target = View::new()
+            .key("target")
+            .style(Style::new().width(50.0).height(50.0).flex_shrink(0.0));
+        let target_id = target.id();
+
+        let inner_spacer = View::new()
+            .style(Style::new().width(50.0).height(100.0).flex_shrink(0.0));
+
+        let inner_scroller = View::new()
+            .key("inner")
+            .style(Style::new().width(100.0).height(200.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .children(vec![inner_spacer, target]);
+
+        let outer_spacer = View::new()
+            .style(Style::new().width(100.0).height(150.0).flex_shrink(0.0));
+
+        let outer_scroller = View::new()
+            .key("outer")
+            .style(Style::new().width(200.0).height(300.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .children(vec![outer_spacer, inner_scroller]);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(outer_scroller);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 400.0).unwrap();
+
+        // No scroll: target at y = 150 (outer_spacer) + 100 (inner_spacer) = 250
+        assert_eq!(node_at(&tree, 25.0, 275.0), Some(target_id));
+
+        // Apply both scroll offsets
+        assert!(tree.set_scroll_offset_by_key("outer", 0.0, -50.0));
+        assert!(tree.set_scroll_offset_by_key("inner", 0.0, -30.0));
+
+        // Target screen y = (150 - 50) + (100 - 30) = 100 + 70 = 170
+        assert_eq!(node_at(&tree, 25.0, 195.0), Some(target_id));
+
+        // Old position should no longer hit target
+        assert_ne!(node_at(&tree, 25.0, 275.0), Some(target_id));
+    }
+
+    #[test]
+    fn scroll_offset_get_bounds_adjusted() {
+        // get_bounds returns scroll-adjusted screen position
+        let child = View::new()
+            .key("child")
+            .style(Style::new().width(100.0).height(50.0));
+        let child_id = child.id();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .child(child);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // Before scroll: child at (0, 0)
+        let bounds = get_bounds(&tree, child_id).unwrap();
+        assert_eq!(bounds.y, 0.0);
+
+        // Scroll down 75px
+        assert!(tree.set_scroll_offset_by_key("scroller", 0.0, -75.0));
+
+        // Bounds reflect scroll offset
+        let bounds = get_bounds(&tree, child_id).unwrap();
+        assert_eq!(bounds.y, -75.0);
+    }
+
+    #[test]
+    fn scroll_offset_interactive_view_at() {
+        // interactive_view_at finds a scrolled button
+        let spacer = View::new()
+            .style(Style::new().width(100.0).height(300.0).flex_shrink(0.0));
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0).flex_shrink(0.0))
+            .on_click(|| {});
+        let btn_id = btn.id();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0).column())
+            .on_scroll(|_| EventResult::Consume)
+            .children(vec![spacer, btn]);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // btn at layout y=300, outside 200px viewport — not reachable
+        assert_ne!(interactive_view_at(&tree, 50.0, 150.0), Some(btn_id));
+
+        // Scroll to reveal btn: offset -200 puts btn at screen y=100
+        assert!(tree.set_scroll_offset_by_key("scroller", 0.0, -200.0));
+
+        // Click at y=125 (middle of btn at screen [100, 150])
+        assert_eq!(interactive_view_at(&tree, 50.0, 125.0), Some(btn_id));
+    }
 }
