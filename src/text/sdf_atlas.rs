@@ -169,7 +169,6 @@ struct Shelf {
 ///
 /// // Insert generated MTSDF glyph
 /// let location = sdf_atlas.insert(
-///     &device,
 ///     &queue,
 ///     SdfCacheKey::new(font_id, glyph_id),
 ///     width, height,
@@ -300,9 +299,15 @@ impl SdfAtlas {
     /// Call at the start of each frame before text preparation. Growth is
     /// performed here (not during `insert()`) so that all UV coordinates
     /// computed during the frame are consistent with the current atlas size.
-    pub fn begin_frame(&mut self, frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) {
+    ///
+    /// Returns `true` if the atlas grew this frame. Callers should invalidate
+    /// any cached bind groups that reference the atlas texture view, since
+    /// growth replaces the underlying GPU texture.
+    pub fn begin_frame(&mut self, frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         self.current_frame = frame;
+        let old_size = self.size;
         self.grow_if_needed(device, queue);
+        self.size != old_size
     }
 
     /// Looks up a cached glyph by its cache key.
@@ -597,7 +602,6 @@ impl SdfAtlas {
     /// and cannot accommodate the glyph.
     pub fn insert(
         &mut self,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: SdfCacheKey,
         width: u32,

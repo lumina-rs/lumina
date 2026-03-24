@@ -756,12 +756,11 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
     ) -> Vec<TextInstance> {
-        self.prepare_buffer_spaced(buffer, atlas, device, queue, position, color, 0.0)
+        self.prepare_buffer_spaced(buffer, atlas, queue, position, color, 0.0)
     }
 
     /// Prepares text for rendering with letter spacing applied.
@@ -773,7 +772,6 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
@@ -824,7 +822,7 @@ impl TextRenderer {
                         }
                     };
 
-                    match atlas.insert(device, queue, cache_key, width, height, &data) {
+                    match atlas.insert(queue, cache_key, width, height, &data) {
                         Ok(uv) => uv,
                         Err(_) => continue, // Atlas full, skip glyph
                     }
@@ -884,7 +882,6 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
@@ -934,7 +931,7 @@ impl TextRenderer {
                         }
                     };
 
-                    match atlas.insert(device, queue, cache_key, width, height, &data) {
+                    match atlas.insert(queue, cache_key, width, height, &data) {
                         Ok(uv) => uv,
                         Err(_) => continue, // Atlas full, skip glyph
                     }
@@ -996,7 +993,6 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
@@ -1005,7 +1001,6 @@ impl TextRenderer {
         self.prepare_buffer_with_transform(
             buffer,
             atlas,
-            device,
             queue,
             position,
             color,
@@ -1042,7 +1037,6 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         style: TextStyle,
@@ -1090,7 +1084,7 @@ impl TextRenderer {
                         }
                     };
 
-                    match atlas.insert(device, queue, cache_key, width, height, &data) {
+                    match atlas.insert(queue, cache_key, width, height, &data) {
                         Ok(uv) => uv,
                         Err(_) => continue, // Atlas full, skip glyph
                     }
@@ -1194,14 +1188,13 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
     ) -> Vec<TextInstance> {
         // This is the same as prepare_buffer, but guaranteed to be in character order
         // (which prepare_buffer already does, but this method makes the contract explicit)
-        self.prepare_buffer(buffer, atlas, device, queue, position, color)
+        self.prepare_buffer(buffer, atlas, queue, position, color)
     }
 
     /// Prepares styled text with per-character instances for animation.
@@ -1230,13 +1223,12 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         style: TextStyle,
     ) -> Vec<StyledTextInstance> {
         // Same as prepare_buffer_styled - instances are already in character order
-        self.prepare_buffer_styled(buffer, atlas, device, queue, position, style)
+        self.prepare_buffer_styled(buffer, atlas, queue, position, style)
     }
 
     /// Measures the size of text without rendering.
@@ -2063,7 +2055,6 @@ impl TextRenderer {
         buffer: &Buffer,
         sdf_atlas: &mut SdfAtlas,
         sdf_generator: &SdfGenerator,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
@@ -2123,7 +2114,6 @@ impl TextRenderer {
                         };
 
                         match sdf_atlas.insert(
-                            device,
                             queue,
                             sdf_key,
                             generated.width,
@@ -2186,7 +2176,6 @@ impl TextRenderer {
         buffer: &Buffer,
         sdf_atlas: &mut SdfAtlas,
         sdf_generator: &SdfGenerator,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         position: [f32; 2],
         style: TextStyle,
@@ -2240,7 +2229,6 @@ impl TextRenderer {
                         };
 
                         match sdf_atlas.insert(
-                            device,
                             queue,
                             sdf_key,
                             generated.width,

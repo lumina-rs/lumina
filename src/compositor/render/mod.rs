@@ -596,7 +596,7 @@ impl Compositor {
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, device, queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
                         let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
@@ -609,7 +609,7 @@ impl Compositor {
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, device, queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
@@ -881,7 +881,7 @@ impl Compositor {
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, device, queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
                         let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
@@ -894,7 +894,7 @@ impl Compositor {
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, device, queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
@@ -1153,7 +1153,7 @@ impl Compositor {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, device, queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
                         let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
@@ -1163,7 +1163,7 @@ impl Compositor {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, device, queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
@@ -1481,7 +1481,7 @@ impl Compositor {
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, device, queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
                         let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
@@ -1494,7 +1494,7 @@ impl Compositor {
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, device, queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {

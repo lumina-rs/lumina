@@ -242,7 +242,6 @@ fn render_plain_text(
         let instances = text_renderer.prepare_buffer_spaced(
             &buffer,
             glyph_atlas,
-            device,
             queue,
             text.position,
             text.color.into(),
@@ -472,7 +471,6 @@ fn render_styled_text(
         let instances = text_renderer.prepare_buffer_styled(
             &buffer,
             glyph_atlas,
-            device,
             queue,
             text.position,
             style,
@@ -703,7 +701,6 @@ fn render_sdf_text(
             &buffer,
             sdf_atlas,
             sdf_generator,
-            device,
             queue,
             text.position,
             text.color.into(),
@@ -878,7 +875,6 @@ fn render_vibrant_text(
         let text_instances = text_renderer.prepare_buffer_spaced(
             &buffer,
             glyph_atlas,
-            device,
             queue,
             text.position,
             text.color.into(),

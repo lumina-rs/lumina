@@ -8,12 +8,12 @@
 //!
 //! The atlas starts at an initial size (default 1024×1024) and automatically
 //! doubles when full, up to a configurable maximum (default 4096×4096). Growth
-//! is deferred to the next `insert()` call after exhaustion, so at most one
-//! frame of glyphs is skipped per growth event.
+//! is deferred to [`begin_frame()`](GlyphAtlas::begin_frame), so at most one
+//! frame of glyphs is skipped per growth event. `begin_frame` returns `true`
+//! when growth occurs so callers can invalidate stale bind groups.
 //!
-//! When the atlas reaches its maximum size and is still full, `insert()` returns
-//! [`AtlasError::Full`]. Future work will add shelf-level LRU eviction for this
-//! case (see `docs/implementation_plans/GLYPH_ATLAS_PLAN.md`).
+//! When the atlas reaches its maximum size and is still full, shelf-level LRU
+//! eviction reclaims space from shelves unused for 300+ frames.
 
 use std::collections::HashMap;
 
@@ -263,9 +263,15 @@ impl GlyphAtlas {
     /// Call at the start of each frame before text preparation. Growth is
     /// performed here (not during `insert()`) so that all UV coordinates
     /// computed during the frame are consistent with the current atlas size.
-    pub fn begin_frame(&mut self, frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) {
+    ///
+    /// Returns `true` if the atlas grew this frame. Callers should invalidate
+    /// any cached bind groups that reference the atlas texture view, since
+    /// growth replaces the underlying GPU texture.
+    pub fn begin_frame(&mut self, frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         self.current_frame = frame;
+        let old_size = self.size;
         self.grow_if_needed(device, queue);
+        self.size != old_size
     }
 
     /// Looks up a cached glyph by its cache key.
@@ -588,7 +594,6 @@ impl GlyphAtlas {
     /// cannot accommodate the glyph.
     pub fn insert(
         &mut self,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: CacheKey,
         width: u32,

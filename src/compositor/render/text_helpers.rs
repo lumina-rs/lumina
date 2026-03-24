@@ -20,7 +20,6 @@ use crate::compositor::state::{CompositorState, QueuedText};
 pub(crate) fn accumulate_text_instances(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
-    device: &wgpu::Device,
     queue: &wgpu::Queue,
     text: &QueuedText,
     scale: f32,
@@ -73,7 +72,7 @@ pub(crate) fn accumulate_text_instances(
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
         let instances =
-            text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, device, queue, text.position, style);
+            text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, text.position, style);
         if (scale - 1.0).abs() >= 0.001 {
             state
                 .scaled_styled_text_buffer
@@ -96,7 +95,6 @@ pub(crate) fn accumulate_text_instances(
         let instances = text_renderer.prepare_buffer_spaced(
             &buffer,
             glyph_atlas,
-            device,
             queue,
             text.position,
             text.color.into(),
@@ -132,7 +130,6 @@ pub(crate) fn accumulate_text_instances(
 pub(crate) fn accumulate_vibrant_text_instances(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
-    device: &wgpu::Device,
     queue: &wgpu::Queue,
     text: &QueuedText,
     scale: f32,
@@ -180,7 +177,6 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let instances = text_renderer.prepare_buffer_spaced(
         &buffer,
         glyph_atlas,
-        device,
         queue,
         text.position,
         text.color.into(),
