@@ -13,7 +13,7 @@ use glam::Vec2;
 use taffy::prelude::*;
 
 use crate::api::events::Modifiers;
-use crate::api::{Quad, Style, View, ViewId};
+use crate::api::{Overflow, Quad, Style, View, ViewId};
 use super::overlay::{OverlayLayer, OverlayResolver};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
@@ -324,6 +324,7 @@ impl ViewTree {
             &mut self.layout,
             &mut self.view_to_node,
             &mut self.old_key_to_node,
+            Overflow::Visible, // Root has no parent
         )?;
         self.root_node = Some(root_node);
 
@@ -641,7 +642,7 @@ impl ViewTree {
             && let Some(&node) = view_to_node.get(&view.id())
         {
             let effective = view.style.apply_override(value_override, anim.value.position());
-            let taffy_style = super::style_convert::convert_style_to_taffy(&effective);
+            let taffy_style = super::style_convert::convert_style_to_taffy(&effective, Overflow::Visible);
             if layout.set_style(node, taffy_style).is_ok() {
                 *any_applied = true;
             }
@@ -811,6 +812,7 @@ impl ViewTree {
             &mut self.view_to_node,
             &self.text_measurements,
             &mut self.old_key_to_node,
+            Overflow::Visible, // Root has no parent
         )?;
         self.root_node = Some(root_node);
 

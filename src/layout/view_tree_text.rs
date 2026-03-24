@@ -590,8 +590,12 @@ fn generate_clipped_text_recursive(
             (base_x + tx, base_y + ty)
         };
 
-    // Recurse with updated clip bounds and inherited text color
+    // Recurse with updated clip bounds and inherited text color.
+    // Skip children whose layout bounds are entirely outside the clip rect.
     for child in &view.children {
+        if super::view_tree_render::is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
+            continue;
+        }
         generate_clipped_text_recursive(
             tree,
             child,

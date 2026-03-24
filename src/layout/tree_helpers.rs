@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use taffy::NodeId;
 
 use crate::api::text_content::TextOverflow;
-use crate::api::{Dimension, View, ViewId};
+use crate::api::{Dimension, Overflow, View, ViewId};
 
 use super::lis::longest_increasing_subsequence;
 use super::style_convert::convert_style_to_taffy;
@@ -28,12 +28,14 @@ pub fn build_node_recursive(
     view: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
+    parent_overflow: Overflow,
 ) -> Result<NodeId, LayoutError> {
-    let taffy_style = convert_style_to_taffy(&view.style);
+    let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
 
+    let child_overflow = view.style.overflow;
     let mut child_nodes = Vec::with_capacity(view.children.len());
     for child in &view.children {
-        child_nodes.push(build_node_recursive(child, layout, view_to_node)?);
+        child_nodes.push(build_node_recursive(child, layout, view_to_node, child_overflow)?);
     }
 
     let node = if child_nodes.is_empty() {
@@ -60,8 +62,9 @@ pub fn build_node_with_text_recursive(
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
     text_measurements: &HashMap<ViewId, (f32, f32)>,
+    parent_overflow: Overflow,
 ) -> Result<NodeId, LayoutError> {
-    let mut taffy_style = convert_style_to_taffy(&view.style);
+    let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
 
     // Check if this is wrapping text that needs lazy measurement
     let needs_lazy_measure = view.text_content.as_ref().is_some_and(|tc| {
@@ -87,9 +90,10 @@ pub fn build_node_with_text_recursive(
         }
     }
 
+    let child_overflow = view.style.overflow;
     let mut child_nodes = Vec::with_capacity(view.children.len());
     for child in &view.children {
-        child_nodes.push(build_node_with_text_recursive(child, layout, view_to_node, text_measurements)?);
+        child_nodes.push(build_node_with_text_recursive(child, layout, view_to_node, text_measurements, child_overflow)?);
     }
 
     let node = if child_nodes.is_empty() {
@@ -221,19 +225,21 @@ pub fn build_node_recursive_with_reuse(
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
+    parent_overflow: Overflow,
 ) -> Result<NodeId, LayoutError> {
-    let taffy_style = convert_style_to_taffy(&view.style);
+    let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
 
     // Recurse children first — need child NodeIds before creating/updating parent
+    let child_overflow = view.style.overflow;
     let child_nodes = if view.collection_tag {
         // Collection diffing path: use LIS-based reconciliation
-        build_collection_children(view, layout, view_to_node, old_key_to_node)?
+        build_collection_children(view, layout, view_to_node, old_key_to_node, child_overflow)?
     } else {
         // Default sequential path
         let mut child_nodes = Vec::with_capacity(view.children.len());
         for child in &view.children {
             child_nodes.push(build_node_recursive_with_reuse(
-                child, layout, view_to_node, old_key_to_node,
+                child, layout, view_to_node, old_key_to_node, child_overflow,
             )?);
         }
         child_nodes
@@ -277,8 +283,9 @@ pub fn build_node_with_text_recursive_with_reuse(
     view_to_node: &mut HashMap<ViewId, NodeId>,
     text_measurements: &HashMap<ViewId, (f32, f32)>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
+    parent_overflow: Overflow,
 ) -> Result<NodeId, LayoutError> {
-    let mut taffy_style = convert_style_to_taffy(&view.style);
+    let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
 
     // Check if this is wrapping text that needs lazy measurement
     let needs_lazy_measure = view.text_content.as_ref().is_some_and(|tc| {
@@ -302,13 +309,14 @@ pub fn build_node_with_text_recursive_with_reuse(
     }
 
     // Recurse children first
+    let child_overflow = view.style.overflow;
     let child_nodes = if view.collection_tag {
-        build_collection_children_with_text(view, layout, view_to_node, text_measurements, old_key_to_node)?
+        build_collection_children_with_text(view, layout, view_to_node, text_measurements, old_key_to_node, child_overflow)?
     } else {
         let mut child_nodes = Vec::with_capacity(view.children.len());
         for child in &view.children {
             child_nodes.push(build_node_with_text_recursive_with_reuse(
-                child, layout, view_to_node, text_measurements, old_key_to_node,
+                child, layout, view_to_node, text_measurements, old_key_to_node, child_overflow,
             )?);
         }
         child_nodes
@@ -380,6 +388,7 @@ fn build_collection_children(
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
+    parent_overflow: Overflow,
 ) -> Result<Vec<NodeId>, LayoutError> {
     // Build old key → index map for LIS
     let old_keys: Vec<Cow<'static, str>> = view
@@ -416,7 +425,7 @@ fn build_collection_children(
     let mut child_nodes = Vec::with_capacity(view.children.len());
     for child in &view.children {
         child_nodes.push(build_node_recursive_with_reuse(
-            child, layout, view_to_node, old_key_to_node,
+            child, layout, view_to_node, old_key_to_node, parent_overflow,
         )?);
     }
 
@@ -430,6 +439,7 @@ fn build_collection_children_with_text(
     view_to_node: &mut HashMap<ViewId, NodeId>,
     text_measurements: &HashMap<ViewId, (f32, f32)>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
+    parent_overflow: Overflow,
 ) -> Result<Vec<NodeId>, LayoutError> {
     // Same LIS logic as above, but delegates to the text-aware builder
     let old_keys: Vec<Cow<'static, str>> = view
@@ -462,7 +472,7 @@ fn build_collection_children_with_text(
     let mut child_nodes = Vec::with_capacity(view.children.len());
     for child in &view.children {
         child_nodes.push(build_node_with_text_recursive_with_reuse(
-            child, layout, view_to_node, text_measurements, old_key_to_node,
+            child, layout, view_to_node, text_measurements, old_key_to_node, parent_overflow,
         )?);
     }
 

@@ -482,8 +482,13 @@ fn generate_clipped_quads_recursive(
         .map(|(scroll_x, scroll_y)| (base_x + scroll_x * accumulated_scale, base_y + scroll_y * accumulated_scale))
         .unwrap_or((base_x, base_y));
 
-    // Recurse into children with accumulated z and potentially new clip rect
+    // Recurse into children with accumulated z and potentially new clip rect.
+    // Skip children whose layout bounds are entirely outside the clip rect
+    // (visibility culling for scroll containers with many off-screen children).
     for child in &view.children {
+        if is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
+            continue;
+        }
         generate_clipped_quads_recursive(tree, child, child_x, child_y, effective_z, child_clip, child_clip_shapes_ref, child_alpha_mask, quads, child_scale);
     }
 }
@@ -955,8 +960,12 @@ fn generate_animated_clipped_quads_recursive(
         .map(|(scroll_x, scroll_y)| (base_x + tx + scroll_x * accumulated_scale, base_y + ty + scroll_y * accumulated_scale))
         .unwrap_or((base_x + tx, base_y + ty));
 
-    // Recurse into children with accumulated z and potentially new clip rect
+    // Recurse into children with accumulated z and potentially new clip rect.
+    // Skip children whose layout bounds are entirely outside the clip rect.
     for child in &view.children {
+        if is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
+            continue;
+        }
         generate_animated_clipped_quads_recursive(
             tree,
             state,
@@ -978,6 +987,46 @@ fn generate_animated_clipped_quads_recursive(
 // ==========================================================================
 // Utility Functions
 // ==========================================================================
+
+/// Returns true if a child's layout bounds are completely outside the clip rect.
+///
+/// Used for visibility culling: when a scroll container clips its children,
+/// skip quad/text generation for children whose bounds don't intersect the
+/// visible area. This turns O(total_children) into O(visible_children).
+///
+/// Returns `false` (don't cull) when there's no clip rect or when layout
+/// information is unavailable — erring on the side of rendering.
+pub(super) fn is_child_outside_clip(
+    tree: &super::view_tree::ViewTree,
+    child: &crate::api::View,
+    parent_x: f32,
+    parent_y: f32,
+    clip: Option<[f32; 4]>,
+    scale: f32,
+) -> bool {
+    let Some([clip_x, clip_y, clip_w, clip_h]) = clip else {
+        return false; // No clip = no culling
+    };
+
+    let Some(node) = tree.get_node_for_view(child.id()) else {
+        return false; // Can't determine bounds = don't cull
+    };
+
+    let Ok(layout) = tree.get_layout(node) else {
+        return false;
+    };
+
+    let cx = parent_x + layout.location.x * scale;
+    let cy = parent_y + layout.location.y * scale;
+    let cw = layout.size.width * scale;
+    let ch = layout.size.height * scale;
+
+    // AABB disjoint test: child is fully outside clip rect
+    cx + cw <= clip_x
+        || cx >= clip_x + clip_w
+        || cy + ch <= clip_y
+        || cy >= clip_y + clip_h
+}
 
 /// Adds a quad to the appropriate group based on clip rect, clip shapes, and alpha mask.
 pub(crate) fn add_quad_to_group(

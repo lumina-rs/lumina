@@ -4643,3 +4643,148 @@ mod keyed_reuse_proptests {
         }
     }
 }
+
+// === Visibility Culling Tests ===
+
+#[test]
+fn scroll_culling_skips_offscreen_quads() {
+    // Create a scroll container (Overflow::Hidden) with 50 children,
+    // each 40px tall. Container is 200px tall = ~5 visible at a time.
+    // flex_shrink(0.0) prevents Taffy from squeezing children to fit.
+    let children: Vec<View> = (0..50)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .style(Style::new().width(200.0).height(40.0).background(Color::srgb(
+                    (i * 5) as f32 / 255.0,
+                    0.5,
+                    0.5,
+                )))
+        })
+        .collect();
+
+    let scroll_container = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .overflow(Overflow::Hidden),
+        )
+        .children(children);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroll_container);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    // No scroll offset: only children within the 200px viewport should generate quads.
+    // Children are 40px each in a column, so items 0-4 are visible (at y=0,40,80,120,160).
+    // Item 5 starts at y=200 which is exactly at the clip boundary.
+    let groups = tree.generate_clipped_quads();
+    let total_quads: usize = groups.iter().map(|g| g.quads.len()).sum();
+
+    // Without culling: 50 child quads + 0 container quad (no background) = 50
+    // With culling: ~5-6 child quads (items 0-4, maybe 5 if at boundary)
+    // The exact count depends on whether items exactly at the boundary are included.
+    assert!(
+        total_quads <= 10,
+        "Expected ~5-6 visible quads with culling, got {} (without culling would be 50)",
+        total_quads
+    );
+    assert!(
+        total_quads >= 5,
+        "Expected at least 5 visible quads, got {}",
+        total_quads
+    );
+}
+
+#[test]
+fn scroll_culling_with_offset_shows_middle_items() {
+    // Same setup but with scroll offset to show middle items.
+    let children: Vec<View> = (0..50)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .style(Style::new().width(200.0).height(40.0).background(Color::srgb(
+                    (i * 5) as f32 / 255.0,
+                    0.5,
+                    0.5,
+                )))
+        })
+        .collect();
+
+    let scroll_container = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .overflow(Overflow::Hidden),
+        )
+        .children(children);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroll_container);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    // Scroll to show items 25-30ish (offset = -1000px, so items at y=1000-1200 visible)
+    let scroller_id = tree.find_view_by_key("scroller").expect("scroller view");
+    tree.set_scroll_offset(scroller_id, 0.0, -1000.0);
+
+    let groups = tree.generate_clipped_quads();
+    let total_quads: usize = groups.iter().map(|g| g.quads.len()).sum();
+
+    // Should still only have ~5-6 visible quads, not 50
+    assert!(
+        total_quads <= 10,
+        "Expected ~5-6 visible quads at scroll offset, got {} (without culling would be 50)",
+        total_quads
+    );
+    assert!(
+        total_quads >= 5,
+        "Expected at least 5 visible quads at scroll offset, got {}",
+        total_quads
+    );
+}
+
+#[test]
+fn scroll_culling_no_clip_renders_all() {
+    // Without Overflow::Hidden, no culling should happen.
+    let children: Vec<View> = (0..20)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .style(Style::new().width(100.0).height(40.0).background(Color::srgb(
+                    (i * 10) as f32 / 255.0,
+                    0.5,
+                    0.5,
+                )))
+        })
+        .collect();
+
+    let container = View::new()
+        .key("container")
+        .style(Style::new().width(100.0).height(200.0)) // No overflow clipping
+        .children(children);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(container);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    let groups = tree.generate_clipped_quads();
+    let total_quads: usize = groups.iter().map(|g| g.quads.len()).sum();
+
+    // Without clipping, all 20 children should generate quads
+    assert_eq!(total_quads, 20, "Without clip, all children should render");
+}

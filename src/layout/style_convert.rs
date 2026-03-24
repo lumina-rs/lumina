@@ -7,7 +7,20 @@ use taffy::prelude::*;
 use crate::api::{AlignItems, DeferredShape, Dimension, Edge, FlexDirection, JustifyContent, Overflow, Position};
 
 /// Converts a Lumina Style to a Taffy Style.
-pub fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
+///
+/// `parent_overflow` controls flex_shrink behavior: when the parent has
+/// `Overflow::Hidden` or `Overflow::Scroll`, children default to `flex_shrink: 0`
+/// so they maintain their natural size and overflow rather than squeezing to fit.
+/// This matches the expected behavior of scroll containers.
+pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overflow) -> Style {
+    // In a scroll/hidden container, children should not shrink — the whole point
+    // is that content overflows. Override the default flex_shrink=1.0 to 0.0.
+    let flex_shrink = if parent_overflow.clips() && style.flex_shrink == 1.0 {
+        0.0
+    } else {
+        style.flex_shrink
+    };
+
     Style {
         display: Display::Flex,
         position: convert_position(style.position),
@@ -33,7 +46,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style) -> Style {
         justify_content: Some(convert_justify_content(style.justify_content)),
         align_items: Some(convert_align_items(style.align_items)),
         flex_grow: style.flex_grow,
-        flex_shrink: style.flex_shrink,
+        flex_shrink,
         gap: Size {
             width: LengthPercentage::length(style.gap),
             height: LengthPercentage::length(style.gap),
@@ -159,7 +172,7 @@ mod tests {
     #[test]
     fn convert_style_includes_overflow() {
         let style = crate::api::Style::new().overflow(Overflow::Scroll);
-        let taffy_style = convert_style_to_taffy(&style);
+        let taffy_style = convert_style_to_taffy(&style, Overflow::Visible);
         assert_eq!(taffy_style.overflow.x, taffy::Overflow::Scroll);
         assert_eq!(taffy_style.overflow.y, taffy::Overflow::Scroll);
     }
@@ -167,7 +180,7 @@ mod tests {
     #[test]
     fn convert_style_default_overflow_is_visible() {
         let style = crate::api::Style::new();
-        let taffy_style = convert_style_to_taffy(&style);
+        let taffy_style = convert_style_to_taffy(&style, Overflow::Visible);
         assert_eq!(taffy_style.overflow.x, taffy::Overflow::Visible);
         assert_eq!(taffy_style.overflow.y, taffy::Overflow::Visible);
     }
@@ -280,7 +293,7 @@ mod tests {
             .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0))
             .padding(4.0);
 
-        let taffy_style = convert_style_to_taffy(&style);
+        let taffy_style = convert_style_to_taffy(&style, Overflow::Visible);
 
         // Top/left/right should be unchanged (4.0)
         assert_eq!(taffy_style.padding.top, LengthPercentage::length(4.0));
