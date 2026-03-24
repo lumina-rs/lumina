@@ -1957,6 +1957,19 @@ impl ViewTree {
         view_tree_render::generate_animated_clipped_quads(self, state, alpha)
     }
 
+    /// Generates the complete scene (quads + text) from a single tree traversal.
+    ///
+    /// This replaces the pattern of calling `generate_animated_clipped_quads` and
+    /// `generate_clipped_positioned_text` separately, halving tree traversals,
+    /// layout lookups, and effective style computations.
+    pub fn generate_clipped_scene(
+        &self,
+        state: &super::InteractionContext,
+        alpha: f32,
+    ) -> super::SceneOutput {
+        super::view_tree_scene::generate_clipped_scene(self, state, alpha)
+    }
+
     /// Computes the effective style for a view using external interaction state.
     ///
     /// This applies style overrides in precedence order:

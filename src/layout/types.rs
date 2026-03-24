@@ -4,6 +4,7 @@
 //! - [`Rect`]: A rectangle for hit testing and bounds queries
 //! - [`ClippedQuadGroup`]: Groups of quads sharing a clip rect
 //! - [`PositionedText`]: Text data with computed position for rendering
+//! - [`SceneOutput`]: Combined quads + text from a single tree walk
 //! - [`LayoutError`]: Errors from layout operations
 
 use taffy::NodeId;
@@ -55,6 +56,19 @@ pub struct AlphaMaskRegion {
 /// - `clip_shapes` non-empty: stencil-based shape clipping (supports arbitrary shapes)
 /// - `alpha_mask` present: RTT + mask texture compositing (feathered/gradient edges)
 /// - Both: stencil clipping within the scissor rect bounds
+/// Combined output from a single tree walk producing both quads and text.
+///
+/// Replaces the pattern of calling `generate_animated_clipped_quads` and
+/// `generate_clipped_positioned_text` separately, halving tree traversals,
+/// layout lookups, and effective style computations.
+pub struct SceneOutput {
+    /// Clipped quad groups, z-sorted and grouped by clip state.
+    pub quad_groups: Vec<ClippedQuadGroup>,
+    /// Positioned text items with computed positions and clip bounds.
+    pub text: Vec<PositionedText>,
+}
+
+/// A group of quads sharing a clip region.
 #[derive(Debug, Clone, Default)]
 pub struct ClippedQuadGroup {
     /// Optional clip rect in logical pixels [x, y, width, height].

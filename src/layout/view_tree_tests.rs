@@ -4788,3 +4788,94 @@ fn scroll_culling_no_clip_renders_all() {
     // Without clipping, all 20 children should generate quads
     assert_eq!(total_quads, 20, "Without clip, all children should render");
 }
+
+// === Merged Scene Generation Tests ===
+
+#[test]
+fn generate_clipped_scene_matches_separate_walks() {
+    // Build a tree with backgrounds and text to exercise both paths
+    let root = View::new()
+        .style(Style::new().width(400.0).height(300.0).column())
+        .child(
+            View::new()
+                .key("header")
+                .text("Header")
+                .style(Style::new().width(400.0).height(50.0).background(Color::srgb(0.2, 0.3, 0.4))),
+        )
+        .child(
+            View::new()
+                .key("scroller")
+                .style(
+                    Style::new()
+                        .width(400.0)
+                        .height(200.0)
+                        .column()
+                        .overflow(Overflow::Hidden),
+                )
+                .children({
+                    let items: Vec<View> = (0..20)
+                        .map(|i| {
+                            View::new()
+                                .key(format!("item-{i}"))
+                                .text(format!("Item {i}"))
+                                .style(
+                                    Style::new()
+                                        .width(400.0)
+                                        .height(40.0)
+                                        .background(Color::srgb(0.1 * i as f32, 0.5, 0.5)),
+                                )
+                        })
+                        .collect();
+                    items
+                }),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).unwrap();
+
+    let state = InteractionContext::new();
+
+    // Generate via separate walks
+    let separate_quads = tree.generate_animated_clipped_quads(&state, 0.0);
+    let separate_text = tree.generate_clipped_positioned_text(Some(&state), 0.0);
+
+    // Generate via merged walk
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+
+    // Same number of quad groups
+    assert_eq!(
+        scene.quad_groups.len(),
+        separate_quads.len(),
+        "Quad group count mismatch: scene={}, separate={}",
+        scene.quad_groups.len(),
+        separate_quads.len()
+    );
+
+    // Same total quads
+    let scene_quad_count: usize = scene.quad_groups.iter().map(|g| g.quads.len()).sum();
+    let separate_quad_count: usize = separate_quads.iter().map(|g| g.quads.len()).sum();
+    assert_eq!(
+        scene_quad_count, separate_quad_count,
+        "Total quad count mismatch: scene={}, separate={}",
+        scene_quad_count, separate_quad_count
+    );
+
+    // Same number of text items
+    assert_eq!(
+        scene.text.len(),
+        separate_text.len(),
+        "Text count mismatch: scene={}, separate={}",
+        scene.text.len(),
+        separate_text.len()
+    );
+
+    // Verify text content matches
+    for (i, (scene_t, sep_t)) in scene.text.iter().zip(separate_text.iter()).enumerate() {
+        assert_eq!(scene_t.text, sep_t.text, "Text content mismatch at index {i}");
+        assert!(
+            (scene_t.x - sep_t.x).abs() < 0.1 && (scene_t.y - sep_t.y).abs() < 0.1,
+            "Text position mismatch at index {i}: scene=({}, {}), separate=({}, {})",
+            scene_t.x, scene_t.y, sep_t.x, sep_t.y
+        );
+    }
+}

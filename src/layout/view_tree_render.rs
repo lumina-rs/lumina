@@ -19,7 +19,7 @@ use super::view_tree::ViewTree;
 /// If the style has a [`DeferredShape`], it is resolved to a concrete [`Shape`]
 /// and set as the style's shape. The deferred_shape field is then cleared.
 #[inline]
-fn resolve_deferred_shape(style: &mut Style, width: f32, height: f32) {
+pub(super) fn resolve_deferred_shape(style: &mut Style, width: f32, height: f32) {
     if let Some(deferred) = style.deferred_shape.take() {
         style.shape = deferred.resolve(width, height);
     }
@@ -34,7 +34,7 @@ fn resolve_deferred_shape(style: &mut Style, width: f32, height: f32) {
 /// Called during quad generation, after `compute_effective_style` and before
 /// the quad is emitted. Modifies the style in-place.
 #[inline]
-fn apply_continuous_animation(style: &mut Style, animation: &ContinuousAnimation, time: f32) {
+pub(super) fn apply_continuous_animation(style: &mut Style, animation: &ContinuousAnimation, time: f32) {
     match *animation {
         ContinuousAnimation::Rotate(rps) => {
             style.rotation += rps * std::f32::consts::TAU * time;
@@ -1132,7 +1132,7 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
 // ==========================================================================
 
 /// Applies opacity multiplier to all per-edge border colors on a style.
-fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
+pub(super) fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
     for edge in [
         &mut style.border_top,
         &mut style.border_right,
@@ -1150,7 +1150,7 @@ fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
 /// Returns an empty vec when borders are uniform (handled by the SDF material
 /// path) or when no borders are set.
 #[allow(clippy::too_many_arguments)]
-fn per_edge_border_quads(
+pub(super) fn per_edge_border_quads(
     style: &Style,
     x: f32,
     y: f32,
@@ -1209,7 +1209,7 @@ fn per_edge_border_quads(
 /// When a view has active ripples or reveal highlights, this creates or extends
 /// the inline material to include the interaction effect data. Returns `true`
 /// if any interaction effects were injected.
-fn inject_interaction_effects(
+pub(super) fn inject_interaction_effects(
     style: &mut Style,
     view: &crate::api::View,
     state: &InteractionContext,

@@ -47,6 +47,7 @@ mod view_tree;
 mod view_tree_events;
 mod view_tree_hit_test;
 mod view_tree_render;
+mod view_tree_scene;
 mod view_tree_text;
 mod view_tree_winit;
 
@@ -58,7 +59,7 @@ pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
-pub use types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform};
+pub use types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform, SceneOutput};
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;
 

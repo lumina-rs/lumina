@@ -1,0 +1,464 @@
+//! Combined scene generation for ViewTree.
+//!
+//! Produces both quads and text in a single tree traversal, eliminating the
+//! duplicate layout lookups, coordinate math, and effective style computations
+//! that occur when `generate_animated_clipped_quads` and
+//! `generate_clipped_positioned_text` are called separately.
+
+use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
+use crate::api::{Color, Quad, Style, View};
+
+use super::interaction_state::InteractionContext;
+use super::types::{
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, PositionedText, Rect, SceneOutput,
+};
+use super::view_tree::ViewTree;
+use super::view_tree_render::{
+    add_quad_to_group, apply_continuous_animation, apply_opacity_to_borders,
+    inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
+    per_edge_border_quads, resolve_deferred_shape,
+};
+
+/// Generates the complete scene (quads + text) from a single tree traversal.
+///
+/// This is the primary render data generation path for clipped view trees.
+/// It combines what was previously two separate walks into one, halving
+/// tree traversals, layout lookups, and effective style computations.
+pub fn generate_clipped_scene(
+    tree: &ViewTree,
+    state: &InteractionContext,
+    alpha: f32,
+) -> SceneOutput {
+    let mut raw_quads = Vec::new();
+    let mut text_items = Vec::new();
+
+    let apply_transform = tree.render_transform().is_some();
+
+    generate_clipped_scene_recursive(
+        tree,
+        state,
+        &tree.root,
+        0.0,
+        0.0,
+        0.0,
+        None,
+        &[],
+        None,
+        None, // inherited text color
+        &mut raw_quads,
+        &mut text_items,
+        apply_transform,
+        alpha,
+        1.0,
+    );
+
+    // Sort by z-index and group into ClippedQuadGroups (same as quad-only path)
+    raw_quads.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut groups = Vec::new();
+    for (_z, clip, clip_shapes, alpha_mask, quad) in raw_quads {
+        add_quad_to_group(&mut groups, clip, clip_shapes, alpha_mask, quad);
+    }
+
+    SceneOutput {
+        quad_groups: merge_clip_groups(groups),
+        text: text_items,
+    }
+}
+
+/// Recursive scene generation producing both quads and text in one walk.
+#[allow(clippy::too_many_arguments)]
+fn generate_clipped_scene_recursive(
+    tree: &ViewTree,
+    state: &InteractionContext,
+    view: &View,
+    parent_x: f32,
+    parent_y: f32,
+    parent_z: f32,
+    current_clip: Option<[f32; 4]>,
+    current_clip_shapes: &[ClipRegion],
+    current_alpha_mask: Option<&AlphaMaskRegion>,
+    inherited_text_color: Option<Color>,
+    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)>,
+    text_items: &mut Vec<PositionedText>,
+    apply_transform: bool,
+    alpha: f32,
+    accumulated_scale: f32,
+) {
+    // --- Layout lookup (ONCE, was 2x) ---
+    let Some(node) = tree.get_node_for_view(view.id()) else {
+        return;
+    };
+    let Ok(layout) = tree.get_layout(node) else {
+        return;
+    };
+
+    // --- Base coordinates (ONCE, was 2x) ---
+    let base_x = parent_x + layout.location.x * accumulated_scale;
+    let base_y = parent_y + layout.location.y * accumulated_scale;
+    let base_width = layout.size.width * accumulated_scale;
+    let base_height = layout.size.height * accumulated_scale;
+
+    // --- Render transform (ONCE, was 2x) ---
+    let (x, y, width, height, opacity_mult, scale) = if apply_transform {
+        if let Some(transform) = tree.render_transform() {
+            let bounds = tree
+                .cached_root_bounds()
+                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+            (
+                tx,
+                ty,
+                base_width * transform.scale,
+                base_height * transform.scale,
+                transform.opacity,
+                transform.scale,
+            )
+        } else {
+            (base_x, base_y, base_width, base_height, 1.0, 1.0)
+        }
+    } else {
+        (base_x, base_y, base_width, base_height, 1.0, 1.0)
+    };
+
+    // --- Effective style (ONCE, was 1-4x) ---
+    let mut effective_style = tree.compute_effective_style(view, state);
+
+    if let Some(ref animation) = view.animation {
+        apply_continuous_animation(&mut effective_style, animation, state.time());
+    }
+
+    resolve_deferred_shape(&mut effective_style, width, height);
+
+    let combined_scale = scale * accumulated_scale;
+
+    // Translation
+    let tx = effective_style.translation[0] * combined_scale;
+    let ty = effective_style.translation[1] * combined_scale;
+    let x = x + tx;
+    let y = y + ty;
+
+    // Opacity + corner radii
+    effective_style.background.a *= opacity_mult;
+    apply_opacity_to_borders(&mut effective_style, opacity_mult);
+    for radius in &mut effective_style.corner_radii {
+        *radius *= combined_scale;
+    }
+
+    let effective_z = parent_z + effective_style.z_index;
+
+    // Extract text_color before effective_style is potentially consumed by quad generation.
+    // This avoids a second compute_effective_style call for text color resolution.
+    let effective_text_color = effective_style.text_color;
+
+    // ===================================================================
+    // QUADS: outline, interaction effects, main quad, per-edge borders
+    // ===================================================================
+
+    // Outline (renders behind main element)
+    if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
+        let scaled_outline_width = effective_style.outline_width * combined_scale;
+        let scaled_outline_offset = effective_style.outline_offset * combined_scale;
+        let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
+
+        let outline_radii = [
+            (effective_style.corner_radii[0] + total_offset).max(0.0),
+            (effective_style.corner_radii[1] + total_offset).max(0.0),
+            (effective_style.corner_radii[2] + total_offset).max(0.0),
+            (effective_style.corner_radii[3] + total_offset).max(0.0),
+        ];
+
+        let outline_z = effective_z + 0.001;
+        let mut outline_color = effective_style.outline_color;
+        outline_color.a *= opacity_mult;
+
+        quads.push((
+            outline_z,
+            current_clip,
+            current_clip_shapes.to_vec(),
+            current_alpha_mask.cloned(),
+            Quad {
+                position: [x - total_offset, y - total_offset, outline_z],
+                size: [width + total_offset * 2.0, height + total_offset * 2.0],
+                style: Style::new()
+                    .border(scaled_outline_width, outline_color)
+                    .corner_radii(outline_radii),
+                render_layer: Default::default(),
+            },
+        ));
+    }
+
+    // Interaction effects (ripple/reveal)
+    let has_interaction_effects = inject_interaction_effects(&mut effective_style, view, state);
+
+    // Main quad + per-edge borders
+    let has_visible_border = effective_style.has_visible_border();
+    if effective_style.background.a > 0.0
+        || has_visible_border
+        || effective_style.material_id > 0
+        || effective_style.inline_material.is_some()
+        || effective_style.gradient_enabled
+        || has_interaction_effects
+    {
+        let edge_quads = per_edge_border_quads(
+            &effective_style,
+            x,
+            y,
+            width,
+            height,
+            effective_z,
+            opacity_mult,
+            accumulated_scale,
+        );
+
+        quads.push((
+            effective_z,
+            current_clip,
+            current_clip_shapes.to_vec(),
+            current_alpha_mask.cloned(),
+            Quad {
+                position: [x, y, effective_z],
+                size: [width, height],
+                style: effective_style,
+                render_layer: Default::default(),
+            },
+        ));
+
+        for quad in edge_quads {
+            let z = effective_z + 0.0005;
+            quads.push((
+                z,
+                current_clip,
+                current_clip_shapes.to_vec(),
+                current_alpha_mask.cloned(),
+                quad,
+            ));
+        }
+    }
+
+    // ===================================================================
+    // TEXT: positioned text generation (using already-computed values)
+    // ===================================================================
+
+    if let Some(tc) = &view.text_content
+        && !tc.text.is_empty()
+    {
+        // Padding in scaled space
+        let padding_scaled = [
+            layout.padding.top * accumulated_scale,
+            layout.padding.right * accumulated_scale,
+            layout.padding.bottom * accumulated_scale,
+            layout.padding.left * accumulated_scale,
+        ];
+
+        let content_x = base_x + padding_scaled[3];
+        let content_y = base_y + padding_scaled[0];
+        let content_width = width - padding_scaled[1] - padding_scaled[3];
+        let content_height = height - padding_scaled[0] - padding_scaled[2];
+
+        // Base dimensions for cosmic-text shaping (unscaled)
+        let content_width_base = layout.size.width - layout.padding.right - layout.padding.left;
+        let content_height_base = layout.size.height - layout.padding.top - layout.padding.bottom;
+
+        // Text measurements
+        let (text_width_base, text_height_base) = tree
+            .get_text_measurement(view.id())
+            .unwrap_or((0.0, tc.line_height));
+
+        let text_width = text_width_base * accumulated_scale;
+        let text_height = text_height_base * accumulated_scale;
+
+        // Text alignment
+        let layout_text_x = match tc.align {
+            TextAlign::Start => content_x,
+            TextAlign::Center => content_x + (content_width - text_width) / 2.0,
+            TextAlign::End => content_x + content_width - text_width,
+        };
+
+        let layout_text_y = match tc.valign {
+            TextValign::Top => content_y,
+            TextValign::Center => content_y + (content_height - text_height) / 2.0,
+            TextValign::Bottom => content_y + content_height - text_height,
+        };
+
+        // Apply render transform to text position
+        let (final_text_x, final_text_y) = if apply_transform {
+            if let Some(transform) = tree.render_transform() {
+                let bounds = tree
+                    .cached_root_bounds()
+                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+                let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
+                (rt_x + tx, rt_y + ty)
+            } else {
+                (layout_text_x + tx, layout_text_y + ty)
+            }
+        } else {
+            (layout_text_x + tx, layout_text_y + ty)
+        };
+
+        // Clip bounds from Overflow::Hidden ancestors or local text clipping
+        let clip_bounds = if current_clip.is_some() {
+            current_clip
+        } else {
+            let needs_clipping = matches!(
+                tc.overflow,
+                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+            );
+            if needs_clipping {
+                if apply_transform {
+                    if let Some(transform) = tree.render_transform() {
+                        let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
+                            0.0,
+                            0.0,
+                            base_width,
+                            base_height,
+                        ));
+                        let (clip_x, clip_y) =
+                            transform.apply_scale(content_x, content_y, &bounds);
+                        Some([
+                            clip_x + tx,
+                            clip_y + ty,
+                            content_width * scale,
+                            content_height * scale,
+                        ])
+                    } else {
+                        Some([content_x + tx, content_y + ty, content_width, content_height])
+                    }
+                } else {
+                    Some([content_x + tx, content_y + ty, content_width, content_height])
+                }
+            } else {
+                None
+            }
+        };
+
+        let effective_width_base = match tc.overflow {
+            TextOverflow::Wrap { .. } => text_width_base.min(content_width_base),
+            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
+                text_width_base
+            }
+        };
+
+        // Resolve text color from already-computed effective_style (no extra compute_effective_style)
+        // Priority: effective_style.text_color > tc.color > inherited > BLACK
+        let resolved_color = effective_text_color
+            .or(tc.color)
+            .or(inherited_text_color)
+            .unwrap_or(Color::BLACK);
+        let color = [
+            resolved_color.r,
+            resolved_color.g,
+            resolved_color.b,
+            resolved_color.a * opacity_mult,
+        ];
+
+        text_items.push(PositionedText {
+            view_id: view.id(),
+            text: tc.text.clone(),
+            x: final_text_x,
+            y: final_text_y,
+            z_index: effective_z,
+            width: effective_width_base * scale,
+            height: text_height_base.min(content_height_base) * scale,
+            font_size: tc.font_size * scale,
+            line_height: tc.line_height * scale,
+            color,
+            overflow: tc.overflow,
+            clip_bounds,
+            shadow: tc.shadow,
+            outline: tc.outline,
+            vibrant: None,
+            font_family: tc.font_family.clone(),
+            letter_spacing: tc.letter_spacing,
+            font_weight: tc.weight.map(|w| w.to_value()),
+            font_style: tc.style,
+            render_layer: Default::default(),
+            text_scale: accumulated_scale,
+        });
+    }
+
+    // ===================================================================
+    // CHILDREN: clip propagation, scroll offset, visibility culling
+    // ===================================================================
+
+    // Clip rect for children
+    let child_clip = if view.style.overflow.clips() {
+        let view_bounds = [x, y, width, height];
+        Some(intersect_clip_rects(current_clip, view_bounds))
+    } else {
+        current_clip
+    };
+
+    // Clip shape stack
+    let child_clip_shapes: Vec<ClipRegion>;
+    let child_clip_shapes_ref = if let Some(ref clip_shape) = view.style.clip_shape {
+        let depth = (current_clip_shapes.len() as u8) + 1;
+        let mut shapes = current_clip_shapes.to_vec();
+        shapes.push(ClipRegion {
+            shape: clip_shape.clone(),
+            bounds: [x, y, width, height],
+            corner_radii: view.style.corner_radii,
+            depth,
+        });
+        child_clip_shapes = shapes;
+        child_clip_shapes.as_slice()
+    } else {
+        current_clip_shapes
+    };
+
+    // Alpha mask
+    let child_alpha_mask_owned: Option<AlphaMaskRegion>;
+    let child_alpha_mask = if let Some(ref mask_shape) = view.style.alpha_mask {
+        child_alpha_mask_owned = Some(AlphaMaskRegion {
+            shape: mask_shape.clone(),
+            bounds: [x, y, width, height],
+            corner_radii: view.style.corner_radii,
+            feather: view.style.alpha_mask_feather,
+        });
+        child_alpha_mask_owned.as_ref()
+    } else {
+        current_alpha_mask
+    };
+
+    // Inherited text color for children
+    // Priority: effective_style.text_color > view.style.text_color > parent inherited
+    let child_text_color = effective_text_color
+        .or(view.style.text_color)
+        .or(inherited_text_color);
+
+    // Scroll offset (interpolated)
+    let child_scale = accumulated_scale * view.style.subtree_scale;
+    let (child_x, child_y) = tree
+        .get_scroll_offset_interpolated(view.id(), alpha)
+        .map(|(scroll_x, scroll_y)| {
+            (
+                base_x + tx + scroll_x * accumulated_scale,
+                base_y + ty + scroll_y * accumulated_scale,
+            )
+        })
+        .unwrap_or((base_x + tx, base_y + ty));
+
+    // Recurse with visibility culling
+    for child in &view.children {
+        if is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
+            continue;
+        }
+        generate_clipped_scene_recursive(
+            tree,
+            state,
+            child,
+            child_x,
+            child_y,
+            effective_z,
+            child_clip,
+            child_clip_shapes_ref,
+            child_alpha_mask,
+            child_text_color,
+            quads,
+            text_items,
+            apply_transform,
+            alpha,
+            child_scale,
+        );
+    }
+}
