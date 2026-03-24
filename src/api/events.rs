@@ -297,6 +297,16 @@ pub struct ScrollEvent {
     /// When `true`, deltas are in pixels. When `false`, deltas represent
     /// lines and should be multiplied by a line height.
     pub precise: bool,
+    /// Phase of the scroll gesture lifecycle.
+    ///
+    /// On platforms that support it (macOS trackpad, precision touchpads on Windows),
+    /// this indicates where in the gesture lifecycle this event falls. Use this to
+    /// determine when to start momentum scrolling (after `Ended`) or when the OS
+    /// is providing its own momentum events.
+    ///
+    /// Defaults to `ScrollPhase::Unknown` for mouse wheel events and platforms
+    /// that don't report phases.
+    pub phase: ScrollPhase,
     /// Active modifier keys.
     pub modifiers: Modifiers,
 }
@@ -309,6 +319,7 @@ impl Default for ScrollEvent {
             delta_x: 0.0,
             delta_y: 0.0,
             precise: false,
+            phase: ScrollPhase::Unknown,
             modifiers: Modifiers::default(),
         }
     }
@@ -332,11 +343,50 @@ impl ScrollEvent {
         self
     }
 
+    /// Sets the scroll phase for this event.
+    pub fn with_phase(mut self, phase: ScrollPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
     /// Sets the modifiers for this event.
     pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
         self.modifiers = modifiers;
         self
     }
+}
+
+/// Phase of a scroll gesture.
+///
+/// Tracks the lifecycle of a scroll gesture (typically from a trackpad).
+/// This maps directly from the platform's scroll phase information:
+///
+/// - **Started**: Finger touched the trackpad, scroll gesture began
+/// - **Moved**: Finger is moving on the trackpad (active scrolling)
+/// - **Ended**: Finger lifted from the trackpad (momentum should begin)
+/// - **Cancelled**: System interrupted the gesture
+/// - **Unknown**: Phase information unavailable (e.g., mouse wheel events on some platforms)
+///
+/// On macOS, the OS generates synthetic momentum scroll events after `Ended`.
+/// These arrive as additional `ScrollEvent`s with phase `Moved` or `Unknown`
+/// depending on the platform. Use this phase to decide whether to apply custom
+/// momentum physics or defer to OS-provided momentum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollPhase {
+    /// Scroll gesture just started (finger touched trackpad).
+    Started,
+    /// Scroll gesture is ongoing (finger moving on trackpad).
+    Moved,
+    /// Scroll gesture ended (finger lifted from trackpad).
+    Ended,
+    /// Scroll gesture was cancelled by the system.
+    Cancelled,
+    /// Phase information is not available.
+    ///
+    /// This is the default for mouse wheel events and platforms that don't
+    /// report scroll phases.
+    #[default]
+    Unknown,
 }
 
 /// Phase of a gesture (pinch, rotate, etc.).
@@ -624,6 +674,7 @@ mod tests {
         assert_eq!(e.delta_x, 0.0);
         assert_eq!(e.delta_y, 0.0);
         assert!(!e.precise);
+        assert_eq!(e.phase, ScrollPhase::Unknown);
     }
 
     #[test]
@@ -633,16 +684,55 @@ mod tests {
         assert_eq!(e.y, 100.0);
         assert_eq!(e.delta_x, -10.0);
         assert_eq!(e.delta_y, 20.0);
+        assert_eq!(e.phase, ScrollPhase::Unknown);
     }
 
     #[test]
     fn scroll_event_builder() {
         let e = ScrollEvent::new(0.0, 0.0, 0.0, 100.0)
             .with_precise(true)
+            .with_phase(ScrollPhase::Moved)
             .with_modifiers(Modifiers::alt());
 
         assert!(e.precise);
+        assert_eq!(e.phase, ScrollPhase::Moved);
         assert!(e.modifiers.alt);
+    }
+
+    // ScrollPhase tests
+
+    #[test]
+    fn scroll_phase_default() {
+        assert_eq!(ScrollPhase::default(), ScrollPhase::Unknown);
+    }
+
+    #[test]
+    fn scroll_phase_equality() {
+        assert_eq!(ScrollPhase::Started, ScrollPhase::Started);
+        assert_ne!(ScrollPhase::Started, ScrollPhase::Moved);
+        assert_ne!(ScrollPhase::Moved, ScrollPhase::Ended);
+        assert_ne!(ScrollPhase::Ended, ScrollPhase::Cancelled);
+        assert_ne!(ScrollPhase::Cancelled, ScrollPhase::Unknown);
+    }
+
+    #[test]
+    fn scroll_event_with_phase_lifecycle() {
+        // Simulate a typical trackpad gesture lifecycle
+        let started = ScrollEvent::new(100.0, 200.0, 0.0, 0.0)
+            .with_precise(true)
+            .with_phase(ScrollPhase::Started);
+        assert_eq!(started.phase, ScrollPhase::Started);
+
+        let moved = ScrollEvent::new(100.0, 200.0, 0.0, -15.0)
+            .with_precise(true)
+            .with_phase(ScrollPhase::Moved);
+        assert_eq!(moved.phase, ScrollPhase::Moved);
+        assert_eq!(moved.delta_y, -15.0);
+
+        let ended = ScrollEvent::new(100.0, 200.0, 0.0, -2.0)
+            .with_precise(true)
+            .with_phase(ScrollPhase::Ended);
+        assert_eq!(ended.phase, ScrollPhase::Ended);
     }
 
     // Modifiers tests

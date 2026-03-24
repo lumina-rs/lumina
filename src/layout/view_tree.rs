@@ -29,6 +29,28 @@ use super::view_tree_render;
 use super::view_tree_text;
 
 // ==========================================================================
+// Platform Defaults
+// ==========================================================================
+
+/// Default pixels per line for mouse wheel scroll conversion.
+///
+/// Platform-specific values tuned to match native scroll feel.
+#[cfg(target_os = "macos")]
+const DEFAULT_LINE_DELTA_MULTIPLIER: f32 = 36.0;
+
+/// Default pixels per line for mouse wheel scroll conversion.
+#[cfg(target_os = "windows")]
+const DEFAULT_LINE_DELTA_MULTIPLIER: f32 = 60.0;
+
+/// Default pixels per line for mouse wheel scroll conversion.
+#[cfg(target_arch = "wasm32")]
+const DEFAULT_LINE_DELTA_MULTIPLIER: f32 = 100.0;
+
+/// Default pixels per line for mouse wheel scroll conversion.
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")))]
+const DEFAULT_LINE_DELTA_MULTIPLIER: f32 = 48.0;
+
+// ==========================================================================
 // Type Aliases
 // ==========================================================================
 
@@ -200,6 +222,18 @@ pub struct ViewTree {
     pub(super) scale_factor: f32,
     /// Current cursor position in logical coordinates
     pub(super) cursor_position: (f32, f32),
+    /// Pixels per line for mouse wheel `LineDelta` conversion.
+    ///
+    /// Mouse wheels report scroll in discrete "lines." This multiplier converts
+    /// lines to pixels. Platform-specific defaults:
+    /// - macOS: 36.0 (3 lines × 12px per line)
+    /// - Windows: 60.0 (3 lines × 20px, matching `SPI_GETWHEELSCROLLLINES` default)
+    /// - Linux: 48.0 (3 lines × 16px)
+    /// - WASM: 100.0 (browsers handle most conversion, but wheel events may still
+    ///   arrive as LineDelta in some configurations; 100px matches Chrome's default)
+    ///
+    /// Override with [`set_line_delta_multiplier`](Self::set_line_delta_multiplier).
+    pub(super) line_delta_multiplier: f32,
 
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
@@ -261,6 +295,7 @@ impl ViewTree {
             modifiers: Modifiers::default(),
             scale_factor: 1.0,
             cursor_position: (0.0, 0.0),
+            line_delta_multiplier: DEFAULT_LINE_DELTA_MULTIPLIER,
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,

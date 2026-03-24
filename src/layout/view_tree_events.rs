@@ -1377,7 +1377,7 @@ impl ViewTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::events::{EventResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+    use crate::api::events::{EventResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase};
     use crate::api::shortcuts::Key;
     use crate::api::{Style, View};
     use crate::layout::InteractionContext;
@@ -2174,6 +2174,7 @@ mod tests {
             delta_x: 0.0,
             delta_y: 10.0,
             precise: false,
+            phase: ScrollPhase::Unknown,
             modifiers: Modifiers::default(),
         };
 
@@ -2216,6 +2217,7 @@ mod tests {
             delta_x: 0.0,
             delta_y: 10.0,
             precise: false,
+            phase: ScrollPhase::Unknown,
             modifiers: Modifiers::default(),
         };
         let handled = tree.handle_scroll_event(&mut state, scroll);
@@ -3034,5 +3036,27 @@ mod tests {
         // Type a character
         tree.handle_key_event(&mut state, KeyEvent::char('x', Modifiers::default()));
         assert!(char_received.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn line_delta_multiplier_default_is_platform_specific() {
+        let root = View::new().style(Style::new().width(100.0).height(100.0));
+        let tree = super::ViewTree::new(root).expect("tree");
+        let m = tree.line_delta_multiplier();
+        // Should be a positive, reasonable value on any platform
+        assert!(m > 0.0, "Default line_delta_multiplier should be positive: {}", m);
+        assert!(m <= 200.0, "Default line_delta_multiplier should be reasonable: {}", m);
+    }
+
+    #[test]
+    fn line_delta_multiplier_can_be_overridden() {
+        let root = View::new().style(Style::new().width(100.0).height(100.0));
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.set_line_delta_multiplier(75.0);
+        assert!(
+            (tree.line_delta_multiplier() - 75.0).abs() < 0.001,
+            "Should be overridden to 75.0, got {}",
+            tree.line_delta_multiplier()
+        );
     }
 }

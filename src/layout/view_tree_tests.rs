@@ -2501,7 +2501,7 @@ fn overlay_non_blocking_allows_passthrough() {
 
 #[test]
 fn overlay_scroll_routes_to_overlay() {
-    use crate::api::{Modifiers, ScrollEvent};
+    use crate::api::{Modifiers, ScrollEvent, ScrollPhase};
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
@@ -2523,6 +2523,7 @@ fn overlay_scroll_routes_to_overlay() {
         delta_x: 0.0,
         delta_y: 10.0,
         precise: false,
+        phase: ScrollPhase::Unknown,
         modifiers: Modifiers::default(),
     };
 
@@ -2534,7 +2535,7 @@ fn overlay_scroll_routes_to_overlay() {
 
 #[test]
 fn overlay_scroll_blocked_outside_blocking_overlay() {
-    use crate::api::{Modifiers, ScrollEvent};
+    use crate::api::{Modifiers, ScrollEvent, ScrollPhase};
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
@@ -2556,6 +2557,7 @@ fn overlay_scroll_blocked_outside_blocking_overlay() {
         delta_x: 0.0,
         delta_y: 10.0,
         precise: false,
+        phase: ScrollPhase::Unknown,
         modifiers: Modifiers::default(),
     };
 

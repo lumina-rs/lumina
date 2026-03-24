@@ -50,7 +50,7 @@ pub use shape::{
 };
 pub use drag::{DragConfig, DragData, DragEffect, DragEvent, DragSource, DragState, DropResult, DropTarget, DEFAULT_DRAG_THRESHOLD};
 pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
-pub use events::{EventResult, GesturePhase, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+pub use events::{EventResult, GesturePhase, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase};
 pub use ime::{ImeEvent, ImeState, PreeditStyle};
 pub use text_decoration::TextDecoration;
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};

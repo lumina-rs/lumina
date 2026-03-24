@@ -83,7 +83,7 @@ pub use api::{
     GesturePhase, ImageFit, ImageFitTransform, InteractionState, InteractiveStyles, JustifyContent,
     Key, KeyEvent, MagnifyEvent, MagnifyHandler, Modifier,
     Modifiers, Overflow, PointerEvent, PointerEventKind, PointerType, Position, Rotation3D,
-    ScrollEvent, Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId,
+    ScrollEvent, ScrollPhase, Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId,
     Transition, View, ViewId,
     // Quad (direct GPU rendering with fluent API)
     Quad,

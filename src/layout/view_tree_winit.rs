@@ -5,7 +5,7 @@
 
 use web_time::Instant;
 
-use crate::api::events::{GesturePhase, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent};
+use crate::api::events::{GesturePhase, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase};
 use crate::api::shortcuts::Key;
 use crate::api::PlatformOutput;
 
@@ -36,6 +36,29 @@ impl ViewTree {
     #[inline]
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
+    }
+
+    /// Sets the pixels-per-line multiplier for mouse wheel `LineDelta` conversion.
+    ///
+    /// Mouse wheels report scroll in discrete "lines." This multiplier converts
+    /// lines to pixel deltas before dispatching as `ScrollEvent`. The default
+    /// is platform-specific:
+    /// - macOS: 36.0
+    /// - Windows: 60.0
+    /// - Linux: 48.0
+    /// - WASM: 100.0
+    ///
+    /// Override this if your app has a specific line height or if you want to
+    /// match a particular native application's scroll speed.
+    #[inline]
+    pub fn set_line_delta_multiplier(&mut self, multiplier: f32) {
+        self.line_delta_multiplier = multiplier;
+    }
+
+    /// Returns the current pixels-per-line multiplier for mouse wheel conversion.
+    #[inline]
+    pub fn line_delta_multiplier(&self) -> f32 {
+        self.line_delta_multiplier
     }
 
     /// Returns `PlatformOutput` with cursor style and IME state based on interaction state.
@@ -245,10 +268,22 @@ impl ViewTree {
                 Some(self.platform_output(state))
             }
 
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                use winit::event::TouchPhase;
+
                 let (delta_x, delta_y, precise) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (*x * 40.0, *y * 40.0, false),
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        let m = self.line_delta_multiplier;
+                        (*x * m, *y * m, false)
+                    }
                     MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32, true),
+                };
+
+                let scroll_phase = match phase {
+                    TouchPhase::Started => ScrollPhase::Started,
+                    TouchPhase::Moved => ScrollPhase::Moved,
+                    TouchPhase::Ended => ScrollPhase::Ended,
+                    TouchPhase::Cancelled => ScrollPhase::Cancelled,
                 };
 
                 let scroll_event = ScrollEvent {
@@ -257,6 +292,7 @@ impl ViewTree {
                     delta_x,
                     delta_y,
                     precise,
+                    phase: scroll_phase,
                     modifiers: self.modifiers,
                 };
                 self.handle_scroll_event(state, scroll_event);
