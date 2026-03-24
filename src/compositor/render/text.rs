@@ -333,16 +333,7 @@ fn render_plain_text(
     };
     text_pipeline.update_uniforms(queue, &text_uniforms);
 
-    let buffer_capacity = state.buffer_capacity;
-    let total_instances = state.scaled_text_buffer.len().min(buffer_capacity);
-
-    if state.scaled_text_buffer.len() > buffer_capacity {
-        tracing::warn!(
-            instances = state.scaled_text_buffer.len(),
-            capacity = buffer_capacity,
-            "Text instance buffer overflow"
-        );
-    }
+    let total_instances = state.clamp_text_instances(state.scaled_text_buffer.len(), "plain");
 
     // Write ALL instances to GPU buffer
     trace_text_upload(total_instances as u32, "plain");
@@ -569,16 +560,7 @@ fn render_styled_text(
     };
     styled_pipeline.update_uniforms(queue, &text_uniforms);
 
-    let buffer_capacity = state.buffer_capacity;
-    let total_instances = state.scaled_styled_text_buffer.len().min(buffer_capacity);
-
-    if state.scaled_styled_text_buffer.len() > buffer_capacity {
-        tracing::warn!(
-            instances = state.scaled_styled_text_buffer.len(),
-            capacity = buffer_capacity,
-            "Styled text instance buffer overflow"
-        );
-    }
+    let total_instances = state.clamp_text_instances(state.scaled_styled_text_buffer.len(), "styled");
 
     // Write ALL instances to GPU buffer
     trace_text_upload(total_instances as u32, "styled");
@@ -778,17 +760,8 @@ fn render_sdf_text(
     );
     sdf_text_pipeline.update_uniforms(queue, &sdf_uniforms);
 
-    // Check buffer capacity
-    let buffer_capacity = state.buffer_capacity;
-    let instance_count = sdf_instances.len().min(buffer_capacity);
-
-    if sdf_instances.len() > buffer_capacity {
-        tracing::warn!(
-            instances = sdf_instances.len(),
-            capacity = buffer_capacity,
-            "SDF text instance buffer overflow"
-        );
-    }
+    // Check buffer capacity, flag growth if overflow
+    let instance_count = state.clamp_text_instances(sdf_instances.len(), "sdf");
 
     // Upload instances to dedicated SDF GPU buffer
     trace_text_upload(instance_count as u32, "sdf");
@@ -954,17 +927,8 @@ fn render_vibrant_text(
         return Ok(());
     };
 
-    // Check buffer capacity
-    let buffer_capacity = state.buffer_capacity;
-    let total_instances = instances.len().min(buffer_capacity);
-
-    if instances.len() > buffer_capacity {
-        tracing::warn!(
-            instances = instances.len(),
-            capacity = buffer_capacity,
-            "Vibrant text instance buffer overflow"
-        );
-    }
+    // Check buffer capacity, flag growth if overflow
+    let total_instances = state.clamp_text_instances(instances.len(), "vibrant");
 
     // Now get immutable resources for rendering
     let vibrant_pipeline = resources.vibrant_text_pipeline.as_ref()

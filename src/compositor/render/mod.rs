@@ -346,16 +346,21 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
 
-        // Advance LRU clock and perform deferred atlas growth before any text work
+        // Advance LRU clock and perform deferred atlas/buffer growth before any text work
         #[cfg(feature = "text")]
         if let Some(ref mut resources) = self.resources {
+            let mut atlas_grew = false;
             if let Some(ref mut atlas) = resources.glyph_atlas {
-                atlas.begin_frame(self.frame_number, device, queue);
+                atlas_grew |= atlas.begin_frame(self.frame_number, device, queue);
             }
             #[cfg(feature = "text-sdf")]
             if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
-                sdf_atlas.begin_frame(self.frame_number, device, queue);
+                atlas_grew |= sdf_atlas.begin_frame(self.frame_number, device, queue);
             }
+            if atlas_grew {
+                Self::clear_text_bind_group_caches(resources);
+            }
+            Self::grow_text_buffers_if_needed(&mut self.state, resources, device);
         }
         self.frame_number += 1;
 
@@ -627,8 +632,7 @@ impl Compositor {
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let buffer_capacity = self.state.buffer_capacity;
-                let total_instances = self.state.scaled_text_buffer.len().min(buffer_capacity);
+                let total_instances = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
 
                 queue.write_buffer(
                     text_instance_buffer,
@@ -644,8 +648,7 @@ impl Compositor {
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let buffer_capacity = self.state.buffer_capacity;
-                let total_instances = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
+                let total_instances = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
 
                 queue.write_buffer(
                     styled_text_instance_buffer,
@@ -662,8 +665,7 @@ impl Compositor {
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let buffer_capacity = self.state.buffer_capacity;
-                let total_instances = self.state.scaled_vibrant_text_buffer.len().min(buffer_capacity);
+                let total_instances = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
 
                 queue.write_buffer(
                     vibrant_instance_buffer,
@@ -913,7 +915,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.scaled_text_buffer.len().min(self.state.buffer_capacity);
+                let total = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
                 queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]));
             }
 
@@ -923,7 +925,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let styled_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.scaled_styled_text_buffer.len().min(self.state.buffer_capacity);
+                let total = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
                 queue.write_buffer(styled_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]));
             }
 
@@ -933,7 +935,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.scaled_vibrant_text_buffer.len().min(self.state.buffer_capacity);
+                let total = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
                 queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
             }
 
@@ -1182,8 +1184,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let buffer_capacity = self.state.buffer_capacity;
-                let total_instances = self.state.scaled_text_buffer.len().min(buffer_capacity);
+                let total_instances = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
                 queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]));
             }
 
@@ -1193,8 +1194,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let buffer_capacity = self.state.buffer_capacity;
-                let total_instances = self.state.scaled_styled_text_buffer.len().min(buffer_capacity);
+                let total_instances = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
                 queue.write_buffer(styled_text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]));
             }
 
@@ -1204,8 +1204,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let buffer_capacity = self.state.buffer_capacity;
-                let total_instances = self.state.scaled_vibrant_text_buffer.len().min(buffer_capacity);
+                let total_instances = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
                 queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]));
             }
 
@@ -1516,7 +1515,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.scaled_text_buffer.len().min(self.state.buffer_capacity);
+                let total = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
                 queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]));
             }
 
@@ -1526,7 +1525,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.scaled_styled_text_buffer.len().min(self.state.buffer_capacity);
+                let total = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
                 queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]));
             }
 
@@ -1536,7 +1535,7 @@ impl Compositor {
                 }
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 let buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.scaled_vibrant_text_buffer.len().min(self.state.buffer_capacity);
+                let total = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
                 queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
             }
 
