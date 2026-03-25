@@ -308,12 +308,7 @@ fn hsv_to_color(h: f32, s: f32, v: f32) -> Color {
 
 /// Linearly interpolates between two colors.
 fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    Color::linear(
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-        a.a + (b.a - a.a) * t,
-    )
+    a.lerp(b, t)
 }
 
 #[cfg(test)]

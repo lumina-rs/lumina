@@ -293,7 +293,13 @@ impl Color {
 
     /// Linear interpolation between two colors.
     ///
-    /// Interpolates each RGBA component independently in linear space.
+    /// Interpolates between two colors in premultiplied-alpha space.
+    ///
+    /// Straight-alpha lerp produces wrong results when the two colors
+    /// differ in alpha — the RGB channels bleed through at intermediate
+    /// values (e.g. transparent-black → semi-transparent-white flashes
+    /// visible gray). Premultiplied interpolation weights RGB by alpha,
+    /// so invisible colors contribute no visible color to the mix.
     ///
     /// # Arguments
     ///
@@ -315,11 +321,22 @@ impl Color {
     /// ```
     #[inline]
     pub fn lerp(self, other: Color, t: f32) -> Color {
-        Color {
-            r: self.r + (other.r - self.r) * t,
-            g: self.g + (other.g - self.g) * t,
-            b: self.b + (other.b - self.b) * t,
-            a: self.a + (other.a - self.a) * t,
+        // Convert to premultiplied alpha
+        let (pr0, pg0, pb0) = (self.r * self.a, self.g * self.a, self.b * self.a);
+        let (pr1, pg1, pb1) = (other.r * other.a, other.g * other.a, other.b * other.a);
+
+        // Lerp in premultiplied space
+        let a = self.a + (other.a - self.a) * t;
+        let pr = pr0 + (pr1 - pr0) * t;
+        let pg = pg0 + (pg1 - pg0) * t;
+        let pb = pb0 + (pb1 - pb0) * t;
+
+        // Convert back to straight alpha
+        if a > 1e-6 {
+            let inv_a = 1.0 / a;
+            Color { r: pr * inv_a, g: pg * inv_a, b: pb * inv_a, a }
+        } else {
+            Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
         }
     }
 }
@@ -498,5 +515,109 @@ mod tests {
         assert_eq!(Color::GREEN, Color::linear(0.0, 1.0, 0.0, 1.0));
         assert_eq!(Color::BLUE, Color::linear(0.0, 0.0, 1.0, 1.0));
         assert_eq!(Color::TRANSPARENT, Color::linear(0.0, 0.0, 0.0, 0.0));
+    }
+
+    // ── lerp (premultiplied alpha) ──────────────────────────────────────
+
+    #[test]
+    fn lerp_opaque_colors_interpolates_rgb() {
+        let r = Color::RED.lerp(Color::BLUE, 0.5);
+        assert!((r.r - 0.5).abs() < 1e-6);
+        assert!(r.g.abs() < 1e-6);
+        assert!((r.b - 0.5).abs() < 1e-6);
+        assert!((r.a - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lerp_endpoints() {
+        let a = Color::srgb(0.2, 0.4, 0.8);
+        let b = Color::srgb(0.9, 0.1, 0.3);
+
+        let at_zero = a.lerp(b, 0.0);
+        assert!((at_zero.r - a.r).abs() < 1e-6);
+        assert!((at_zero.g - a.g).abs() < 1e-6);
+        assert!((at_zero.b - a.b).abs() < 1e-6);
+
+        let at_one = a.lerp(b, 1.0);
+        assert!((at_one.r - b.r).abs() < 1e-6);
+        assert!((at_one.g - b.g).abs() < 1e-6);
+        assert!((at_one.b - b.b).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lerp_transparent_to_semitransparent_no_rgb_bleed() {
+        // This is the exact case that breaks with straight-alpha lerp:
+        // TRANSPARENT is (0,0,0,0), white overlay is (1,1,1,0.06).
+        // Straight lerp at t=0.5 gives (0.5, 0.5, 0.5, 0.03) — visible gray.
+        // Premultiplied lerp should keep the result white-tinted, not gray.
+        let transparent = Color::TRANSPARENT;
+        let white_overlay = Color::linear(1.0, 1.0, 1.0, 0.06);
+
+        let mid = transparent.lerp(white_overlay, 0.5);
+
+        // Alpha should be halfway: 0.03
+        assert!((mid.a - 0.03).abs() < 1e-6);
+
+        // RGB should be white (1,1,1), NOT gray — the transparent endpoint
+        // has no visible color, so it shouldn't pull RGB toward black.
+        assert!(
+            mid.r > 0.99,
+            "Expected white (r≈1.0), got r={} — RGB bled through transparent black",
+            mid.r
+        );
+        assert!(
+            mid.g > 0.99,
+            "Expected white (g≈1.0), got g={} — RGB bled through transparent black",
+            mid.g
+        );
+        assert!(
+            mid.b > 0.99,
+            "Expected white (b≈1.0), got b={} — RGB bled through transparent black",
+            mid.b
+        );
+    }
+
+    #[test]
+    fn lerp_transparent_to_semitransparent_black_overlay() {
+        // Light-theme case: transparent → black with low alpha.
+        let transparent = Color::TRANSPARENT;
+        let black_overlay = Color::linear(0.0, 0.0, 0.0, 0.04);
+
+        let mid = transparent.lerp(black_overlay, 0.5);
+
+        assert!((mid.a - 0.02).abs() < 1e-6);
+        // Both endpoints have black RGB in premultiplied space (0*0=0, 0*0.04≈0),
+        // so result should be black.
+        assert!(mid.r < 0.01);
+        assert!(mid.g < 0.01);
+        assert!(mid.b < 0.01);
+    }
+
+    #[test]
+    fn lerp_between_two_transparent_colors() {
+        // Fully transparent to fully transparent should stay transparent.
+        let a = Color::TRANSPARENT;
+        let b = Color::linear(1.0, 0.0, 0.0, 0.0); // transparent red
+
+        let mid = a.lerp(b, 0.5);
+        assert!(mid.a < 1e-6);
+    }
+
+    #[test]
+    fn lerp_semitransparent_to_opaque() {
+        // A semi-transparent red fading to opaque blue.
+        let a = Color::linear(1.0, 0.0, 0.0, 0.5);
+        let b = Color::BLUE; // (0, 0, 1, 1)
+
+        let mid = a.lerp(b, 0.5);
+
+        // Alpha: lerp(0.5, 1.0, 0.5) = 0.75
+        assert!((mid.a - 0.75).abs() < 1e-6);
+
+        // Premultiplied: a_pm = (0.5, 0, 0), b_pm = (0, 0, 1)
+        // mid_pm = (0.25, 0, 0.5), divide by a=0.75 → (0.333, 0, 0.667)
+        assert!((mid.r - 1.0 / 3.0).abs() < 1e-4);
+        assert!(mid.g.abs() < 1e-6);
+        assert!((mid.b - 2.0 / 3.0).abs() < 1e-4);
     }
 }
