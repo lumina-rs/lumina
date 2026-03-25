@@ -160,6 +160,17 @@ impl ContentLayerCache {
         self.entries.get(key)
     }
 
+    /// Returns the set of keys with valid caches for the given rebuild counter.
+    pub fn valid_keys(&self, rebuild_counter: u64) -> std::collections::HashSet<String> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| {
+                entry.pool_index.is_some() && entry.rendered_at_rebuild == rebuild_counter
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// Gets a mutable reference to an existing content layer entry.
     pub fn get_mut(&mut self, key: &str) -> Option<&mut ContentLayerEntry> {
         self.entries.get_mut(key)

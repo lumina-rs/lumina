@@ -2761,6 +2761,14 @@ impl Compositor {
     ///
     /// # Errors
     ///
+    /// Returns the set of scroll container keys with valid content layer caches.
+    ///
+    /// Pass this to [`ViewTree::generate_clipped_scene_with_cache`] to skip
+    /// generating quads/text for containers that will be blitted from cache.
+    pub fn valid_content_layer_keys(&self, rebuild_counter: u64) -> std::collections::HashSet<String> {
+        self.content_layer_cache.valid_keys(rebuild_counter)
+    }
+
     /// Returns [`CompositorError::NotInitialized`] if the compositor was not created
     /// with [`from_device`](Self::from_device).
     pub fn render_clipped_quads(

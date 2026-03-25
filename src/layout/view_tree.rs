@@ -1975,7 +1975,23 @@ impl ViewTree {
         state: &super::InteractionContext,
         alpha: f32,
     ) -> super::SceneOutput {
-        super::view_tree_scene::generate_clipped_scene(self, state, alpha)
+        super::view_tree_scene::generate_clipped_scene(
+            self, state, alpha, &std::collections::HashSet::new(),
+        )
+    }
+
+    /// Generates the complete scene, skipping scroll containers with valid caches.
+    ///
+    /// `cached_scroll_keys` contains keys of scroll containers whose content layer
+    /// RTT is still valid. Their subtrees are skipped entirely — the compositor
+    /// will blit the cached texture instead.
+    pub fn generate_clipped_scene_with_cache(
+        &self,
+        state: &super::InteractionContext,
+        alpha: f32,
+        cached_scroll_keys: &std::collections::HashSet<String>,
+    ) -> super::SceneOutput {
+        super::view_tree_scene::generate_clipped_scene(self, state, alpha, cached_scroll_keys)
     }
 
     /// Returns the rebuild counter, incremented on each `set_root()` call.

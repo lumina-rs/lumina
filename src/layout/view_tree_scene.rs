@@ -27,10 +27,17 @@ use super::view_tree_render::{
 /// This is the primary render data generation path for clipped view trees.
 /// It combines what was previously two separate walks into one, halving
 /// tree traversals, layout lookups, and effective style computations.
+/// Generates the complete scene (quads + text) from a single tree traversal.
+///
+/// `cached_scroll_keys` contains the keys of scroll containers with valid
+/// content layer caches. Subtrees of those containers are skipped entirely —
+/// the compositor will blit cached RTT textures instead of re-rendering.
+/// Pass an empty set to disable cache-aware skipping.
 pub fn generate_clipped_scene(
     tree: &ViewTree,
     state: &InteractionContext,
     alpha: f32,
+    cached_scroll_keys: &std::collections::HashSet<String>,
 ) -> SceneOutput {
     let mut raw_quads: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad, Option<String>)> = Vec::new();
     let mut text_items = Vec::new();
@@ -50,6 +57,7 @@ pub fn generate_clipped_scene(
         None,
         None, // inherited text color
         None, // no scroll container at root
+        cached_scroll_keys,
         &mut raw_quads,
         &mut text_items,
         &mut scroll_containers,
@@ -88,6 +96,7 @@ fn generate_clipped_scene_recursive(
     current_alpha_mask: Option<&AlphaMaskRegion>,
     inherited_text_color: Option<Color>,
     current_scroll_key: Option<&str>,
+    cached_scroll_keys: &std::collections::HashSet<String>,
     quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad, Option<String>)>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
@@ -399,11 +408,19 @@ fn generate_clipped_scene_recursive(
     // its children belong to a cacheable scroll container.
     let child_scroll_key = if view.style.overflow == Overflow::Scroll {
         if let Some(ref key) = view.key {
+            let key_str = key.to_string();
             // Record this scroll container for the compositor
             scroll_containers.push(ScrollContainerInfo {
-                key: key.to_string(),
+                key: key_str.clone(),
                 bounds: [x, y, width, height],
             });
+
+            // If this container has a valid cache, skip its entire subtree.
+            // The compositor will blit the cached RTT texture instead.
+            if cached_scroll_keys.contains(&key_str) {
+                return;
+            }
+
             Some(key.as_ref())
         } else {
             current_scroll_key
@@ -486,6 +503,7 @@ fn generate_clipped_scene_recursive(
             child_alpha_mask,
             child_text_color,
             child_scroll_key,
+            cached_scroll_keys,
             quads,
             text_items,
             scroll_containers,

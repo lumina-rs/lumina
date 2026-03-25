@@ -2302,21 +2302,22 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Set frame time for ContinuousAnimation evaluation
         self.renderer.interaction_state.set_time(self.time);
 
-        // Generate clipped quad groups with animations and interpolated scroll offsets
-        // using external interaction state
-        let groups = tree
-            .generate_animated_clipped_quads(&self.renderer.interaction_state, alpha);
+        // Query which scroll containers have valid content layer caches.
+        // Their subtrees will be skipped during scene generation — the compositor
+        // blits the cached RTT texture instead of re-rendering.
+        let rebuild = tree.rebuild_counter();
+        let cached_keys = self.renderer.compositor.valid_content_layer_keys(rebuild);
 
-        // Queue text with clip bounds from Overflow::Hidden ancestors
-        // Uses same alpha as quads to keep text/quad scroll positions in sync
-        let text = tree.generate_clipped_positioned_text(
-            Some(&self.renderer.interaction_state),
+        // Generate scene (quads + text) in a single tree walk, skipping cached containers
+        let scene = tree.generate_clipped_scene_with_cache(
+            &self.renderer.interaction_state,
             alpha,
+            &cached_keys,
         );
-        self.renderer.compositor.queue_positioned_text(&text);
+        self.renderer.compositor.queue_positioned_text(&scene.text);
 
-        self.clipped_groups = Some(groups);
-        self.rebuild_counter = tree.rebuild_counter();
+        self.clipped_groups = Some(scene.quad_groups);
+        self.rebuild_counter = rebuild;
 
         // Render overlays as separate per-overlay clipped groups.
         // Each overlay gets its own group with overlay_index set, so that
