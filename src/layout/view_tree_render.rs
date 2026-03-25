@@ -1036,8 +1036,24 @@ pub(crate) fn add_quad_to_group(
     alpha_mask: Option<AlphaMaskRegion>,
     quad: Quad,
 ) {
+    add_quad_to_group_with_scroll_key(groups, clip_rect, clip_shapes, alpha_mask, quad, None);
+}
+
+/// Adds a quad to the appropriate group, including scroll container key matching.
+///
+/// Quads inside scroll containers are grouped separately so the compositor
+/// can route entire containers through content layer caching.
+pub(crate) fn add_quad_to_group_with_scroll_key(
+    groups: &mut Vec<ClippedQuadGroup>,
+    clip_rect: Option<[f32; 4]>,
+    clip_shapes: Vec<ClipRegion>,
+    alpha_mask: Option<AlphaMaskRegion>,
+    quad: Quad,
+    scroll_container_key: Option<String>,
+) {
     for group in groups.iter_mut() {
         if group.clip_rect == clip_rect
+            && group.scroll_container_key == scroll_container_key
             && clip_shapes_match(&group.clip_shapes, &clip_shapes)
             && alpha_masks_match(&group.alpha_mask, &alpha_mask)
         {
@@ -1052,6 +1068,7 @@ pub(crate) fn add_quad_to_group(
         alpha_mask,
         quads: vec![quad],
         overlay_index: None,
+        scroll_container_key,
     });
 }
 
@@ -1643,6 +1660,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                scroll_container_key: None,
             },
             ClippedQuadGroup {
                 clip_rect: Some([0.0, 0.0, 100.0, 100.0]),
@@ -1655,6 +1673,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                scroll_container_key: None,
             },
         ];
         let merged = merge_clip_groups(groups);
@@ -1675,6 +1694,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                scroll_container_key: None,
             },
             ClippedQuadGroup {
                 clip_rect: None,
@@ -1687,6 +1707,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                scroll_container_key: None,
             },
         ];
         let merged = merge_clip_groups(groups);

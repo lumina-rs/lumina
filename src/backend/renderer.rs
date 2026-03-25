@@ -2608,6 +2608,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                         alpha_mask: None,
                         quads: overlay_quads,
                         overlay_index: Some(i),
+                        scroll_container_key: None,
                     });
                 }
             }

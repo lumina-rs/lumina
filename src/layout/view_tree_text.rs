@@ -290,6 +290,7 @@ fn generate_text_recursive(
             font_style: tc.style,
             render_layer: Default::default(),
             text_scale: accumulated_scale,
+            scroll_container_key: None,
         });
     }
 
@@ -573,6 +574,7 @@ fn generate_clipped_text_recursive(
             font_style: tc.style,
             render_layer: Default::default(),
             text_scale: accumulated_scale,
+            scroll_container_key: None,
         });
     }
 

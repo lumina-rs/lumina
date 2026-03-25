@@ -300,6 +300,7 @@ mod tests {
             font_style: None,
             render_layer: crate::backend::buffers::RenderLayer::Background,
             text_scale: 1.0,
+            scroll_container_key: None,
         }
     }
 

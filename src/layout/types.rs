@@ -66,6 +66,19 @@ pub struct SceneOutput {
     pub quad_groups: Vec<ClippedQuadGroup>,
     /// Positioned text items with computed positions and clip bounds.
     pub text: Vec<PositionedText>,
+    /// Scroll containers detected during generation.
+    /// Maps container key → viewport bounds in logical pixels [x, y, w, h].
+    /// The compositor uses this to manage content layer caches.
+    pub scroll_containers: Vec<ScrollContainerInfo>,
+}
+
+/// Information about a scroll container detected during scene generation.
+#[derive(Debug, Clone)]
+pub struct ScrollContainerInfo {
+    /// Stable key of the scroll container view.
+    pub key: String,
+    /// Viewport bounds in logical pixels [x, y, width, height].
+    pub bounds: [f32; 4],
 }
 
 /// A group of quads sharing a clip region.
@@ -88,6 +101,10 @@ pub struct ClippedQuadGroup {
     /// `Some(i)` = overlay layer `i`. Overlays are rendered in separate phases
     /// so that overlay backgrounds occlude main-tree text.
     pub overlay_index: Option<usize>,
+    /// Key of the scroll container this group belongs to, if any.
+    /// When set, the compositor can route this group through content layer
+    /// caching (render to offscreen texture, blit with scroll offset).
+    pub scroll_container_key: Option<String>,
 }
 
 /// A rectangle defined by position and size.
@@ -430,6 +447,10 @@ pub struct PositionedText {
     ///
     /// Default is `1.0` (no scaling).
     pub text_scale: f32,
+    /// Key of the scroll container this text belongs to, if any.
+    /// When set, the compositor can route this text through content layer
+    /// caching (render to offscreen texture, blit with scroll offset).
+    pub scroll_container_key: Option<String>,
 }
 
 impl PositionedText {
@@ -859,6 +880,7 @@ mod tests {
             font_style: None,
             render_layer: Default::default(),
             text_scale: 1.0,
+            scroll_container_key: None,
         };
 
         let offset = text.with_offset(50.0, 100.0);

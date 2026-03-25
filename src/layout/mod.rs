@@ -59,7 +59,7 @@ pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
-pub use types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform, SceneOutput};
+pub use types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform, SceneOutput, ScrollContainerInfo};
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;
 

@@ -9,12 +9,15 @@ use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
 use crate::api::{Color, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
+use crate::api::Overflow;
+
 use super::types::{
     AlphaMaskRegion, ClipRegion, ClippedQuadGroup, PositionedText, Rect, SceneOutput,
+    ScrollContainerInfo,
 };
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
-    add_quad_to_group, apply_continuous_animation, apply_opacity_to_borders,
+    add_quad_to_group_with_scroll_key, apply_continuous_animation, apply_opacity_to_borders,
     inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
     per_edge_border_quads, resolve_deferred_shape,
 };
@@ -29,8 +32,9 @@ pub fn generate_clipped_scene(
     state: &InteractionContext,
     alpha: f32,
 ) -> SceneOutput {
-    let mut raw_quads = Vec::new();
+    let mut raw_quads: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad, Option<String>)> = Vec::new();
     let mut text_items = Vec::new();
+    let mut scroll_containers = Vec::new();
 
     let apply_transform = tree.render_transform().is_some();
 
@@ -45,8 +49,10 @@ pub fn generate_clipped_scene(
         &[],
         None,
         None, // inherited text color
+        None, // no scroll container at root
         &mut raw_quads,
         &mut text_items,
+        &mut scroll_containers,
         apply_transform,
         alpha,
         1.0,
@@ -56,13 +62,14 @@ pub fn generate_clipped_scene(
     raw_quads.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut groups = Vec::new();
-    for (_z, clip, clip_shapes, alpha_mask, quad) in raw_quads {
-        add_quad_to_group(&mut groups, clip, clip_shapes, alpha_mask, quad);
+    for (_z, clip, clip_shapes, alpha_mask, quad, scroll_key) in raw_quads {
+        add_quad_to_group_with_scroll_key(&mut groups, clip, clip_shapes, alpha_mask, quad, scroll_key);
     }
 
     SceneOutput {
         quad_groups: merge_clip_groups(groups),
         text: text_items,
+        scroll_containers,
     }
 }
 
@@ -79,8 +86,10 @@ fn generate_clipped_scene_recursive(
     current_clip_shapes: &[ClipRegion],
     current_alpha_mask: Option<&AlphaMaskRegion>,
     inherited_text_color: Option<Color>,
-    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)>,
+    current_scroll_key: Option<&str>,
+    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad, Option<String>)>,
     text_items: &mut Vec<PositionedText>,
+    scroll_containers: &mut Vec<ScrollContainerInfo>,
     apply_transform: bool,
     alpha: f32,
     accumulated_scale: f32,
@@ -185,6 +194,7 @@ fn generate_clipped_scene_recursive(
                     .corner_radii(outline_radii),
                 render_layer: Default::default(),
             },
+            current_scroll_key.map(String::from),
         ));
     }
 
@@ -222,6 +232,7 @@ fn generate_clipped_scene_recursive(
                 style: effective_style,
                 render_layer: Default::default(),
             },
+            current_scroll_key.map(String::from),
         ));
 
         for quad in edge_quads {
@@ -232,6 +243,7 @@ fn generate_clipped_scene_recursive(
                 current_clip_shapes.to_vec(),
                 current_alpha_mask.cloned(),
                 quad,
+                current_scroll_key.map(String::from),
             ));
         }
     }
@@ -374,12 +386,30 @@ fn generate_clipped_scene_recursive(
             font_style: tc.style,
             render_layer: Default::default(),
             text_scale: accumulated_scale,
+            scroll_container_key: current_scroll_key.map(String::from),
         });
     }
 
     // ===================================================================
     // CHILDREN: clip propagation, scroll offset, visibility culling
     // ===================================================================
+
+    // Detect scroll containers: if this view has Overflow::Scroll and a key,
+    // its children belong to a cacheable scroll container.
+    let child_scroll_key = if view.style.overflow == Overflow::Scroll {
+        if let Some(ref key) = view.key {
+            // Record this scroll container for the compositor
+            scroll_containers.push(ScrollContainerInfo {
+                key: key.to_string(),
+                bounds: [x, y, width, height],
+            });
+            Some(key.as_ref())
+        } else {
+            current_scroll_key
+        }
+    } else {
+        current_scroll_key
+    };
 
     // Clip rect for children
     let child_clip = if view.style.overflow.clips() {
@@ -454,8 +484,10 @@ fn generate_clipped_scene_recursive(
             child_clip_shapes_ref,
             child_alpha_mask,
             child_text_color,
+            child_scroll_key,
             quads,
             text_items,
+            scroll_containers,
             apply_transform,
             alpha,
             child_scale,
