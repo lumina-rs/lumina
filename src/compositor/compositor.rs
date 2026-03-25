@@ -89,6 +89,10 @@ pub struct Compositor {
 
     /// Monotonically increasing frame counter for frame capture and atlas LRU.
     pub(crate) frame_number: u64,
+
+    /// Cache of content layers for scroll container RTT caching.
+    /// Persists across frames — the rebuild counter determines validity.
+    pub(crate) content_layer_cache: super::content_layer::ContentLayerCache,
 }
 
 /// Metadata for a clipped quad group during rendering.
@@ -209,6 +213,7 @@ impl Compositor {
             state: CompositorState::new(width, height, scale_factor),
             frame_capture_callback: None,
             frame_number: 0,
+            content_layer_cache: super::content_layer::ContentLayerCache::new(),
         }
     }
 
@@ -518,7 +523,7 @@ impl Compositor {
             None
         };
 
-        Ok(Self { resources, state, frame_capture_callback: None, frame_number: 0 })
+        Ok(Self { resources, state, frame_capture_callback: None, frame_number: 0, content_layer_cache: super::content_layer::ContentLayerCache::new() })
     }
 
     /// Pre-warms the specified pipelines.
@@ -928,6 +933,7 @@ impl Compositor {
             state,
             frame_capture_callback: None,
             frame_number: 0,
+            content_layer_cache: super::content_layer::ContentLayerCache::new(),
         })
     }
 
