@@ -42,6 +42,7 @@ mod builder;
 #[allow(clippy::module_inception)]
 mod compositor;
 mod config;
+pub(crate) mod content_layer;
 mod error;
 mod feedback;
 mod occlusion;
