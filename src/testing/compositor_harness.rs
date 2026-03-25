@@ -380,6 +380,7 @@ impl CompositorTestHarness {
             Some(clear),
             0.0,
             None,
+            0, // test harness: no caching
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));

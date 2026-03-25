@@ -70,6 +70,10 @@ pub struct SceneOutput {
     /// Maps container key → viewport bounds in logical pixels [x, y, w, h].
     /// The compositor uses this to manage content layer caches.
     pub scroll_containers: Vec<ScrollContainerInfo>,
+    /// ViewTree rebuild counter at the time of generation.
+    /// The compositor compares this against cached values to determine
+    /// whether content layer caches are still valid.
+    pub rebuild_counter: u64,
 }
 
 /// Information about a scroll container detected during scene generation.

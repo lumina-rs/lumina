@@ -235,6 +235,11 @@ pub struct ViewTree {
     /// Override with [`set_line_delta_multiplier`](Self::set_line_delta_multiplier).
     pub(super) line_delta_multiplier: f32,
 
+    /// Monotonically increasing counter, incremented on each `set_root()`.
+    /// Used by content layer caching to detect when scroll container content
+    /// has changed (any Signal-driven rebuild increments this).
+    rebuild_counter: u64,
+
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
     ///
@@ -296,6 +301,7 @@ impl ViewTree {
             scale_factor: 1.0,
             cursor_position: (0.0, 0.0),
             line_delta_multiplier: DEFAULT_LINE_DELTA_MULTIPLIER,
+            rebuild_counter: 0,
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,
@@ -429,6 +435,8 @@ impl ViewTree {
     ///
     /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
     pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
+        self.rebuild_counter += 1;
+
         // Snapshot keyed nodes for reuse BEFORE clearing key_to_id
         self.snapshot_keyed_nodes();
 
@@ -1968,6 +1976,16 @@ impl ViewTree {
         alpha: f32,
     ) -> super::SceneOutput {
         super::view_tree_scene::generate_clipped_scene(self, state, alpha)
+    }
+
+    /// Returns the rebuild counter, incremented on each `set_root()` call.
+    ///
+    /// Used by content layer caching to detect when scroll container content
+    /// has changed. All content changes (style, children, text) flow through
+    /// Signal-driven rebuilds that call `set_root()`.
+    #[inline]
+    pub fn rebuild_counter(&self) -> u64 {
+        self.rebuild_counter
     }
 
     /// Computes the effective style for a view using external interaction state.

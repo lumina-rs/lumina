@@ -2771,6 +2771,7 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f32,
         textures: Option<&crate::backend::textures::TextureManager>,
+        rebuild_counter: u64,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len()).entered();
         use crate::api::{Quad, Style};
@@ -3248,7 +3249,7 @@ impl Compositor {
         for key in &scroll_keys {
             let cache_valid = self.content_layer_cache.get(key)
                 .is_some_and(|entry| entry.pool_index.is_some()
-                    && entry.rendered_at_rebuild == self.frame_number);
+                    && entry.rendered_at_rebuild == rebuild_counter);
 
             if !cache_valid {
                 if let Some(resources) = self.resources.as_mut() {
@@ -3280,7 +3281,7 @@ impl Compositor {
                 key, width as f32 / scale, height as f32 / scale,
             );
             entry.pool_index = Some(*pool_idx);
-            entry.mark_rendered((0.0, 0.0), self.frame_number);
+            entry.mark_rendered((0.0, 0.0), rebuild_counter);
         }
 
         // Phase 0b: Render non-scroll main tree quads directly to screen.

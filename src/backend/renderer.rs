@@ -1550,6 +1550,8 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "text")]
             clipped_groups: None,
             #[cfg(feature = "text")]
+            rebuild_counter: 0,
+            #[cfg(feature = "text")]
             platform_cursor: None,
             #[cfg(feature = "text")]
             platform_ime_allowed: false,
@@ -1950,6 +1952,9 @@ pub struct Frame<'r, 'window> {
     /// Clipped quad groups for scissor-based overflow rendering.
     #[cfg(feature = "text")]
     clipped_groups: Option<Vec<crate::layout::ClippedQuadGroup>>,
+    /// ViewTree rebuild counter for content layer cache validity.
+    #[cfg(feature = "text")]
+    rebuild_counter: u64,
     /// Cursor from the last ViewTree processed (for PlatformOutput).
     #[cfg(feature = "text")]
     platform_cursor: Option<crate::api::CursorStyle>,
@@ -2311,6 +2316,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.renderer.compositor.queue_positioned_text(&text);
 
         self.clipped_groups = Some(groups);
+        self.rebuild_counter = tree.rebuild_counter();
 
         // Render overlays as separate per-overlay clipped groups.
         // Each overlay gets its own group with overlay_index set, so that
@@ -3099,6 +3105,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 Some(clear),
                 self.time,
                 Some(&self.renderer.textures),
+                self.rebuild_counter,
             )?;
         } else {
             // Collect foreign composites for z-ordered inline rendering

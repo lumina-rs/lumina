@@ -70,6 +70,7 @@ pub fn generate_clipped_scene(
         quad_groups: merge_clip_groups(groups),
         text: text_items,
         scroll_containers,
+        rebuild_counter: tree.rebuild_counter(),
     }
 }
 

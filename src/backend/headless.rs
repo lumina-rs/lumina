@@ -1124,6 +1124,7 @@ impl HeadlessContext {
             clear,
             0.0,
             Some(&self.textures),
+            0, // headless: no caching (rebuild_counter always 0 = always miss)
         )?;
 
         self.queue.submit(std::iter::once(encoder.finish()));
