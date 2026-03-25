@@ -4648,9 +4648,9 @@ mod keyed_reuse_proptests {
 
 #[test]
 fn scroll_culling_skips_offscreen_quads() {
-    // Create a scroll container (Overflow::Hidden) with 50 children,
+    // Create a scroll container (Overflow::Scroll) with 50 children,
     // each 40px tall. Container is 200px tall = ~5 visible at a time.
-    // flex_shrink(0.0) prevents Taffy from squeezing children to fit.
+    // Overflow::Scroll auto-sets flex_shrink=0 so children don't squeeze.
     let children: Vec<View> = (0..50)
         .map(|i| {
             View::new()
@@ -4670,7 +4670,7 @@ fn scroll_culling_skips_offscreen_quads() {
                 .width(200.0)
                 .height(200.0)
                 .column()
-                .overflow(Overflow::Hidden),
+                .overflow(Overflow::Scroll),
         )
         .children(children);
 
@@ -4724,7 +4724,7 @@ fn scroll_culling_with_offset_shows_middle_items() {
                 .width(200.0)
                 .height(200.0)
                 .column()
-                .overflow(Overflow::Hidden),
+                .overflow(Overflow::Scroll),
         )
         .children(children);
 

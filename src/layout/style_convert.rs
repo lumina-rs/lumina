@@ -9,13 +9,16 @@ use crate::api::{AlignItems, DeferredShape, Dimension, Edge, FlexDirection, Just
 /// Converts a Lumina Style to a Taffy Style.
 ///
 /// `parent_overflow` controls flex_shrink behavior: when the parent has
-/// `Overflow::Hidden` or `Overflow::Scroll`, children default to `flex_shrink: 0`
-/// so they maintain their natural size and overflow rather than squeezing to fit.
-/// This matches the expected behavior of scroll containers.
+/// `Overflow::Scroll`, children default to `flex_shrink: 0` so they maintain
+/// their natural size and overflow rather than squeezing to fit.
+///
+/// `Overflow::Hidden` is NOT included — it's used for visual clipping (text
+/// truncation, containment) where children should still respect flex shrink.
+/// Only `Overflow::Scroll` semantically means "content overflows, scroll to see it."
 pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overflow) -> Style {
-    // In a scroll/hidden container, children should not shrink — the whole point
-    // is that content overflows. Override the default flex_shrink=1.0 to 0.0.
-    let flex_shrink = if parent_overflow.clips() && style.flex_shrink == 1.0 {
+    // In a scroll container, children should not shrink — the whole point is
+    // that content overflows. Override the default flex_shrink=1.0 to 0.0.
+    let flex_shrink = if parent_overflow == Overflow::Scroll && style.flex_shrink == 1.0 {
         0.0
     } else {
         style.flex_shrink
