@@ -204,6 +204,36 @@ impl ViewTreeTargetPool {
         Some(index)
     }
 
+    /// Acquires a render target at the exact requested dimensions (no power-of-2 rounding).
+    ///
+    /// Use this when the render target must match the viewport exactly — e.g., scroll
+    /// container content layers where the SDF shader's viewport uniform must agree with
+    /// the texture size to avoid NDC mapping mismatches.
+    pub fn acquire_exact(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
+        if self.active.len() >= self.max_active {
+            tracing::warn!(
+                max_active = self.max_active,
+                "ViewTreeTargetPool: max active targets reached, skipping RTT"
+            );
+            return None;
+        }
+
+        // Try to find an exact-size match in the available pool
+        let target = if let Some(idx) = self
+            .available
+            .iter()
+            .position(|t| t.width == width && t.height == height)
+        {
+            self.available.swap_remove(idx)
+        } else {
+            ViewTreeTarget::new(device, self.format, width, height)
+        };
+
+        let index = self.active.len();
+        self.active.push(target);
+        Some(index)
+    }
+
     /// Returns all active targets to the available pool.
     ///
     /// Call this at the end of each frame to reset for the next frame.
@@ -758,6 +788,13 @@ pub struct CompositorResources {
     /// with the transform applied. This avoids font atlas exhaustion
     /// during scale animations.
     pub view_tree_targets: ViewTreeTargetPool,
+
+    /// Dedicated pool for scroll container content layer RTTs.
+    ///
+    /// Separate from `view_tree_targets` because scroll containers have different
+    /// lifecycle (persistent) and sizing (always viewport-sized) than overlay RTTs.
+    /// Uses exact-size allocation to match the SDF shader's viewport uniform.
+    pub scroll_targets: ViewTreeTargetPool,
 }
 
 impl CompositorResources {

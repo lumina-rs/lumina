@@ -520,6 +520,7 @@ impl Compositor {
                 feedback_view_a,
                 feedback_view_b,
                 view_tree_targets: ViewTreeTargetPool::new(surface_format),
+                scroll_targets: ViewTreeTargetPool::new(surface_format),
             })
         } else {
             None
@@ -652,6 +653,7 @@ impl Compositor {
                 feedback_view_a: None,
                 feedback_view_b: None,
                 view_tree_targets: ViewTreeTargetPool::new(format),
+                scroll_targets: ViewTreeTargetPool::new(format),
             });
         }
 
@@ -928,6 +930,7 @@ impl Compositor {
             feedback_view_a: None,
             feedback_view_b: None,
             view_tree_targets: ViewTreeTargetPool::new(format),
+            scroll_targets: ViewTreeTargetPool::new(format),
         };
 
         Ok(Self {
@@ -1221,6 +1224,7 @@ impl Compositor {
             feedback_view_a: None,
             feedback_view_b: None,
             view_tree_targets: ViewTreeTargetPool::new(surface_format),
+            scroll_targets: ViewTreeTargetPool::new(surface_format),
         });
 
         Ok(())
@@ -3286,7 +3290,7 @@ impl Compositor {
 
             if !cache_valid {
                 if let Some(resources) = self.resources.as_mut() {
-                    if let Some(pool_idx) = resources.view_tree_targets.acquire(&device, width, height) {
+                    if let Some(pool_idx) = resources.scroll_targets.acquire_exact(&device, width, height) {
                         scroll_rtt_targets.push((key.clone(), pool_idx));
                     }
                 }
@@ -3297,7 +3301,7 @@ impl Compositor {
         // Uses render_clipped_quad_groups_to_target (free function) to avoid &mut self conflicts.
         for (key, pool_idx) in &scroll_rtt_targets {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let rtt = resources.view_tree_targets.get(*pool_idx);
+            let rtt = resources.scroll_targets.get(*pool_idx);
             let key_ref = key.clone();
 
             render_clipped_quad_groups_to_target(
@@ -3315,7 +3319,7 @@ impl Compositor {
             {
                 if let Some((_, pg, sg, vg)) = scroll_text_phases.iter().find(|(k, _, _, _)| k == key) {
                     let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let rtt = resources.view_tree_targets.get(*pool_idx);
+                    let rtt = resources.scroll_targets.get(*pool_idx);
                     // Render plain + styled text to RTT.
                     // Vibrant text requires backdrop capture (&mut self) and falls back
                     // to rendering directly to screen after the blit.
@@ -3348,7 +3352,7 @@ impl Compositor {
             if let Some(entry) = self.content_layer_cache.get(key) {
                 if let Some(pool_idx) = entry.pool_index {
                     if let Some(resources) = self.resources.as_ref() {
-                        let rtt = resources.view_tree_targets.get(pool_idx);
+                        let rtt = resources.scroll_targets.get(pool_idx);
 
                         // Find the clip_rect for this scroll container
                         let clip_rect = group_ranges
@@ -3368,11 +3372,13 @@ impl Compositor {
                                 &crate::backend::pipelines::BlitPositionedParams {
                                     source: &rtt.view,
                                     target,
+                                    // source_rect is [u_offset, v_offset, u_extent, v_extent]:
+                                    // the blit shader computes uv = offset + quad_uv * extent
                                     source_rect: [
                                         px / rtt.width as f32,
                                         py / rtt.height as f32,
-                                        (px + pw) / rtt.width as f32,
-                                        (py + ph) / rtt.height as f32,
+                                        pw / rtt.width as f32,
+                                        ph / rtt.height as f32,
                                     ],
                                     dest_rect: [px, py, pw, ph],
                                     viewport_size: [width as f32, height as f32],
@@ -3418,10 +3424,10 @@ impl Compositor {
             }
         }
 
-        // Content layer cleanup: reset RTT pool and evict stale cache entries
+        // Content layer cleanup: reset scroll RTT pool and evict stale cache entries
         if !scroll_keys.is_empty() {
             if let Some(resources) = self.resources.as_mut() {
-                resources.view_tree_targets.reset();
+                resources.scroll_targets.reset();
             }
             self.content_layer_cache.evict_stale(self.frame_number, 60);
         }
