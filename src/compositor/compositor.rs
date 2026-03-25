@@ -109,6 +109,8 @@ struct ClippedGroupRange {
     content_start: u32,
     content_count: u32,
     overlay_index: Option<usize>,
+    /// Key of the scroll container this group belongs to, for RTT routing.
+    scroll_container_key: Option<String>,
 }
 
 
@@ -2813,10 +2815,11 @@ impl Compositor {
             Option<crate::layout::AlphaMaskRegion>,
             Option<usize>,
             Vec<crate::backend::buffers::QuadInstance>,
+            Option<String>,
         )> = Vec::with_capacity(groups.len());
         for group in groups {
             let instances = self.convert_quads(&group.quads);
-            converted_groups.push((group.clip_rect, group.clip_shapes.clone(), group.alpha_mask.clone(), group.overlay_index, instances));
+            converted_groups.push((group.clip_rect, group.clip_shapes.clone(), group.alpha_mask.clone(), group.overlay_index, instances, group.scroll_container_key.clone()));
         }
 
         // Build clip shape quads and convert them too (so materials/polygons are registered)
@@ -2911,7 +2914,7 @@ impl Compositor {
         // Compute global max_z across all groups for consistent normalization
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, _, _, instances)| instances.iter().map(|q| q.position[2]))
+            .flat_map(|(_, _, _, _, instances, _)| instances.iter().map(|q| q.position[2]))
             .fold(1.0_f32, |acc, z| acc.max(z));
 
         // Store global max_z so text rendering normalizes z-values against the same
@@ -2927,7 +2930,7 @@ impl Compositor {
 
         // First, accumulate clip shape instances (stencil write quads)
         let mut clip_shape_offset = 0usize;
-        for (clip_rect, clip_shapes, alpha_mask, overlay_index, instances) in &converted_groups {
+        for (clip_rect, clip_shapes, alpha_mask, overlay_index, instances, scroll_key) in &converted_groups {
             if instances.is_empty() {
                 continue;
             }
@@ -2975,6 +2978,7 @@ impl Compositor {
                 content_start,
                 content_count,
                 overlay_index: *overlay_index,
+                scroll_container_key: scroll_key.clone(),
             });
         }
 
@@ -3230,12 +3234,105 @@ impl Compositor {
         // EXECUTE: Interleaved quad passes and text draw calls
         // =====================================================================
 
-        // Phase 0: Main tree quads, then main text
+        // Collect scroll container keys that need RTT rendering
+        let scroll_keys: Vec<String> = group_ranges
+            .iter()
+            .filter_map(|gr| gr.scroll_container_key.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+
+        // Phase 0a: Render scroll container groups to RTT (cache population).
+        // Acquire RTT targets first, then render each scroll container to its target.
+        let mut scroll_rtt_targets: Vec<(String, usize)> = Vec::new();
+        for key in &scroll_keys {
+            let cache_valid = self.content_layer_cache.get(key)
+                .is_some_and(|entry| entry.pool_index.is_some()
+                    && entry.rendered_at_rebuild == self.frame_number);
+
+            if !cache_valid {
+                if let Some(resources) = self.resources.as_mut() {
+                    if let Some(pool_idx) = resources.view_tree_targets.acquire(&device, width, height) {
+                        scroll_rtt_targets.push((key.clone(), pool_idx));
+                    }
+                }
+            }
+        }
+
+        // Render each scroll container to its RTT.
+        // Uses render_clipped_quad_groups_to_target (free function) to avoid &mut self conflicts.
+        for (key, pool_idx) in &scroll_rtt_targets {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let rtt = resources.view_tree_targets.get(*pool_idx);
+            let key_ref = key.clone();
+
+            render_clipped_quad_groups_to_target(
+                resources,
+                &self.state.scaled_quad_buffer,
+                encoder, &rtt.view, &group_ranges,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                frame_uniforms_offset,
+                width, height, scale, textures,
+                |gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()),
+            )?;
+
+            let entry = self.content_layer_cache.get_or_create(
+                key, width as f32 / scale, height as f32 / scale,
+            );
+            entry.pool_index = Some(*pool_idx);
+            entry.mark_rendered((0.0, 0.0), self.frame_number);
+        }
+
+        // Phase 0b: Render non-scroll main tree quads directly to screen.
         self.render_clipped_quad_groups(
             encoder, target, &group_ranges, load_op, frame_uniforms_offset,
             width, height, scale, time, textures, needs_stencil,
-            |gr| gr.overlay_index.is_none(),
+            |gr| gr.overlay_index.is_none() && gr.scroll_container_key.is_none(),
         )?;
+
+        // Phase 0c: Blit cached scroll container textures to screen.
+        for key in &scroll_keys {
+            if let Some(entry) = self.content_layer_cache.get(key) {
+                if let Some(pool_idx) = entry.pool_index {
+                    if let Some(resources) = self.resources.as_ref() {
+                        let rtt = resources.view_tree_targets.get(pool_idx);
+
+                        // Find the clip_rect for this scroll container
+                        let clip_rect = group_ranges
+                            .iter()
+                            .find(|gr| gr.scroll_container_key.as_deref() == Some(key.as_str()))
+                            .and_then(|gr| gr.clip_rect);
+
+                        if let Some([cx, cy, cw, ch]) = clip_rect {
+                            let px = cx * scale;
+                            let py = cy * scale;
+                            let pw = cw * scale;
+                            let ph = ch * scale;
+
+                            resources.blit_pipeline.encode_positioned(
+                                encoder,
+                                &device,
+                                &crate::backend::pipelines::BlitPositionedParams {
+                                    source: &rtt.view,
+                                    target,
+                                    source_rect: [
+                                        px / rtt.width as f32,
+                                        py / rtt.height as f32,
+                                        (px + pw) / rtt.width as f32,
+                                        (py + ph) / rtt.height as f32,
+                                    ],
+                                    dest_rect: [px, py, pw, ph],
+                                    viewport_size: [width as f32, height as f32],
+                                    opacity: 1.0,
+                                    corner_radii: [0.0; 4],
+                                    clear: false,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
         self.draw_clipped_text_phase(
             &device, encoder, target, &phase_plain_groups[0], &phase_styled_groups[0],
             &phase_vibrant_groups[0],
@@ -3258,7 +3355,7 @@ impl Compositor {
         }
 
         // =========================================================================
-        // Alpha mask cleanup (pool reset)
+        // Alpha mask + content layer pool cleanup
         // =========================================================================
         if needs_alpha_mask {
             if let Some(resources) = self.resources.as_mut() {
@@ -3266,6 +3363,14 @@ impl Compositor {
                     pool.reset();
                 }
             }
+        }
+
+        // Content layer cleanup: reset RTT pool and evict stale cache entries
+        if !scroll_keys.is_empty() {
+            if let Some(resources) = self.resources.as_mut() {
+                resources.view_tree_targets.reset();
+            }
+            self.content_layer_cache.evict_stale(self.frame_number, 60);
         }
 
         Ok(())
@@ -5198,6 +5303,89 @@ impl Compositor {
             resources.view_tree_targets.reset();
         }
     }
+}
+
+/// Renders filtered clipped quad groups to a target texture (non-stencil fast path only).
+///
+/// Free function to avoid borrow conflicts when rendering to RTT targets
+/// owned by `CompositorResources` while also needing `&CompositorResources`.
+/// Supports scissor-rect clipping but not stencil or alpha mask groups.
+#[allow(clippy::too_many_arguments)]
+fn render_clipped_quad_groups_to_target(
+    resources: &CompositorResources,
+    scaled_quad_buffer: &[crate::backend::buffers::QuadInstance],
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    group_ranges: &[ClippedGroupRange],
+    load_op: wgpu::LoadOp<wgpu::Color>,
+    frame_uniforms_offset: u32,
+    width: u32,
+    height: u32,
+    scale: f32,
+    textures: Option<&crate::backend::textures::TextureManager>,
+    filter: impl Fn(&ClippedGroupRange) -> bool,
+) -> Result<(), CompositorError> {
+    let has_any = group_ranges.iter().any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
+    if !has_any {
+        return Ok(());
+    }
+
+    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Lumina Content Layer RTT Pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: load_op,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+
+    for gr in group_ranges {
+        if !filter(gr) || gr.has_stencil || gr.has_alpha_mask {
+            continue;
+        }
+
+        if let Some([x, y, w, h]) = gr.clip_rect {
+            let px = (x * scale) as u32;
+            let py = (y * scale) as u32;
+            let pw = (w * scale).ceil() as u32;
+            let ph = (h * scale).ceil() as u32;
+
+            if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                render_pass.set_scissor_rect(cx, cy, cw, ch);
+            } else {
+                continue;
+            }
+        } else {
+            render_pass.set_scissor_rect(0, 0, width, height);
+        }
+
+        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+        render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+        render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+        crate::compositor::texture_batching::draw_textured_instances(
+            &mut render_pass,
+            scaled_quad_buffer,
+            gr.content_start,
+            gr.content_count,
+            &resources.materials,
+            textures,
+            None,
+            resources.sdf_pipeline.dummy_texture_bind_group(),
+        );
+    }
+
+    Ok(())
 }
 
 
