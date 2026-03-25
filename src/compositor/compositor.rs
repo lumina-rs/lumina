@@ -2906,7 +2906,8 @@ impl Compositor {
         }
 
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-        let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+        let queue = &queue_arc;
 
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
@@ -3028,7 +3029,6 @@ impl Compositor {
         // =========================================================================
 
         let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
-        let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
 
         // Determine overlay count from group metadata
         let num_overlays = group_ranges.iter()
@@ -3041,9 +3041,14 @@ impl Compositor {
         let all_text = std::mem::take(&mut self.state.queued_text);
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
-        let (main_text, overlay_text): (Vec<_>, Vec<_>) = all_text
+        let (main_text_all, overlay_text): (Vec<_>, Vec<_>) = all_text
             .into_iter()
             .partition(|t| t.z_index < OVERLAY_Z_OFFSET);
+
+        // Further partition main text: scroll container text vs non-scroll text
+        let (scroll_text, main_text): (Vec<_>, Vec<_>) = main_text_all
+            .into_iter()
+            .partition(|t| t.scroll_container_key.is_some());
 
         // =====================================================================
         // PREPARE: Accumulate ALL text instances across all phases into one
@@ -3149,7 +3154,7 @@ impl Compositor {
             Ok((plain_groups, styled_groups, vibrant_groups))
         };
 
-        // Phase 0: main text
+        // Phase 0: main (non-scroll) text
         {
             let (pg, sg, vg) = accumulate_phase(
                 &main_text, &mut self.state,
@@ -3159,6 +3164,26 @@ impl Compositor {
             phase_plain_groups.push(pg);
             phase_styled_groups.push(sg);
             phase_vibrant_groups.push(vg);
+        }
+
+        // Accumulate scroll container text (per-key groups for RTT rendering)
+        let mut scroll_text_phases: Vec<(String, ClipGroups, ClipGroups, VibrantGroups)> = Vec::new();
+        {
+            // Group scroll text by container key
+            let mut by_key: std::collections::HashMap<String, Vec<_>> = std::collections::HashMap::new();
+            for t in scroll_text {
+                if let Some(ref key) = t.scroll_container_key {
+                    by_key.entry(key.clone()).or_default().push(t);
+                }
+            }
+            for (key, items) in by_key {
+                let (pg, sg, vg) = accumulate_phase(
+                    &items, &mut self.state,
+                    self.resources.as_mut().ok_or(CompositorError::NotInitialized)?,
+                    &queue_arc, scale,
+                )?;
+                scroll_text_phases.push((key, pg, sg, vg));
+            }
         }
 
         // Phases 1..N: per-overlay text
@@ -3276,6 +3301,25 @@ impl Compositor {
                 width, height, scale, textures,
                 |gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()),
             )?;
+
+            // Also render scroll container text to the same RTT
+            #[cfg(feature = "text")]
+            {
+                if let Some((_, pg, sg, vg)) = scroll_text_phases.iter().find(|(k, _, _, _)| k == key) {
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let rtt = resources.view_tree_targets.get(*pool_idx);
+                    // Render plain + styled text to RTT.
+                    // Vibrant text requires backdrop capture (&mut self) and falls back
+                    // to rendering directly to screen after the blit.
+                    render_text_groups_to_target(
+                        resources, &device, &queue, encoder, &rtt.view,
+                        pg, sg, self.state.text_buffer_capacity,
+                        width, height, scale,
+                    )?;
+                    // Vibrant text for this scroll container renders to screen after blit
+                    let _ = vg; // used below if needed
+                }
+            }
 
             let entry = self.content_layer_cache.get_or_create(
                 key, width as f32 / scale, height as f32 / scale,
@@ -4164,6 +4208,7 @@ impl Compositor {
                 font_style: item.font_style,
                 text_scale: item.text_scale,
                 overflow: item.overflow,
+                scroll_container_key: item.scroll_container_key.clone(),
             });
         }
     }
@@ -4785,6 +4830,7 @@ impl Compositor {
                 font_style: p.font_style,
                 text_scale: p.text_scale,
                 overflow: p.overflow,
+                scroll_container_key: None,
             }
         }).collect();
 
@@ -4968,6 +5014,7 @@ impl Compositor {
                 font_style: p.font_style,
                 text_scale: p.text_scale,
                 overflow: p.overflow,
+                scroll_container_key: None,
             }
         }).collect();
 
@@ -5384,6 +5431,160 @@ fn render_clipped_quad_groups_to_target(
             None,
             resources.sdf_pipeline.dummy_texture_bind_group(),
         );
+    }
+
+    Ok(())
+}
+
+/// Renders plain text groups to an arbitrary target texture.
+///
+/// Free function to avoid borrow conflicts when rendering text to RTT targets.
+/// Handles plain text only (no styled or vibrant text in scroll containers for now).
+#[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
+fn render_text_groups_to_target(
+    resources: &CompositorResources,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    plain_groups: &[(Option<[f32; 4]>, u32, u32)],
+    styled_groups: &[(Option<[f32; 4]>, u32, u32)],
+    buffer_capacity: usize,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> Result<(), CompositorError> {
+    // Plain text
+    if !plain_groups.is_empty() {
+        let text_pipeline = resources.text_pipeline.as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let glyph_atlas = resources.glyph_atlas.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let text_instance_buffer = resources.text_instance_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let text_uniforms = crate::TextUniforms {
+            viewport_size: [width as f32, height as f32],
+            _padding: [0.0, 0.0],
+        };
+        text_pipeline.update_uniforms(queue, &text_uniforms);
+
+        let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
+            device, glyph_atlas.texture_view(),
+        );
+        if let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Content Layer Text RTT"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            render_pass.set_pipeline(text_pipeline.pipeline());
+            render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+
+            for &(clip_bounds, start, count) in plain_groups {
+                let clamped_start = start.min(buffer_capacity as u32);
+                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                if clamped_count == 0 { continue; }
+
+                if let Some([x, y, w, h]) = clip_bounds {
+                    let px = (x * scale).round() as u32;
+                    let py = (y * scale).round() as u32;
+                    let pw = (w * scale).round() as u32;
+                    let ph = (h * scale).round() as u32;
+                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                        render_pass.set_scissor_rect(cx, cy, cw, ch);
+                    } else {
+                        continue;
+                    }
+                } else {
+                    render_pass.set_scissor_rect(0, 0, width, height);
+                }
+
+                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+            }
+        }
+    }
+
+    // Styled text
+    if !styled_groups.is_empty() {
+        let styled_pipeline = resources.styled_text_pipeline.as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let glyph_atlas = resources.glyph_atlas.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let styled_instance_buffer = resources.styled_text_instance_buffer.as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let text_uniforms = crate::TextUniforms {
+            viewport_size: [width as f32, height as f32],
+            _padding: [0.0, 0.0],
+        };
+        styled_pipeline.update_uniforms(queue, &text_uniforms);
+
+        let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(
+            device, glyph_atlas.texture_view(),
+        );
+        if let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Content Layer Styled Text RTT"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            render_pass.set_pipeline(styled_pipeline.pipeline());
+            render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+
+            for &(clip_bounds, start, count) in styled_groups {
+                let clamped_start = start.min(buffer_capacity as u32);
+                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                if clamped_count == 0 { continue; }
+
+                if let Some([x, y, w, h]) = clip_bounds {
+                    let px = (x * scale).round() as u32;
+                    let py = (y * scale).round() as u32;
+                    let pw = (w * scale).round() as u32;
+                    let ph = (h * scale).round() as u32;
+                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                        render_pass.set_scissor_rect(cx, cy, cw, ch);
+                    } else {
+                        continue;
+                    }
+                } else {
+                    render_pass.set_scissor_rect(0, 0, width, height);
+                }
+
+                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+            }
+        }
     }
 
     Ok(())

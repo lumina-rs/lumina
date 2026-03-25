@@ -820,6 +820,8 @@ pub struct QueuedText {
     /// When set to `Ellipsis` or `MiddleEllipsis`, cosmic-text's native
     /// ellipsizing is applied to the buffer before rasterization.
     pub overflow: crate::api::TextOverflow,
+    /// Key of the scroll container this text belongs to, if any.
+    pub scroll_container_key: Option<String>,
 }
 
 /// Default buffer capacity for quad instances
@@ -1488,6 +1490,7 @@ mod tests {
                 font_style: None,
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
+                scroll_container_key: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1535,6 +1538,7 @@ mod tests {
                 font_style: None,
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
+                scroll_container_key: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1583,6 +1587,7 @@ mod tests {
                 font_style: None,
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
+                scroll_container_key: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1941,6 +1946,7 @@ mod tests {
             font_style: None,
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
+            scroll_container_key: None,
         };
         let item = RenderItem::Text(text.clone());
         assert_eq!(item.render_layer(), RenderLayer::Background);
