@@ -3434,7 +3434,7 @@ impl Compositor {
         // Content layer cleanup: evict stale cache entries (their Arc<ViewTreeTarget>
         // drops automatically, freeing GPU textures for removed scroll containers).
         if !scroll_keys.is_empty() {
-            self.content_layer_cache.evict_stale(self.frame_number, 60);
+            self.content_layer_cache.evict_stale(rebuild_counter, 60);
         }
 
         Ok(())
