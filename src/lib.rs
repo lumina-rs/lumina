@@ -76,7 +76,7 @@ pub use a11y::AccessibilityBridge;
 pub use api::{
     batch, effect, memo, srgb_u8_to_linear, AlignItems, BlendMode, Color, Computed, ContinuousAnimation, CursorStyle, Dimension,
     DisplayConfig, DragConfig, DragData, DragEffect, DragEvent,
-    DragSource, DragState, DropResult, DropTarget, Effect, EventHandlers, EventResult,
+    DragSource, DragState, DropResult, DropTarget, Effect, Event, EventFilterHandler, EventHandlers, EventResult, FilterResult,
     FileDropHandler, FileDropState, FlexDirection, ForeignComposite, ForeignTextureError,
     ForeignTextureId,
     DEFAULT_DRAG_THRESHOLD,

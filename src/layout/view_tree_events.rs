@@ -7,8 +7,8 @@
 use web_time::Instant;
 
 use crate::api::events::{
-    EventResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType,
-    ScrollEvent,
+    Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent,
+    PointerEventKind, PointerType, ScrollEvent,
 };
 use crate::api::shortcuts::Key;
 use crate::api::{View, ViewId};
@@ -52,7 +52,7 @@ impl ViewTree {
             parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
         };
 
-        if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event) {
+        if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event, PointerEventKind::Click) {
             return matches!(
                 result,
                 EventResult::Consume | EventResult::ConsumeAndCapture
@@ -136,6 +136,7 @@ impl ViewTree {
         view_id: ViewId,
         get_handler: F,
         event: &PointerEvent,
+        kind: PointerEventKind,
     ) -> Option<EventResult>
     where
         F: Fn(
@@ -166,6 +167,13 @@ impl ViewTree {
             *event
         };
 
+        // Check event filter before handler
+        if let Some(ref filter) = handlers.event_filter {
+            if filter(&Event::Pointer(&event, kind)) == FilterResult::Consume {
+                return Some(EventResult::Consume);
+            }
+        }
+
         let handler = get_handler(handlers)?;
         Some(handler(&event))
     }
@@ -184,6 +192,13 @@ impl ViewTree {
     {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
+
+        if let Some(ref filter) = handlers.event_filter {
+            if filter(&Event::Key(event)) == FilterResult::Consume {
+                return Some(EventResult::Consume);
+            }
+        }
+
         let handler = get_handler(handlers)?;
         Some(handler(event))
     }
@@ -191,6 +206,13 @@ impl ViewTree {
     pub(super) fn call_scroll_handler(&self, view_id: ViewId, event: &ScrollEvent) -> Option<EventResult> {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
+
+        if let Some(ref filter) = handlers.event_filter {
+            if filter(&Event::Scroll(event)) == FilterResult::Consume {
+                return Some(EventResult::Consume);
+            }
+        }
+
         let handler = handlers.on_scroll.as_ref()?;
         Some(handler(event))
     }
@@ -198,6 +220,13 @@ impl ViewTree {
     pub(super) fn call_magnify_handler(&self, view_id: ViewId, event: &MagnifyEvent) -> Option<EventResult> {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
+
+        if let Some(ref filter) = handlers.event_filter {
+            if filter(&Event::Magnify(event)) == FilterResult::Consume {
+                return Some(EventResult::Consume);
+            }
+        }
+
         let handler = handlers.on_magnify.as_ref()?;
         Some(handler(event))
     }
@@ -360,6 +389,9 @@ impl ViewTree {
             }
             PointerEventKind::Up => self.handle_pointer_up(state, view_id, event),
             PointerEventKind::Move => self.handle_pointer_move(state, view_id, event),
+            // These variants are only used for event filter identification,
+            // not for dispatch routing.
+            _ => false,
         }
     }
 
@@ -424,7 +456,7 @@ impl ViewTree {
             }
         }
 
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event) {
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event, PointerEventKind::Down) {
             return self.handle_result(result, view_id);
         }
         // If a drag was started but on_pointer_down didn't consume, still report consumed
@@ -473,7 +505,7 @@ impl ViewTree {
 
             if is_context_menu
                 && let Some(result) =
-                    self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event)
+                    self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event, PointerEventKind::ContextMenu)
                 && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
             {
                 self.pointer_down_view = None;
@@ -482,14 +514,14 @@ impl ViewTree {
 
             if event.click_count >= 2
                 && let Some(result) =
-                    self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event)
+                    self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event, PointerEventKind::DoubleClick)
                 && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
             {
                 self.pointer_down_view = None;
                 return true;
             }
 
-            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event)
+            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event, PointerEventKind::Click)
                 && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
             {
                 self.pointer_down_view = None;
@@ -497,7 +529,7 @@ impl ViewTree {
             }
         }
 
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_up.as_ref(), &event) {
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_up.as_ref(), &event, PointerEventKind::Up) {
             if matches!(result, EventResult::Release) || was_captured {
                 self.captured_view = None;
             }
@@ -537,7 +569,7 @@ impl ViewTree {
             }
         }
 
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event) {
+        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event, PointerEventKind::Move) {
             return self.handle_result(result, view_id);
         }
         false
@@ -559,7 +591,7 @@ impl ViewTree {
             if let Some(ref old_key_str) = old_key
                 && let Some(old_id) = self.find_view_by_key(old_key_str)
             {
-                let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event);
+                let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event, PointerEventKind::Leave);
 
                 // Deactivate reveal highlight on hover leave
                 if let Some(reveal) = state.get_reveal_mut(old_key_str) {
@@ -570,7 +602,7 @@ impl ViewTree {
             // Call on_mouse_enter for new view
             if let Some(new_key_str) = new_key {
                 if let Some(new_id) = self.find_view_by_key(new_key_str) {
-                    let _ = self.call_handler(new_id, |h| h.on_mouse_enter.as_ref(), event);
+                    let _ = self.call_handler(new_id, |h| h.on_mouse_enter.as_ref(), event, PointerEventKind::Enter);
                 }
                 state.set_hovered(Some(new_key_str.to_owned()));
             } else {
@@ -785,7 +817,7 @@ impl ViewTree {
                 parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
             };
             if let Some(result) =
-                self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event)
+                self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event, PointerEventKind::Click)
                 && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
             {
                 return true;
@@ -3058,5 +3090,385 @@ mod tests {
             "Should be overridden to 75.0, got {}",
             tree.line_delta_multiplier()
         );
+    }
+
+    // ======================================================================
+    // Event filter
+    // ======================================================================
+
+    #[test]
+    fn event_filter_blocks_click_handler() {
+        let clicked = Arc::new(AtomicBool::new(false));
+        let flag = clicked.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .event_filter(|event| {
+                if let Event::Pointer(_, PointerEventKind::Click) = event {
+                    FilterResult::Consume
+                } else {
+                    FilterResult::Pass
+                }
+            })
+            .on_click(move || {
+                flag.store(true, Ordering::SeqCst);
+            });
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let consumed = tree.dispatch_click(btn_id);
+        // Filter consumed the event, so dispatch_click returns true...
+        assert!(consumed);
+        // ...but the on_click handler never fired
+        assert!(!clicked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn event_filter_pass_allows_click_handler() {
+        let clicked = Arc::new(AtomicBool::new(false));
+        let flag = clicked.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .event_filter(|_| FilterResult::Pass)
+            .on_click(move || {
+                flag.store(true, Ordering::SeqCst);
+            });
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let consumed = tree.dispatch_click(btn_id);
+        assert!(consumed);
+        assert!(clicked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn event_filter_blocks_scroll_handler() {
+        let scrolled = Arc::new(AtomicBool::new(false));
+        let flag = scrolled.clone();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0))
+            .event_filter(|event| {
+                if let Event::Scroll(_) = event {
+                    FilterResult::Consume
+                } else {
+                    FilterResult::Pass
+                }
+            })
+            .on_scroll(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        let scroll = ScrollEvent {
+            x: 100.0,
+            y: 100.0,
+            delta_x: 0.0,
+            delta_y: 10.0,
+            precise: false,
+            phase: ScrollPhase::Unknown,
+            modifiers: Modifiers::default(),
+        };
+
+        let handled = tree.handle_scroll_event(&mut state, scroll);
+        // Filter consumed, so event is treated as handled
+        assert!(handled);
+        // But the on_scroll handler never fired
+        assert!(!scrolled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn event_filter_passes_scroll_to_handler() {
+        let scrolled = Arc::new(AtomicBool::new(false));
+        let flag = scrolled.clone();
+
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(200.0).height(200.0))
+            .event_filter(|_| FilterResult::Pass)
+            .on_scroll(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scroller);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        let scroll = ScrollEvent {
+            x: 100.0,
+            y: 100.0,
+            delta_x: 0.0,
+            delta_y: 10.0,
+            precise: false,
+            phase: ScrollPhase::Unknown,
+            modifiers: Modifiers::default(),
+        };
+
+        let handled = tree.handle_scroll_event(&mut state, scroll);
+        assert!(handled);
+        assert!(scrolled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn event_filter_blocks_magnify_handler() {
+        use crate::api::events::GesturePhase;
+
+        let magnified = Arc::new(AtomicBool::new(false));
+        let flag = magnified.clone();
+
+        let view = View::new()
+            .key("zoomable")
+            .style(Style::new().width(200.0).height(200.0))
+            .event_filter(|event| {
+                if let Event::Magnify(_) = event {
+                    FilterResult::Consume
+                } else {
+                    FilterResult::Pass
+                }
+            })
+            .on_magnify(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(view);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        let magnify = MagnifyEvent {
+            x: 100.0,
+            y: 100.0,
+            delta: 0.05,
+            phase: GesturePhase::Changed,
+            modifiers: Modifiers::default(),
+        };
+
+        let handled = tree.handle_magnify_event(&mut state, magnify);
+        assert!(handled);
+        assert!(!magnified.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn event_filter_blocks_key_handler() {
+        let key_pressed = Arc::new(AtomicBool::new(false));
+        let flag = key_pressed.clone();
+
+        let view = View::new()
+            .key("input")
+            .tab_index(1)
+            .style(Style::new().width(200.0).height(50.0))
+            .event_filter(|event| {
+                if let Event::Key(_) = event {
+                    FilterResult::Consume
+                } else {
+                    FilterResult::Pass
+                }
+            })
+            .on_key_down(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(view);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Focus the view so key events are dispatched to it
+        state.set_focused(Some("input"));
+
+        let key_event = KeyEvent::Down {
+            key: Key::A,
+            modifiers: Modifiers::default(),
+        };
+
+        let handled = tree.handle_key_event(&mut state, key_event);
+        // Filter consumed, so event loop sees it as handled
+        assert!(handled);
+        // But the on_key_down handler never fired
+        assert!(!key_pressed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn event_filter_selective_by_event_kind() {
+        // Filter that only blocks scroll, passes everything else
+        let clicked = Arc::new(AtomicBool::new(false));
+        let scrolled = Arc::new(AtomicBool::new(false));
+        let click_flag = clicked.clone();
+        let scroll_flag = scrolled.clone();
+
+        let view = View::new()
+            .key("view")
+            .style(Style::new().width(200.0).height(200.0))
+            .event_filter(|event| match event {
+                Event::Scroll(_) => FilterResult::Consume,
+                _ => FilterResult::Pass,
+            })
+            .on_click(move || {
+                click_flag.store(true, Ordering::SeqCst);
+            })
+            .on_scroll(move |_| {
+                scroll_flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+        let view_id = view.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(view);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Click should pass through the filter
+        tree.dispatch_click(view_id);
+        assert!(clicked.load(Ordering::SeqCst));
+
+        // Scroll should be blocked by the filter
+        let scroll = ScrollEvent {
+            x: 100.0,
+            y: 100.0,
+            delta_x: 0.0,
+            delta_y: 10.0,
+            precise: false,
+            phase: ScrollPhase::Unknown,
+            modifiers: Modifiers::default(),
+        };
+        tree.handle_scroll_event(&mut state, scroll);
+        assert!(!scrolled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn event_filter_receives_correct_pointer_event_kind() {
+        let received_kind = Arc::new(std::sync::Mutex::new(Vec::<PointerEventKind>::new()));
+        let kinds = received_kind.clone();
+
+        let view = View::new()
+            .key("view")
+            .style(Style::new().width(200.0).height(200.0))
+            .event_filter(move |event| {
+                if let Event::Pointer(_, kind) = event {
+                    kinds.lock().unwrap().push(*kind);
+                }
+                FilterResult::Pass
+            })
+            .on_pointer_down(|_| EventResult::Consume)
+            .on_click(|| {});
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(view);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Pointer down → filter sees Down
+        tree.handle_pointer_event(&mut state, pointer_event(100.0, 25.0), PointerEventKind::Down);
+        // Pointer up on same view → triggers Click dispatch via on_click
+        tree.handle_pointer_event(&mut state, pointer_event(100.0, 25.0), PointerEventKind::Up);
+
+        let kinds = received_kind.lock().unwrap();
+        assert!(kinds.contains(&PointerEventKind::Down), "Expected Down, got {:?}", *kinds);
+        // Click is dispatched when pointer_up lands on the same view as pointer_down
+        assert!(kinds.contains(&PointerEventKind::Click), "Expected Click, got {:?}", *kinds);
+    }
+
+    #[test]
+    fn event_filter_modifier_scroll_intercept() {
+        // Real-world use case: Cmd+scroll → zoom, plain scroll → pass through
+        let zoomed = Arc::new(AtomicBool::new(false));
+        let scrolled = Arc::new(AtomicBool::new(false));
+        let zoom_flag = zoomed.clone();
+        let scroll_flag = scrolled.clone();
+
+        let view = View::new()
+            .key("canvas")
+            .style(Style::new().width(400.0).height(300.0))
+            .event_filter(move |event| {
+                if let Event::Scroll(e) = event {
+                    if e.modifiers.meta {
+                        zoom_flag.store(true, Ordering::SeqCst);
+                        return FilterResult::Consume;
+                    }
+                }
+                FilterResult::Pass
+            })
+            .on_scroll(move |_| {
+                scroll_flag.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(view);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Cmd+scroll → filter intercepts, handler does NOT fire
+        let cmd_scroll = ScrollEvent {
+            x: 200.0,
+            y: 150.0,
+            delta_x: 0.0,
+            delta_y: 10.0,
+            precise: false,
+            phase: ScrollPhase::Unknown,
+            modifiers: Modifiers { meta: true, ..Default::default() },
+        };
+        tree.handle_scroll_event(&mut state, cmd_scroll);
+        assert!(zoomed.load(Ordering::SeqCst));
+        assert!(!scrolled.load(Ordering::SeqCst));
+
+        // Plain scroll → filter passes, handler fires
+        let plain_scroll = ScrollEvent {
+            x: 200.0,
+            y: 150.0,
+            delta_x: 0.0,
+            delta_y: 10.0,
+            precise: false,
+            phase: ScrollPhase::Unknown,
+            modifiers: Modifiers::default(),
+        };
+        tree.handle_scroll_event(&mut state, plain_scroll);
+        assert!(scrolled.load(Ordering::SeqCst));
     }
 }

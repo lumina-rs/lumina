@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 #[cfg(feature = "a11y")]
 use crate::a11y::{AccessibilityAttrs, Role};
-use crate::api::events::{EventResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent};
+use crate::api::events::{Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent};
 use crate::api::ime::ImeEvent;
 use crate::api::text_content::{FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::transition::Transition;
@@ -185,6 +185,12 @@ pub type MagnifyHandler = Box<dyn Fn(&MagnifyEvent) -> EventResult>;
 /// Type alias for IME event handlers.
 pub type ImeHandler = Box<dyn Fn(&ImeEvent) -> EventResult>;
 
+/// Type alias for event filter callbacks.
+///
+/// Runs before any handler on the view. Return [`FilterResult::Consume`]
+/// to prevent the handler from firing.
+pub type EventFilterHandler = Box<dyn for<'a> Fn(&Event<'a>) -> FilterResult>;
+
 /// Event handlers for interactive views.
 ///
 /// Handlers return [`EventResult`] to control propagation and capture.
@@ -253,6 +259,14 @@ pub struct EventHandlers {
     /// IME events include [`ImeEvent::Enabled`], [`ImeEvent::Preedit`],
     /// [`ImeEvent::Commit`], and [`ImeEvent::Disabled`].
     pub on_ime: Option<ImeHandler>,
+
+    // Event filter
+    /// Optional filter that runs before any handler on this view.
+    ///
+    /// If it returns [`FilterResult::Consume`], the corresponding handler
+    /// is skipped entirely. Useful for intercepting events before built-in
+    /// widget handlers process them (e.g., modifier+scroll → zoom).
+    pub event_filter: Option<EventFilterHandler>,
 }
 
 
@@ -274,6 +288,7 @@ impl std::fmt::Debug for EventHandlers {
             .field("on_key_down", &self.on_key_down.as_ref().map(|_| "..."))
             .field("on_key_up", &self.on_key_up.as_ref().map(|_| "..."))
             .field("on_ime", &self.on_ime.as_ref().map(|_| "..."))
+            .field("event_filter", &self.event_filter.as_ref().map(|_| "..."))
             .finish()
     }
 }
@@ -1479,6 +1494,35 @@ impl View {
         handler: F,
     ) -> Self {
         self.ensure_handlers().on_magnify = Some(Box::new(handler));
+        self
+    }
+
+    /// Registers an event filter that runs before any handler on this view.
+    ///
+    /// The filter receives every event dispatched to this view. If it returns
+    /// [`FilterResult::Consume`], the corresponding handler is skipped entirely.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Intercept Cmd+scroll for zoom, let other scroll events through
+    /// View::new()
+    ///     .event_filter(|event| {
+    ///         if let Event::Scroll(e) = event {
+    ///             if e.modifiers.meta {
+    ///                 return FilterResult::Consume;
+    ///             }
+    ///         }
+    ///         FilterResult::Pass
+    ///     })
+    ///     .on_scroll(|e| { /* only fires for non-Cmd scroll */ })
+    /// ```
+    #[inline]
+    pub fn event_filter<F: for<'a> Fn(&Event<'a>) -> FilterResult + 'static>(
+        mut self,
+        filter: F,
+    ) -> Self {
+        self.ensure_handlers().event_filter = Some(Box::new(filter));
         self
     }
 

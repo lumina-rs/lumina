@@ -559,6 +559,34 @@ impl Modifiers {
     }
 }
 
+/// Result of an event filter check.
+///
+/// Returned by [`View::event_filter`] callbacks to decide whether the event
+/// should reach the view's normal handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FilterResult {
+    /// Allow the event through to the handler.
+    #[default]
+    Pass,
+    /// Consume the event, skipping the handler entirely.
+    Consume,
+}
+
+/// Unified event reference for event filter callbacks.
+///
+/// Wraps all input event types so that a single filter closure can inspect
+/// any event before it reaches the handler.
+pub enum Event<'a> {
+    /// A pointer event (click, down, up, move, enter, leave, etc.).
+    Pointer(&'a PointerEvent, PointerEventKind),
+    /// A scroll wheel or trackpad scroll event.
+    Scroll(&'a ScrollEvent),
+    /// A keyboard event.
+    Key(&'a KeyEvent),
+    /// A trackpad pinch/magnify gesture event.
+    Magnify(&'a MagnifyEvent),
+}
+
 /// The kind of pointer event for dispatch purposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerEventKind {
@@ -568,6 +596,16 @@ pub enum PointerEventKind {
     Up,
     /// Pointer moved.
     Move,
+    /// Click (pointer down + up on same view).
+    Click,
+    /// Double-click.
+    DoubleClick,
+    /// Right-click / context menu.
+    ContextMenu,
+    /// Pointer entered view bounds.
+    Enter,
+    /// Pointer left view bounds.
+    Leave,
 }
 
 #[cfg(test)]
@@ -865,5 +903,99 @@ mod tests {
         let e = MagnifyEvent::new(0.0, 0.0, 0.1, GesturePhase::Started)
             .with_modifiers(Modifiers::meta());
         assert!(e.modifiers.meta);
+    }
+
+    // FilterResult tests
+
+    #[test]
+    fn filter_result_default_is_pass() {
+        assert_eq!(FilterResult::default(), FilterResult::Pass);
+    }
+
+    #[test]
+    fn filter_result_values_distinct() {
+        assert_ne!(FilterResult::Pass, FilterResult::Consume);
+    }
+
+    // Event enum tests
+
+    #[test]
+    fn event_wraps_scroll() {
+        let scroll = ScrollEvent {
+            x: 10.0,
+            y: 20.0,
+            delta_x: 0.0,
+            delta_y: 5.0,
+            precise: false,
+            phase: ScrollPhase::Unknown,
+            modifiers: Modifiers::default(),
+        };
+        let event = Event::Scroll(&scroll);
+        match event {
+            Event::Scroll(e) => assert_eq!(e.delta_y, 5.0),
+            _ => panic!("Expected Event::Scroll"),
+        }
+    }
+
+    #[test]
+    fn event_wraps_pointer_with_kind() {
+        let pe = PointerEvent::new(50.0, 60.0);
+        let event = Event::Pointer(&pe, PointerEventKind::Click);
+        match event {
+            Event::Pointer(e, kind) => {
+                assert_eq!(e.x, 50.0);
+                assert_eq!(kind, PointerEventKind::Click);
+            }
+            _ => panic!("Expected Event::Pointer"),
+        }
+    }
+
+    #[test]
+    fn event_wraps_key() {
+        let ke = KeyEvent::down(Key::A, Modifiers::default());
+        let event = Event::Key(&ke);
+        match event {
+            Event::Key(e) => {
+                if let KeyEvent::Down { key, .. } = e {
+                    assert_eq!(*key, Key::A);
+                } else {
+                    panic!("Expected KeyEvent::Down");
+                }
+            }
+            _ => panic!("Expected Event::Key"),
+        }
+    }
+
+    #[test]
+    fn event_wraps_magnify() {
+        let me = MagnifyEvent::new(100.0, 200.0, 0.5, GesturePhase::Started);
+        let event = Event::Magnify(&me);
+        match event {
+            Event::Magnify(e) => assert!((e.delta - 0.5).abs() < f32::EPSILON),
+            _ => panic!("Expected Event::Magnify"),
+        }
+    }
+
+    // PointerEventKind extended variants
+
+    #[test]
+    fn pointer_event_kind_all_variants_distinct() {
+        let kinds = [
+            PointerEventKind::Down,
+            PointerEventKind::Up,
+            PointerEventKind::Move,
+            PointerEventKind::Click,
+            PointerEventKind::DoubleClick,
+            PointerEventKind::ContextMenu,
+            PointerEventKind::Enter,
+            PointerEventKind::Leave,
+        ];
+        for (i, a) in kinds.iter().enumerate() {
+            for (j, b) in kinds.iter().enumerate() {
+                if i != j {
+                    assert_ne!(a, b, "Variants at index {i} and {j} should differ");
+                }
+            }
+        }
     }
 }
