@@ -1,0 +1,304 @@
+//! Integration tests for scroll container content layer caching.
+//!
+//! Verifies that the RTT cache correctly handles the full lifecycle:
+//! - Cache miss (first render): full scene → RTT render → blit → correct output
+//! - Cache hit (subsequent frames): subtree skipped → cached RTT re-acquired → blit → same output
+//! - Cache invalidation (rebuild): rebuild_counter changes → full re-render
+//!
+//! These tests exercise the exact code path that caused the "flickering pink" bug
+//! where cache-hit frames left the surface uncleared because:
+//! 1. No quads were generated (subtree skipped) → no render pass → no surface clear
+//! 2. scroll_keys was derived only from quad groups, missing cached containers
+//! 3. Pool indices became stale after reset() without re-acquisition
+
+use lumina::api::{Color, Overflow, View};
+use lumina::layout::{InteractionContext, ViewTree};
+use lumina::testing::CompositorTestHarness;
+
+/// Build a view tree that mimics lumina-ui's default scrollable layout:
+/// a scroll viewport wrapping content with a solid background.
+fn scrollable_app_tree() -> View {
+    // Inner content: solid background covering full viewport
+    let content = View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .background(Color::srgb(0.2, 0.3, 0.4))
+        });
+
+    // Scroll content wrapper (like lumina-ui's app-scroll-content)
+    let scroll_content = View::new()
+        .key("app-scroll-content")
+        .with_style(|s| {
+            let mut s = s.width_percent(100.0);
+            s.min_height = lumina::api::Dimension::Percent(100.0);
+            s.flex_shrink = 0.0;
+            s
+        })
+        .child(content);
+
+    // Scroll viewport (like lumina-ui's app-scroll-viewport)
+    View::new()
+        .key("app-scroll-viewport")
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .overflow(Overflow::Scroll)
+        })
+        .child(scroll_content)
+}
+
+const W: u32 = 200;
+const H: u32 = 150;
+const CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.1,
+    g: 0.1,
+    b: 0.1,
+    a: 1.0,
+};
+
+/// Cache miss → cache hit: both frames must produce identical pixel output.
+///
+/// This is the exact scenario that caused the "flickering pink" bug.
+/// Frame 1 renders correctly (cache miss, full scene). Frame 2 skips the
+/// scroll container subtree (cache hit). Both frames must look the same.
+#[test]
+#[ignore = "requires GPU backend"]
+fn cache_hit_frame_matches_cache_miss_frame() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
+        .expect("Failed to create harness");
+
+    let ui = scrollable_app_tree();
+    let mut tree = ViewTree::new(ui).expect("tree");
+    tree.compute_layout(W as f32, H as f32).unwrap();
+
+    let state = InteractionContext::new();
+    let rebuild_counter = 1u64;
+
+    // Frame 1: cache miss — full scene generated
+    let empty_cache = std::collections::HashSet::new();
+    let scene1 = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+
+    assert!(
+        !scene1.quad_groups.is_empty(),
+        "Cache-miss frame should produce quad groups"
+    );
+    assert!(
+        scene1.quad_groups.iter().any(|g| g.scroll_container_key.is_some()),
+        "Should have scroll container quads"
+    );
+
+    let pixels1 = harness
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            rebuild_counter,
+            &scene1.scroll_containers,
+        )
+        .expect("Frame 1 render failed");
+
+    // Frame 2: cache hit — subtree skipped, compositor blits cached RTT
+    let valid_cache: std::collections::HashSet<String> =
+        scene1.scroll_containers.iter().map(|sc| sc.key.clone()).collect();
+    let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);
+
+    assert!(
+        scene2.quad_groups.iter().all(|g| g.scroll_container_key.is_none()),
+        "Cache-hit frame should have no scroll container quads (subtree skipped)"
+    );
+    assert!(
+        !scene2.scroll_containers.is_empty(),
+        "scroll_containers should still be populated even when subtree is skipped"
+    );
+
+    let pixels2 = harness
+        .render_clipped_groups_cached(
+            &scene2.quad_groups,
+            CLEAR,
+            rebuild_counter,
+            &scene2.scroll_containers,
+        )
+        .expect("Frame 2 render failed");
+
+    // Both frames must produce the same pixels
+    assert_eq!(
+        pixels1.len(),
+        pixels2.len(),
+        "Pixel buffer size mismatch between frames"
+    );
+
+    let max_diff = pixels1
+        .iter()
+        .zip(pixels2.iter())
+        .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+
+    assert!(
+        max_diff <= 1,
+        "Cache-hit frame differs from cache-miss frame: max channel diff = {max_diff}. \
+         This likely means the surface wasn't cleared or the cached RTT wasn't blitted."
+    );
+}
+
+/// Surface must be cleared even when all content is in scroll containers.
+///
+/// On cache-hit frames where no main-tree quads exist, the surface clear
+/// must still happen. Otherwise the swapchain buffer shows undefined content.
+#[test]
+#[ignore = "requires GPU backend"]
+fn surface_cleared_when_all_content_in_scroll_container() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
+        .expect("Failed to create harness");
+
+    // Render with NO quads at all but a valid clear color.
+    // This simulates the cache-hit case where all content was in scroll containers
+    // and the subtree was fully skipped, AND no cached RTT is available to blit.
+    let pixels = harness
+        .render_clipped_groups_cached(&[], CLEAR, 1, &[])
+        .expect("Empty render failed");
+
+    // Check a pixel in the center — should be the clear color, not garbage
+    let stride = W as usize * 4;
+    let center_y = H as usize / 2;
+    let center_x = W as usize / 2;
+    let offset = center_y * stride + center_x * 4;
+
+    let b = pixels[offset];
+    let g = pixels[offset + 1];
+    let r = pixels[offset + 2];
+    let a = pixels[offset + 3];
+
+    // Clear color is (0.1, 0.1, 0.1, 1.0) in linear → ~sRGB (0.35, 0.35, 0.35)
+    // Allow generous tolerance for gamma conversion differences
+    assert!(
+        r > 20 && r < 120 && g > 20 && g < 120 && b > 20 && b < 120 && a > 200,
+        "Center pixel should be close to clear color, got RGBA=({r}, {g}, {b}, {a}). \
+         If pink/magenta, the surface was not cleared."
+    );
+}
+
+/// Cache invalidation: changing rebuild_counter forces a full re-render.
+#[test]
+#[ignore = "requires GPU backend"]
+fn cache_invalidated_on_rebuild_counter_change() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
+        .expect("Failed to create harness");
+
+    let ui = scrollable_app_tree();
+    let mut tree = ViewTree::new(ui).expect("tree");
+    tree.compute_layout(W as f32, H as f32).unwrap();
+
+    let state = InteractionContext::new();
+
+    // Frame 1: rebuild_counter = 1, cache miss
+    let scene1 = tree.generate_clipped_scene_with_cache(
+        &state,
+        0.0,
+        &std::collections::HashSet::new(),
+    );
+
+    let pixels1 = harness
+        .render_clipped_groups_cached(&scene1.quad_groups, CLEAR, 1, &scene1.scroll_containers)
+        .expect("Frame 1 failed");
+
+    // Frame 2: rebuild_counter = 2 (simulating a rebuild).
+    // Cache entries have rendered_at_rebuild = 1, so they're stale.
+    // The compositor should treat this as a cache miss and re-render.
+    let scene2 = tree.generate_clipped_scene_with_cache(
+        &state,
+        0.0,
+        &std::collections::HashSet::new(), // no valid cache at rebuild 2
+    );
+
+    let pixels2 = harness
+        .render_clipped_groups_cached(&scene2.quad_groups, CLEAR, 2, &scene2.scroll_containers)
+        .expect("Frame 2 failed");
+
+    // Both should produce identical output (same tree, same state)
+    let max_diff = pixels1
+        .iter()
+        .zip(pixels2.iter())
+        .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+
+    assert!(
+        max_diff <= 1,
+        "Rebuild should produce identical output: max channel diff = {max_diff}"
+    );
+}
+
+/// Three consecutive frames: miss → hit → hit.
+///
+/// Tests the pool lifecycle across multiple cache-hit frames.
+/// Each frame must re-acquire the texture from the pool.
+#[test]
+#[ignore = "requires GPU backend"]
+fn three_frame_cache_lifecycle() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
+        .expect("Failed to create harness");
+
+    let ui = scrollable_app_tree();
+    let mut tree = ViewTree::new(ui).expect("tree");
+    tree.compute_layout(W as f32, H as f32).unwrap();
+
+    let state = InteractionContext::new();
+    let rebuild_counter = 1u64;
+
+    // Frame 1: cache miss
+    let scene1 = tree.generate_clipped_scene_with_cache(
+        &state,
+        0.0,
+        &std::collections::HashSet::new(),
+    );
+    let pixels1 = harness
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            rebuild_counter,
+            &scene1.scroll_containers,
+        )
+        .expect("Frame 1 failed");
+
+    // Build valid cache set from scene1
+    let valid_cache: std::collections::HashSet<String> =
+        scene1.scroll_containers.iter().map(|sc| sc.key.clone()).collect();
+
+    // Frame 2: cache hit
+    let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);
+    let pixels2 = harness
+        .render_clipped_groups_cached(
+            &scene2.quad_groups,
+            CLEAR,
+            rebuild_counter,
+            &scene2.scroll_containers,
+        )
+        .expect("Frame 2 failed");
+
+    // Frame 3: cache hit again (tests that re-acquire works across multiple hits)
+    let scene3 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);
+    let pixels3 = harness
+        .render_clipped_groups_cached(
+            &scene3.quad_groups,
+            CLEAR,
+            rebuild_counter,
+            &scene3.scroll_containers,
+        )
+        .expect("Frame 3 failed");
+
+    // All three frames must match
+    for (frame_num, pixels) in [(2, &pixels2), (3, &pixels3)] {
+        let max_diff = pixels1
+            .iter()
+            .zip(pixels.iter())
+            .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+
+        assert!(
+            max_diff <= 1,
+            "Frame {frame_num} differs from frame 1: max channel diff = {max_diff}"
+        );
+    }
+}

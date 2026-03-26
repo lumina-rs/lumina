@@ -45,3 +45,6 @@ mod rtt;
 
 #[path = "features/clipped_overlay_z_order.rs"]
 mod clipped_overlay_z_order;
+
+#[path = "features/content_layer_cache.rs"]
+mod content_layer_cache;

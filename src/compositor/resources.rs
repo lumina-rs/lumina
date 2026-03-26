@@ -242,7 +242,20 @@ impl ViewTreeTargetPool {
     }
 
     /// Gets the full target info for an active target.
+    ///
+    /// # Panics
+    /// Panics if `index` is out of bounds. Pool indices become invalid after
+    /// [`reset()`](Self::reset) — callers must re-acquire via
+    /// [`acquire`](Self::acquire) or [`acquire_exact`](Self::acquire_exact)
+    /// each frame.
     pub fn get(&self, index: usize) -> &ViewTreeTarget {
+        debug_assert!(
+            index < self.active.len(),
+            "ViewTreeTargetPool::get({index}) out of bounds: only {} active targets. \
+             Pool indices are invalidated by reset() at end of frame — \
+             re-acquire the texture each frame.",
+            self.active.len(),
+        );
         &self.active[index]
     }
 

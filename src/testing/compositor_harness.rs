@@ -389,6 +389,50 @@ impl CompositorTestHarness {
         Ok(self.read_pixels())
     }
 
+    /// Renders clipped quad groups with content layer caching enabled.
+    ///
+    /// Unlike [`render_clipped_groups`](Self::render_clipped_groups), this passes
+    /// a real `rebuild_counter` and `scroll_containers` so the compositor's
+    /// content layer cache is exercised. Use this for multi-frame tests that
+    /// verify cache-hit and cache-miss behavior.
+    pub fn render_clipped_groups_cached(
+        &mut self,
+        groups: &[crate::layout::ClippedQuadGroup],
+        clear_color: wgpu::Color,
+        rebuild_counter: u64,
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
+    ) -> Result<Vec<u8>, CompositorHarnessError> {
+        let device = self.ctx.device();
+        let queue = self.ctx.queue();
+        let render_target = self.ctx.render_target();
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Compositor Cached Clipped Groups Test Encoder"),
+        });
+
+        let clear = crate::api::Color::linear(
+            clear_color.r as f32,
+            clear_color.g as f32,
+            clear_color.b as f32,
+            clear_color.a as f32,
+        );
+
+        self.compositor.render_clipped_quads(
+            &mut encoder,
+            &render_target.view,
+            groups,
+            Some(clear),
+            0.0,
+            None,
+            rebuild_counter,
+            scroll_containers,
+        )?;
+
+        queue.submit(std::iter::once(encoder.finish()));
+
+        Ok(self.read_pixels())
+    }
+
     /// Renders clipped quad groups and compares to golden.
     pub fn render_clipped_groups_and_compare(
         &mut self,
