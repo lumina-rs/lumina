@@ -1125,6 +1125,7 @@ impl HeadlessContext {
             0.0,
             Some(&self.textures),
             0, // headless: no caching (rebuild_counter always 0 = always miss)
+            &[], // headless: no scroll container caching
         )?;
 
         self.queue.submit(std::iter::once(encoder.finish()));

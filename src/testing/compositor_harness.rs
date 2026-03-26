@@ -381,6 +381,7 @@ impl CompositorTestHarness {
             0.0,
             None,
             0, // test harness: no caching
+            &[], // test harness: no scroll container caching
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));

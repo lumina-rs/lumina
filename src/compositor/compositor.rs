@@ -2784,6 +2784,7 @@ impl Compositor {
         time: f32,
         textures: Option<&crate::backend::textures::TextureManager>,
         rebuild_counter: u64,
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len()).entered();
         use crate::api::{Quad, Style};
@@ -3272,13 +3273,18 @@ impl Compositor {
         // EXECUTE: Interleaved quad passes and text draw calls
         // =====================================================================
 
-        // Collect scroll container keys that need RTT rendering
-        let scroll_keys: Vec<String> = group_ranges
-            .iter()
-            .filter_map(|gr| gr.scroll_container_key.clone())
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
+        // Collect scroll container keys from quad groups (freshly generated containers)
+        // AND from the content layer cache (containers whose subtrees were skipped).
+        // Both sets need RTT handling: fresh ones need rendering, cached ones need
+        // their pool textures re-acquired for blitting.
+        let scroll_keys: Vec<String> = {
+            let mut keys: std::collections::HashSet<String> = group_ranges
+                .iter()
+                .filter_map(|gr| gr.scroll_container_key.clone())
+                .collect();
+            keys.extend(self.content_layer_cache.valid_keys(rebuild_counter));
+            keys.into_iter().collect()
+        };
 
         // Phase 0a: Render scroll container groups to RTT (cache population).
         // Acquire RTT targets first, then render each scroll container to its target.
@@ -3289,9 +3295,21 @@ impl Compositor {
                     && entry.rendered_at_rebuild == rebuild_counter);
 
             if !cache_valid {
+                // Fresh: acquire a new RTT for rendering
                 if let Some(resources) = self.resources.as_mut() {
                     if let Some(pool_idx) = resources.scroll_targets.acquire_exact(&device, width, height) {
                         scroll_rtt_targets.push((key.clone(), pool_idx));
+                    }
+                }
+            } else {
+                // Cached: re-acquire the texture from the pool so it's in `active`
+                // for the Phase 0c blit. The previous frame's reset() moved it to
+                // `available`, so pool_idx in the cache entry is stale.
+                if let Some(resources) = self.resources.as_mut() {
+                    if let Some(pool_idx) = resources.scroll_targets.acquire_exact(&device, width, height) {
+                        if let Some(entry) = self.content_layer_cache.get_mut(key) {
+                            entry.pool_index = Some(pool_idx);
+                        }
                     }
                 }
             }
@@ -3354,11 +3372,19 @@ impl Compositor {
                     if let Some(resources) = self.resources.as_ref() {
                         let rtt = resources.scroll_targets.get(pool_idx);
 
-                        // Find the clip_rect for this scroll container
+                        // Find the clip_rect for this scroll container.
+                        // Try quad groups first (freshly rendered), then fall back to
+                        // scroll_containers bounds (always available, even when the
+                        // subtree was skipped due to caching).
                         let clip_rect = group_ranges
                             .iter()
                             .find(|gr| gr.scroll_container_key.as_deref() == Some(key.as_str()))
-                            .and_then(|gr| gr.clip_rect);
+                            .and_then(|gr| gr.clip_rect)
+                            .or_else(|| {
+                                scroll_containers.iter()
+                                    .find(|sc| sc.key == *key)
+                                    .map(|sc| sc.bounds)
+                            });
 
                         if let Some([cx, cy, cw, ch]) = clip_rect {
                             let px = cx * scale;
@@ -3461,6 +3487,28 @@ impl Compositor {
         let has_non_stencil = group_ranges.iter().any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
         let has_stencil_groups = needs_stencil && group_ranges.iter().any(|g| filter(g) && g.has_stencil);
         let has_alpha_mask_groups = group_ranges.iter().any(|g| filter(g) && g.has_alpha_mask);
+
+        // If the load_op is Clear but no non-stencil groups will create a render
+        // pass, we still need to clear the surface. This happens when all content
+        // is in scroll containers (rendered to RTT and blitted later).
+        if !has_non_stencil && matches!(load_op, wgpu::LoadOp::Clear(_)) {
+            let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Surface Clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: load_op,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
 
         // --- Non-stencil groups (fast path) ---
         if has_non_stencil {
