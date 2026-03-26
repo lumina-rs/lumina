@@ -6,7 +6,7 @@
 //! `generate_clipped_positioned_text` are called separately.
 
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{Color, Quad, Shape, Style, View};
+use crate::api::{Color, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
 use crate::api::Overflow;
@@ -436,26 +436,13 @@ fn generate_clipped_scene_recursive(
         current_clip
     };
 
-    // Clip shape stack — explicit clip_shape takes priority, otherwise
-    // overflow:hidden + corner_radii implies a rounded rect clip.
-    let has_corner_radii = view.style.corner_radii.iter().any(|r| *r > 0.0);
+    // Clip shape stack
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = view.style.clip_shape {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
             shape: clip_shape.clone(),
-            bounds: [x, y, width, height],
-            corner_radii: view.style.corner_radii,
-            depth,
-        });
-        child_clip_shapes = shapes;
-        child_clip_shapes.as_slice()
-    } else if view.style.overflow.clips() && has_corner_radii {
-        let depth = (current_clip_shapes.len() as u8) + 1;
-        let mut shapes = current_clip_shapes.to_vec();
-        shapes.push(ClipRegion {
-            shape: Shape::RoundedRect,
             bounds: [x, y, width, height],
             corner_radii: view.style.corner_radii,
             depth,

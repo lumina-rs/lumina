@@ -3564,6 +3564,17 @@ impl Compositor {
                     continue;
                 }
 
+                tracing::debug!(
+                    stencil_start = gr.stencil_start,
+                    stencil_count = gr.stencil_count,
+                    content_start = gr.content_start,
+                    content_count = gr.content_count,
+                    clip_rect = ?gr.clip_rect,
+                    stencil_buf = ?(ds.width, ds.height),
+                    viewport = ?(width, height),
+                    "Stencil clip group rendering"
+                );
+
                 // Pass 1: Clear stencil and write clip shapes
                 {
                     let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -5414,32 +5425,10 @@ fn render_clipped_quad_groups_to_target(
     textures: Option<&crate::backend::textures::TextureManager>,
     filter: impl Fn(&ClippedGroupRange) -> bool,
 ) -> Result<(), CompositorError> {
-    let has_non_stencil = group_ranges.iter().any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
-    let has_stencil_groups = group_ranges.iter().any(|g| filter(g) && g.has_stencil && g.stencil_count > 0);
-    if !has_non_stencil && !has_stencil_groups {
+    let has_any = group_ranges.iter().any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
+    if !has_any {
         return Ok(());
     }
-
-    // Always clear, even if only stencil groups exist
-    if !has_non_stencil {
-        let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Scroll RTT Clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations { load: load_op, store: wgpu::StoreOp::Store },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    }
-
-    if !has_non_stencil {
-        // Skip straight to stencil section (below the non-stencil render pass)
-    } else {
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Lumina Content Layer RTT Pass"),
@@ -5494,108 +5483,6 @@ fn render_clipped_quad_groups_to_target(
             None,
             resources.sdf_pipeline.dummy_texture_bind_group(),
         );
-    }
-    drop(render_pass);
-
-    } // end if has_non_stencil
-
-    // --- Stencil-clipped groups within this scroll container ---
-    let has_stencil = group_ranges.iter().any(|g| filter(g) && g.has_stencil && g.stencil_count > 0);
-    if has_stencil {
-        if let (Some(stencil_write), Some(stencil_test), Some(ds)) = (
-            resources.sdf_stencil_write.as_ref(),
-            resources.sdf_stencil_test.as_ref(),
-            resources.clip_stencil_buffer.as_ref(),
-        ) {
-            for gr in group_ranges {
-                if !filter(gr) || !gr.has_stencil || gr.stencil_count == 0 {
-                    continue;
-                }
-
-                // Pass 1: Clear stencil and write clip shapes
-                {
-                    let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Scroll RTT Stencil Write"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-
-                    stencil_pass.set_pipeline(stencil_write.pipeline());
-                    stencil_pass.set_stencil_reference(stencil_write.stencil_reference());
-                    stencil_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                    stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    stencil_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
-                    stencil_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-
-                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
-                }
-
-                // Pass 2: Render content with stencil test
-                {
-                    let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Scroll RTT Stencil Test"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-
-                    if let Some([x, y, w, h]) = gr.clip_rect {
-                        let px = (x * scale) as u32;
-                        let py = (y * scale) as u32;
-                        let pw = (w * scale).ceil() as u32;
-                        let ph = (h * scale).ceil() as u32;
-
-                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                            content_pass.set_scissor_rect(cx, cy, cw, ch);
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        content_pass.set_scissor_rect(0, 0, width, height);
-                    }
-
-                    content_pass.set_pipeline(stencil_test.pipeline());
-                    content_pass.set_stencil_reference(stencil_test.stencil_reference());
-                    content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    content_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
-                    content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-
-                    crate::compositor::texture_batching::draw_textured_instances(
-                        &mut content_pass,
-                        scaled_quad_buffer,
-                        gr.content_start,
-                        gr.content_count,
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                    );
-                }
-            }
-        }
     }
 
     Ok(())
