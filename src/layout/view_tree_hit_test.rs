@@ -31,7 +31,8 @@ pub fn node_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
         (x, y)
     };
 
-    node_at_recursive(tree, tree.root(), 0.0, 0.0, test_x, test_y, 1.0)
+    // Root is always clipped to the viewport (no overflow above root)
+    node_at_recursive(tree, tree.root(), 0.0, 0.0, test_x, test_y, 1.0, true)
 }
 
 fn node_at_recursive(
@@ -42,6 +43,7 @@ fn node_at_recursive(
     target_x: f32,
     target_y: f32,
     accumulated_scale: f32,
+    parent_clips: bool,
 ) -> Option<ViewId> {
     let node = tree.get_node_for_view(view.id())?;
     let layout = tree.get_layout(node).ok()?;
@@ -52,7 +54,13 @@ fn node_at_recursive(
     let h = layout.size.height * accumulated_scale;
     let bounds = Rect::new(x, y, w, h);
 
-    if !bounds.contains(target_x, target_y) {
+    let inside_bounds = bounds.contains(target_x, target_y);
+
+    // When the parent clips (Overflow::Hidden/Scroll), children outside
+    // the parent's bounds are not interactive — early-exit.
+    // When the parent does NOT clip (Overflow::Visible), children can
+    // overflow and should still be checked even if outside this view's bounds.
+    if parent_clips && !inside_bounds {
         return None;
     }
 
@@ -69,11 +77,19 @@ fn node_at_recursive(
         (x, y)
     };
 
+    // Whether this view clips its children's hit regions
+    let clips_children = view.style.overflow.clips();
+
     // Check children first (depth-first, deepest match wins)
     for child in &view.children {
-        if let Some(child_id) = node_at_recursive(tree, child, child_x, child_y, target_x, target_y, child_scale) {
+        if let Some(child_id) = node_at_recursive(tree, child, child_x, child_y, target_x, target_y, child_scale, clips_children) {
             return Some(child_id);
         }
+    }
+
+    // This view itself is only hittable if the point is within its bounds
+    if !inside_bounds {
+        return None;
     }
 
     // Check if this view participates in hit testing
@@ -1205,5 +1221,188 @@ mod tests {
 
         // Click at y=125 (middle of btn at screen [100, 150])
         assert_eq!(interactive_view_at(&tree, 50.0, 125.0), Some(btn_id));
+    }
+
+    #[test]
+    fn scroll_offset_app_runner_structure() {
+        // Reproduces lumina-ui app runner's scroll container structure:
+        //   viewport (Overflow::Scroll, 600px tall)
+        //     └── content wrapper (flex_shrink=0, min_height=100%, scroll offset here)
+        //           └── children (10 × 100px = 1000px total)
+        //
+        // The scroll offset is on the content wrapper, NOT on the viewport.
+        let mut children = Vec::new();
+        let mut target_id = None;
+        for i in 0..10u8 {
+            let child = View::new()
+                .style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
+            if i == 8 {
+                target_id = Some(child.id());
+            }
+            children.push(child);
+        }
+        let target_id = target_id.unwrap();
+
+        let mut content_style = Style::new().width_percent(100.0).column();
+        content_style.min_height = crate::api::Dimension::Percent(100.0);
+        content_style.flex_shrink = 0.0;
+        let content = View::new()
+            .key("app-scroll-content")
+            .style(content_style)
+            .children(children);
+
+        let viewport = View::new()
+            .key("app-scroll-viewport")
+            .style(
+                Style::new()
+                    .width(400.0)
+                    .height(600.0)
+                    .overflow(crate::api::Overflow::Scroll),
+            )
+            .on_scroll(|_| EventResult::Consume)
+            .child(content);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(600.0))
+            .child(viewport);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 600.0).unwrap();
+
+        // Before scroll: child 8 at layout y=800 is beyond the 600px viewport
+        assert_ne!(node_at(&tree, 100.0, 450.0), Some(target_id));
+
+        // Scroll down 400px — offset applied to content wrapper
+        assert!(tree.set_scroll_offset_by_key("app-scroll-content", 0.0, -400.0));
+
+        // Child 8 at layout y=800, offset -400 → screen y=400
+        // Click at y=450 (middle of child's 400..500 range)
+        assert_eq!(
+            node_at(&tree, 100.0, 450.0),
+            Some(target_id),
+            "child 8 should be hittable at screen y=450 after scrolling down 400px"
+        );
+    }
+
+    #[test]
+    fn scroll_offset_app_runner_with_flex_grow_wrappers() {
+        // More realistic reproduction: content has flex_grow wrappers like
+        // the widgets_demo (outer → inner → card → actual content).
+        // Scroll offset is on the content wrapper, viewport has Overflow::Scroll.
+        let mut items = Vec::new();
+        let mut target_id = None;
+        static KEYS: [&str; 8] = ["i0","i1","i2","i3","i4","i5","i6","i7"];
+        for i in 0..8usize {
+            let item = View::new()
+                .key(KEYS[i])
+                .style(Style::new().width(200.0).height(80.0))
+                .on_click(|| {});
+            if i == 7 {
+                target_id = Some(item.id());
+            }
+            items.push(item);
+        }
+        let target_id = target_id.unwrap();
+
+        // Form controls: vstack of items with gaps (simulates the real layout)
+        let form_controls = View::new()
+            .style(Style::new().column().gap(16.0).width_percent(100.0))
+            .children(items);
+
+        // Content card: flex_grow=1, padding
+        let content_card = View::new()
+            .style(
+                Style::new()
+                    .column()
+                    .flex_grow(1.0)
+                    .padding(20.0)
+                    .width_percent(100.0),
+            )
+            .child(form_controls);
+
+        // Header + tab bar (fixed height)
+        let header = View::new()
+            .style(Style::new().width_percent(100.0).height(50.0));
+        let tab_bar = View::new()
+            .style(Style::new().width_percent(100.0).height(40.0));
+
+        // Inner column (max_width 720, flex_grow)
+        let inner = View::new()
+            .with_style(|s| {
+                let mut s = s.column().width_percent(100.0).flex_grow(1.0).gap(16.0);
+                s.max_width = crate::api::Dimension::Px(720.0);
+                s
+            })
+            .children(vec![header, tab_bar, content_card]);
+
+        // Outer container (center, flex_grow, padding)
+        let outer = View::new()
+            .style(
+                Style::new()
+                    .column()
+                    .align(crate::api::AlignItems::Center)
+                    .width_percent(100.0)
+                    .flex_grow(1.0)
+                    .padding(24.0),
+            )
+            .child(inner);
+
+        // Content wrapper (app-scroll-content)
+        let mut content_style = Style::new().width_percent(100.0);
+        content_style.min_height = crate::api::Dimension::Percent(100.0);
+        content_style.flex_shrink = 0.0;
+        let content_wrapper = View::new()
+            .key("app-scroll-content")
+            .style(content_style)
+            .child(outer);
+
+        // Viewport (app-scroll-viewport)
+        let viewport = View::new()
+            .key("app-scroll-viewport")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .height_percent(100.0)
+                    .overflow(crate::api::Overflow::Scroll),
+            )
+            .on_scroll(|_| EventResult::Consume)
+            .child(content_wrapper);
+
+        let mut tree = ViewTree::new(viewport).expect("tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        // The content wrapper may be only 600px (min_height) while items
+        // overflow to ~918px. This is valid — Overflow::Visible containers
+        // allow children to extend beyond bounds. Hit testing must still
+        // find overflowing children when scroll offset brings them into view.
+
+        // Item 7 at layout y=838 is beyond the 600px viewport before scroll
+        let target_bounds = get_bounds(&tree, target_id).unwrap();
+        assert!(
+            target_bounds.y > 600.0,
+            "item 7 at y={} should be below the 600px viewport before scrolling",
+            target_bounds.y
+        );
+
+        // Scroll to reveal item 7: put it at screen y≈300
+        let scroll_amount = target_bounds.y - 300.0;
+        assert!(tree.set_scroll_offset_by_key("app-scroll-content", 0.0, -scroll_amount));
+
+        // After scroll, item 7 should be hittable at screen y ≈ 300 + height/2
+        let screen_y = 300.0 + target_bounds.height / 2.0;
+        assert!(
+            screen_y > 0.0 && screen_y < 600.0,
+            "item 7 screen y ({}) should be within viewport after scroll",
+            screen_y
+        );
+
+        let hit = interactive_view_at(&tree, target_bounds.x + 10.0, screen_y);
+        assert_eq!(
+            hit,
+            Some(target_id),
+            "item 7 should be interactively hittable at screen y={} after scrolling {}px",
+            screen_y,
+            scroll_amount
+        );
     }
 }
