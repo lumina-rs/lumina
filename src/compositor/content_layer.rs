@@ -20,6 +20,7 @@
 /// Tracks cache validity, rendered scroll offset, and pool target index.
 /// Keyed by the scroll container's stable string key (survives ViewTree rebuilds).
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ContentLayerEntry {
     /// Index of the acquired texture in the content layer pool.
     /// `None` if no texture is currently allocated.
@@ -38,6 +39,7 @@ pub struct ContentLayerEntry {
 /// Default overscan as a fraction of viewport height (1.0 = one full viewport above and below).
 pub const DEFAULT_OVERSCAN_FACTOR: f32 = 1.0;
 
+#[allow(dead_code)]
 impl ContentLayerEntry {
     /// Creates a new content layer entry with no cached texture.
     pub fn new(viewport_width: f32, viewport_height: f32) -> Self {
@@ -104,15 +106,7 @@ impl ContentLayerEntry {
         let scroll_dy = scroll_offset.1 - (self.rendered_offset.1 - self.overscan);
         let scroll_dx = scroll_offset.0 - (self.rendered_offset.0 - self.overscan);
 
-        // Scale from logical pixels to UV (0-1) using texture physical dimensions
-        // The logical texture size is viewport + 2*overscan
-        let logical_w = self.texture_width();
-        let logical_h = self.texture_height();
-
-        let u_min = scroll_dx / logical_w * (logical_w / tex_w * logical_w).min(1.0);
-        let v_min = scroll_dy / logical_h * (logical_h / tex_h * logical_h).min(1.0);
-
-        // Simpler: map logical coordinates to texture UV directly
+        // Map logical coordinates to texture UV directly
         let u_min = (scroll_dx / tex_w).clamp(0.0, 1.0);
         let v_min = (scroll_dy / tex_h).clamp(0.0, 1.0);
         let u_max = ((scroll_dx + self.viewport.0) / tex_w).clamp(0.0, 1.0);
@@ -137,6 +131,7 @@ pub struct ContentLayerCache {
     entries: std::collections::HashMap<String, ContentLayerEntry>,
 }
 
+#[allow(dead_code)]
 impl ContentLayerCache {
     /// Creates a new empty cache.
     pub fn new() -> Self {

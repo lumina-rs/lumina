@@ -12,8 +12,7 @@ use super::interaction_state::InteractionContext;
 use crate::api::Overflow;
 
 use super::types::{
-    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, PositionedText, Rect, SceneOutput,
-    ScrollContainerInfo,
+    AlphaMaskRegion, ClipRegion, PositionedText, Rect, SceneOutput, ScrollContainerInfo,
 };
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
