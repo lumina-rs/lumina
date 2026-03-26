@@ -38,6 +38,9 @@ impl std::error::Error for BufferCapacityError {}
 // ============================================================================
 
 /// An offscreen render target for render-to-texture ViewTrees.
+///
+/// Typically managed by a [`ViewTreeTargetPool`] (for frame-local overlay RTTs)
+/// or owned directly via `Arc<ViewTreeTarget>` (for cached scroll container RTTs).
 pub struct ViewTreeTarget {
     /// The underlying texture.
     ///
@@ -53,9 +56,18 @@ pub struct ViewTreeTarget {
     pub height: u32,
 }
 
+impl std::fmt::Debug for ViewTreeTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewTreeTarget")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ViewTreeTarget {
     /// Creates a new render target with the given dimensions.
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ViewTree RTT Target"),
             size: wgpu::Extent3d {
@@ -206,9 +218,9 @@ impl ViewTreeTargetPool {
 
     /// Acquires a render target at the exact requested dimensions (no power-of-2 rounding).
     ///
-    /// Use this when the render target must match the viewport exactly — e.g., scroll
-    /// container content layers where the SDF shader's viewport uniform must agree with
-    /// the texture size to avoid NDC mapping mismatches.
+    /// Use this when the render target must match the viewport exactly — e.g., content
+    /// layers where the SDF shader's viewport uniform must agree with the texture size.
+    #[allow(dead_code)]
     pub fn acquire_exact(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
         if self.active.len() >= self.max_active {
             tracing::warn!(
@@ -243,19 +255,13 @@ impl ViewTreeTargetPool {
 
     /// Gets the full target info for an active target.
     ///
-    /// # Panics
-    /// Panics if `index` is out of bounds. Pool indices become invalid after
-    /// [`reset()`](Self::reset) — callers must re-acquire via
-    /// [`acquire`](Self::acquire) or [`acquire_exact`](Self::acquire_exact)
-    /// each frame.
+    /// Only valid for frame-local indices returned by [`acquire`](Self::acquire)
+    /// or [`acquire_exact`](Self::acquire_exact) in the current frame. Indices
+    /// become invalid after [`reset()`](Self::reset).
+    ///
+    /// For cross-frame caching, use `Arc<ViewTreeTarget>` directly instead of
+    /// pool indices — see [`ContentLayerEntry`](super::content_layer::ContentLayerEntry).
     pub fn get(&self, index: usize) -> &ViewTreeTarget {
-        debug_assert!(
-            index < self.active.len(),
-            "ViewTreeTargetPool::get({index}) out of bounds: only {} active targets. \
-             Pool indices are invalidated by reset() at end of frame — \
-             re-acquire the texture each frame.",
-            self.active.len(),
-        );
         &self.active[index]
     }
 
@@ -801,13 +807,6 @@ pub struct CompositorResources {
     /// with the transform applied. This avoids font atlas exhaustion
     /// during scale animations.
     pub view_tree_targets: ViewTreeTargetPool,
-
-    /// Dedicated pool for scroll container content layer RTTs.
-    ///
-    /// Separate from `view_tree_targets` because scroll containers have different
-    /// lifecycle (persistent) and sizing (always viewport-sized) than overlay RTTs.
-    /// Uses exact-size allocation to match the SDF shader's viewport uniform.
-    pub scroll_targets: ViewTreeTargetPool,
 }
 
 impl CompositorResources {

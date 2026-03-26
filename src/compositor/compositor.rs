@@ -520,7 +520,6 @@ impl Compositor {
                 feedback_view_a,
                 feedback_view_b,
                 view_tree_targets: ViewTreeTargetPool::new(surface_format),
-                scroll_targets: ViewTreeTargetPool::new(surface_format),
             })
         } else {
             None
@@ -653,7 +652,6 @@ impl Compositor {
                 feedback_view_a: None,
                 feedback_view_b: None,
                 view_tree_targets: ViewTreeTargetPool::new(format),
-                scroll_targets: ViewTreeTargetPool::new(format),
             });
         }
 
@@ -930,7 +928,6 @@ impl Compositor {
             feedback_view_a: None,
             feedback_view_b: None,
             view_tree_targets: ViewTreeTargetPool::new(format),
-            scroll_targets: ViewTreeTargetPool::new(format),
         };
 
         Ok(Self {
@@ -1224,7 +1221,6 @@ impl Compositor {
             feedback_view_a: None,
             feedback_view_b: None,
             view_tree_targets: ViewTreeTargetPool::new(surface_format),
-            scroll_targets: ViewTreeTargetPool::new(surface_format),
         });
 
         Ok(())
@@ -3286,46 +3282,38 @@ impl Compositor {
             keys.into_iter().collect()
         };
 
-        // Phase 0a: Render scroll container groups to RTT (cache population).
-        // Acquire RTT targets first, then render each scroll container to its target.
-        let mut scroll_rtt_targets: Vec<(String, usize)> = Vec::new();
+        // Phase 0a: Render scroll container content to RTT (cache miss only).
+        // Cache entries own their render target via Arc<ViewTreeTarget>, so
+        // cached containers need no pool interaction — their texture is already
+        // alive. Only fresh (uncached) containers need a new texture + render.
+        let surface_format = self.state.surface_format
+            .ok_or(CompositorError::NotInitialized)?;
+        let mut scroll_rtt_targets: Vec<(String, std::sync::Arc<crate::compositor::resources::ViewTreeTarget>)> = Vec::new();
         for key in &scroll_keys {
             let cache_valid = self.content_layer_cache.get(key)
-                .is_some_and(|entry| entry.pool_index.is_some()
+                .is_some_and(|entry| entry.target.is_some()
                     && entry.rendered_at_rebuild == rebuild_counter);
 
             if !cache_valid {
-                // Fresh: acquire a new RTT for rendering
-                if let Some(resources) = self.resources.as_mut() {
-                    if let Some(pool_idx) = resources.scroll_targets.acquire_exact(&device, width, height) {
-                        scroll_rtt_targets.push((key.clone(), pool_idx));
-                    }
-                }
-            } else {
-                // Cached: re-acquire the texture from the pool so it's in `active`
-                // for the Phase 0c blit. The previous frame's reset() moved it to
-                // `available`, so pool_idx in the cache entry is stale.
-                if let Some(resources) = self.resources.as_mut() {
-                    if let Some(pool_idx) = resources.scroll_targets.acquire_exact(&device, width, height) {
-                        if let Some(entry) = self.content_layer_cache.get_mut(key) {
-                            entry.pool_index = Some(pool_idx);
-                        }
-                    }
-                }
+                let target = std::sync::Arc::new(
+                    crate::compositor::resources::ViewTreeTarget::new(
+                        &device, surface_format, width, height,
+                    )
+                );
+                scroll_rtt_targets.push((key.clone(), target));
             }
+            // Cache hit: entry already owns Arc<ViewTreeTarget> — nothing to do
         }
 
-        // Render each scroll container to its RTT.
-        // Uses render_clipped_quad_groups_to_target (free function) to avoid &mut self conflicts.
-        for (key, pool_idx) in &scroll_rtt_targets {
+        // Render each fresh scroll container to its RTT.
+        for (key, target) in &scroll_rtt_targets {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let rtt = resources.scroll_targets.get(*pool_idx);
             let key_ref = key.clone();
 
             render_clipped_quad_groups_to_target(
                 resources,
                 &self.state.scaled_quad_buffer,
-                encoder, &rtt.view, &group_ranges,
+                encoder, &target.view, &group_ranges,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 frame_uniforms_offset,
                 width, height, scale, textures,
@@ -3337,24 +3325,19 @@ impl Compositor {
             {
                 if let Some((_, pg, sg, vg)) = scroll_text_phases.iter().find(|(k, _, _, _)| k == key) {
                     let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let rtt = resources.scroll_targets.get(*pool_idx);
-                    // Render plain + styled text to RTT.
-                    // Vibrant text requires backdrop capture (&mut self) and falls back
-                    // to rendering directly to screen after the blit.
                     render_text_groups_to_target(
-                        resources, &device, &queue, encoder, &rtt.view,
+                        resources, &device, &queue, encoder, &target.view,
                         pg, sg, self.state.text_buffer_capacity,
                         width, height, scale,
                     )?;
-                    // Vibrant text for this scroll container renders to screen after blit
-                    let _ = vg; // used below if needed
+                    let _ = vg;
                 }
             }
 
             let entry = self.content_layer_cache.get_or_create(
                 key, width as f32 / scale, height as f32 / scale,
             );
-            entry.pool_index = Some(*pool_idx);
+            entry.target = Some(std::sync::Arc::clone(target));
             entry.mark_rendered((0.0, 0.0), rebuild_counter);
         }
 
@@ -3365,13 +3348,13 @@ impl Compositor {
             |gr| gr.overlay_index.is_none() && gr.scroll_container_key.is_none(),
         )?;
 
-        // Phase 0c: Blit cached scroll container textures to screen.
+        // Phase 0c: Blit scroll container textures to screen.
+        // Cache entries own their target via Arc, so both fresh and cached
+        // containers have a live texture to blit from.
         for key in &scroll_keys {
             if let Some(entry) = self.content_layer_cache.get(key) {
-                if let Some(pool_idx) = entry.pool_index {
+                if let Some(ref rtt) = entry.target {
                     if let Some(resources) = self.resources.as_ref() {
-                        let rtt = resources.scroll_targets.get(pool_idx);
-
                         // Find the clip_rect for this scroll container.
                         // Try quad groups first (freshly rendered), then fall back to
                         // scroll_containers bounds (always available, even when the
@@ -3398,8 +3381,6 @@ impl Compositor {
                                 &crate::backend::pipelines::BlitPositionedParams {
                                     source: &rtt.view,
                                     target,
-                                    // source_rect is [u_offset, v_offset, u_extent, v_extent]:
-                                    // the blit shader computes uv = offset + quad_uv * extent
                                     source_rect: [
                                         px / rtt.width as f32,
                                         py / rtt.height as f32,
@@ -3450,11 +3431,9 @@ impl Compositor {
             }
         }
 
-        // Content layer cleanup: reset scroll RTT pool and evict stale cache entries
+        // Content layer cleanup: evict stale cache entries (their Arc<ViewTreeTarget>
+        // drops automatically, freeing GPU textures for removed scroll containers).
         if !scroll_keys.is_empty() {
-            if let Some(resources) = self.resources.as_mut() {
-                resources.scroll_targets.reset();
-            }
             self.content_layer_cache.evict_stale(self.frame_number, 60);
         }
 
@@ -3584,6 +3563,17 @@ impl Compositor {
                 if !filter(gr) || !gr.has_stencil || gr.stencil_count == 0 {
                     continue;
                 }
+
+                tracing::debug!(
+                    stencil_start = gr.stencil_start,
+                    stencil_count = gr.stencil_count,
+                    content_start = gr.content_start,
+                    content_count = gr.content_count,
+                    clip_rect = ?gr.clip_rect,
+                    stencil_buf = ?(ds.width, ds.height),
+                    viewport = ?(width, height),
+                    "Stencil clip group rendering"
+                );
 
                 // Pass 1: Clear stencil and write clip shapes
                 {

@@ -7,24 +7,30 @@
 //! # Architecture
 //!
 //! Each `Overflow::Scroll` container gets an independent content layer.
-//! Textures are pooled via [`super::resources::ViewTreeTargetPool`] with
-//! power-of-2 bucketing for reuse across different scroll containers.
+//! Cache entries own their render target via `Arc<ViewTreeTarget>`, so the
+//! GPU texture stays alive as long as the cache entry exists — no pool index
+//! bookkeeping or per-frame re-acquisition needed.
 //!
 //! Cache validity is determined by the ViewTree rebuild counter — all content
 //! changes flow through Signal-driven rebuilds that increment this counter.
 //! During active interaction (hover/pressed), the rebuild counter increments
 //! and the cache falls back to direct rendering via Phase 1+2.
 
+use std::sync::Arc;
+
+use super::resources::ViewTreeTarget;
+
 /// Metadata for a cached content layer associated with a scroll container.
 ///
-/// Tracks cache validity, rendered scroll offset, and pool target index.
+/// Tracks cache validity, rendered scroll offset, and owned render target.
 /// Keyed by the scroll container's stable string key (survives ViewTree rebuilds).
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct ContentLayerEntry {
-    /// Index of the acquired texture in the content layer pool.
-    /// `None` if no texture is currently allocated.
-    pub pool_index: Option<usize>,
+    /// The cached render target texture. `None` if not yet rendered.
+    /// Owned via `Arc` so the GPU texture stays alive as long as the cache
+    /// entry exists, independent of any pool lifecycle.
+    pub target: Option<Arc<ViewTreeTarget>>,
     /// Scroll offset (x, y) when the content layer was last rendered.
     pub rendered_offset: (f32, f32),
     /// ViewTree rebuild counter when the content layer was last rendered.
@@ -44,7 +50,7 @@ impl ContentLayerEntry {
     /// Creates a new content layer entry with no cached texture.
     pub fn new(viewport_width: f32, viewport_height: f32) -> Self {
         Self {
-            pool_index: None,
+            target: None,
             rendered_offset: (0.0, 0.0),
             rendered_at_rebuild: 0,
             viewport: (viewport_width, viewport_height),
@@ -70,7 +76,7 @@ impl ContentLayerEntry {
     /// 2. The ViewTree hasn't been rebuilt since last render
     /// 3. The scroll offset is within the overscan margin of what was rendered
     pub fn is_valid(&self, scroll_offset: (f32, f32), current_rebuild: u64) -> bool {
-        self.pool_index.is_some()
+        self.target.is_some()
             && self.rendered_at_rebuild == current_rebuild
             && (scroll_offset.0 - self.rendered_offset.0).abs() <= self.overscan
             && (scroll_offset.1 - self.rendered_offset.1).abs() <= self.overscan
@@ -85,7 +91,7 @@ impl ContentLayerEntry {
     /// Returns true if the scroll moved past the overscan margin and the
     /// cached texture can't serve the new position (needs edge strip or full re-render).
     pub fn needs_offset_rerender(&self, scroll_offset: (f32, f32)) -> bool {
-        self.pool_index.is_some()
+        self.target.is_some()
             && ((scroll_offset.0 - self.rendered_offset.0).abs() > self.overscan
                 || (scroll_offset.1 - self.rendered_offset.1).abs() > self.overscan)
     }
@@ -160,7 +166,7 @@ impl ContentLayerCache {
         self.entries
             .iter()
             .filter(|(_, entry)| {
-                entry.pool_index.is_some() && entry.rendered_at_rebuild == rebuild_counter
+                entry.target.is_some() && entry.rendered_at_rebuild == rebuild_counter
             })
             .map(|(key, _)| key.clone())
             .collect()
@@ -199,17 +205,37 @@ impl ContentLayerCache {
 mod tests {
     use super::*;
 
+    /// Creates a dummy target for unit tests. This uses a real wgpu device
+    /// via the headless backend so the Arc<ViewTreeTarget> is genuine.
+    fn dummy_target() -> Arc<ViewTreeTarget> {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        let config = HeadlessConfig::new(64, 64).force_software(true);
+        let ctx = pollster::block_on(HeadlessContext::new(config))
+            .expect("dummy GPU for content_layer tests");
+        Arc::new(ViewTreeTarget::new(
+            ctx.device(),
+            wgpu::TextureFormat::Bgra8Unorm,
+            64,
+            64,
+        ))
+    }
+
+    /// Sets a dummy target on the entry so `target.is_some()` checks pass.
+    fn with_target(entry: &mut ContentLayerEntry) {
+        entry.target = Some(dummy_target());
+    }
+
     #[test]
-    fn new_entry_has_no_pool_index() {
+    fn new_entry_has_no_target() {
         let entry = ContentLayerEntry::new(400.0, 300.0);
-        assert!(entry.pool_index.is_none());
+        assert!(entry.target.is_none());
         assert!(!entry.is_valid((0.0, 0.0), 0));
     }
 
     #[test]
     fn valid_after_render() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
-        entry.pool_index = Some(0);
+        with_target(&mut entry);
         entry.mark_rendered((0.0, 100.0), 5);
 
         // Same rebuild counter, same offset → valid
@@ -222,7 +248,7 @@ mod tests {
     #[test]
     fn invalid_after_rebuild() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
-        entry.pool_index = Some(0);
+        with_target(&mut entry);
         entry.mark_rendered((0.0, 100.0), 5);
 
         // Rebuild counter advanced → invalid
@@ -233,7 +259,7 @@ mod tests {
     #[test]
     fn invalid_when_scroll_past_overscan() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
-        entry.pool_index = Some(0);
+        with_target(&mut entry);
         entry.mark_rendered((0.0, 0.0), 5);
 
         // Scroll 400px — exceeds 300px overscan
@@ -255,7 +281,7 @@ mod tests {
         assert!(cache.is_empty());
 
         let entry = cache.get_or_create("scroller-1", 400.0, 300.0);
-        entry.pool_index = Some(0);
+        with_target(entry);
         entry.mark_rendered((0.0, 0.0), 1);
 
         assert_eq!(cache.len(), 1);
@@ -286,7 +312,7 @@ mod tests {
     #[test]
     fn source_uv_rect_centered() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
-        entry.pool_index = Some(0);
+        with_target(&mut entry);
         entry.mark_rendered((0.0, 100.0), 1);
 
         // Texture covers y=[100-300, 100+300+300] = [-200, 700], height=900

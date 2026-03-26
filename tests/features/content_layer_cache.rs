@@ -9,7 +9,9 @@
 //! where cache-hit frames left the surface uncleared because:
 //! 1. No quads were generated (subtree skipped) → no render pass → no surface clear
 //! 2. scroll_keys was derived only from quad groups, missing cached containers
-//! 3. Pool indices became stale after reset() without re-acquisition
+//!
+//! The fix uses Arc<ViewTreeTarget> ownership so cache entries hold their GPU
+//! texture directly — no pool indices, no per-frame re-acquisition, no stale refs.
 
 use lumina::api::{Color, Overflow, View};
 use lumina::layout::{InteractionContext, ViewTree};
