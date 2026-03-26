@@ -4,7 +4,7 @@
 //! extracted from view_tree.rs for maintainability. All functions take
 //! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
 
-use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Style, View};
+use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Shape, Style, View};
 
 use super::interaction_state::InteractionContext;
 use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
@@ -445,12 +445,29 @@ fn generate_clipped_quads_recursive(
     };
 
     // Build clip shape stack for children
+    //
+    // Explicit clip_shape takes priority. Otherwise, overflow:hidden with
+    // non-zero corner_radii implies a RoundedRect clip — matching CSS
+    // behavior where border-radius + overflow:hidden clips children to
+    // the rounded box.
+    let has_corner_radii = style.corner_radii.iter().any(|r| *r > 0.0);
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = style.clip_shape {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
             shape: clip_shape.clone(),
+            bounds: [x, y, width, height],
+            corner_radii: style.corner_radii,
+            depth,
+        });
+        child_clip_shapes = shapes;
+        child_clip_shapes.as_slice()
+    } else if style.overflow.clips() && has_corner_radii {
+        let depth = (current_clip_shapes.len() as u8) + 1;
+        let mut shapes = current_clip_shapes.to_vec();
+        shapes.push(ClipRegion {
+            shape: Shape::RoundedRect,
             bounds: [x, y, width, height],
             corner_radii: style.corner_radii,
             depth,
@@ -920,13 +937,25 @@ fn generate_animated_clipped_quads_recursive(
         current_clip
     };
 
-    // Build clip shape stack for children
+    // Build clip shape stack for children (same logic as the non-animated path)
+    let has_corner_radii_v = view.style.corner_radii.iter().any(|r| *r > 0.0);
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = view.style.clip_shape {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
             shape: clip_shape.clone(),
+            bounds: [x, y, width, height],
+            corner_radii: view.style.corner_radii,
+            depth,
+        });
+        child_clip_shapes = shapes;
+        child_clip_shapes.as_slice()
+    } else if view.style.overflow.clips() && has_corner_radii_v {
+        let depth = (current_clip_shapes.len() as u8) + 1;
+        let mut shapes = current_clip_shapes.to_vec();
+        shapes.push(ClipRegion {
+            shape: Shape::RoundedRect,
             bounds: [x, y, width, height],
             corner_radii: view.style.corner_radii,
             depth,
