@@ -129,7 +129,7 @@ wasm-bindgen-test = "0.3.56"
 # Linux platform dependencies (DRM/KMS, evdev input)
 [target.'cfg(target_os = "linux")'.dependencies]
 # Direct Rendering Manager - Safe Rust bindings (from Smithay)
-drm = { version = "0.14.1", optional = true }
+drm = { version = "0.15.0", optional = true }
 # DRM pixel format definitions
 drm-fourcc = { version = "2.2.0", optional = true }
 # Pure Rust evdev (input devices) - no C library required
