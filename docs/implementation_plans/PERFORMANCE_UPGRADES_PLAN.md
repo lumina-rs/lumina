@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** NOT STARTED
+> **Status:** Phase 3 complete (2026-03-27). Phases 1, 2, 4, 5 not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the four remaining architectural gaps: incremental layout, view recycling, tree view virtualization, and fine-grained dirty tracking.
 
@@ -249,7 +249,9 @@ for key in removed_keys {
 
 ---
 
-## Phase 3: Tree View Virtualization
+## Phase 3: Tree View Virtualization ✅ (2026-03-27)
+
+> **Implemented in lumina-ui** (`src/widgets/tree_view.rs`). Two-phase flatten (lightweight `FlatNode` metadata pass + visible-range View building). Opt-in via `.viewport_height()` / `.controller()` on `TreeView` builder. Non-virtualized path preserved for small embedded trees. Includes scrollbar support, tracing instrumentation, and `tree_demo` example (~840 nodes). 30 unit tests.
 
 **Problem:** `tree_view.rs` flattens all expanded nodes into a Vec and renders all of them. A file browser with 5,000 expanded nodes creates 5,000 Views, runs layout on all of them, and generates 5,000 quads — even though only ~30 are visible in the viewport.
 
@@ -553,11 +555,11 @@ Phase 2: View Recycling             [benefits from Phase 1 key tracking]
   ├── 2.3 Wire into list/table
   └── 2.4 Benchmark
 
-Phase 3: Tree View Virtualization   [independent — can parallelize with 1/2]
-  ├── 3.1 Scroll integration
-  ├── 3.2 Visible-range calculation
-  ├── 3.3 Absolute positioning
-  └── 3.4 Benchmark
+Phase 3: Tree View Virtualization   [DONE — 2026-03-27]
+  ├── 3.1 Scroll integration              ✅
+  ├── 3.2 Visible-range calculation        ✅
+  ├── 3.3 Absolute positioning             ✅
+  └── 3.4 Benchmark                        (deferred — no criterion harness yet)
 
 Phase 4: Scene Fragment Caching     [requires Phase 1 for style hashing]
   ├── 4.1 SceneCache structure
