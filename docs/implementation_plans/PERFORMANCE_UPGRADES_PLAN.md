@@ -559,7 +559,7 @@ Phase 3: Tree View Virtualization   [DONE — 2026-03-27]
   ├── 3.1 Scroll integration              ✅
   ├── 3.2 Visible-range calculation        ✅
   ├── 3.3 Absolute positioning             ✅
-  └── 3.4 Benchmark                        (deferred — no criterion harness yet)
+  └── 3.4 Benchmark                        ✅ (criterion 0.8, 28-73x speedup)
 
 Phase 4: Scene Fragment Caching     [requires Phase 1 for style hashing]
   ├── 4.1 SceneCache structure
