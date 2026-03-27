@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** NOT STARTED
+> **Status:** Phase 1 COMPLETE
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the four remaining architectural gaps: incremental layout, view recycling, tree view virtualization, and fine-grained dirty tracking.
 

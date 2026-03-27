@@ -1118,3 +1118,379 @@ fn style_hdr_content_with_exposure() {
     assert!(style.hdr_content);
     assert_eq!(style.exposure, 1.0);
 }
+
+// =============================================================================
+// layout_hash tests
+// =============================================================================
+
+#[test]
+fn layout_hash_identical_styles_produce_same_hash() {
+    let a = Style::new().width(100.0).height(50.0).padding(8.0);
+    let b = Style::new().width(100.0).height(50.0).padding(8.0);
+    assert_eq!(a.layout_hash(), b.layout_hash());
+}
+
+#[test]
+fn layout_hash_default_is_stable() {
+    let a = Style::new();
+    let b = Style::new();
+    assert_eq!(a.layout_hash(), b.layout_hash());
+}
+
+// --- Layout fields MUST change the hash ---
+
+#[test]
+fn layout_hash_width_changes_hash() {
+    let base = Style::new().width(100.0);
+    let modified = Style::new().width(200.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_height_changes_hash() {
+    let base = Style::new().height(100.0);
+    let modified = Style::new().height(200.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_min_width_changes_hash() {
+    let base = Style::new().min_width(50.0);
+    let modified = Style::new().min_width(60.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_min_height_changes_hash() {
+    let base = Style::new().min_height(50.0);
+    let modified = Style::new().min_height(60.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_max_width_changes_hash() {
+    let base = Style::new().max_width(500.0);
+    let modified = Style::new().max_width(600.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_max_height_changes_hash() {
+    let base = Style::new().max_height(500.0);
+    let modified = Style::new().max_height(600.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_flex_direction_changes_hash() {
+    let base = Style::new().flex_direction(crate::api::FlexDirection::Row);
+    let modified = Style::new().flex_direction(crate::api::FlexDirection::Column);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_justify_content_changes_hash() {
+    let base = Style::new().justify(crate::api::JustifyContent::Start);
+    let modified = Style::new().justify(crate::api::JustifyContent::Center);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_align_items_changes_hash() {
+    let base = Style::new().align(crate::api::AlignItems::Stretch);
+    let modified = Style::new().align(crate::api::AlignItems::Center);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_flex_grow_changes_hash() {
+    let mut base = Style::new();
+    base.flex_grow = 0.0;
+    let mut modified = Style::new();
+    modified.flex_grow = 1.0;
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_flex_shrink_changes_hash() {
+    let mut base = Style::new();
+    base.flex_shrink = 1.0;
+    let mut modified = Style::new();
+    modified.flex_shrink = 0.0;
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_gap_changes_hash() {
+    let base = Style::new().gap(0.0);
+    let modified = Style::new().gap(8.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_margin_changes_hash() {
+    let base = Style::new().margin(0.0);
+    let modified = Style::new().margin(10.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_padding_changes_hash() {
+    let base = Style::new().padding(0.0);
+    let modified = Style::new().padding(10.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_position_changes_hash() {
+    let base = Style::new().position(crate::api::Position::Relative);
+    let modified = Style::new().position(crate::api::Position::Absolute);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_inset_top_changes_hash() {
+    let base = Style::new().top(0.0);
+    let modified = Style::new().top(10.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_inset_left_changes_hash() {
+    let base = Style::new().left(0.0);
+    let modified = Style::new().left(10.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_overflow_changes_hash() {
+    let base = Style::new().overflow(crate::api::Overflow::Visible);
+    let modified = Style::new().overflow(crate::api::Overflow::Hidden);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_callout_deferred_shape_changes_hash() {
+    use crate::api::{CalloutConfig, Edge};
+    let base = Style::new();
+    let modified = Style::new()
+        .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_callout_edge_changes_hash() {
+    use crate::api::{CalloutConfig, Edge};
+    let a = Style::new()
+        .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
+    let b = Style::new()
+        .callout(CalloutConfig::new(Edge::Top).pointer_size(12.0, 8.0));
+    assert_ne!(a.layout_hash(), b.layout_hash());
+}
+
+#[test]
+fn layout_hash_callout_pointer_height_changes_hash() {
+    use crate::api::{CalloutConfig, Edge};
+    let a = Style::new()
+        .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
+    let b = Style::new()
+        .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 16.0));
+    assert_ne!(a.layout_hash(), b.layout_hash());
+}
+
+#[test]
+fn layout_hash_dimension_percent_changes_hash() {
+    let base = Style::new().width_percent(50.0);
+    let modified = Style::new().width_percent(75.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_dimension_type_changes_hash() {
+    let px = Style::new().width(100.0);
+    let pct = Style::new().width_percent(100.0);
+    assert_ne!(px.layout_hash(), pct.layout_hash());
+}
+
+// --- Visual-only fields MUST NOT change the hash ---
+
+#[test]
+fn layout_hash_background_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new().background(crate::api::Color::RED);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_corner_radii_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new().corner_radius(16.0);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_border_color_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new().border(1.0, crate::api::Color::RED);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_shadow_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new().shadow(8.0, crate::api::Color::BLACK, [2.0, 2.0]);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_opacity_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.opacity = 0.5;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_z_index_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new().z_index(10.0);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_rotation_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.rotation = std::f32::consts::PI;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_skew_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new().skew(0.3);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_translation_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.translation = [10.0, 20.0];
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_text_color_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.text_color = Some(crate::api::Color::WHITE);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_gradient_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new()
+        .gradient(crate::api::Color::RED, crate::api::Color::BLUE);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_texture_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.texture = crate::api::TextureId(5);
+    modified.texture_mix = 1.0;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_cursor_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new().cursor(crate::api::CursorStyle::Pointer);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_pointer_events_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.pointer_events = false;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_backdrop_blur_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.backdrop = true;
+    modified.backdrop_blur = 20.0;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_subtree_scale_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.subtree_scale = 2.0;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_distortion_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.distortion = 0.5;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_hdr_exposure_does_not_change_hash() {
+    let base = Style::new();
+    let modified = Style::new().hdr_content(true).exposure(2.0);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_clip_shape_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.clip_shape = Some(crate::api::Shape::Ellipse);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_outline_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.outline_width = 3.0;
+    modified.outline_color = crate::api::Color::BLUE;
+    modified.outline_offset = 2.0;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_ripple_reveal_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.ripple_color = Some(crate::api::Color::WHITE);
+    modified.reveal_color = Some(crate::api::Color::WHITE);
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_shape_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.shape = crate::api::Shape::Ellipse;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_inert_does_not_change_hash() {
+    let base = Style::new();
+    let mut modified = Style::new();
+    modified.inert = true;
+    assert_eq!(base.layout_hash(), modified.layout_hash());
+}

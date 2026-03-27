@@ -204,6 +204,26 @@ pub enum Dimension {
     Percent(f32),
 }
 
+impl Dimension {
+    /// Feeds this dimension's layout-relevant data into the given hasher.
+    ///
+    /// Uses `f32::to_bits()` for deterministic hashing of floating-point values.
+    pub fn layout_hash(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        match self {
+            Dimension::Auto => 0u8.hash(hasher),
+            Dimension::Px(px) => {
+                1u8.hash(hasher);
+                px.to_bits().hash(hasher);
+            }
+            Dimension::Percent(p) => {
+                2u8.hash(hasher);
+                p.to_bits().hash(hasher);
+            }
+        }
+    }
+}
+
 impl From<f32> for Dimension {
     /// Converts a float to a pixel dimension.
     ///
