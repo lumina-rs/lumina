@@ -348,19 +348,22 @@ impl ViewTree {
         Ok(())
     }
 
-    /// Snapshots user-keyed view-to-node mappings for reuse during rebuild.
+    /// Snapshots view-to-node mappings for reuse and cleanup during rebuild.
     ///
-    /// Only user-provided keys (not auto-keys starting with "__") participate
-    /// in structural reuse. Auto-keys are positionally unstable.
+    /// User-provided keys participate in structural reuse (the rebuild will
+    /// look them up in `old_key_to_node` and reuse the taffy node).
+    ///
+    /// Auto-keys (starting with "__") are also captured so their taffy nodes
+    /// can be cleaned up after the rebuild. Without this, auto-key nodes leak
+    /// on every `set_root()` call — harmless on 64-bit but causes a slotmap
+    /// capacity overflow on wasm32.
     ///
     /// Called by `set_root()` BEFORE `key_to_id` is cleared.
     fn snapshot_keyed_nodes(&mut self) {
         self.old_key_to_node.clear();
         for (key, view_id) in &self.key_to_id {
-            if !key.starts_with("__") {
-                if let Some(&node_id) = self.view_to_node.get(view_id) {
-                    self.old_key_to_node.insert(key.clone(), node_id);
-                }
+            if let Some(&node_id) = self.view_to_node.get(view_id) {
+                self.old_key_to_node.insert(key.clone(), node_id);
             }
         }
     }
@@ -370,10 +373,8 @@ impl ViewTree {
     fn snapshot_keyed_nodes_from_current(&mut self) {
         self.old_key_to_node.clear();
         for (key, view_id) in &self.key_to_id {
-            if !key.starts_with("__") {
-                if let Some(&node_id) = self.view_to_node.get(view_id) {
-                    self.old_key_to_node.insert(key.clone(), node_id);
-                }
+            if let Some(&node_id) = self.view_to_node.get(view_id) {
+                self.old_key_to_node.insert(key.clone(), node_id);
             }
         }
     }
