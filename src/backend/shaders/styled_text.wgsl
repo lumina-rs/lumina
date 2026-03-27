@@ -280,14 +280,23 @@ fn alpha_over(a_rgb: vec3<f32>, a_a: f32, b_rgb: vec3<f32>, b_a: f32) -> vec4<f3
     return vec4<f32>(out_rgb, out_a);
 }
 
-// Sample glyph alpha with bounds check - returns 0 if outside glyph region
+// Sample glyph alpha with bounds check - returns 0 if outside glyph region.
+// Always samples to satisfy WebGPU's uniform control flow requirement for textureSample.
 fn sample_alpha_at(uv: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
-    // Return 0 if outside original glyph bounds (prevents sampling adjacent glyphs in atlas)
-    if uv.x < uv_bounds.x || uv.x > uv_bounds.z ||
-       uv.y < uv_bounds.y || uv.y > uv_bounds.w {
-        return 0.0;
-    }
-    return textureSample(glyph_atlas, glyph_sampler, uv).r;
+    // Clamp to bounds so we never sample adjacent glyphs in the atlas
+    let clamped_uv = clamp(uv, uv_bounds.xy, uv_bounds.zw);
+
+    // Always sample (WebGPU requires textureSample in uniform control flow)
+    let alpha = textureSample(glyph_atlas, glyph_sampler, clamped_uv).r;
+
+    // Mask to zero if outside bounds
+    let epsilon = 0.0001;
+    let in_bounds = step(uv_bounds.x - epsilon, uv.x) *
+                    step(uv.x, uv_bounds.z + epsilon) *
+                    step(uv_bounds.y - epsilon, uv.y) *
+                    step(uv.y, uv_bounds.w + epsilon);
+
+    return alpha * in_bounds;
 }
 
 @fragment
