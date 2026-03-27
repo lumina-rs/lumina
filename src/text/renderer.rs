@@ -1,6 +1,6 @@
 //! Text rendering context with cosmic-text integration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
@@ -232,6 +232,10 @@ pub struct TextRenderer {
     current_frame: u64,
     /// Cache statistics.
     cache_stats: BufferCacheStats,
+    /// Font family names known to fontdb, built at init.  Used to detect
+    /// virtual/alias names (like macOS `.AppleSystemUIFont`) that fontdb can't
+    /// resolve, so we can fall back to `Family::SansSerif` instead.
+    known_families: HashSet<String>,
 }
 
 impl TextRenderer {
@@ -256,6 +260,12 @@ impl TextRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         let font_system = FontSystem::new();
 
+        let known_families: HashSet<String> = font_system
+            .db()
+            .faces()
+            .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
+            .collect();
+
         Self {
             font_system,
             swash_cache: SwashCache::new(),
@@ -263,6 +273,7 @@ impl TextRenderer {
             buffer_cache: HashMap::new(),
             current_frame: 0,
             cache_stats: BufferCacheStats::default(),
+            known_families,
         }
     }
 
@@ -358,7 +369,17 @@ impl TextRenderer {
         }
 
         let mut attrs = if let Some(family) = font_family {
-            Attrs::new().family(Family::Name(family))
+            // Check if fontdb knows this font family name. Virtual names like
+            // macOS's ".AppleSystemUIFont" aren't real PostScript families and
+            // won't match any face, causing cosmic-text to fall back to an
+            // arbitrary font (especially bad when bold is requested).  When the
+            // name isn't found, use SansSerif so cosmic-text resolves to the
+            // actual system sans-serif font, which has proper weight variants.
+            if self.known_families.contains(family) {
+                Attrs::new().family(Family::Name(family))
+            } else {
+                Attrs::new().family(Family::SansSerif)
+            }
         } else {
             Attrs::new()
         };
@@ -2938,5 +2959,85 @@ mod tests {
         let key_none = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0);
         let key_normal = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Normal), 0);
         assert_eq!(key_none, key_normal);
+    }
+
+    // =========================================================================
+    // Font Family Fallback Tests
+    // =========================================================================
+
+    #[test]
+    fn known_families_populated_at_init() {
+        let renderer = TextRenderer::new();
+        // fontdb should find at least one font family on any platform
+        assert!(
+            !renderer.known_families.is_empty(),
+            "known_families should contain at least one family from fontdb"
+        );
+    }
+
+    #[test]
+    fn known_families_does_not_contain_apple_virtual_name() {
+        let renderer = TextRenderer::new();
+        // .AppleSystemUIFont is a Core Text virtual name, not a real PostScript
+        // family — fontdb should never index it.
+        assert!(
+            !renderer.known_families.contains(".AppleSystemUIFont"),
+            ".AppleSystemUIFont is a virtual font name and should not appear in fontdb"
+        );
+    }
+
+    #[test]
+    fn unknown_family_with_bold_still_produces_buffer() {
+        let mut renderer = TextRenderer::new();
+        // Request a bogus family with bold weight — should not panic and
+        // should fall back to SansSerif rather than picking a random font.
+        let buffer = renderer.create_buffer_family_weight_style(
+            "Hello",
+            16.0,
+            20.0,
+            Some(".NonexistentFontFamily"),
+            Some(700), // Bold
+            None,
+        );
+        assert!((buffer.metrics().font_size - 16.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn unknown_family_bold_matches_unknown_family_normal_font() {
+        // When the family is unknown, both normal and bold should resolve to
+        // the same base font (SansSerif fallback) rather than bold picking an
+        // unrelated family.
+        let mut renderer = TextRenderer::new();
+        let buf_normal = renderer.create_buffer_family_weight_style(
+            "Test",
+            14.0,
+            16.8,
+            Some(".FakeVirtualFont"),
+            None, // Normal
+            None,
+        );
+        let buf_bold = renderer.create_buffer_family_weight_style(
+            "Test",
+            14.0,
+            16.8,
+            Some(".FakeVirtualFont"),
+            Some(700), // Bold
+            None,
+        );
+        let (w_normal, h_normal) = renderer.measure(&buf_normal);
+        let (w_bold, h_bold) = renderer.measure(&buf_bold);
+        // Heights should be identical (same font family, same size).
+        assert!(
+            (h_normal - h_bold).abs() < 1.0,
+            "Normal height {h_normal} and bold height {h_bold} should match \
+             (same font family fallback)"
+        );
+        // Widths may differ slightly (bold glyphs are wider) but should be
+        // in the same ballpark — not wildly different as with a wrong family.
+        assert!(
+            (w_normal - w_bold).abs() < w_normal * 0.5,
+            "Normal width {w_normal} and bold width {w_bold} should be similar \
+             (same font family, not a different family)"
+        );
     }
 }
