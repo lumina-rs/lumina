@@ -317,14 +317,17 @@ impl ViewTree {
     /// existing Taffy layout nodes instead of creating new ones. This avoids
     /// allocation churn and preserves Taffy's internal layout cache.
     fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
-        // Phase 1: old_key_to_node is already populated by set_root() or empty for new trees
+        // Phase 1: Capture ALL old NodeIds for orphan cleanup.
+        // old_key_to_node (populated by set_root) handles user-key reuse.
+        // old_all_nodes catches everything else (auto-keys, unkeyed root).
+        let old_all_nodes: HashSet<NodeId> = self.view_to_node.values().copied().collect();
         self.view_to_node.clear();
         self.key_to_id.clear();
 
         // Phase 2: Auto-key assignment (unchanged)
         Self::assign_auto_keys(&mut self.root, &mut String::new());
 
-        // Phase 3: Build with reuse
+        // Phase 3: Build with reuse (user-keyed nodes reuse old taffy nodes)
         let root_node = build_node_recursive_with_reuse(
             &self.root,
             &mut self.layout,
@@ -333,10 +336,35 @@ impl ViewTree {
             Overflow::Visible, // Root has no parent
         )?;
         self.root_node = Some(root_node);
+        self.old_key_to_node.clear();
 
-        // Phase 4: Cleanup orphaned nodes
-        for (_, orphaned_node) in self.old_key_to_node.drain() {
-            let _ = self.layout.remove_node(orphaned_node);
+        // Phase 4: Remove orphaned taffy nodes.
+        //
+        // Any node that existed before the rebuild but isn't in the new
+        // view_to_node map is dead. Must remove in parent-first order
+        // because taffy's remove() accesses children to clear their parent
+        // references — if a child was already removed, that panics.
+        {
+            let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
+            let mut orphans: Vec<NodeId> =
+                old_all_nodes.into_iter().filter(|n| !live.contains(n)).collect();
+
+            while !orphans.is_empty() {
+                let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
+                let mut deferred = Vec::new();
+                for node in orphans {
+                    let parent_is_orphan = self
+                        .layout
+                        .parent(node)
+                        .is_some_and(|p| orphan_set.contains(&p));
+                    if parent_is_orphan {
+                        deferred.push(node);
+                    } else {
+                        let _ = self.layout.remove_node(node);
+                    }
+                }
+                orphans = deferred;
+            }
         }
 
         // Phase 5: Populate key_to_id mapping
@@ -809,8 +837,9 @@ impl ViewTree {
     ///
     /// Uses keyed subtree reuse when user-provided keys are present.
     fn rebuild_layout_tree_with_text(&mut self) -> Result<(), LayoutError> {
-        // Phase 1: Snapshot old state for reuse (from the most recent build)
+        // Phase 1: Snapshot old state for reuse + capture all old NodeIds for cleanup
         self.snapshot_keyed_nodes_from_current();
+        let old_all_nodes: HashSet<NodeId> = self.view_to_node.values().copied().collect();
         self.view_to_node.clear();
         self.key_to_id.clear();
 
@@ -824,10 +853,30 @@ impl ViewTree {
             Overflow::Visible, // Root has no parent
         )?;
         self.root_node = Some(root_node);
+        self.old_key_to_node.clear();
 
-        // Phase 3: Cleanup orphaned nodes
-        for (_, orphaned_node) in self.old_key_to_node.drain() {
-            let _ = self.layout.remove_node(orphaned_node);
+        // Phase 3: Remove orphaned taffy nodes (parent-first order, see build_layout_tree)
+        {
+            let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
+            let mut orphans: Vec<NodeId> =
+                old_all_nodes.into_iter().filter(|n| !live.contains(n)).collect();
+
+            while !orphans.is_empty() {
+                let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
+                let mut deferred = Vec::new();
+                for node in orphans {
+                    let parent_is_orphan = self
+                        .layout
+                        .parent(node)
+                        .is_some_and(|p| orphan_set.contains(&p));
+                    if parent_is_orphan {
+                        deferred.push(node);
+                    } else {
+                        let _ = self.layout.remove_node(node);
+                    }
+                }
+                orphans = deferred;
+            }
         }
 
         // Phase 4: Populate key_to_id mapping

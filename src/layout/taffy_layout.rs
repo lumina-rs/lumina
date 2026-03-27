@@ -78,6 +78,16 @@ impl Layout {
         style: Style,
         children: &[NodeId],
     ) -> Result<NodeId, LayoutError> {
+        // Detach children from their old parents first.
+        // taffy's new_with_children sets the child's parent reference but
+        // does NOT remove the child from its old parent's children list.
+        // This leaves stale entries that cause panics if the old parent is
+        // later removed (remove() iterates children and accesses the slotmap).
+        for &child in children {
+            if let Some(old_parent) = self.taffy.parent(child) {
+                let _ = self.taffy.remove_child(old_parent, child);
+            }
+        }
         Ok(self.taffy.new_with_children(style, children)?)
     }
 
@@ -167,6 +177,11 @@ impl Layout {
             },
         )?;
         Ok(())
+    }
+
+    /// Returns the parent of a node, or `None` if it has no parent.
+    pub fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.taffy.parent(node)
     }
 
     /// Removes a node from the Taffy tree, freeing its memory.

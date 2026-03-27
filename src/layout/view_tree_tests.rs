@@ -4879,3 +4879,177 @@ fn generate_clipped_scene_matches_separate_walks() {
         );
     }
 }
+
+// =============================================================================
+// Auto-Key Node Cleanup Tests
+// =============================================================================
+
+/// Helper: builds a tree with N auto-keyed interactive children (no user keys).
+fn build_auto_keyed_tree(n: usize) -> View {
+    let mut root = View::new().style(Style::new().width(800.0).height(600.0));
+    for _ in 0..n {
+        root = root.child(
+            View::new()
+                .style(Style::new().width(50.0).height(50.0))
+                .on_click(|| {}), // triggers auto-key assignment
+        );
+    }
+    root
+}
+
+#[test]
+fn auto_key_nodes_cleaned_up_on_rebuild() {
+    let root = build_auto_keyed_tree(5);
+    let mut tree = ViewTree::new(root).expect("failed to create tree");
+    let count_after_first = tree.layout.total_node_count();
+    // root + 5 children = 6 nodes (auto-keys get __-prefixed keys)
+    assert_eq!(count_after_first, 6);
+
+    // Rebuild with same structure — node count must stay stable
+    let root2 = build_auto_keyed_tree(5);
+    tree.set_root(root2).unwrap();
+    let count_after_rebuild = tree.layout.total_node_count();
+    assert_eq!(
+        count_after_rebuild, count_after_first,
+        "Auto-key node count should stay stable across rebuilds, \
+         got {count_after_rebuild} (expected {count_after_first})"
+    );
+}
+
+#[test]
+fn auto_key_nodes_do_not_leak_over_many_rebuilds() {
+    let root = build_auto_keyed_tree(10);
+    let mut tree = ViewTree::new(root).expect("failed to create tree");
+    let baseline = tree.layout.total_node_count();
+
+    // 100 rebuilds with identical structure — count must never grow
+    for i in 0..100 {
+        let root = build_auto_keyed_tree(10);
+        tree.set_root(root).unwrap();
+        let count = tree.layout.total_node_count();
+        assert_eq!(
+            count, baseline,
+            "Node leak detected at rebuild {i}: {count} nodes (baseline {baseline})"
+        );
+    }
+}
+
+#[test]
+fn nested_auto_key_cleanup_does_not_panic() {
+    // Deep nesting: grandparent > parent > child, all auto-keyed.
+    // Tests that parent-first removal order works correctly.
+    let child = View::new()
+        .style(Style::new().width(20.0).height(20.0))
+        .on_click(|| {});
+    let parent = View::new()
+        .style(Style::new().width(40.0).height(40.0))
+        .on_click(|| {})
+        .child(child);
+    let grandparent = View::new()
+        .style(Style::new().width(60.0).height(60.0))
+        .on_click(|| {})
+        .child(parent);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(grandparent);
+    let mut tree = ViewTree::new(root).expect("failed to create tree");
+    let baseline = tree.layout.total_node_count();
+
+    // Rebuild 50 times — must not panic and count must be stable
+    for _ in 0..50 {
+        let child = View::new()
+            .style(Style::new().width(20.0).height(20.0))
+            .on_click(|| {});
+        let parent = View::new()
+            .style(Style::new().width(40.0).height(40.0))
+            .on_click(|| {})
+            .child(child);
+        let grandparent = View::new()
+            .style(Style::new().width(60.0).height(60.0))
+            .on_click(|| {})
+            .child(parent);
+        let root = View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(grandparent);
+        tree.set_root(root).unwrap();
+    }
+
+    assert_eq!(
+        tree.layout.total_node_count(),
+        baseline,
+        "Nested auto-key nodes must not leak"
+    );
+}
+
+#[test]
+fn mixed_user_key_reuse_and_auto_key_cleanup() {
+    // User-keyed parent with auto-keyed children.
+    // Parent should be reused, children should be cleaned up.
+    let child1 = View::new()
+        .style(Style::new().width(30.0).height(30.0))
+        .on_click(|| {});
+    let parent = View::new()
+        .key("stable-panel")
+        .style(Style::new().width(200.0).height(200.0))
+        .child(child1);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(parent);
+    let mut tree = ViewTree::new(root).expect("failed to create tree");
+    let baseline = tree.layout.total_node_count();
+
+    let panel_view_id = tree.id_for_key("stable-panel").unwrap();
+    let panel_node_id = tree.view_to_node_id(panel_view_id).unwrap();
+
+    // Rebuild: same user-keyed parent, different auto-keyed children
+    for _ in 0..50 {
+        let child = View::new()
+            .style(Style::new().width(30.0).height(30.0))
+            .on_click(|| {});
+        let parent = View::new()
+            .key("stable-panel")
+            .style(Style::new().width(200.0).height(200.0))
+            .child(child);
+        let root = View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(parent);
+        tree.set_root(root).unwrap();
+    }
+
+    // Panel should still reuse the same NodeId
+    let panel_view_id2 = tree.id_for_key("stable-panel").unwrap();
+    let panel_node_id2 = tree.view_to_node_id(panel_view_id2).unwrap();
+    assert_eq!(
+        panel_node_id, panel_node_id2,
+        "User-keyed node must be reused across rebuilds"
+    );
+
+    // Auto-key children must not leak
+    assert_eq!(
+        tree.layout.total_node_count(),
+        baseline,
+        "Auto-key children of reused parent must not leak"
+    );
+}
+
+#[test]
+fn auto_key_cleanup_with_changing_child_count() {
+    // Alternating between 3 and 7 children — tests cleanup when
+    // the orphan count varies between rebuilds.
+    let root = build_auto_keyed_tree(3);
+    let mut tree = ViewTree::new(root).expect("failed to create tree");
+
+    for i in 0..50 {
+        let n = if i % 2 == 0 { 7 } else { 3 };
+        let root = build_auto_keyed_tree(n);
+        tree.set_root(root).unwrap();
+        let expected = n + 1; // n children + root
+        assert_eq!(
+            tree.layout.total_node_count(),
+            expected,
+            "After rebuild {i} with {n} children: expected {expected} nodes, \
+             got {}",
+            tree.layout.total_node_count()
+        );
+    }
+}
