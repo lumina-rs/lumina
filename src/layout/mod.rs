@@ -497,6 +497,114 @@ mod tests {
         assert_eq!(child_group.clip_shapes[0].shape, Shape::Ellipse);
     }
 
+    #[test]
+    fn overflow_hidden_with_corner_radius_auto_promotes_to_stencil_clip() {
+        use crate::api::Shape;
+
+        let child = View::new().with_style(|mut s| {
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
+            s.width = 80.0.into();
+            s.height = 80.0.into();
+            s
+        });
+
+        // overflow:hidden + corner_radius, but NO explicit clip_shape
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.overflow = Overflow::Hidden;
+                s.corner_radii = [16.0; 4];
+                s
+            })
+            .children([child]);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let groups = tree.generate_clipped_quads();
+
+        // Child should get auto-promoted RoundedRect stencil clip
+        let stencil_group = groups.iter().find(|g| !g.clip_shapes.is_empty());
+        assert!(
+            stencil_group.is_some(),
+            "overflow:hidden + corner_radius should auto-promote to stencil clip"
+        );
+        let group = stencil_group.unwrap();
+        assert!(group.clip_rect.is_some());
+        assert_eq!(group.clip_shapes.len(), 1);
+        assert_eq!(group.clip_shapes[0].shape, Shape::RoundedRect);
+        assert_eq!(group.clip_shapes[0].corner_radii, [16.0; 4]);
+    }
+
+    #[test]
+    fn overflow_hidden_without_corner_radius_no_stencil() {
+        // overflow:hidden with zero corner radii should NOT produce stencil clips
+        let child = View::new().with_style(|mut s| {
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
+            s.width = 80.0.into();
+            s.height = 80.0.into();
+            s
+        });
+
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.overflow = Overflow::Hidden;
+                // corner_radii defaults to [0.0; 4]
+                s
+            })
+            .children([child]);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let groups = tree.generate_clipped_quads();
+
+        let stencil_groups: Vec<_> = groups.iter().filter(|g| !g.clip_shapes.is_empty()).collect();
+        assert!(
+            stencil_groups.is_empty(),
+            "overflow:hidden with zero corner radii should use scissor only, not stencil"
+        );
+    }
+
+    #[test]
+    fn explicit_clip_shape_takes_priority_over_auto_promote() {
+        use crate::api::Shape;
+
+        let child = View::new().with_style(|mut s| {
+            s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
+            s.width = 80.0.into();
+            s.height = 80.0.into();
+            s
+        });
+
+        // Has both corner_radius AND explicit clip_shape(Ellipse)
+        let parent = View::new()
+            .clip_shape(Shape::Ellipse)
+            .with_style(|mut s| {
+                s.background = Color::linear(0.0, 0.0, 1.0, 1.0);
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.overflow = Overflow::Hidden;
+                s.corner_radii = [16.0; 4];
+                s
+            })
+            .children([child]);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+
+        let groups = tree.generate_clipped_quads();
+
+        // Explicit Ellipse should win over auto-promoted RoundedRect
+        let stencil_group = groups.iter().find(|g| !g.clip_shapes.is_empty()).unwrap();
+        assert_eq!(stencil_group.clip_shapes[0].shape, Shape::Ellipse);
+    }
+
     // ==========================================================================
     // Z-Index Tests
     // ==========================================================================

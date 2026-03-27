@@ -6,7 +6,7 @@
 //! `generate_clipped_positioned_text` are called separately.
 
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{Color, Quad, Style, View};
+use crate::api::{Color, Quad, Shape, Style, View};
 
 use super::interaction_state::InteractionContext;
 use crate::api::Overflow;
@@ -436,9 +436,17 @@ fn generate_clipped_scene_recursive(
         current_clip
     };
 
-    // Clip shape stack
+    // Clip shape stack (auto-promote overflow:hidden + corner_radii to stencil clip)
+    let clip_shape_for_children = view.style.clip_shape.clone().or_else(|| {
+        if view.style.overflow.clips() && view.style.corner_radii.iter().any(|&r| r > 0.0) {
+            Some(Shape::RoundedRect)
+        } else {
+            None
+        }
+    });
+
     let child_clip_shapes: Vec<ClipRegion>;
-    let child_clip_shapes_ref = if let Some(ref clip_shape) = view.style.clip_shape {
+    let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {

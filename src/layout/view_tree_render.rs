@@ -4,7 +4,7 @@
 //! extracted from view_tree.rs for maintainability. All functions take
 //! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
 
-use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Style, View};
+use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Shape, Style, View};
 
 use super::interaction_state::InteractionContext;
 use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
@@ -444,9 +444,20 @@ fn generate_clipped_quads_recursive(
         current_clip
     };
 
-    // Build clip shape stack for children
+    // Build clip shape stack for children.
+    // If the view has an explicit clip_shape, use that. Otherwise, if overflow
+    // clips and corner radii are non-zero, auto-promote to RoundedRect stencil
+    // clipping (matching CSS overflow:hidden + border-radius behavior).
+    let clip_shape_for_children = style.clip_shape.clone().or_else(|| {
+        if style.overflow.clips() && style.corner_radii.iter().any(|&r| r > 0.0) {
+            Some(Shape::RoundedRect)
+        } else {
+            None
+        }
+    });
+
     let child_clip_shapes: Vec<ClipRegion>;
-    let child_clip_shapes_ref = if let Some(ref clip_shape) = style.clip_shape {
+    let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
@@ -920,9 +931,17 @@ fn generate_animated_clipped_quads_recursive(
         current_clip
     };
 
-    // Build clip shape stack for children
+    // Build clip shape stack for children (see first path for rationale).
+    let clip_shape_for_children = view.style.clip_shape.clone().or_else(|| {
+        if view.style.overflow.clips() && view.style.corner_radii.iter().any(|&r| r > 0.0) {
+            Some(Shape::RoundedRect)
+        } else {
+            None
+        }
+    });
+
     let child_clip_shapes: Vec<ClipRegion>;
-    let child_clip_shapes_ref = if let Some(ref clip_shape) = view.style.clip_shape {
+    let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {

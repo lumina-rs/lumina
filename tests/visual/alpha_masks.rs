@@ -26,6 +26,7 @@ fn masked_group(
         }),
         quads,
         overlay_index: None,
+        scroll_container_key: None,
     }
 }
 
@@ -184,6 +185,7 @@ fn golden_alpha_mask_mixed_groups() {
                 .color(Color::srgb(0.9, 0.9, 0.9))
                 .corner_radius(8.0)],
             overlay_index: None,
+            scroll_container_key: None,
         },
         // Masked foreground
         masked_group(

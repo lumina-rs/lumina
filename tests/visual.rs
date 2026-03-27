@@ -84,5 +84,8 @@ mod animations;
 #[path = "visual/alpha_masks.rs"]
 mod alpha_masks;
 
+#[path = "visual/overflow_clip.rs"]
+mod overflow_clip;
+
 #[path = "visual/sdf_compute.rs"]
 mod sdf_compute;
