@@ -1051,13 +1051,15 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
     quad: Quad,
     scroll_container_key: Option<String>,
 ) {
-    for group in groups.iter_mut() {
-        if group.clip_rect == clip_rect
-            && group.scroll_container_key == scroll_container_key
-            && clip_shapes_match(&group.clip_shapes, &clip_shapes)
-            && alpha_masks_match(&group.alpha_mask, &alpha_mask)
+    // Only check the last group — coalescing across clip-state boundaries
+    // would break z-sorted paint order between groups.
+    if let Some(last) = groups.last_mut() {
+        if last.clip_rect == clip_rect
+            && last.scroll_container_key == scroll_container_key
+            && clip_shapes_match(&last.clip_shapes, &clip_shapes)
+            && alpha_masks_match(&last.alpha_mask, &alpha_mask)
         {
-            group.quads.push(quad);
+            last.quads.push(quad);
             return;
         }
     }
@@ -1124,18 +1126,17 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
     let mut merged: Vec<ClippedQuadGroup> = Vec::new();
 
     for group in groups.into_iter() {
-        let mut found_idx = None;
-        for (idx, existing) in merged.iter().enumerate() {
-            if existing.clip_rect == group.clip_rect
-                && clip_shapes_match(&existing.clip_shapes, &group.clip_shapes)
-                && alpha_masks_match(&existing.alpha_mask, &group.alpha_mask)
-            {
-                found_idx = Some(idx);
-                break;
-            }
-        }
-        if let Some(idx) = found_idx {
-            merged[idx].quads.extend(group.quads);
+        // Only merge with the immediately preceding group — merging across
+        // clip-state boundaries would break z-sorted paint order.
+        let can_merge = if let Some(last) = merged.last() {
+            last.clip_rect == group.clip_rect
+                && clip_shapes_match(&last.clip_shapes, &group.clip_shapes)
+                && alpha_masks_match(&last.alpha_mask, &group.alpha_mask)
+        } else {
+            false
+        };
+        if can_merge {
+            merged.last_mut().unwrap().quads.extend(group.quads);
         } else {
             merged.push(group);
         }
@@ -1713,6 +1714,85 @@ mod tests {
         let merged = merge_clip_groups(groups);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].quads.len(), 2);
+    }
+
+    #[test]
+    fn merge_groups_preserves_non_adjacent_groups() {
+        // Groups A(no-clip), B(clipped), C(no-clip) must NOT merge A and C —
+        // doing so would break z-sorted paint order across group boundaries.
+        let groups = vec![
+            ClippedQuadGroup {
+                clip_rect: None,
+                clip_shapes: vec![],
+                alpha_mask: None,
+                quads: vec![Quad {
+                    position: [0.0, 0.0, 0.0],
+                    size: [100.0, 50.0],
+                    style: Style::new().background(Color::RED),
+                    render_layer: Default::default(),
+                }],
+                overlay_index: None,
+                scroll_container_key: None,
+            },
+            ClippedQuadGroup {
+                clip_rect: Some([0.0, 0.0, 50.0, 50.0]),
+                clip_shapes: vec![],
+                alpha_mask: None,
+                quads: vec![Quad {
+                    position: [10.0, 10.0, 0.0],
+                    size: [30.0, 30.0],
+                    style: Style::new().background(Color::GREEN),
+                    render_layer: Default::default(),
+                }],
+                overlay_index: None,
+                scroll_container_key: None,
+            },
+            ClippedQuadGroup {
+                clip_rect: None,
+                clip_shapes: vec![],
+                alpha_mask: None,
+                quads: vec![Quad {
+                    position: [20.0, 20.0, 0.0],
+                    size: [60.0, 60.0],
+                    style: Style::new().background(Color::BLUE),
+                    render_layer: Default::default(),
+                }],
+                overlay_index: None,
+                scroll_container_key: None,
+            },
+        ];
+        let merged = merge_clip_groups(groups);
+        assert_eq!(merged.len(), 3, "non-adjacent groups with same clip state must stay separate");
+    }
+
+    #[test]
+    fn add_quad_does_not_coalesce_across_clip_boundaries() {
+        // Simulates: quad1(no-clip), quad2(clipped), quad3(no-clip).
+        // quad3 must NOT merge into quad1's group.
+        let mut groups = Vec::new();
+        let quad1 = Quad {
+            position: [0.0, 0.0, 1.0],
+            size: [100.0, 50.0],
+            style: Style::new().background(Color::RED),
+            render_layer: Default::default(),
+        };
+        let quad2 = Quad {
+            position: [0.0, 0.0, 2.0],
+            size: [50.0, 50.0],
+            style: Style::new().background(Color::GREEN),
+            render_layer: Default::default(),
+        };
+        let quad3 = Quad {
+            position: [0.0, 0.0, 3.0],
+            size: [60.0, 60.0],
+            style: Style::new().background(Color::BLUE),
+            render_layer: Default::default(),
+        };
+        add_quad_to_group(&mut groups, None, vec![], None, quad1);
+        add_quad_to_group(&mut groups, Some([0.0, 0.0, 50.0, 50.0]), vec![], None, quad2);
+        add_quad_to_group(&mut groups, None, vec![], None, quad3);
+        assert_eq!(groups.len(), 3, "quad3 must not coalesce into quad1's group");
+        assert_eq!(groups[2].quads[0].position[2], 3.0);
     }
 
     // ======================================================================
