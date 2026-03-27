@@ -3341,6 +3341,17 @@ impl Compositor {
             entry.mark_rendered((0.0, 0.0), rebuild_counter);
         }
 
+        // Clear blit pipeline bind group cache after replacing RTT targets.
+        // The cache keys are raw memory addresses of wgpu::TextureView values.
+        // When a new Arc<ViewTreeTarget> is allocated at the same heap address
+        // as a previously freed target, the cache returns a stale bind group
+        // pointing to the old GPU texture, causing the blit to show old content.
+        if !scroll_rtt_targets.is_empty() {
+            if let Some(resources) = self.resources.as_ref() {
+                resources.blit_pipeline.clear_bind_group_cache();
+            }
+        }
+
         // Phase 0b: Render non-scroll main tree quads directly to screen.
         self.render_clipped_quad_groups(
             encoder, target, &group_ranges, load_op, frame_uniforms_offset,

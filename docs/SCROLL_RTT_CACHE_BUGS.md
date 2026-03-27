@@ -16,31 +16,15 @@ Three bugs exist in this system. Bug 1 has been fixed. Bugs 2 and 3 remain.
 
 **Fix:** Pass `rebuild_counter` to `evict_stale()` instead of `frame_number`.
 
-## Bug 2: Click state toggling (OPEN)
+## Bug 2: Click state toggling (FIXED)
 
-**Location:** Phase 0a-0c in `compositor.rs` (~lines 3273-3440)
+**Commit:** (see git log for fix commit)
 
-After a click that changes a Signal value (e.g., increment 72.0 -> 72.5), subsequent clicks cause the displayed value to toggle between two states instead of progressing. The toggle is between arbitrary state pairs, not always the same two values.
+**Root cause:** The blit pipeline's bind group cache (`blit.rs:312`) keys entries by the raw memory address of `wgpu::TextureView` values (`*const _ as usize`). Each cache miss in Phase 0a allocates a new `Arc<ViewTreeTarget>`, renders to it, and replaces the old target in the content layer cache (dropping it). On the next cache miss, the Rust allocator reuses the freed heap address for the new target. The bind group cache then returns a stale entry pointing to the old GPU texture (kept alive by wgpu's internal reference counting), causing the blit to show content from a previous frame.
 
-**Reproduction:**
-```bash
-cd <workspace>/lumina-ui
-cargo run --example number_input_demo
-# Click the up arrow on temperature multiple times
-# Expected: 72.0 -> 72.5 -> 73.0 -> 73.5
-# Actual: 72.0 -> 72.5 -> 72.0 -> 72.5 (or similar toggling)
-```
+**Why it toggles between exactly two states:** The allocation pattern alternates between two heap addresses. Target N is freed when Target N+2 is created, and Target N+2 reuses Target N's address. So even-numbered targets share one address and odd-numbered targets share another, creating a two-state toggle.
 
-**Does not occur** when `scrollable: false` in `lumina-ui/src/app.rs` (disables the scroll RTT path entirely). Also does not occur in lumina-builder (no scroll container).
-
-**Analysis:** Hit testing is layout-based and correct -- on_click handlers fire and Signal values change. The toggle is visual: the compositor appears to alternate between blitting two different RTT textures. Likely cause is that Phase 0a allocates a new `Arc<ViewTreeTarget>` on cache miss, but a reference to the previous target survives in the blit pipeline's command buffer or bind group, causing alternating frames to source from different textures.
-
-**Key code path:**
-1. Click -> Signal::set -> Effect -> pending_view -> needs_rebuild
-2. RedrawRequested -> set_root -> rebuild_counter++
-3. Phase 0a: cache invalid (rebuild_counter changed) -> new ViewTreeTarget allocated -> rendered -> mark_rendered
-4. Phase 0c: blit from cache entry's target
-5. Next frame: cache valid -> blit (should show same content, but toggles)
+**Fix:** Clear the blit pipeline's bind group cache after Phase 0a creates new scroll container RTTs. This forces Phase 0c to create fresh bind groups pointing to the correct GPU textures.
 
 ## Bug 3: Interaction state not reflected in cached RTT (OPEN)
 
