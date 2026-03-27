@@ -19,7 +19,7 @@ use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{
     build_node_recursive_with_reuse, build_node_with_text_recursive_with_reuse,
-    collect_text_info_with_keys_recursive,
+    collect_text_info_with_keys_recursive, DiffStats, PersistentNode,
 };
 use super::types::{
     ClippedQuadGroup, LayoutError, PositionedText, Rect, RenderTransform,
@@ -176,6 +176,13 @@ pub struct ViewTree {
     /// Survives across rebuilds — entries are validated against current text content.
     pub(super) text_measurement_cache: HashMap<Cow<'static, str>, CachedTextMeasurement>,
 
+    // === Incremental Layout ===
+    /// Persistent node state from the previous frame, keyed by user-provided keys.
+    /// Stores style hashes and child lists to skip unnecessary Taffy invalidation.
+    persistent_nodes: HashMap<Cow<'static, str>, PersistentNode>,
+    /// Stats from the most recent layout diff. Useful for debugging and testing.
+    last_diff_stats: DiffStats,
+
     // === Transient Pointer State (for click/drag detection) ===
     /// View where pointer was pressed (for click detection)
     pub(super) pointer_down_view: Option<ViewId>,
@@ -278,6 +285,9 @@ impl ViewTree {
             // Keyed subtree reuse
             old_key_to_node: HashMap::new(),
             text_measurement_cache: HashMap::new(),
+            // Incremental layout
+            persistent_nodes: HashMap::new(),
+            last_diff_stats: DiffStats::default(),
             // Transient pointer state
             pointer_down_view: None,
             pointer_down_time: now,
@@ -317,26 +327,44 @@ impl ViewTree {
     /// existing Taffy layout nodes instead of creating new ones. This avoids
     /// allocation churn and preserves Taffy's internal layout cache.
     fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
+        let _span = tracing::debug_span!("view_tree_diff").entered();
+
         // Phase 1: Capture ALL old NodeIds for orphan cleanup.
-        // old_key_to_node (populated by set_root) handles user-key reuse.
-        // old_all_nodes catches everything else (auto-keys, unkeyed root).
         let old_all_nodes: HashSet<NodeId> = self.view_to_node.values().copied().collect();
         self.view_to_node.clear();
         self.key_to_id.clear();
 
-        // Phase 2: Auto-key assignment (unchanged)
+        // Phase 2: Auto-key assignment
         Self::assign_auto_keys(&mut self.root, &mut String::new());
 
-        // Phase 3: Build with reuse (user-keyed nodes reuse old taffy nodes)
+        // Phase 3: Build with reuse + incremental layout
+        let old_persistent = std::mem::take(&mut self.persistent_nodes);
+        let mut new_persistent = HashMap::with_capacity(old_persistent.len());
+        let mut stats = DiffStats::default();
         let root_node = build_node_recursive_with_reuse(
             &self.root,
             &mut self.layout,
             &mut self.view_to_node,
             &mut self.old_key_to_node,
-            Overflow::Visible, // Root has no parent
+            &old_persistent,
+            &mut new_persistent,
+            &mut stats,
+            Overflow::Visible,
         )?;
         self.root_node = Some(root_node);
+        self.persistent_nodes = new_persistent;
         self.old_key_to_node.clear();
+        stats.nodes_removed = old_persistent.len().saturating_sub(self.persistent_nodes.len());
+
+        tracing::debug!(
+            created = stats.nodes_created,
+            removed = stats.nodes_removed,
+            style_updated = stats.styles_changed,
+            children_updated = stats.children_changed,
+            fully_reused = stats.fully_reused,
+            "layout diff complete"
+        );
+        self.last_diff_stats = stats;
 
         // Phase 4: Remove orphaned taffy nodes.
         //
@@ -541,6 +569,15 @@ impl ViewTree {
             .iter()
             .find(|(_, v)| **v == id)
             .map(|(k, _)| k.clone())
+    }
+
+    /// Returns the stats from the most recent layout diff.
+    ///
+    /// Useful for diagnosing performance: `fully_reused` indicates how many keyed
+    /// nodes avoided any Taffy calls, while `styles_changed` and `children_changed`
+    /// show how much work was necessary.
+    pub fn last_diff_stats(&self) -> &DiffStats {
+        &self.last_diff_stats
     }
 
     // ==========================================================================
@@ -837,23 +874,41 @@ impl ViewTree {
     ///
     /// Uses keyed subtree reuse when user-provided keys are present.
     fn rebuild_layout_tree_with_text(&mut self) -> Result<(), LayoutError> {
+        let _span = tracing::debug_span!("view_tree_diff_with_text").entered();
+
         // Phase 1: Snapshot old state for reuse + capture all old NodeIds for cleanup
         self.snapshot_keyed_nodes_from_current();
         let old_all_nodes: HashSet<NodeId> = self.view_to_node.values().copied().collect();
         self.view_to_node.clear();
         self.key_to_id.clear();
 
-        // Phase 2: Build with reuse + text measurements
+        // Phase 2: Build with reuse + text measurements + incremental layout
+        let old_persistent = std::mem::take(&mut self.persistent_nodes);
+        let mut new_persistent = HashMap::with_capacity(old_persistent.len());
+        let mut stats = DiffStats::default();
         let root_node = build_node_with_text_recursive_with_reuse(
             &self.root,
             &mut self.layout,
             &mut self.view_to_node,
             &self.text_measurements,
             &mut self.old_key_to_node,
-            Overflow::Visible, // Root has no parent
+            &old_persistent,
+            &mut new_persistent,
+            &mut stats,
+            Overflow::Visible,
         )?;
         self.root_node = Some(root_node);
+        self.persistent_nodes = new_persistent;
         self.old_key_to_node.clear();
+
+        tracing::debug!(
+            created = stats.nodes_created,
+            style_updated = stats.styles_changed,
+            children_updated = stats.children_changed,
+            fully_reused = stats.fully_reused,
+            "layout diff with text complete"
+        );
+        self.last_diff_stats = stats;
 
         // Phase 3: Remove orphaned taffy nodes (parent-first order, see build_layout_tree)
         {

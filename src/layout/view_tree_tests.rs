@@ -5053,3 +5053,458 @@ fn auto_key_cleanup_with_changing_child_count() {
         );
     }
 }
+
+// =============================================================================
+// Incremental Layout Tests
+// =============================================================================
+
+#[test]
+fn incremental_layout_identical_rebuild_preserves_layout() {
+    // Build tree with keyed children
+    let build_tree = || {
+        let children: Vec<View> = (0..10)
+            .map(|i| {
+                View::new()
+                    .key(format!("item-{i}"))
+                    .style(Style::new().width(100.0).height(30.0 + i as f32 * 5.0))
+            })
+            .collect();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0).column())
+            .children(children)
+    };
+
+    let mut tree = ViewTree::new(build_tree()).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Collect initial layout
+    let initial_bounds: Vec<_> = (0..10)
+        .map(|i| tree.view_by_key(&format!("item-{i}")).unwrap().1)
+        .collect();
+
+    // Rebuild with identical structure
+    tree.set_root(build_tree()).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Verify layout is identical
+    for i in 0..10 {
+        let bounds = tree.view_by_key(&format!("item-{i}")).unwrap().1;
+        assert_eq!(
+            bounds, initial_bounds[i],
+            "Layout mismatch for item-{i} after identical rebuild"
+        );
+    }
+}
+
+#[test]
+fn incremental_layout_persistent_nodes_populated() {
+    let child = View::new()
+        .key("panel")
+        .style(Style::new().width(200.0).height(100.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+
+    let tree = ViewTree::new(root).unwrap();
+
+    // After first build, persistent_nodes should contain the keyed node
+    assert!(
+        tree.persistent_nodes.contains_key("panel"),
+        "persistent_nodes should contain 'panel' after first build"
+    );
+}
+
+#[test]
+fn incremental_layout_style_hash_stable_across_identical_rebuild() {
+    let build = || {
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(
+                View::new()
+                    .key("child")
+                    .style(Style::new().width(100.0).padding(8.0)),
+            )
+    };
+
+    let mut tree = ViewTree::new(build()).unwrap();
+    let hash1 = tree.persistent_nodes.get("child").unwrap().style_hash;
+
+    tree.set_root(build()).unwrap();
+    let hash2 = tree.persistent_nodes.get("child").unwrap().style_hash;
+
+    assert_eq!(hash1, hash2, "Style hash should be stable for identical styles");
+}
+
+#[test]
+fn incremental_layout_style_hash_changes_on_layout_change() {
+    let child1 = View::new()
+        .key("child")
+        .style(Style::new().width(100.0).padding(8.0));
+    let root1 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child1);
+
+    let mut tree = ViewTree::new(root1).unwrap();
+    let hash1 = tree.persistent_nodes.get("child").unwrap().style_hash;
+
+    // Change padding (layout field) → hash should change
+    let child2 = View::new()
+        .key("child")
+        .style(Style::new().width(100.0).padding(16.0));
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child2);
+    tree.set_root(root2).unwrap();
+    let hash2 = tree.persistent_nodes.get("child").unwrap().style_hash;
+
+    assert_ne!(hash1, hash2, "Style hash should change when padding changes");
+}
+
+#[test]
+fn incremental_layout_visual_only_change_preserves_hash() {
+    let child1 = View::new()
+        .key("child")
+        .style(Style::new().width(100.0).background(crate::api::Color::RED));
+    let root1 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child1);
+
+    let mut tree = ViewTree::new(root1).unwrap();
+    let hash1 = tree.persistent_nodes.get("child").unwrap().style_hash;
+
+    // Change background (visual field) → hash should NOT change
+    let child2 = View::new()
+        .key("child")
+        .style(Style::new().width(100.0).background(crate::api::Color::BLUE));
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child2);
+    tree.set_root(root2).unwrap();
+    let hash2 = tree.persistent_nodes.get("child").unwrap().style_hash;
+
+    assert_eq!(
+        hash1, hash2,
+        "Style hash should NOT change when only background color changes"
+    );
+}
+
+#[test]
+fn incremental_layout_child_list_tracked() {
+    let children: Vec<View> = (0..3)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .style(Style::new().width(50.0).height(30.0))
+        })
+        .collect();
+    let root = View::new()
+        .key("parent")
+        .style(Style::new().width(800.0).height(600.0).column())
+        .children(children);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    let child_ids_1 = tree
+        .persistent_nodes
+        .get("parent")
+        .unwrap()
+        .child_node_ids
+        .clone();
+    assert_eq!(child_ids_1.len(), 3);
+
+    // Rebuild with same children → child list should be identical
+    let children2: Vec<View> = (0..3)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .style(Style::new().width(50.0).height(30.0))
+        })
+        .collect();
+    let root2 = View::new()
+        .key("parent")
+        .style(Style::new().width(800.0).height(600.0).column())
+        .children(children2);
+    tree.set_root(root2).unwrap();
+    let child_ids_2 = tree
+        .persistent_nodes
+        .get("parent")
+        .unwrap()
+        .child_node_ids
+        .clone();
+
+    assert_eq!(child_ids_1, child_ids_2, "Child NodeIds should be reused for identical keyed children");
+}
+
+#[test]
+fn incremental_layout_new_child_detected() {
+    let children: Vec<View> = (0..2)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .style(Style::new().width(50.0).height(30.0))
+        })
+        .collect();
+    let root = View::new()
+        .key("parent")
+        .style(Style::new().width(800.0).height(600.0))
+        .children(children);
+    let mut tree = ViewTree::new(root).unwrap();
+
+    let child_count_1 = tree
+        .persistent_nodes
+        .get("parent")
+        .unwrap()
+        .child_node_ids
+        .len();
+    assert_eq!(child_count_1, 2);
+
+    // Add a third child
+    let children2: Vec<View> = (0..3)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .style(Style::new().width(50.0).height(30.0))
+        })
+        .collect();
+    let root2 = View::new()
+        .key("parent")
+        .style(Style::new().width(800.0).height(600.0))
+        .children(children2);
+    tree.set_root(root2).unwrap();
+
+    let child_count_2 = tree
+        .persistent_nodes
+        .get("parent")
+        .unwrap()
+        .child_node_ids
+        .len();
+    assert_eq!(child_count_2, 3, "Should detect new child added");
+}
+
+#[test]
+fn incremental_layout_removed_key_cleaned_up() {
+    let child_a = View::new()
+        .key("a")
+        .style(Style::new().width(50.0).height(50.0));
+    let child_b = View::new()
+        .key("b")
+        .style(Style::new().width(60.0).height(60.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child_a)
+        .child(child_b);
+    let mut tree = ViewTree::new(root).unwrap();
+
+    assert!(tree.persistent_nodes.contains_key("a"));
+    assert!(tree.persistent_nodes.contains_key("b"));
+
+    // Remove "b"
+    let child_a2 = View::new()
+        .key("a")
+        .style(Style::new().width(50.0).height(50.0));
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child_a2);
+    tree.set_root(root2).unwrap();
+
+    assert!(tree.persistent_nodes.contains_key("a"), "'a' should still exist");
+    assert!(
+        !tree.persistent_nodes.contains_key("b"),
+        "'b' should be removed from persistent_nodes"
+    );
+}
+
+#[test]
+fn incremental_layout_correctness_with_structural_change() {
+    // Full rebuild: tree with children A, B, C
+    let build_full = |widths: &[f32]| {
+        let children: Vec<View> = widths
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| {
+                View::new()
+                    .key(format!("item-{i}"))
+                    .style(Style::new().width(w).height(40.0))
+            })
+            .collect();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0).column())
+            .children(children)
+    };
+
+    // Build initial tree
+    let mut tree = ViewTree::new(build_full(&[100.0, 200.0, 150.0])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Change one child's width and add a fourth child
+    tree.set_root(build_full(&[100.0, 300.0, 150.0, 80.0])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Build a completely fresh tree with the same spec (no incremental state)
+    let mut fresh = ViewTree::new(build_full(&[100.0, 300.0, 150.0, 80.0])).unwrap();
+    fresh.compute_layout(800.0, 600.0).unwrap();
+
+    // Compare all layouts — incremental must match fresh
+    for i in 0..4 {
+        let key = format!("item-{i}");
+        let inc_bounds = tree.view_by_key(&key).unwrap().1;
+        let fresh_bounds = fresh.view_by_key(&key).unwrap().1;
+        assert_eq!(
+            inc_bounds, fresh_bounds,
+            "Incremental layout for '{key}' must match fresh rebuild"
+        );
+    }
+}
+
+#[test]
+fn incremental_layout_node_count_stable() {
+    // Repeatedly rebuild with identical tree — node count should not grow
+    let build = || {
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(
+                View::new()
+                    .key("panel")
+                    .style(Style::new().width(200.0).height(100.0))
+                    .child(
+                        View::new()
+                            .key("inner")
+                            .style(Style::new().width(50.0).height(50.0)),
+                    ),
+            )
+    };
+
+    let mut tree = ViewTree::new(build()).unwrap();
+    let baseline = tree.layout.total_node_count();
+
+    for _ in 0..20 {
+        tree.set_root(build()).unwrap();
+        assert_eq!(
+            tree.layout.total_node_count(),
+            baseline,
+            "Node count must not grow on identical rebuilds"
+        );
+    }
+}
+
+#[test]
+fn incremental_layout_diff_stats_fully_reused_on_identical_rebuild() {
+    let build = || {
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(
+                View::new()
+                    .key("a")
+                    .style(Style::new().width(100.0).height(50.0)),
+            )
+            .child(
+                View::new()
+                    .key("b")
+                    .style(Style::new().width(200.0).height(60.0)),
+            )
+    };
+
+    let mut tree = ViewTree::new(build()).unwrap();
+    // First rebuild — persistent state now populated
+    tree.set_root(build()).unwrap();
+    // Second rebuild — should fully reuse since nothing changed
+    tree.set_root(build()).unwrap();
+
+    let stats = tree.last_diff_stats();
+    assert!(
+        stats.fully_reused >= 2,
+        "Expected at least 2 fully reused nodes, got {}",
+        stats.fully_reused
+    );
+    assert_eq!(
+        stats.styles_changed, 0,
+        "No styles should change on identical rebuild"
+    );
+    assert_eq!(
+        stats.children_changed, 0,
+        "No children should change on identical rebuild"
+    );
+}
+
+#[test]
+fn incremental_layout_diff_stats_detects_style_change() {
+    let build = |w: f32| {
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(
+                View::new()
+                    .key("panel")
+                    .style(Style::new().width(w).height(50.0)),
+            )
+    };
+
+    let mut tree = ViewTree::new(build(100.0)).unwrap();
+    tree.set_root(build(100.0)).unwrap(); // populate persistent state
+    tree.set_root(build(200.0)).unwrap(); // change width
+
+    let stats = tree.last_diff_stats();
+    assert!(
+        stats.styles_changed >= 1,
+        "Should detect style change, got {} styles_changed",
+        stats.styles_changed
+    );
+}
+
+#[test]
+fn incremental_layout_diff_stats_visual_change_fully_reuses() {
+    let build = |color: crate::api::Color| {
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(
+                View::new()
+                    .key("panel")
+                    .style(Style::new().width(100.0).height(50.0).background(color)),
+            )
+    };
+
+    let mut tree = ViewTree::new(build(crate::api::Color::RED)).unwrap();
+    tree.set_root(build(crate::api::Color::RED)).unwrap(); // populate persistent state
+    tree.set_root(build(crate::api::Color::BLUE)).unwrap(); // visual-only change
+
+    let stats = tree.last_diff_stats();
+    assert_eq!(
+        stats.styles_changed, 0,
+        "Visual-only change should NOT trigger style update"
+    );
+    assert!(
+        stats.fully_reused >= 1,
+        "Panel should be fully reused for visual-only change"
+    );
+}
+
+#[test]
+fn incremental_layout_diff_stats_detects_child_addition() {
+    let build = |n: usize| {
+        let children: Vec<View> = (0..n)
+            .map(|i| {
+                View::new()
+                    .key(format!("item-{i}"))
+                    .style(Style::new().width(50.0).height(30.0))
+            })
+            .collect();
+        View::new()
+            .key("parent")
+            .style(Style::new().width(800.0).height(600.0))
+            .children(children)
+    };
+
+    let mut tree = ViewTree::new(build(3)).unwrap();
+    tree.set_root(build(3)).unwrap(); // populate persistent state
+    tree.set_root(build(4)).unwrap(); // add a child
+
+    let stats = tree.last_diff_stats();
+    assert!(
+        stats.children_changed >= 1,
+        "Should detect child list change, got {} children_changed",
+        stats.children_changed
+    );
+    assert!(
+        stats.nodes_created >= 1,
+        "Should create at least 1 new node, got {} nodes_created",
+        stats.nodes_created
+    );
+}

@@ -2314,6 +2314,73 @@ impl Style {
             .copied()
             .fold(0.0_f32, f32::max)
     }
+
+    /// Computes a hash of only the layout-affecting fields.
+    ///
+    /// This hash captures exactly the fields that flow into `convert_style_to_taffy()`:
+    /// dimensions, flex properties, margin, padding, position, insets, overflow,
+    /// and deferred_shape (which affects padding via callout pointer).
+    ///
+    /// Visual-only fields (background, border colors, shadow, opacity, transforms,
+    /// textures, gradients, etc.) are deliberately excluded. A hover color change
+    /// should NOT trigger layout recalculation.
+    ///
+    /// Used by incremental layout to skip `set_style()` / `set_children()` on
+    /// Taffy nodes whose layout inputs haven't changed.
+    pub fn layout_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        use std::mem::discriminant;
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+
+        // Dimensions
+        self.width.layout_hash(&mut hasher);
+        self.height.layout_hash(&mut hasher);
+        self.min_width.layout_hash(&mut hasher);
+        self.min_height.layout_hash(&mut hasher);
+        self.max_width.layout_hash(&mut hasher);
+        self.max_height.layout_hash(&mut hasher);
+
+        // Flex properties
+        discriminant(&self.flex_direction).hash(&mut hasher);
+        discriminant(&self.justify_content).hash(&mut hasher);
+        discriminant(&self.align_items).hash(&mut hasher);
+        self.flex_grow.to_bits().hash(&mut hasher);
+        self.flex_shrink.to_bits().hash(&mut hasher);
+        self.gap.to_bits().hash(&mut hasher);
+
+        // Spacing
+        for &m in &self.margin {
+            m.to_bits().hash(&mut hasher);
+        }
+        for &p in &self.padding {
+            p.to_bits().hash(&mut hasher);
+        }
+
+        // Position + insets
+        discriminant(&self.position).hash(&mut hasher);
+        self.inset_top.layout_hash(&mut hasher);
+        self.inset_right.layout_hash(&mut hasher);
+        self.inset_bottom.layout_hash(&mut hasher);
+        self.inset_left.layout_hash(&mut hasher);
+
+        // Overflow (affects Taffy layout behavior)
+        discriminant(&self.overflow).hash(&mut hasher);
+
+        // Deferred shape — callout adds implicit padding
+        match &self.deferred_shape {
+            Some(DeferredShape::Callout(config)) => {
+                1u8.hash(&mut hasher);
+                discriminant(&config.edge).hash(&mut hasher);
+                config.pointer_height.to_bits().hash(&mut hasher);
+            }
+            None => {
+                0u8.hash(&mut hasher);
+            }
+        }
+
+        hasher.finish()
+    }
 }
 
 #[cfg(test)]
