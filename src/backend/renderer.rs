@@ -2311,8 +2311,16 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Query which scroll containers have valid content layer caches.
         // Their subtrees will be skipped during scene generation — the compositor
         // blits the cached RTT texture instead of re-rendering.
+        //
+        // When interaction animations are active (hover/pressed springs in motion),
+        // bypass the cache so the subtree is fully generated with current styles.
+        // Phase 0a in the compositor re-renders the RTT when fresh groups exist.
         let rebuild = tree.rebuild_counter();
-        let cached_keys = self.renderer.compositor.valid_content_layer_keys(rebuild);
+        let cached_keys = if self.renderer.interaction_state.is_animating() {
+            std::collections::HashSet::new()
+        } else {
+            self.renderer.compositor.valid_content_layer_keys(rebuild)
+        };
 
         // Generate scene (quads + text) in a single tree walk, skipping cached containers
         let scene = tree.generate_clipped_scene_with_cache(

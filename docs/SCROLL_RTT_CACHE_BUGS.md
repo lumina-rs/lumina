@@ -26,17 +26,19 @@ Three bugs exist in this system. Bug 1 has been fixed. Bugs 2 and 3 remain.
 
 **Fix:** Clear the blit pipeline's bind group cache after Phase 0a creates new scroll container RTTs. This forces Phase 0c to create fresh bind groups pointing to the correct GPU textures.
 
-## Bug 3: Interaction state not reflected in cached RTT (OPEN)
+## Bug 3: Interaction state not reflected in cached RTT (FIXED)
 
-**Location:** Scene generation skip in `view_tree_scene.rs` line 419, cache validity in `content_layer.rs`
+**Commit:** (see git log for fix commit)
 
-When the content layer cache is valid (no rebuild), the scene generation skips the scroll container subtree entirely. This means `compute_effective_style` (which applies hover/pressed/focused overrides from `InteractionContext`) never runs for cached content. Hover highlights, pressed states, and focus rings inside scroll containers do not update visually until something triggers a Signal-driven rebuild.
+**Root cause:** Cache validity only checked `rebuild_counter`. Interaction state changes (hover, pressed, focus) live in `InteractionContext` and do not increment `rebuild_counter` (only `set_root()` does that). The cache remained valid, the subtree was skipped, and the RTT showed stale interaction state.
 
-**Symptoms:** Moving the mouse over interactive elements inside a scroll container shows no hover effect. Cursor style changes (handled by the window system via hit testing) but the visual hover highlight doesn't appear.
+**Fix (two parts):**
 
-**Root cause:** Cache validity only checks `rebuild_counter`. Interaction state changes (hover, pressed, focus) live in `InteractionContext` and do not increment `rebuild_counter` (only `set_root()` does that). The cache remains valid, the subtree is skipped, and the RTT shows stale interaction state.
+1. **Scene generation** (`renderer.rs`): When `InteractionContext::is_animating()` returns true, pass empty `cached_keys` to scene generation so the scroll container subtree is fully traversed with current hover/pressed styles.
 
-**Note:** A previous attempt to fix this by adding `interaction_version` to `InteractionContext` and including it in cache validity caused Bug 2 to worsen, because `valid_content_layer_keys` (scene generation skip) and Phase 0a (RTT rendering decision) used different validity criteria, creating a mismatch where fresh groups were generated but the old RTT was blitted.
+2. **Phase 0a** (`compositor.rs`): Replace the `rebuild_counter`-based cache validity check with a check for fresh quad groups. If the scene generated fresh data for a scroll container (key appears in `group_ranges`), always re-render to the RTT. Reuse the existing `Arc<ViewTreeTarget>` texture to avoid GPU allocation churn during animations. When all springs settle, the subtree is skipped again and the cache kicks in.
+
+A previous attempt to fix this via `interaction_version` failed because the scene generation skip and Phase 0a rendering decision used different validity criteria. The new approach uses a single criterion (do fresh groups exist?) that is always consistent with the scene generation decision.
 
 ## Architectural Root Cause
 

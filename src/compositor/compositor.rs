@@ -3282,27 +3282,36 @@ impl Compositor {
             keys.into_iter().collect()
         };
 
-        // Phase 0a: Render scroll container content to RTT (cache miss only).
-        // Cache entries own their render target via Arc<ViewTreeTarget>, so
-        // cached containers need no pool interaction — their texture is already
-        // alive. Only fresh (uncached) containers need a new texture + render.
+        // Phase 0a: Render scroll container content to RTT when fresh groups exist.
+        //
+        // If the scene generated fresh quad groups for a scroll container (the key
+        // appears in group_ranges), those groups reflect the current interaction
+        // state and must be rendered to the RTT. If no fresh groups exist (the
+        // subtree was skipped because cached_keys contained the key), the existing
+        // cached RTT is used as-is.
+        //
+        // This replaces a rebuild_counter-only check, which missed interaction
+        // state changes (hover/pressed springs) that don't increment the counter.
         let surface_format = self.state.surface_format
             .ok_or(CompositorError::NotInitialized)?;
         let mut scroll_rtt_targets: Vec<(String, std::sync::Arc<crate::compositor::resources::ViewTreeTarget>)> = Vec::new();
         for key in &scroll_keys {
-            let cache_valid = self.content_layer_cache.get(key)
-                .is_some_and(|entry| entry.target.is_some()
-                    && entry.rendered_at_rebuild == rebuild_counter);
+            let has_fresh_groups = group_ranges.iter()
+                .any(|gr| gr.scroll_container_key.as_deref() == Some(key.as_str()));
 
-            if !cache_valid {
-                let target = std::sync::Arc::new(
-                    crate::compositor::resources::ViewTreeTarget::new(
-                        &device, surface_format, width, height,
-                    )
-                );
+            if has_fresh_groups {
+                // Reuse the existing target texture if available to avoid
+                // GPU allocation churn during interaction animations.
+                let target = self.content_layer_cache.get(key)
+                    .and_then(|entry| entry.target.clone())
+                    .unwrap_or_else(|| std::sync::Arc::new(
+                        crate::compositor::resources::ViewTreeTarget::new(
+                            &device, surface_format, width, height,
+                        )
+                    ));
                 scroll_rtt_targets.push((key.clone(), target));
             }
-            // Cache hit: entry already owns Arc<ViewTreeTarget> — nothing to do
+            // No fresh groups: subtree was skipped, cached RTT is still valid
         }
 
         // Render each fresh scroll container to its RTT.
