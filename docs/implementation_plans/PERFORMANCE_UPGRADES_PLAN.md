@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 3, and 6 complete. Phases 2, 4, 5, 7–9 (parity) and 10–15 (frontier) not started.
+> **Status:** Phases 1, 2, 3, and 6 complete. Phases 4, 5, 7–9 (parity) and 10–15 (frontier) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
@@ -76,7 +76,7 @@ The phases are ordered by dependency and impact. Each is independently shippable
 ── Parity with production compositors ──────────────────────────────────
 
 Phase 1:  Incremental Layout          ← highest impact, no dependencies           ✅
-Phase 2:  View Recycling              ← builds on Phase 1's stable keying
+Phase 2:  View Recycling              ← builds on Phase 1's stable keying    ✅
 Phase 3:  Tree View Virtualization    ← independent, high-value for specific apps  ✅
 Phase 4:  Fine-Grained Dirty Tracking ← builds on Phase 1's dirty flags
 Phase 5:  GPU Text Caching            ← builds on Phase 4's change detection
@@ -191,7 +191,9 @@ User-provided keys remain the gold standard for stable identity. Widgets in lumi
 
 ---
 
-## Phase 2: View Recycling
+## Phase 2: View Recycling ✅ (2026-03-28)
+
+> **Implemented in lumina** (`src/api/view_pool.rs`). `ViewPool` and `SharedViewPool` provide arena-based view recycling. `View::reset()` clears all fields without deallocating `children` Vec capacity. lumina-ui widgets (`ListView`, `Table`, `TreeView`) accept an optional `.pool()` for zero-allocation steady-state rendering. 11 unit tests covering reset correctness, capacity bounds, shared pool behavior, and metrics.
 
 **Problem:** Every frame, virtualized list/table widgets create fresh View objects for each visible item. A 50-row × 5-column table allocates ~250 Views per frame. Each View is 500-900 bytes (stack + heap for key, event handlers, interactive styles). At 60 FPS, that's 11.6 MB/sec of allocation churn for one table.
 
