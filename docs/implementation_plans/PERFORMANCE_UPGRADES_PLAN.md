@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 2, 3, and 6 complete. Phases 4, 5, 7–9 (parity) and 10–15 (frontier) not started.
+> **Status:** Phases 1, 2, 3, 6, 8, and 9 complete. Phases 4, 5, 7 (parity) and 10–15 (frontier) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
@@ -32,9 +32,9 @@
 | **GPU text instance caching** | Text instances regenerated and re-uploaded every frame | Flutter (paragraph caching), Chrome (text layer caching) |
 | ~~**Alpha mask per-group RTT**~~ | ~~N identical RTT+mask+blit cycles per rounded container~~ | ~~Core Animation, Skia, WebRender (single offscreen layer)~~ **→ Fixed in Phase 6** |
 | **Full quad buffer re-upload** | Entire quad buffer (176KB+) re-uploaded every frame regardless of changes | Chrome (partial buffer updates), Flutter (dirty layer textures) |
-| **Blur recomputed every frame** | Backdrop blur re-executed even when content/geometry unchanged | Chrome (cached composited layer textures), Skia (cached image filters) |
+| ~~**Blur recomputed every frame**~~ | ~~Backdrop blur re-executed even when content/geometry unchanged~~ | ~~Chrome (cached composited layer textures), Skia (cached image filters)~~ **→ Fixed in Phase 8** |
 | **Damage doesn't prevent uploads** | Damage tracking produces scissor rects only; CPU quad collection and GPU buffer writes still happen unconditionally | Chrome (damage skips quad generation + upload), Flutter (dirty layers skip repaint) |
-| **Occlusion culling unwired** | `OcclusionTracker` built but never referenced during rendering; occluded content still drawn | Chrome (composited layer culling), Qt (QWidget occlusion events), macOS (CALayer occlusion) |
+| ~~**Occlusion culling unwired**~~ | ~~`OcclusionTracker` built but never referenced during rendering; occluded content still drawn~~ | ~~Chrome (composited layer culling), Qt (QWidget occlusion events), macOS (CALayer occlusion)~~ **→ Fixed in Phase 9** |
 | **Interior fill waste** | Fragment shader runs full SDF + effects branch tree for every pixel; ~95% of a large shape's pixels are interior and produce identical results | *Nobody* — path renderers (Skia, Vello) tessellate edges separately by construction; SDF renderers haven't addressed this |
 | **Full instance buffer rewrite** | 112 bytes × N instances uploaded from scratch every frame; no stable GPU-side buffer identity across frames | *Nobody at instance level* — Chrome caches layer textures, not individual quad slots |
 | **Animation frames computed on demand** | Spring animations are deterministic pure functions, but each frame is computed reactively at vsync time | *Nobody* — Flutter/CSS animations depend on layout state; Lumina's springs are hermetic |
@@ -54,9 +54,9 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 | Full scene regeneration | ~1.5ms traversal for 500 views | Wastes ~1ms when only 1 widget changed |
 | Text re-upload | ~0.8ms for 200 text items (shape lookup + instance gen + GPU write) | Constant overhead even when no text changed |
 | Quad buffer re-upload | ~176KB write_buffer() per frame (1024 quads × 176 bytes) | Bandwidth wasted when 0 quads changed; scales with view count |
-| Blur recomputation | ~0.5-2ms per backdrop blur region (multi-pass GPU) | Constant GPU cost per blur region even when static |
+| ~~Blur recomputation~~ | ~~~0.5-2ms per backdrop blur region (multi-pass GPU)~~ | ~~Constant GPU cost per blur region even when static~~ **→ Fixed in Phase 8** |
 | Undamaged buffer uploads | Full quad+text collection and upload despite partial damage | CPU and bandwidth overhead proportional to total scene, not damage area |
-| Occlusion overdraw | GPU renders fully occluded content (including blur passes) | Wasted GPU fill rate; wasted blur passes for invisible regions |
+| ~~Occlusion overdraw~~ | ~~GPU renders fully occluded content (including blur passes)~~ | ~~Wasted GPU fill rate; wasted blur passes for invisible regions~~ **→ Fixed in Phase 9** |
 | Interior fragment waste | ~95% of pixels in a 200×200 rounded rect evaluate full SDF+effects for a result of solid fill | Fragment shader ALU cycles proportional to total filled area, not edge length |
 | Instance buffer churn | 56KB upload (500 instances × 112 bytes) even when 1 instance changed | PCIe/bus bandwidth wasted; CPU memcpy of unchanged data |
 | Reactive animation rendering | Each spring frame computed at vsync; ~0.5ms layout+scene+upload even when result is predictable | Latency floor = full pipeline time; no opportunity for vsync-gap pre-rendering |
@@ -82,8 +82,8 @@ Phase 4:  Fine-Grained Dirty Tracking ← builds on Phase 1's dirty flags
 Phase 5:  GPU Text Caching            ← builds on Phase 4's change detection
 Phase 6:  Alpha Mask Coalescing       ← independent                               ✅
 Phase 7:  Damage-Gated Buffer Uploads ← builds on Phase 4's change detection
-Phase 8:  Blur Result Caching         ← independent
-Phase 9:  Occlusion Culling           ← independent, infrastructure already exists
+Phase 8:  Blur Result Caching         ← independent                               ✅
+Phase 9:  Occlusion Culling           ← independent, infrastructure already exists ✅
 
 ── Beyond the frontier (SDF-specific) ──────────────────────────────────
 
@@ -622,9 +622,9 @@ Phase 7: Damage-Gated Buffer Uploads [requires Phase 4 for change detection]
   ├── 7.2 Damage-aware quad collection
   └── 7.3 Benchmark
 
-Phase 8: Blur Result Caching         [independent]
-  ├── 8.1 Per-region blur texture persistence
-  ├── 8.2 Damage-gated blur invalidation
+Phase 8: Blur Result Caching         [independent]                        ✅
+  ├── 8.1 Per-region blur texture persistence                              ✅
+  ├── 8.2 Damage-gated blur invalidation                                   ✅
   └── 8.3 Benchmark
 
 Phase 9: Occlusion Culling           [independent, infrastructure exists]
@@ -668,7 +668,7 @@ Phase 15: Style-Indexed Instancing    [independent, composes with Phase 11]
   └── 15.4 Benchmark
 ```
 
-**Parallelism:** Phases 6, 8, 9, 10, 11, and 15 are all fully independent and can be developed in any order. Phases 4, 5, and 7 form a sequential chain depending on Phase 1. Phases 12, 13, and 14 form a chain building on Phase 11. Phase 9 composes with Phase 8 (skip blur for occluded regions). Phase 15 composes with Phase 11 (smaller per-slot writes).
+**Parallelism:** Phases 6, 8, and 9 are complete. Phases 10, 11, and 15 are fully independent and can be developed in any order. Phases 4, 5, and 7 form a sequential chain depending on Phase 1. Phases 12, 13, and 14 form a chain building on Phase 11. Phase 9 composes with Phase 8 (skip blur for occluded regions). Phase 15 composes with Phase 11 (smaller per-slot writes).
 
 ---
 
@@ -1026,7 +1026,7 @@ The deeper optimization: don't collect quads for undamaged regions at all. Phase
 
 ---
 
-## Phase 8: Blur Result Caching
+## Phase 8: Blur Result Caching ✅ (2026-03-28)
 
 **Problem:** Backdrop blur results are recomputed every frame. The `ExecutionContext` clears `blur_results_in_a` at the start of each frame and re-executes all blur passes unconditionally. For each blur region, this means multiple GPU passes (Kawase or dual-filter) producing the same output as the previous frame when neither the blur source content nor the region geometry changed.
 
@@ -1064,7 +1064,7 @@ This composes naturally with the existing `propagate_damage()` in the render exe
 
 ---
 
-## Phase 9: Occlusion Culling ✅
+## Phase 9: Occlusion Culling ✅ (2026-03-28)
 
 **Problem:** `OcclusionTracker` and `OpaqueRegion` exist in `src/compositor/occlusion.rs` with a complete API (`add_opaque()`, `is_fully_occluded()`, `is_layer_visible()`), but the render pipeline never calls them. Fully occluded content — including expensive blur passes behind fullscreen dialogs — is rendered and discarded by the GPU's depth/stencil test or simply overdrawn.
 
@@ -1467,10 +1467,10 @@ Phase 11's persistent instance buffer benefits directly: smaller instances mean 
 | View recycling breaks event handler lifetimes | Medium | View::reset() must drop all closures. Signal captures in closures are via clone, so no dangling references |
 | Performance regression from hashing overhead | Low | Hashing is O(fields), not O(tree). Profile hash cost independently |
 | Taffy internal cache not triggered | Low | Verify with Taffy maintainers that skipping `set_style()` preserves cache. Add integration test |
-| Stale blur cache (Phase 8) | Medium | Conservative invalidation: any damage in source region invalidates. Content hash as secondary check |
+| ~~Stale blur cache (Phase 8)~~ | ~~Medium~~ | ~~Conservative invalidation: any damage in source region invalidates. Content hash as secondary check~~ **→ Implemented: damage overlap + param/rect matching** |
 | Quad buffer diff overhead (Phase 7) | Low | Diffing is O(N) but operates on POD data (memcmp-friendly). Skip diff and do full upload if > 50% of quads changed |
 | Occlusion false negatives (Phase 9) | Low | Under-culling is safe (wastes GPU but renders correctly). Over-culling causes visible bugs — only cull when `is_fully_occluded()` returns true with margin |
-| Blur cache memory pressure (Phase 8) | Medium | Cap cached blur textures to a budget (e.g., 4 regions). LRU eviction for inactive regions. Pool already exists |
+| ~~Blur cache memory pressure (Phase 8)~~ | ~~Medium~~ | ~~Cap cached blur textures to a budget (e.g., 4 regions). LRU eviction for inactive regions. Pool already exists~~ **→ Non-issue: cache is metadata only (no extra textures); reuses existing pool textures** |
 | Interior fill flag overhead (Phase 10) | Low | Extra instance per large shape; threshold prevents splitting small shapes. Measure fragment savings vs instance count increase |
 | Buffer fragmentation (Phase 11) | Medium | Free-list holes reduce draw efficiency. Periodic compaction or indirect draws. Monitor fragmentation ratio; compact when > 20% |
 | Speculative frame waste (Phase 12) | Low | Pre-computed frames discarded on input. Cost is ~0.5ms of vsync-gap work; no visible impact. Track discard rate for tuning |
