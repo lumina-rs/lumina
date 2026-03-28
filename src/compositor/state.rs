@@ -10,6 +10,7 @@ use std::sync::Arc;
 #[cfg(feature = "text")]
 use crate::api::Color;
 use crate::backend::buffers::{QuadInstance, RenderLayer};
+use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::render::RenderPlan;
 use crate::compositor::resources::BufferCapacityError;
 
@@ -848,6 +849,26 @@ pub const MIN_SCALE_FACTOR: f32 = 0.001;
 /// This matches `MIN_SCALE_FACTOR` to ensure consistent behavior.
 pub const SCALE_FACTOR_EPSILON: f32 = 0.001;
 
+/// Cached blur result for a single backdrop region.
+///
+/// Stored across frames to avoid re-executing blur passes when the source
+/// content hasn't changed. Invalidated when damage overlaps the region's
+/// source area, blur parameters change, or the region moves.
+#[derive(Debug, Clone)]
+pub struct BlurCacheEntry {
+    /// Whether the blur result is in buffer A (true) or buffer B (false).
+    pub result_in_a: bool,
+    /// Blur algorithm used to produce this result.
+    pub algorithm: BlurAlgorithm,
+    /// Blur radius used to produce this result.
+    pub radius: f32,
+    /// Whether linear color space was used.
+    pub linear_space: bool,
+    /// Blit source rect (UV coordinates) used to sample the scene.
+    /// Invalidated if the region moves, since the source area changes.
+    pub source_rect: [f32; 4],
+}
+
 /// Mutable per-frame state owned by the compositor.
 ///
 /// This state can be mutated independently from GPU resources, enabling
@@ -959,12 +980,27 @@ pub struct CompositorState {
 
     /// Tracks which ping-pong buffer contains the blur result for each region.
     /// Key: pool region index, Value: true = result in buffer A, false = buffer B.
-    /// Cleared at the start of each render frame.
+    /// Populated during blur execution (or from cache on cache hit).
     ///
     /// Uses HashMap instead of Vec to ensure explicit tracking - if a composite
     /// step references a region that was never blurred, we return an error
     /// instead of silently defaulting to buffer A.
     pub blur_results_in_a: HashMap<usize, bool>,
+
+    /// Cached blur results persisted across frames.
+    ///
+    /// When a blur region's source content has no damage and the blur parameters
+    /// haven't changed, the cached result in the RegionBlurPool textures is still
+    /// valid. The executor skips the Blit+Blur passes and uses the cached result
+    /// directly, saving 2-4 GPU passes per undamaged region per frame.
+    ///
+    /// Invalidated when:
+    /// - Damage overlaps the region's source area
+    /// - Blur parameters (algorithm, radius, linear_space) change
+    /// - The region moves (source_rect changes)
+    /// - The render plan is rebuilt (plan_dirty)
+    /// - The blur pool is resized
+    pub blur_cache: HashMap<usize, BlurCacheEntry>,
 
     /// Validated region indices from `prepare_region_uniforms()`.
     /// These are used by the executor to call `encode_composite_with_region_index()`.
@@ -1041,6 +1077,7 @@ impl CompositorState {
             pending_rtt_composites: Vec::new(),
             pending_foreign_composites: Vec::new(),
             blur_results_in_a: HashMap::new(),
+            blur_cache: HashMap::new(),
             region_indices: Vec::new(),
             cached_plan: None,
             cached_plan_type: None,
@@ -1098,6 +1135,7 @@ impl CompositorState {
         self.plan_dirty = true;
         self.cached_plan = None;
         self.cached_plan_type = None;
+        self.blur_cache.clear();
     }
 
     /// Gets the cached plan if it's valid for the requested type.
