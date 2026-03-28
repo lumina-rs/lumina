@@ -1,8 +1,8 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1 and 3 complete. Phases 2, 4, 5 not started.
+> **Status:** Phases 1, 3, and 6 complete. Phases 2, 4, 5, 7, 8, 9 not started.
 >
-> **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the four remaining architectural gaps: incremental layout, view recycling, tree view virtualization, and fine-grained dirty tracking.
+> **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
 ---
 
@@ -16,6 +16,7 @@
 | List virtualization | Visible-range rendering, absolute positioning | On par with Flutter `ListView.builder`, React `react-window` |
 | Table virtualization | Viewport-based row culling | On par with Qt `QTableView` |
 | Quad batching | Single buffer, material-grouped, hash-deduplicated | Better than Iced, comparable to Skia |
+| Alpha mask coalescing | Consecutive groups sharing a mask → single RTT + mask + blit | On par with Core Animation, Skia, WebRender (single offscreen layer per container) |
 | Text shaping cache | 512-entry LRU shaped buffer cache | Adequate for most UIs |
 | Scene generation | Single-pass combined quad+text traversal | Good — eliminated prior 2-pass redundancy |
 | Scroll offset decoupling | Applied at render time, no ViewTree rebuild | Same approach as Chrome |
@@ -26,9 +27,14 @@
 |---|---|---|
 | **Incremental layout** | Full Taffy rebuild on every signal change; O(N) for all views | Flutter (dirty subtree), Qt (per-widget), Chrome (style+layout invalidation) |
 | **View recycling** | ~500-900 bytes allocated per View per frame; list items rebuilt from scratch | Flutter (Element tree), Android (RecyclerView), Qt (delegate recycling) |
-| **Tree view virtualization** | All expanded nodes rendered regardless of viewport | Qt `QTreeView`, VS Code tree, Flutter `TreeView` |
+| ~~**Tree view virtualization**~~ | ~~All expanded nodes rendered regardless of viewport~~ | ~~Qt `QTreeView`, VS Code tree, Flutter `TreeView`~~ **→ Fixed in Phase 3** |
 | **Fine-grained dirty tracking** | Any change triggers full scene regeneration | Flutter (layer tree), Chrome (composited layers), Qt (update regions) |
 | **GPU text instance caching** | Text instances regenerated and re-uploaded every frame | Flutter (paragraph caching), Chrome (text layer caching) |
+| ~~**Alpha mask per-group RTT**~~ | ~~N identical RTT+mask+blit cycles per rounded container~~ | ~~Core Animation, Skia, WebRender (single offscreen layer)~~ **→ Fixed in Phase 6** |
+| **Full quad buffer re-upload** | Entire quad buffer (176KB+) re-uploaded every frame regardless of changes | Chrome (partial buffer updates), Flutter (dirty layer textures) |
+| **Blur recomputed every frame** | Backdrop blur re-executed even when content/geometry unchanged | Chrome (cached composited layer textures), Skia (cached image filters) |
+| **Damage doesn't prevent uploads** | Damage tracking produces scissor rects only; CPU quad collection and GPU buffer writes still happen unconditionally | Chrome (damage skips quad generation + upload), Flutter (dirty layers skip repaint) |
+| **Occlusion culling unwired** | `OcclusionTracker` built but never referenced during rendering; occluded content still drawn | Chrome (composited layer culling), Qt (QWidget occlusion events), macOS (CALayer occlusion) |
 
 ### Quantified Cost of Each Gap
 
@@ -41,19 +47,27 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 | Unvirtualized tree view | 5K views laid out + scene-generated | Dominates frame time; unusable above ~2K nodes |
 | Full scene regeneration | ~1.5ms traversal for 500 views | Wastes ~1ms when only 1 widget changed |
 | Text re-upload | ~0.8ms for 200 text items (shape lookup + instance gen + GPU write) | Constant overhead even when no text changed |
+| Quad buffer re-upload | ~176KB write_buffer() per frame (1024 quads × 176 bytes) | Bandwidth wasted when 0 quads changed; scales with view count |
+| Blur recomputation | ~0.5-2ms per backdrop blur region (multi-pass GPU) | Constant GPU cost per blur region even when static |
+| Undamaged buffer uploads | Full quad+text collection and upload despite partial damage | CPU and bandwidth overhead proportional to total scene, not damage area |
+| Occlusion overdraw | GPU renders fully occluded content (including blur passes) | Wasted GPU fill rate; wasted blur passes for invisible regions |
 
 ---
 
 ## Architecture Overview
 
-The five upgrades are ordered by dependency and impact. Each is independently shippable — later phases build on earlier ones but don't block on them.
+The phases are ordered by dependency and impact. Each is independently shippable — later phases build on earlier ones but don't block on them.
 
 ```
-Phase 1: Incremental Layout          ← highest impact, no dependencies
+Phase 1: Incremental Layout          ← highest impact, no dependencies           ✅
 Phase 2: View Recycling              ← builds on Phase 1's stable keying
-Phase 3: Tree View Virtualization    ← independent, high-value for specific apps
+Phase 3: Tree View Virtualization    ← independent, high-value for specific apps  ✅
 Phase 4: Fine-Grained Dirty Tracking ← builds on Phase 1's dirty flags
 Phase 5: GPU Text Caching            ← builds on Phase 4's change detection
+Phase 6: Alpha Mask Coalescing       ← independent                               ✅
+Phase 7: Damage-Gated Buffer Uploads ← builds on Phase 4's change detection
+Phase 8: Blur Result Caching         ← independent
+Phase 9: Occlusion Culling           ← independent, infrastructure already exists
 ```
 
 ---
@@ -572,9 +586,27 @@ Phase 5: GPU Text Caching           [requires Phase 4 for change detection]
   ├── 5.2 Content hashing
   ├── 5.3 Differential upload
   └── 5.4 Benchmark
+
+Phase 6: Alpha Mask Coalescing      [DONE — 2026-03-28]
+  └── 6.1 Coalesced RTT + mask + blit     ✅
+
+Phase 7: Damage-Gated Buffer Uploads [requires Phase 4 for change detection]
+  ├── 7.1 Partial quad buffer updates
+  ├── 7.2 Damage-aware quad collection
+  └── 7.3 Benchmark
+
+Phase 8: Blur Result Caching         [independent]
+  ├── 8.1 Per-region blur texture persistence
+  ├── 8.2 Damage-gated blur invalidation
+  └── 8.3 Benchmark
+
+Phase 9: Occlusion Culling           [independent, infrastructure exists]
+  ├── 9.1 Wire OcclusionTracker into render plan
+  ├── 9.2 Skip occluded blur passes
+  └── 9.3 Benchmark
 ```
 
-**Parallelism:** Phase 3 is fully independent. Phases 1 and 3 can be developed simultaneously. Phases 4 and 5 are sequential and depend on Phase 1.
+**Parallelism:** Phases 6, 8, and 9 are fully independent. Phases 1 and 3 can be developed simultaneously. Phases 4, 5, and 7 are sequential and depend on Phase 1. Phase 9 composes well with Phase 8 (skip blur for occluded regions).
 
 ---
 
@@ -590,6 +622,9 @@ Each phase must include before/after measurements on standardized test scenes. P
 | `bench_dashboard_1_change` | 500-view dashboard, 1 widget value change, measure scene gen | <0.2ms (Phase 4) |
 | `bench_static_text_200` | 200 text items, no changes, measure text pipeline | <0.1ms (Phase 5) |
 | `bench_alloc_table_scroll` | 50×5 table, continuous scroll, measure allocation bytes/frame | <1 KB (Phase 2) |
+| `bench_static_frame_upload` | 500-view static scene, measure write_buffer bytes/frame | <1 KB when nothing changed (Phase 7) |
+| `bench_static_blur` | 3 backdrop blur regions, no content change, measure GPU time | 0ms blur cost when static (Phase 8) |
+| `bench_occluded_content` | Fullscreen opaque overlay, measure render pass count and GPU fill | 0 passes for occluded content (Phase 9) |
 
 Use `criterion` for statistical rigor. Report P50 and P99 to catch variance.
 
@@ -853,6 +888,151 @@ Use `debug_span!` (not `info_span!`) so the overhead is compiled out in release 
 
 ---
 
+## Phase 6: Alpha Mask Coalescing ✅ (2026-03-28)
+
+**Problem:** When a container has `overflow:hidden` + `corner_radius`, all its children inherit the same alpha mask. But because children have different `clip_rect` values (from nested `overflow:hidden`), they land in separate `ClippedQuadGroup`s. Each group gets its own RTT + mask render + blit cycle — identical mask, different content, N times the work.
+
+A number input with 3 children generates 3 alpha-mask groups → 9 render passes. A complex app like lumina-builder with 20 rounded containers averaging 4 children each generates 240 render passes.
+
+This is the architecture Core Animation, Skia, WebRender, and GTK4 all avoid: they render all children into a single offscreen layer, apply the mask once, and blit once.
+
+**How it was missing:** The alpha mask implementation (Phases 7-9 of the compositor plan) was built per-group because groups are the natural unit of clipping. The optimization to coalesce groups sharing the same mask was deferred — but it's not optional, it's what every production compositor does.
+
+### What Was Done
+
+The compositor's `render_clipped_quad_groups` method now:
+
+1. **Detects coalescable groups** in the prep phase: consecutive alpha-mask groups with matching masks (same bounds, corner radii, shape, feather) and no interleaved non-alpha-mask groups between them are merged into a `CoalescedMask` set sharing a single pool target and mask quad.
+
+2. **Renders coalesced sets** as a single RTT pass with per-group scissor rects (the same pattern as non-stencil batching), one mask render, and one blit. Subsequent groups in the set are skipped in the rendering loop.
+
+### Impact
+
+| Metric | Before | After |
+|--------|--------|-------|
+| RTT renders per container | N (one per child group) | 1 |
+| Mask renders per container | N | 1 |
+| Blit passes per container | N | 1 |
+| Pool targets per container | N | 1 |
+| Render passes per container | 3N | 3 |
+
+### Files Changed
+
+- `src/compositor/compositor.rs` — coalescing logic in alpha-mask prep, modified rendering loop
+- `src/compositor/compositor_tests.rs` — unit tests for `alpha_masks_match`
+
+---
+
+## Phase 7: Damage-Gated Buffer Uploads
+
+**Problem:** The compositor re-uploads the entire quad buffer (`write_buffer()` at offset 0) every frame, even when nothing changed. For 500 views at 176 bytes per `QuadInstance`, that's ~88KB of unconditional PCIe bandwidth per frame. Text buffers have the same pattern — full re-upload regardless of changes.
+
+The damage tracking system already knows *what* changed, but this information only becomes scissor rects at render time. It never flows back to prevent buffer uploads or quad collection.
+
+**How Chrome does it:** Chrome's compositor tracks damage per composited layer. Undamaged layers skip both repaint and texture upload. The quad list is rebuilt only for damaged regions, and `glBufferSubData()` updates only the changed ranges.
+
+**How Flutter does it:** Flutter's `Layer` tree caches `Picture` objects per `RenderObject`. Only dirty layers regenerate their display list. The GPU upload is implicit in Skia's drawing commands — unchanged layers reuse cached GPU state.
+
+### Design
+
+#### 7.1 Quad Buffer Diffing
+
+After scene generation produces the new quad list, diff against the previous frame's list:
+
+- **No changes:** Skip `write_buffer()` entirely. Reuse the GPU buffer as-is.
+- **Localized changes:** Use `write_buffer()` with byte offset to update only the changed range. Requires stable quad ordering (achievable via view key ordering or z-index stability).
+- **Structural changes (add/remove quads):** Fall back to full re-upload.
+
+This requires Phase 4's scene fragment caching to be effective — without knowing *which* quads changed, diffing the full list is O(N) and may not be worth the comparison cost.
+
+#### 7.2 Damage-Aware Quad Collection
+
+The deeper optimization: don't collect quads for undamaged regions at all. Phase 4's scene fragment cache provides the mechanism — cached fragments for undamaged subtrees are emitted directly without traversal. Phase 7 extends this to the GPU upload: if the fragment cache emitted identical quads at identical positions, the corresponding buffer region is unchanged and need not be re-written.
+
+#### 7.3 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| Static frame (nothing changed) | ~88KB write_buffer | 0 bytes (skip upload) |
+| 1 widget hover change | ~88KB write_buffer | ~176 bytes (1 quad range) |
+| Window resize | ~88KB write_buffer | ~88KB (full rebuild, same as today) |
+
+---
+
+## Phase 8: Blur Result Caching
+
+**Problem:** Backdrop blur results are recomputed every frame. The `ExecutionContext` clears `blur_results_in_a` at the start of each frame and re-executes all blur passes unconditionally. For each blur region, this means multiple GPU passes (Kawase or dual-filter) producing the same output as the previous frame when neither the blur source content nor the region geometry changed.
+
+A dialog with a backdrop blur costs ~0.5-2ms of GPU time per frame in perpetuity, even when the dialog and its background are completely static.
+
+**How Chrome does it:** Composited layers cache their textures. A backdrop-filter layer stores both the input snapshot and the filtered output. The output is only regenerated when the input layer is damaged.
+
+**How Skia does it:** `SkImageFilter` results are cached by the `SkImageFilterCache` (keyed by filter parameters + source bounds). Unchanged filter+source combinations return the cached GPU texture.
+
+### Design
+
+#### 8.1 Blur Texture Persistence
+
+Instead of clearing blur results each frame, persist them in the `RegionBlurPool`. Each cached result is keyed by:
+
+- Region index and bounds
+- Blur parameters (algorithm, radius, linear_space)
+- Content hash or damage state of the source region
+
+When the render plan reaches a blur step, check if a valid cached result exists. If so, skip the blur passes and use the cached texture directly.
+
+#### 8.2 Damage-Gated Invalidation
+
+The damage tracking system already propagates damage through blur regions (expanding by blur radius). Use this: if a blur region's source has no damage, its cached result is still valid. If the source is damaged, invalidate and recompute.
+
+This composes naturally with the existing `propagate_damage()` in the render executor — it already identifies which blur regions are affected by content changes.
+
+#### 8.3 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| Static dialog with backdrop blur | 2-4 GPU passes per frame | 0 passes (cached) |
+| Scrolling behind a blur region | 2-4 GPU passes (correct) | 2-4 GPU passes (source damaged, recompute) |
+| 3 blur regions, 1 changes | 6-12 GPU passes | 2-4 GPU passes (only damaged region recomputed) |
+
+---
+
+## Phase 9: Occlusion Culling
+
+**Problem:** `OcclusionTracker` and `OpaqueRegion` exist in `src/compositor/occlusion.rs` with a complete API (`add_opaque()`, `is_fully_occluded()`, `is_layer_visible()`), but the render pipeline never calls them. Fully occluded content — including expensive blur passes behind fullscreen dialogs — is rendered and discarded by the GPU's depth/stencil test or simply overdrawn.
+
+**How Chrome does it:** The compositor marks layers as occluded during the draw quad pass. Occluded layers skip both texture upload and draw calls. This is critical for tabbed browsing — background tabs' composited layers are not drawn.
+
+**How macOS does it:** `CALayer` participates in the system's occlusion notification system. Windows behind fullscreen windows receive `NSWindowDidChangeOcclusionState` and can stop rendering entirely.
+
+**How Qt does it:** `QWidget` receives `QEvent::WindowBlocked` and `Show`/`Hide` events. `QQuickWindow` skips rendering for fully occluded windows.
+
+### Design
+
+#### 9.1 Wire Into Render Plan
+
+During render plan execution, before each content step:
+
+1. Feed opaque regions to the `OcclusionTracker` (front-to-back)
+2. Before rendering a content region, check `is_fully_occluded()`
+3. If occluded, skip the content render pass entirely
+
+The occlusion check is O(N) where N is the number of opaque regions — typically small (< 10 for most UIs).
+
+#### 9.2 Skip Occluded Blur Passes
+
+The highest-value application: when a fullscreen opaque overlay (dialog, splash screen) covers the viewport, skip all blur passes for regions behind it. Blur is the most expensive per-region operation, and occluded blur is pure waste.
+
+#### 9.3 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| Fullscreen dialog over blurred background | Background blur + content + dialog render | Dialog render only |
+| Tabbed UI, inactive tab behind active tab | Both tabs rendered | Active tab only |
+| Tooltip over complex content | Full content + tooltip | Tooltip + visible content edges |
+
+---
+
 ## Risks and Mitigations
 
 | Risk | Likelihood | Mitigation |
@@ -862,6 +1042,10 @@ Use `debug_span!` (not `info_span!`) so the overhead is compiled out in release 
 | View recycling breaks event handler lifetimes | Medium | View::reset() must drop all closures. Signal captures in closures are via clone, so no dangling references |
 | Performance regression from hashing overhead | Low | Hashing is O(fields), not O(tree). Profile hash cost independently |
 | Taffy internal cache not triggered | Low | Verify with Taffy maintainers that skipping `set_style()` preserves cache. Add integration test |
+| Stale blur cache (Phase 8) | Medium | Conservative invalidation: any damage in source region invalidates. Content hash as secondary check |
+| Quad buffer diff overhead (Phase 7) | Low | Diffing is O(N) but operates on POD data (memcmp-friendly). Skip diff and do full upload if > 50% of quads changed |
+| Occlusion false negatives (Phase 9) | Low | Under-culling is safe (wastes GPU but renders correctly). Over-culling causes visible bugs — only cull when `is_fully_occluded()` returns true with margin |
+| Blur cache memory pressure (Phase 8) | Medium | Cap cached blur textures to a budget (e.g., 4 regions). LRU eviction for inactive regions. Pool already exists |
 
 ---
 
