@@ -175,28 +175,142 @@ pub enum PlatformEvent {
 /// native key codes to these values where possible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlatformKey {
-    // Letters
-    A, B, C, D, E, F, G, H, I, J, K, L, M,
-    N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    /// Letter A.
+    A,
+    /// Letter B.
+    B,
+    /// Letter C.
+    C,
+    /// Letter D.
+    D,
+    /// Letter E.
+    E,
+    /// Letter F.
+    F,
+    /// Letter G.
+    G,
+    /// Letter H.
+    H,
+    /// Letter I.
+    I,
+    /// Letter J.
+    J,
+    /// Letter K.
+    K,
+    /// Letter L.
+    L,
+    /// Letter M.
+    M,
+    /// Letter N.
+    N,
+    /// Letter O.
+    O,
+    /// Letter P.
+    P,
+    /// Letter Q.
+    Q,
+    /// Letter R.
+    R,
+    /// Letter S.
+    S,
+    /// Letter T.
+    T,
+    /// Letter U.
+    U,
+    /// Letter V.
+    V,
+    /// Letter W.
+    W,
+    /// Letter X.
+    X,
+    /// Letter Y.
+    Y,
+    /// Letter Z.
+    Z,
 
-    // Numbers
-    Key0, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9,
+    /// Digit 0.
+    Key0,
+    /// Digit 1.
+    Key1,
+    /// Digit 2.
+    Key2,
+    /// Digit 3.
+    Key3,
+    /// Digit 4.
+    Key4,
+    /// Digit 5.
+    Key5,
+    /// Digit 6.
+    Key6,
+    /// Digit 7.
+    Key7,
+    /// Digit 8.
+    Key8,
+    /// Digit 9.
+    Key9,
 
-    // Function keys
-    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    /// Function key F1.
+    F1,
+    /// Function key F2.
+    F2,
+    /// Function key F3.
+    F3,
+    /// Function key F4.
+    F4,
+    /// Function key F5.
+    F5,
+    /// Function key F6.
+    F6,
+    /// Function key F7.
+    F7,
+    /// Function key F8.
+    F8,
+    /// Function key F9.
+    F9,
+    /// Function key F10.
+    F10,
+    /// Function key F11.
+    F11,
+    /// Function key F12.
+    F12,
 
-    // Navigation
-    Up, Down, Left, Right,
-    Home, End, PageUp, PageDown,
+    /// Up arrow.
+    Up,
+    /// Down arrow.
+    Down,
+    /// Left arrow.
+    Left,
+    /// Right arrow.
+    Right,
+    /// Home key.
+    Home,
+    /// End key.
+    End,
+    /// Page Up key.
+    PageUp,
+    /// Page Down key.
+    PageDown,
 
-    // Editing
-    Backspace, Delete, Insert,
-    Enter, Tab,
+    /// Backspace key.
+    Backspace,
+    /// Delete key.
+    Delete,
+    /// Insert key.
+    Insert,
+    /// Enter / Return key.
+    Enter,
+    /// Tab key.
+    Tab,
 
-    // Modifiers (for key events, not just modifiers)
-    Shift, Control, Alt, Super,
+    /// Shift modifier key.
+    Shift,
+    /// Control modifier key (Cmd on macOS).
+    Control,
+    /// Alt modifier key (Option on macOS).
+    Alt,
+    /// Super / Meta key (Windows key, Cmd on some configs).
+    Super,
 
-    // Common
     /// Space bar.
     Space,
     /// Escape key.
