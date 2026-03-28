@@ -48,3 +48,6 @@ mod clipped_overlay_z_order;
 
 #[path = "features/content_layer_cache.rs"]
 mod content_layer_cache;
+
+#[path = "features/stencil_nonstencil_interleave.rs"]
+mod stencil_nonstencil_interleave;

@@ -3482,205 +3482,21 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::backend::pipelines::SdfFrameUniforms;
 
-        // Check if any filtered group needs each rendering mode
-        let has_non_stencil = group_ranges.iter().any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
-        let has_stencil_groups = needs_stencil && group_ranges.iter().any(|g| filter(g) && g.has_stencil);
+        // --- Alpha-mask pre-processing (data prep only, no render passes) ---
         let has_alpha_mask_groups = group_ranges.iter().any(|g| filter(g) && g.has_alpha_mask);
 
-        // If the load_op is Clear but no non-stencil groups will create a render
-        // pass, we still need to clear the surface. This happens when all content
-        // is in scroll containers (rendered to RTT and blitted later).
-        if !has_non_stencil && matches!(load_op, wgpu::LoadOp::Clear(_)) {
-            let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Surface Clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+        struct AlphaMaskWork {
+            group_idx: usize,
+            mask_x: u32,
+            mask_y: u32,
+            mask_w: u32,
+            mask_h: u32,
+            target_idx: usize,
+            mask_instance_start: u32,
+            mask_instance_count: u32,
         }
+        let mut mask_work: Vec<AlphaMaskWork> = Vec::new();
 
-        // --- Non-stencil groups (fast path) ---
-        if has_non_stencil {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Clipped Quad Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            for gr in group_ranges {
-                if !filter(gr) || gr.has_stencil || gr.has_alpha_mask {
-                    continue;
-                }
-
-                if let Some([x, y, w, h]) = gr.clip_rect {
-                    let px = (x * scale) as u32;
-                    let py = (y * scale) as u32;
-                    let pw = (w * scale).ceil() as u32;
-                    let ph = (h * scale).ceil() as u32;
-
-                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                        render_pass.set_scissor_rect(cx, cy, cw, ch);
-                    } else {
-                        continue;
-                    }
-                } else {
-                    render_pass.set_scissor_rect(0, 0, width, height);
-                }
-
-                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
-                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-
-                crate::compositor::texture_batching::draw_textured_instances(
-                    &mut render_pass,
-                    &self.state.scaled_quad_buffer,
-                    gr.content_start,
-                    gr.content_count,
-                    &resources.materials,
-                    textures,
-                    None,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                );
-            }
-            drop(render_pass);
-        }
-
-        // --- Stencil-clipped groups ---
-        if has_stencil_groups {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let stencil_write = resources.sdf_stencil_write.as_ref()
-                .ok_or_else(|| CompositorError::RenderFailed("stencil write pipeline not initialized".into()))?;
-            let stencil_test = resources.sdf_stencil_test.as_ref()
-                .ok_or_else(|| CompositorError::RenderFailed("stencil test pipeline not initialized".into()))?;
-            let ds = resources.clip_stencil_buffer.as_ref()
-                .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?;
-
-            for gr in group_ranges {
-                if !filter(gr) || !gr.has_stencil || gr.stencil_count == 0 {
-                    continue;
-                }
-
-                tracing::debug!(
-                    stencil_start = gr.stencil_start,
-                    stencil_count = gr.stencil_count,
-                    content_start = gr.content_start,
-                    content_count = gr.content_count,
-                    clip_rect = ?gr.clip_rect,
-                    stencil_buf = ?(ds.width, ds.height),
-                    viewport = ?(width, height),
-                    "Stencil clip group rendering"
-                );
-
-                // Pass 1: Clear stencil and write clip shapes
-                {
-                    let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Stencil Write Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-
-                    stencil_pass.set_pipeline(stencil_write.pipeline());
-                    stencil_pass.set_stencil_reference(stencil_write.stencil_reference());
-                    stencil_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                    stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    stencil_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
-                    stencil_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-
-                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
-                }
-
-                // Pass 2: Render content with stencil test
-                {
-                    let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Stencil Test Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-
-                    if let Some([x, y, w, h]) = gr.clip_rect {
-                        let px = (x * scale) as u32;
-                        let py = (y * scale) as u32;
-                        let pw = (w * scale).ceil() as u32;
-                        let ph = (h * scale).ceil() as u32;
-
-                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                            content_pass.set_scissor_rect(cx, cy, cw, ch);
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        content_pass.set_scissor_rect(0, 0, width, height);
-                    }
-
-                    content_pass.set_pipeline(stencil_test.pipeline());
-                    content_pass.set_stencil_reference(stencil_test.stencil_reference());
-                    content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    content_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
-                    content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-
-                    crate::compositor::texture_batching::draw_textured_instances(
-                        &mut content_pass,
-                        &self.state.scaled_quad_buffer,
-                        gr.content_start,
-                        gr.content_count,
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                    );
-                }
-            }
-        }
-
-        // --- Alpha-masked groups (RTT + mask texture + masked blit) ---
         if has_alpha_mask_groups {
             let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
             let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
@@ -3709,18 +3525,6 @@ impl Compositor {
                 }
             }
 
-            // Pre-build mask quads
-            struct AlphaMaskWork {
-                group_idx: usize,
-                mask_x: u32,
-                mask_y: u32,
-                mask_w: u32,
-                mask_h: u32,
-                target_idx: usize,
-                mask_instance_start: u32,
-                mask_instance_count: u32,
-            }
-            let mut mask_work: Vec<AlphaMaskWork> = Vec::new();
             let mut all_mask_instances: Vec<crate::backend::buffers::QuadInstance> = Vec::new();
 
             for (gi, gr) in group_ranges.iter().enumerate() {
@@ -3810,34 +3614,34 @@ impl Compositor {
                     bytemuck::cast_slice(&all_mask_instances),
                 );
             }
+        }
 
-            // Issue render passes
-            for work in &mask_work {
-                let gr = &group_ranges[work.group_idx];
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let pool_target = resources.alpha_mask_pool.as_ref()
-                    .ok_or_else(|| CompositorError::RenderFailed("alpha mask pool not available".into()))?
-                    .get(work.target_idx);
-                let mask_write = resources.sdf_mask_write.as_ref()
-                    .ok_or_else(|| CompositorError::RenderFailed("mask write pipeline not initialized".into()))?;
-                let masked_blit = resources.masked_blit.as_ref()
-                    .ok_or_else(|| CompositorError::RenderFailed("masked blit pipeline not initialized".into()))?;
+        // --- Unified rendering loop: render groups in their original order ---
+        // This preserves the paint order established by view_tree_render.rs,
+        // interleaving non-stencil, stencil, and alpha-mask groups correctly.
+        let mut surface_cleared = !matches!(load_op, wgpu::LoadOp::Clear(_));
+        let mut mask_work_pos = 0usize;
+        let mut gi = 0;
 
-                let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
-                    [work.mask_w as f32, work.mask_h as f32],
-                    time,
-                ).with_debug_mode(self.state.debug_mode);
-                rtt_uniforms.viewport_offset = [work.mask_x as f32, work.mask_y as f32];
-                let rtt_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &rtt_uniforms);
+        while gi < group_ranges.len() {
+            let gr = &group_ranges[gi];
 
-                {
-                    let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Alpha Mask RTT Pass"),
+            if !filter(gr) {
+                gi += 1;
+                continue;
+            }
+
+            if gr.has_stencil && needs_stencil && gr.stencil_count > 0 {
+                // --- Stencil-clipped group ---
+                // Ensure surface is cleared before stencil passes (they use LoadOp::Load on color)
+                if !surface_cleared {
+                    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Surface Clear"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &pool_target.rtt_view,
+                            view: target,
                             resolve_target: None,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                load: load_op,
                                 store: wgpu::StoreOp::Store,
                             },
                             depth_slice: None,
@@ -3847,15 +3651,102 @@ impl Compositor {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
+                    surface_cleared = true;
+                }
 
-                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    rtt_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[rtt_uniforms_offset]);
-                    rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let stencil_write = resources.sdf_stencil_write.as_ref()
+                    .ok_or_else(|| CompositorError::RenderFailed("stencil write pipeline not initialized".into()))?;
+                let stencil_test = resources.sdf_stencil_test.as_ref()
+                    .ok_or_else(|| CompositorError::RenderFailed("stencil test pipeline not initialized".into()))?;
+                let ds = resources.clip_stencil_buffer.as_ref()
+                    .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?;
+
+                tracing::debug!(
+                    stencil_start = gr.stencil_start,
+                    stencil_count = gr.stencil_count,
+                    content_start = gr.content_start,
+                    content_count = gr.content_count,
+                    clip_rect = ?gr.clip_rect,
+                    stencil_buf = ?(ds.width, ds.height),
+                    viewport = ?(width, height),
+                    "Stencil clip group rendering"
+                );
+
+                // Pass 1: Clear stencil and write clip shapes
+                {
+                    let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Stencil Write Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+
+                    stencil_pass.set_pipeline(stencil_write.pipeline());
+                    stencil_pass.set_stencil_reference(stencil_write.stencil_reference());
+                    stencil_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                    stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    stencil_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                    stencil_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
+                }
+
+                // Pass 2: Render content with stencil test
+                {
+                    let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Stencil Test Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+
+                    if let Some([x, y, w, h]) = gr.clip_rect {
+                        let px = (x * scale) as u32;
+                        let py = (y * scale) as u32;
+                        let pw = (w * scale).ceil() as u32;
+                        let ph = (h * scale).ceil() as u32;
+
+                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                            content_pass.set_scissor_rect(cx, cy, cw, ch);
+                        } else {
+                            gi += 1;
+                            continue;
+                        }
+                    } else {
+                        content_pass.set_scissor_rect(0, 0, width, height);
+                    }
+
+                    content_pass.set_pipeline(stencil_test.pipeline());
+                    content_pass.set_stencil_reference(stencil_test.stencil_reference());
+                    content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    content_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                    content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                     crate::compositor::texture_batching::draw_textured_instances(
-                        &mut rtt_pass,
+                        &mut content_pass,
                         &self.state.scaled_quad_buffer,
                         gr.content_start,
                         gr.content_count,
@@ -3866,20 +3757,18 @@ impl Compositor {
                     );
                 }
 
-                let mask_uniforms = SdfFrameUniforms::without_cursor(
-                    [work.mask_w as f32, work.mask_h as f32],
-                    time,
-                ).with_debug_mode(self.state.debug_mode);
-                let mask_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &mask_uniforms);
-
-                {
-                    let mut mask_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Alpha Mask Write Pass"),
+                gi += 1;
+            } else if gr.has_alpha_mask {
+                // --- Alpha-masked group ---
+                // Ensure surface is cleared before blit (it composites onto existing content)
+                if !surface_cleared {
+                    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Surface Clear"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &pool_target.mask_view,
+                            view: target,
                             resolve_target: None,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                load: load_op,
                                 store: wgpu::StoreOp::Store,
                             },
                             depth_slice: None,
@@ -3889,37 +3778,229 @@ impl Compositor {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-
-                    mask_pass.set_pipeline(mask_write.pipeline());
-                    mask_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-                    mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    mask_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[mask_uniforms_offset]);
-                    mask_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                    mask_pass.draw(0..6, work.mask_instance_start..work.mask_instance_start + work.mask_instance_count);
+                    surface_cleared = true;
                 }
 
-                masked_blit.encode(
-                    encoder,
-                    &device,
-                    &crate::backend::pipelines::MaskedBlitParams {
-                        source: &pool_target.rtt_view,
-                        mask: &pool_target.mask_view,
-                        target,
-                        source_rect: [0.0, 0.0, 1.0, 1.0],
-                        dest_rect: [
-                            work.mask_x as f32,
-                            work.mask_y as f32,
-                            work.mask_w as f32,
-                            work.mask_h as f32,
-                        ],
-                        viewport_size: [width as f32, height as f32],
-                        opacity: 1.0,
-                        corner_radii: [0.0; 4],
-                        clear: false,
-                    },
-                );
+                // Find the pre-computed work for this group index
+                while mask_work_pos < mask_work.len() && mask_work[mask_work_pos].group_idx < gi {
+                    mask_work_pos += 1;
+                }
+                if mask_work_pos < mask_work.len() && mask_work[mask_work_pos].group_idx == gi {
+                    let work = &mask_work[mask_work_pos];
+                    mask_work_pos += 1;
+
+                    let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+                    let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let pool_target = resources.alpha_mask_pool.as_ref()
+                        .ok_or_else(|| CompositorError::RenderFailed("alpha mask pool not available".into()))?
+                        .get(work.target_idx);
+                    let mask_write_pipeline = resources.sdf_mask_write.as_ref()
+                        .ok_or_else(|| CompositorError::RenderFailed("mask write pipeline not initialized".into()))?;
+                    let masked_blit = resources.masked_blit.as_ref()
+                        .ok_or_else(|| CompositorError::RenderFailed("masked blit pipeline not initialized".into()))?;
+
+                    let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
+                        [work.mask_w as f32, work.mask_h as f32],
+                        time,
+                    ).with_debug_mode(self.state.debug_mode);
+                    rtt_uniforms.viewport_offset = [work.mask_x as f32, work.mask_y as f32];
+                    let rtt_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &rtt_uniforms);
+
+                    {
+                        let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Alpha Mask RTT Pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &pool_target.rtt_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+
+                        rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                        rtt_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[rtt_uniforms_offset]);
+                        rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut rtt_pass,
+                            &self.state.scaled_quad_buffer,
+                            gr.content_start,
+                            gr.content_count,
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        );
+                    }
+
+                    let mask_uniforms = SdfFrameUniforms::without_cursor(
+                        [work.mask_w as f32, work.mask_h as f32],
+                        time,
+                    ).with_debug_mode(self.state.debug_mode);
+                    let mask_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &mask_uniforms);
+
+                    {
+                        let mut mask_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Alpha Mask Write Pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &pool_target.mask_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+
+                        mask_pass.set_pipeline(mask_write_pipeline.pipeline());
+                        mask_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                        mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                        mask_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[mask_uniforms_offset]);
+                        mask_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
+                        mask_pass.draw(0..6, work.mask_instance_start..work.mask_instance_start + work.mask_instance_count);
+                    }
+
+                    masked_blit.encode(
+                        encoder,
+                        &device,
+                        &crate::backend::pipelines::MaskedBlitParams {
+                            source: &pool_target.rtt_view,
+                            mask: &pool_target.mask_view,
+                            target,
+                            source_rect: [0.0, 0.0, 1.0, 1.0],
+                            dest_rect: [
+                                work.mask_x as f32,
+                                work.mask_y as f32,
+                                work.mask_w as f32,
+                                work.mask_h as f32,
+                            ],
+                            viewport_size: [width as f32, height as f32],
+                            opacity: 1.0,
+                            corner_radii: [0.0; 4],
+                            clear: false,
+                        },
+                    );
+                }
+
+                gi += 1;
+            } else if !gr.has_stencil && !gr.has_alpha_mask {
+                // --- Non-stencil group: batch consecutive non-stencil groups into one pass ---
+                let run_start = gi;
+                gi += 1;
+                // Advance past groups until we hit a filtered-in stencil/alpha-mask group
+                while gi < group_ranges.len() {
+                    if filter(&group_ranges[gi]) && (group_ranges[gi].has_stencil || group_ranges[gi].has_alpha_mask) {
+                        break;
+                    }
+                    gi += 1;
+                }
+
+                // Check if any group in this run has content to render
+                let has_content = group_ranges[run_start..gi].iter()
+                    .any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
+                if !has_content {
+                    continue;
+                }
+
+                let pass_load_op = if surface_cleared { wgpu::LoadOp::Load } else { load_op };
+                surface_cleared = true;
+
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Clipped Quad Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: pass_load_op,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                for batch_gr in &group_ranges[run_start..gi] {
+                    if !filter(batch_gr) || batch_gr.has_stencil || batch_gr.has_alpha_mask {
+                        continue;
+                    }
+
+                    if let Some([x, y, w, h]) = batch_gr.clip_rect {
+                        let px = (x * scale) as u32;
+                        let py = (y * scale) as u32;
+                        let pw = (w * scale).ceil() as u32;
+                        let ph = (h * scale).ceil() as u32;
+
+                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
+                            render_pass.set_scissor_rect(cx, cy, cw, ch);
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        render_pass.set_scissor_rect(0, 0, width, height);
+                    }
+
+                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut render_pass,
+                        &self.state.scaled_quad_buffer,
+                        batch_gr.content_start,
+                        batch_gr.content_count,
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                }
+                drop(render_pass);
+            } else {
+                // Stencil group with needs_stencil=false or stencil_count=0: skip
+                gi += 1;
             }
+        }
+
+        // If the surface was never touched and load_op was Clear, emit a clear pass
+        if !surface_cleared {
+            let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Surface Clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: load_op,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
         }
 
         Ok(())

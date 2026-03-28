@@ -60,6 +60,7 @@ fn positioned_text_construction() {
         letter_spacing: 0.0,
         render_layer: Default::default(),
         text_scale: 1.0,
+        scroll_container_key: None,
     };
 
     assert_eq!(text.text, "Hello");
@@ -93,6 +94,7 @@ fn positioned_text_with_offset() {
         letter_spacing: 0.0,
         render_layer: Default::default(),
         text_scale: 1.0,
+        scroll_container_key: None,
     };
 
     let offset_text = text.with_offset(25.0, 15.0);
@@ -141,6 +143,7 @@ fn golden_positioned_text_only() {
         letter_spacing: 0.0,
         render_layer: Default::default(),
         text_scale: 1.0,
+        scroll_container_key: None,
     }];
 
     // Queue text (this is what Frame.positioned_text does)
@@ -222,6 +225,7 @@ fn golden_quads_with_positioned_text() {
         letter_spacing: 0.0,
         render_layer: Default::default(),
         text_scale: 1.0,
+        scroll_container_key: None,
     }];
 
     // Queue text first (this is what Frame.add_render_data does)
@@ -288,6 +292,7 @@ fn golden_positioned_text_z_ordering() {
             letter_spacing: 0.0,
             render_layer: Default::default(),
             text_scale: 1.0,
+            scroll_container_key: None,
         },
         // Foreground label (should be on top)
         PositionedText {
@@ -312,6 +317,7 @@ fn golden_positioned_text_z_ordering() {
             letter_spacing: 0.0,
             render_layer: Default::default(),
             text_scale: 1.0,
+            scroll_container_key: None,
         },
     ];
 
@@ -380,6 +386,7 @@ fn golden_positioned_text_styled() {
             letter_spacing: 0.0,
             render_layer: Default::default(),
             text_scale: 1.0,
+            scroll_container_key: None,
         },
         // Text with outline
         PositionedText {
@@ -404,6 +411,7 @@ fn golden_positioned_text_styled() {
             letter_spacing: 0.0,
             render_layer: Default::default(),
             text_scale: 1.0,
+            scroll_container_key: None,
         },
     ];
 
