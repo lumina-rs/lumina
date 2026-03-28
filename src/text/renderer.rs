@@ -264,40 +264,58 @@ pub struct TextRenderer {
 impl TextRenderer {
     /// Creates a new text renderer with available fonts.
     ///
-    /// On native platforms, this scans system font directories.
-    /// On WASM, this creates a font system with bundled fonts (if the
-    /// `default-fonts` feature is enabled) or an empty one otherwise.
+    /// On native platforms, this scans system font directories and then loads
+    /// bundled Inter fonts on top. On WASM, only bundled fonts are loaded
+    /// (there are no system fonts to scan). In both cases, when the
+    /// `default-fonts` feature is enabled, Inter is available in Regular,
+    /// Medium, SemiBold, and Bold weights, and fontdb's generic `SansSerif`
+    /// family points to it.
+    ///
     /// Additional fonts can be loaded via `font_system_mut().db_mut().load_font_data()`.
     pub fn new() -> Self {
         tracing::info!("Initializing text renderer");
         #[cfg(target_arch = "wasm32")]
         let mut font_system = {
-            let mut db = cosmic_text::fontdb::Database::new();
-            #[cfg(feature = "default-fonts")]
-            {
-                db.load_font_data(include_bytes!("../../fonts/Inter-Regular.ttf").to_vec());
-                db.load_font_data(include_bytes!("../../fonts/Inter-Bold.ttf").to_vec());
-            }
+            let db = cosmic_text::fontdb::Database::new();
             FontSystem::new_with_locale_and_db("en-US".to_string(), db)
         };
         #[cfg(not(target_arch = "wasm32"))]
         let mut font_system = FontSystem::new();
+
+        // Load bundled Inter on all platforms so apps get a guaranteed
+        // default font with full weight coverage.
+        #[cfg(feature = "default-fonts")]
+        {
+            let db = font_system.db_mut();
+            db.load_font_data(include_bytes!("../../fonts/Inter-Regular.ttf").to_vec());
+            db.load_font_data(include_bytes!("../../fonts/Inter-Medium.ttf").to_vec());
+            db.load_font_data(include_bytes!("../../fonts/Inter-SemiBold.ttf").to_vec());
+            db.load_font_data(include_bytes!("../../fonts/Inter-Bold.ttf").to_vec());
+            db.set_sans_serif_family("Inter");
+        }
+
+        // When default-fonts is disabled, configure fontdb's generic
+        // sans-serif to a system font that actually exists. The built-in
+        // default ("Arial") may not be available on all systems.
+        #[cfg(not(feature = "default-fonts"))]
+        {
+            let families: HashSet<String> = font_system
+                .db()
+                .faces()
+                .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
+                .collect();
+            let candidates = ["Helvetica Neue", "Helvetica", "Arial",
+                              "DejaVu Sans", "Liberation Sans"];
+            if let Some(&name) = candidates.iter().find(|n| families.contains(**n)) {
+                font_system.db_mut().set_sans_serif_family(name);
+            }
+        }
 
         let known_families: HashSet<String> = font_system
             .db()
             .faces()
             .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
             .collect();
-
-        // Configure fontdb's generic sans-serif to a font that actually exists.
-        // The built-in default ("Arial") may not be available on all systems.
-        {
-            let candidates = ["Helvetica Neue", "Helvetica", "Arial",
-                              "DejaVu Sans", "Liberation Sans"];
-            if let Some(&name) = candidates.iter().find(|n| known_families.contains(**n)) {
-                font_system.db_mut().set_sans_serif_family(name);
-            }
-        }
 
         Self {
             font_system,
@@ -3019,6 +3037,42 @@ mod tests {
             !renderer.known_families.is_empty(),
             "known_families should contain at least one family from fontdb"
         );
+    }
+
+    #[test]
+    #[cfg(feature = "default-fonts")]
+    fn inter_always_in_known_families() {
+        let renderer = TextRenderer::new();
+        assert!(
+            renderer.known_families.contains("Inter"),
+            "Inter should always be available when default-fonts is enabled"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "default-fonts")]
+    fn inter_weights_all_resolve() {
+        use cosmic_text::fontdb;
+        let renderer = TextRenderer::new();
+        let db = renderer.font_system.db();
+        let families = [fontdb::Family::Name("Inter")];
+        for (weight, label) in [
+            (fontdb::Weight::NORMAL, "Regular (400)"),
+            (fontdb::Weight(500), "Medium (500)"),
+            (fontdb::Weight(600), "SemiBold (600)"),
+            (fontdb::Weight::BOLD, "Bold (700)"),
+        ] {
+            let query = fontdb::Query {
+                families: &families,
+                weight,
+                stretch: fontdb::Stretch::Normal,
+                style: fontdb::Style::Normal,
+            };
+            assert!(
+                db.query(&query).is_some(),
+                "Inter {label} should resolve to a font"
+            );
+        }
     }
 
     #[test]

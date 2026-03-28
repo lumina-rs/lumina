@@ -164,8 +164,8 @@ a11y = ["accesskit", "accesskit_winit"]
 # Disabled only for embedded-minimal builds with pre-rendered text assets
 text = ["cosmic-text", "fontdb"]
 
-# Bundled Inter font for environments without system fonts (WASM)
-# Adds ~400KB to the binary. Disable if you load your own fonts.
+# Bundled Inter font — provides a guaranteed default on all platforms.
+# Adds ~1.6MB to the binary. Disable if you load your own fonts.
 default-fonts = []
 
 # Backdrop blur effects (compute-heavy, optional for performance)
