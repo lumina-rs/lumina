@@ -183,7 +183,7 @@ impl ApplicationHandler for App {
 
                 let result = renderer.frame(clear_color, time).map(|frame| {
                     frame
-                        .animated_clipped_view_tree(&tree, 0.0)
+                        .animated_clipped_view_tree(&mut tree, 0.0)
                         .present()
                 });
 

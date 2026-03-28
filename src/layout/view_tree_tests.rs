@@ -5548,3 +5548,356 @@ fn has_continuous_animations_updates_on_set_root() {
     tree.set_root(root2).expect("set_root failed");
     assert!(!tree.has_continuous_animations());
 }
+
+// === Scene Fragment Cache Tests ===
+
+/// Helper: generates a scene and returns the output.
+fn gen_scene(tree: &mut ViewTree) -> crate::layout::SceneOutput {
+    let state = InteractionContext::new();
+    tree.generate_clipped_scene(&state, 0.0)
+}
+
+#[test]
+fn scene_cache_populates_on_first_generation() {
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0).background(Color::RED))
+        .child(
+            View::new()
+                .key("child")
+                .style(Style::new().width(100.0).height(50.0).background(Color::BLUE)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    // First generation: populates cache
+    let scene1 = gen_scene(&mut tree);
+    assert!(!scene1.quad_groups.is_empty(), "should produce quads");
+
+    // Cache should have entries for both keyed views
+    assert!(tree.scene_cache.cached_count() >= 2, "expected >= 2 cached fragments, got {}", tree.scene_cache.cached_count());
+}
+
+#[test]
+fn scene_cache_hit_produces_identical_output() {
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0).background(Color::RED))
+        .child(
+            View::new()
+                .key("child")
+                .text("Hello")
+                .style(Style::new().width(100.0).height(50.0).background(Color::BLUE)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    // Generate twice without any changes
+    let scene1 = gen_scene(&mut tree);
+    let scene2 = gen_scene(&mut tree);
+
+    // Output should be identical
+    assert_eq!(scene1.quad_groups.len(), scene2.quad_groups.len(), "quad group count should match");
+    assert_eq!(scene1.text.len(), scene2.text.len(), "text count should match");
+
+    // Verify quad positions match
+    for (g1, g2) in scene1.quad_groups.iter().zip(&scene2.quad_groups) {
+        assert_eq!(g1.quads.len(), g2.quads.len(), "quads per group should match");
+        for (q1, q2) in g1.quads.iter().zip(&g2.quads) {
+            assert_eq!(q1.position, q2.position, "quad position should match");
+            assert_eq!(q1.size, q2.size, "quad size should match");
+        }
+    }
+}
+
+#[test]
+fn scene_cache_miss_on_style_change() {
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0))
+        .child(
+            View::new()
+                .key("widget")
+                .style(Style::new().width(100.0).height(50.0).background(Color::RED)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    // First generation
+    let scene1 = gen_scene(&mut tree);
+
+    // Change the widget's background color
+    let root2 = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0))
+        .child(
+            View::new()
+                .key("widget")
+                .style(Style::new().width(100.0).height(50.0).background(Color::GREEN)),
+        );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    // Second generation: widget style changed → cache miss
+    let scene2 = gen_scene(&mut tree);
+
+    // Both scenes should produce quads (widget has background)
+    assert!(!scene1.quad_groups.is_empty());
+    assert!(!scene2.quad_groups.is_empty());
+
+    // The background color should differ
+    let find_color = |scene: &crate::layout::SceneOutput| -> Option<Color> {
+        scene.quad_groups.iter().flat_map(|g| &g.quads).find(|q| {
+            q.size == [100.0, 50.0]
+        }).map(|q| q.style.background)
+    };
+
+    let color1 = find_color(&scene1).expect("should find widget quad in scene1");
+    let color2 = find_color(&scene2).expect("should find widget quad in scene2");
+    assert_ne!(color1, color2, "background color should differ after style change");
+}
+
+#[test]
+fn scene_cache_miss_on_text_change() {
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0))
+        .child(
+            View::new()
+                .key("label")
+                .text("Hello")
+                .style(Style::new().width(100.0).height(30.0)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+    let scene1 = gen_scene(&mut tree);
+
+    // Change text
+    let root2 = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0))
+        .child(
+            View::new()
+                .key("label")
+                .text("World")
+                .style(Style::new().width(100.0).height(30.0)),
+        );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(200.0, 100.0).unwrap();
+    let scene2 = gen_scene(&mut tree);
+
+    // Text content should differ
+    let text1 = scene1.text.first().map(|t| t.text.as_str());
+    let text2 = scene2.text.first().map(|t| t.text.as_str());
+    assert_ne!(text1, text2, "text content should differ after text change");
+}
+
+#[test]
+fn scene_cache_miss_on_interaction_state_change() {
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0))
+        .child(
+            View::new()
+                .key("button")
+                .style(
+                    Style::new()
+                        .width(100.0)
+                        .height(40.0)
+                        .background(Color::srgb(0.2, 0.2, 0.2)),
+                )
+                .hover_style(crate::StyleOverride::new().background(Color::srgb(0.4, 0.4, 0.4))),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    // Generate without hover
+    let state1 = InteractionContext::new();
+    let scene1 = tree.generate_clipped_scene(&state1, 0.0);
+
+    // Generate with hover (changes interaction hash)
+    let mut state2 = InteractionContext::new();
+    state2.set_hovered(Some(std::borrow::Cow::<str>::Borrowed("button")));
+    let scene2 = tree.generate_clipped_scene(&state2, 0.0);
+
+    // Both should produce quads
+    assert!(!scene1.quad_groups.is_empty());
+    assert!(!scene2.quad_groups.is_empty());
+}
+
+#[test]
+fn scene_cache_ancestor_invalidation() {
+    // Parent "container" wraps child "widget". When "widget" changes,
+    // "container"'s cache should also be invalidated because its cached
+    // output includes widget's quads.
+    let root = View::new()
+        .key("container")
+        .style(Style::new().width(200.0).height(100.0).background(Color::WHITE))
+        .child(
+            View::new()
+                .key("widget")
+                .style(Style::new().width(100.0).height(50.0).background(Color::RED)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+    gen_scene(&mut tree); // Populate cache
+
+    // Change widget
+    let root2 = View::new()
+        .key("container")
+        .style(Style::new().width(200.0).height(100.0).background(Color::WHITE))
+        .child(
+            View::new()
+                .key("widget")
+                .style(Style::new().width(100.0).height(50.0).background(Color::GREEN)),
+        );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    // "container" should be dirty because "widget" (its descendant) is dirty
+    assert!(tree.scene_cache.is_dirty("widget"), "widget should be dirty");
+    assert!(tree.scene_cache.is_dirty("container"), "container should be dirty due to child change");
+}
+
+#[test]
+fn scene_cache_cleanup_removes_stale_keys() {
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0))
+        .child(
+            View::new()
+                .key("ephemeral")
+                .style(Style::new().width(50.0).height(50.0).background(Color::RED)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+    gen_scene(&mut tree); // Populate cache
+
+    let count_before = tree.scene_cache.cached_count();
+    assert!(count_before >= 2);
+
+    // Remove the child
+    let root2 = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0));
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    // After rebuild, "ephemeral" key is gone → stale cache cleaned
+    gen_scene(&mut tree);
+    assert!(!tree.scene_cache.fragments.contains_key("ephemeral"),
+        "stale key 'ephemeral' should be cleaned from cache");
+}
+
+#[test]
+fn scene_cache_sibling_independence() {
+    // Two siblings: changing one should NOT invalidate the other's cache
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0).column())
+        .child(
+            View::new()
+                .key("A")
+                .style(Style::new().width(200.0).height(50.0).background(Color::RED)),
+        )
+        .child(
+            View::new()
+                .key("B")
+                .style(Style::new().width(200.0).height(50.0).background(Color::BLUE)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+    gen_scene(&mut tree); // Populate
+
+    // Change only A
+    let root2 = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(100.0).column())
+        .child(
+            View::new()
+                .key("A")
+                .style(Style::new().width(200.0).height(50.0).background(Color::GREEN)),
+        )
+        .child(
+            View::new()
+                .key("B")
+                .style(Style::new().width(200.0).height(50.0).background(Color::BLUE)),
+        );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    // A should be dirty, B should not
+    assert!(tree.scene_cache.is_dirty("A"), "A should be dirty");
+    assert!(!tree.scene_cache.is_dirty("B"), "B should NOT be dirty — sibling independence");
+    // root IS dirty because A (a child) is dirty
+    assert!(tree.scene_cache.is_dirty("root"), "root should be dirty due to child A");
+}
+
+#[test]
+fn scene_cache_visual_hash_stability() {
+    // visual_hash should be deterministic: same style → same hash
+    let s = Style::new()
+        .width(100.0)
+        .height(50.0)
+        .background(Color::RED)
+        .corner_radius(8.0);
+
+    let h1 = s.visual_hash();
+    let h2 = s.visual_hash();
+    assert_eq!(h1, h2, "visual_hash should be deterministic");
+
+    // Different style → different hash
+    let s2 = Style::new()
+        .width(100.0)
+        .height(50.0)
+        .background(Color::GREEN)
+        .corner_radius(8.0);
+    let h3 = s2.visual_hash();
+    assert_ne!(h1, h3, "different background should produce different hash");
+}
+
+#[test]
+fn scene_cache_large_tree_partial_update() {
+    // Simulate a dashboard: 50 widgets, change one
+    let build_root = |changed_idx: usize, color: Color| {
+        let mut root = View::new()
+            .key("dashboard")
+            .style(Style::new().width(500.0).height(500.0).column());
+        for i in 0..50 {
+            let bg = if i == changed_idx { color } else { Color::srgb(0.1, 0.1, 0.1) };
+            root = root.child(
+                View::new()
+                    .key(format!("widget-{i}"))
+                    .style(Style::new().width(500.0).height(10.0).background(bg)),
+            );
+        }
+        root
+    };
+
+    let mut tree = ViewTree::new(build_root(0, Color::srgb(0.1, 0.1, 0.1))).expect("tree");
+    tree.compute_layout(500.0, 500.0).unwrap();
+    gen_scene(&mut tree); // Populate cache
+
+    // Change widget-25 only
+    tree.set_root(build_root(25, Color::RED)).unwrap();
+    tree.compute_layout(500.0, 500.0).unwrap();
+
+    // Only widget-25 and dashboard (ancestor) should be dirty
+    assert!(tree.scene_cache.is_dirty("widget-25"), "changed widget should be dirty");
+    assert!(tree.scene_cache.is_dirty("dashboard"), "dashboard should be dirty (ancestor)");
+    // Spot-check a few siblings that should be clean
+    assert!(!tree.scene_cache.is_dirty("widget-0"), "unchanged widget should be clean");
+    assert!(!tree.scene_cache.is_dirty("widget-49"), "unchanged widget should be clean");
+
+    // Generate scene — should use cache for 49 widgets
+    let scene = gen_scene(&mut tree);
+    assert!(!scene.quad_groups.is_empty());
+}

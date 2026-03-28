@@ -26,7 +26,10 @@ use super::view_tree_render::{
 /// This is the primary render data generation path for clipped view trees.
 /// It combines what was previously two separate walks into one, halving
 /// tree traversals, layout lookups, and effective style computations.
-/// Generates the complete scene (quads + text) from a single tree traversal.
+///
+/// Scene fragment caching: keyed subtrees whose input state (style, interaction,
+/// layout, position, inherited state) hasn't changed since the previous frame
+/// reuse their cached output and skip subtree traversal entirely.
 ///
 /// `cached_scroll_keys` contains the keys of scroll containers with valid
 /// content layer caches. Subtrees of those containers are skipped entirely —
@@ -37,6 +40,7 @@ pub fn generate_clipped_scene(
     state: &InteractionContext,
     alpha: f32,
     cached_scroll_keys: &std::collections::HashSet<String>,
+    scene_cache: &mut super::scene_cache::SceneCache,
 ) -> SceneOutput {
     let mut raw_quads: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad, Option<String>)> = Vec::new();
     let mut text_items = Vec::new();
@@ -63,6 +67,7 @@ pub fn generate_clipped_scene(
         apply_transform,
         alpha,
         1.0,
+        scene_cache,
     );
 
     // Sort by z-index and group into ClippedQuadGroups (same as quad-only path)
@@ -82,6 +87,10 @@ pub fn generate_clipped_scene(
 }
 
 /// Recursive scene generation producing both quads and text in one walk.
+///
+/// For keyed views, checks the scene fragment cache before doing any work.
+/// If the view's key is not dirty (no style, interaction, or descendant changes),
+/// the cached quads/text are emitted directly and the entire subtree is skipped.
 #[allow(clippy::too_many_arguments)]
 fn generate_clipped_scene_recursive(
     tree: &ViewTree,
@@ -102,6 +111,7 @@ fn generate_clipped_scene_recursive(
     apply_transform: bool,
     alpha: f32,
     accumulated_scale: f32,
+    scene_cache: &mut super::scene_cache::SceneCache,
 ) {
     // --- Layout lookup (ONCE, was 2x) ---
     let Some(node) = tree.get_node_for_view(view.id()) else {
@@ -116,6 +126,64 @@ fn generate_clipped_scene_recursive(
     let base_y = parent_y + layout.location.y * accumulated_scale;
     let base_width = layout.size.width * accumulated_scale;
     let base_height = layout.size.height * accumulated_scale;
+
+    // ===================================================================
+    // SCENE FRAGMENT CACHE: Check if this keyed subtree can be skipped
+    // ===================================================================
+    if let Some(ref key) = view.key {
+        if !scene_cache.is_dirty(key) {
+            if let Some(cached) = scene_cache.get(key) {
+                // Compute current position for delta
+                let (x, y) = compute_absolute_position(
+                    tree, base_x, base_y, base_width, base_height, accumulated_scale, apply_transform,
+                    &view.style,
+                );
+                let (dx, dy) = (x - cached.position.0, y - cached.position.1);
+
+                // Emit cached output with position delta
+                for cq in &cached.raw_quads {
+                    let mut quad = cq.quad.clone();
+                    quad.position[0] += dx;
+                    quad.position[1] += dy;
+                    let adjusted_clip = cq.clip.map(|[cx, cy, cw, ch]| [cx + dx, cy + dy, cw, ch]);
+                    let adjusted_clip_shapes: Vec<ClipRegion> = cq.clip_shapes.iter().map(|cs| {
+                        ClipRegion {
+                            bounds: [cs.bounds[0] + dx, cs.bounds[1] + dy, cs.bounds[2], cs.bounds[3]],
+                            ..cs.clone()
+                        }
+                    }).collect();
+                    let adjusted_alpha_mask = cq.alpha_mask.as_ref().map(|am| {
+                        AlphaMaskRegion {
+                            bounds: [am.bounds[0] + dx, am.bounds[1] + dy, am.bounds[2], am.bounds[3]],
+                            ..am.clone()
+                        }
+                    });
+                    quads.push((cq.z + dy * 0.0 + dx * 0.0, adjusted_clip, adjusted_clip_shapes, adjusted_alpha_mask, quad, cq.scroll_key.clone()));
+                }
+                for mut text in cached.text.clone() {
+                    text.x += dx;
+                    text.y += dy;
+                    if let Some(ref mut cb) = text.clip_bounds {
+                        cb[0] += dx;
+                        cb[1] += dy;
+                    }
+                    text_items.push(text);
+                }
+                scroll_containers.extend(cached.scroll_containers.iter().map(|sc| {
+                    ScrollContainerInfo {
+                        key: sc.key.clone(),
+                        bounds: [sc.bounds[0] + dx, sc.bounds[1] + dy, sc.bounds[2], sc.bounds[3]],
+                    }
+                }));
+                return; // Skip entire subtree
+            }
+        }
+    }
+
+    // Track output range for caching this subtree
+    let quads_start = quads.len();
+    let text_start = text_items.len();
+    let scroll_start = scroll_containers.len();
 
     // --- Render transform (ONCE, was 2x) ---
     let (x, y, width, height, opacity_mult, scale) = if apply_transform {
@@ -525,6 +593,81 @@ fn generate_clipped_scene_recursive(
             apply_transform,
             alpha,
             child_scale,
+            scene_cache,
         );
     }
+
+    // ===================================================================
+    // SCENE FRAGMENT CACHE: Store output for this keyed subtree
+    // ===================================================================
+    if let Some(ref key) = view.key {
+        let raw_quads: Vec<_> = quads[quads_start..]
+            .iter()
+            .map(|(z, clip, clip_shapes, alpha_mask, quad, scroll_key)| {
+                super::scene_cache::CachedRawQuad {
+                    z: *z,
+                    clip: *clip,
+                    clip_shapes: clip_shapes.clone(),
+                    alpha_mask: alpha_mask.clone(),
+                    quad: quad.clone(),
+                    scroll_key: scroll_key.clone(),
+                }
+            })
+            .collect();
+        let text = text_items[text_start..].to_vec();
+        let scroll_containers_cached = scroll_containers[scroll_start..].to_vec();
+
+        let interaction_hash =
+            super::scene_cache::compute_interaction_hash(key, state);
+
+        scene_cache.insert(
+            key.clone(),
+            super::scene_cache::CachedSceneFragment {
+                raw_quads,
+                text,
+                scroll_containers: scroll_containers_cached,
+                position: (x, y),
+                interaction_hash,
+            },
+        );
+    }
+}
+
+/// Computes the absolute position of a view, applying render transforms if active.
+///
+/// Used by the scene cache to determine position deltas without computing
+/// the full effective style.
+fn compute_absolute_position(
+    tree: &ViewTree,
+    base_x: f32,
+    base_y: f32,
+    base_width: f32,
+    base_height: f32,
+    accumulated_scale: f32,
+    apply_transform: bool,
+    style: &crate::api::Style,
+) -> (f32, f32) {
+    let (x, y) = if apply_transform {
+        if let Some(transform) = tree.render_transform() {
+            let bounds = tree
+                .cached_root_bounds()
+                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            transform.apply_scale(base_x, base_y, &bounds)
+        } else {
+            (base_x, base_y)
+        }
+    } else {
+        (base_x, base_y)
+    };
+
+    let scale = if apply_transform {
+        tree.render_transform().map(|t| t.scale).unwrap_or(1.0)
+    } else {
+        1.0
+    };
+
+    let combined_scale = scale * accumulated_scale;
+    let tx = style.translation[0] * combined_scale;
+    let ty = style.translation[1] * combined_scale;
+    (x + tx, y + ty)
 }

@@ -37,6 +37,7 @@ mod focus;
 mod interaction_state;
 pub(crate) mod lis;
 mod overlay;
+pub(crate) mod scene_cache;
 pub(crate) mod style_convert;
 pub(crate) mod taffy_layout;
 mod text_measurer;

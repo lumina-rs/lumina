@@ -344,7 +344,7 @@ impl ApplicationHandler for App {
                     .frame(clear, time)
                     .map(|frame| {
                         frame
-                            .animated_clipped_view_tree(&tree, 0.0)
+                            .animated_clipped_view_tree(&mut tree, 0.0)
                             .present()
                     });
 

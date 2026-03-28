@@ -660,3 +660,66 @@ fn build_collection_children_with_text(
 
     Ok(child_nodes)
 }
+
+// =============================================================================
+// Scene Cache: Visual Hash + Parent Key Recording
+// =============================================================================
+
+/// Walks the view tree to record visual hashes and parent-key relationships
+/// into the scene cache.
+///
+/// This is a lightweight O(N) pass that runs after `build_layout_tree`. It:
+/// 1. Computes `visual_hash()` for each keyed view and compares with the
+///    previous frame to detect style changes (marking dirty keys).
+/// 2. Builds a `key → nearest_keyed_ancestor` map for dirty propagation.
+/// 3. Includes text content in the hash so text changes also trigger dirty.
+///
+/// Both user keys and auto-keys participate in scene caching.
+pub fn record_visual_hashes(
+    view: &View,
+    cache: &mut super::scene_cache::SceneCache,
+    parent_key: Option<&Cow<'static, str>>,
+) {
+    let current_key = view.key.as_ref();
+
+    if let Some(key) = current_key {
+        // Compute visual hash: style + text content
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            view.style.visual_hash().hash(&mut hasher);
+            // Text content affects PositionedText output
+            if let Some(ref tc) = view.text_content {
+                tc.text.hash(&mut hasher);
+                tc.font_size.to_bits().hash(&mut hasher);
+                tc.line_height.to_bits().hash(&mut hasher);
+                std::mem::discriminant(&tc.overflow).hash(&mut hasher);
+                std::mem::discriminant(&tc.align).hash(&mut hasher);
+                std::mem::discriminant(&tc.valign).hash(&mut hasher);
+                tc.color.is_some().hash(&mut hasher);
+                if let Some(ref c) = tc.color {
+                    c.r.to_bits().hash(&mut hasher);
+                    c.g.to_bits().hash(&mut hasher);
+                    c.b.to_bits().hash(&mut hasher);
+                    c.a.to_bits().hash(&mut hasher);
+                }
+                tc.font_family.hash(&mut hasher);
+                tc.letter_spacing.to_bits().hash(&mut hasher);
+                tc.weight.map(|w| w.to_value()).hash(&mut hasher);
+                std::mem::discriminant(&tc.style).hash(&mut hasher);
+            }
+            // Continuous animation presence (time-dependent → always dirty)
+            view.animation.is_some().hash(&mut hasher);
+            hasher.finish()
+        };
+
+        cache.record_visual_hash(key.clone(), hash);
+        cache.record_parent_key(key.clone(), parent_key.cloned());
+    }
+
+    // Recurse into children with updated parent key
+    let child_parent = current_key.or(parent_key);
+    for child in &view.children {
+        record_visual_hashes(child, cache, child_parent);
+    }
+}
