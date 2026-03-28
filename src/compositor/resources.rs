@@ -360,7 +360,11 @@ pub struct AlphaMaskTargetPool {
 }
 
 /// Default maximum concurrent alpha mask targets per frame.
-pub const DEFAULT_MAX_ALPHA_MASK_TARGETS: usize = 8;
+///
+/// This needs to be large enough to handle all `overflow:hidden + corner_radius`
+/// containers in a single frame. Each container's children may generate multiple
+/// alpha-mask groups (one per distinct clip_rect), each consuming a pool target.
+pub const DEFAULT_MAX_ALPHA_MASK_TARGETS: usize = 64;
 
 impl AlphaMaskTargetPool {
     /// Creates a new empty pool.
@@ -962,7 +966,7 @@ mod tests {
 
     #[test]
     fn alpha_mask_pool_max_active_constant() {
-        assert_eq!(DEFAULT_MAX_ALPHA_MASK_TARGETS, 8);
+        assert_eq!(DEFAULT_MAX_ALPHA_MASK_TARGETS, 64);
     }
 
     #[test]
