@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 2, 3, 4, 6, 8, and 9 complete. Phases 5, 7 (parity) and 10–15 (frontier) not started.
+> **Status:** Phases 1, 2, 3, 4, 5, 6, 8, and 9 complete. Phase 7 (parity) and 10–15 (frontier) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
@@ -29,7 +29,7 @@
 | **View recycling** | ~500-900 bytes allocated per View per frame; list items rebuilt from scratch | Flutter (Element tree), Android (RecyclerView), Qt (delegate recycling) |
 | ~~**Tree view virtualization**~~ | ~~All expanded nodes rendered regardless of viewport~~ | ~~Qt `QTreeView`, VS Code tree, Flutter `TreeView`~~ **→ Fixed in Phase 3** |
 | ~~**Fine-grained dirty tracking**~~ | ~~Any change triggers full scene regeneration~~ | ~~Flutter (layer tree), Chrome (composited layers), Qt (update regions)~~ **→ Fixed in Phase 4** |
-| **GPU text instance caching** | Text instances regenerated and re-uploaded every frame | Flutter (paragraph caching), Chrome (text layer caching) |
+| ~~**GPU text instance caching**~~ | ~~Text instances regenerated and re-uploaded every frame~~ | ~~Flutter (paragraph caching), Chrome (text layer caching)~~ **→ Fixed in Phase 5** |
 | ~~**Alpha mask per-group RTT**~~ | ~~N identical RTT+mask+blit cycles per rounded container~~ | ~~Core Animation, Skia, WebRender (single offscreen layer)~~ **→ Fixed in Phase 6** |
 | **Full quad buffer re-upload** | Entire quad buffer (176KB+) re-uploaded every frame regardless of changes | Chrome (partial buffer updates), Flutter (dirty layer textures) |
 | ~~**Blur recomputed every frame**~~ | ~~Backdrop blur re-executed even when content/geometry unchanged~~ | ~~Chrome (cached composited layer textures), Skia (cached image filters)~~ **→ Fixed in Phase 8** |
@@ -52,7 +52,7 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 | View allocation churn | ~193 KB/frame for 250-cell table (50 rows × 5 cols) | 11.6 MB/sec sustained allocation pressure |
 | Unvirtualized tree view | 5K views laid out + scene-generated | Dominates frame time; unusable above ~2K nodes |
 | Full scene regeneration | ~1.5ms traversal for 500 views | Wastes ~1ms when only 1 widget changed |
-| Text re-upload | ~0.8ms for 200 text items (shape lookup + instance gen + GPU write) | Constant overhead even when no text changed |
+| ~~Text re-upload~~ | ~~\~0.8ms for 200 text items (shape lookup + instance gen + GPU write)~~ | ~~Constant overhead even when no text changed~~ **→ Fixed in Phase 5** |
 | Quad buffer re-upload | ~176KB write_buffer() per frame (1024 quads × 176 bytes) | Bandwidth wasted when 0 quads changed; scales with view count |
 | ~~Blur recomputation~~ | ~~~0.5-2ms per backdrop blur region (multi-pass GPU)~~ | ~~Constant GPU cost per blur region even when static~~ **→ Fixed in Phase 8** |
 | Undamaged buffer uploads | Full quad+text collection and upload despite partial damage | CPU and bandwidth overhead proportional to total scene, not damage area |
@@ -78,8 +78,8 @@ The phases are ordered by dependency and impact. Each is independently shippable
 Phase 1:  Incremental Layout          ← highest impact, no dependencies           ✅
 Phase 2:  View Recycling              ← builds on Phase 1's stable keying    ✅
 Phase 3:  Tree View Virtualization    ← independent, high-value for specific apps  ✅
-Phase 4:  Fine-Grained Dirty Tracking ← builds on Phase 1's dirty flags
-Phase 5:  GPU Text Caching            ← builds on Phase 4's change detection
+Phase 4:  Fine-Grained Dirty Tracking ← builds on Phase 1's dirty flags      ✅
+Phase 5:  GPU Text Caching            ← builds on Phase 4's change detection ✅
 Phase 6:  Alpha Mask Coalescing       ← independent                               ✅
 Phase 7:  Damage-Gated Buffer Uploads ← builds on Phase 4's change detection
 Phase 8:  Blur Result Caching         ← independent                               ✅
@@ -608,11 +608,11 @@ Phase 4: Scene Fragment Caching     [requires Phase 1 for style hashing]
   ├── 4.3 Cache hit path in scene generation
   └── 4.4 Benchmark
 
-Phase 5: GPU Text Caching           [requires Phase 4 for change detection]
-  ├── 5.1 TextInstanceCache
-  ├── 5.2 Content hashing
-  ├── 5.3 Differential upload
-  └── 5.4 Benchmark
+Phase 5: GPU Text Caching           [DONE — 2026-03-28]
+  ├── 5.1 TextInstanceCache              ✅
+  ├── 5.2 Content hashing                ✅
+  ├── 5.3 Conditional upload skip        ✅
+  └── 5.4 Tracing instrumentation        ✅
 
 Phase 6: Alpha Mask Coalescing      [DONE — 2026-03-28]
   └── 6.1 Coalesced RTT + mask + blit     ✅
