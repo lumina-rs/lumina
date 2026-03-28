@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 2, 3, 4, 6, 8, and 9 complete. Phases 5, 7 (parity) and 10–15 (frontier) not started.
+> **Status:** Phases 1, 2, 3, 4, 6, 8, 9, and 11 complete. Phases 5, 7 (parity) and 10, 12–15 (frontier) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
@@ -36,7 +36,7 @@
 | **Damage doesn't prevent uploads** | Damage tracking produces scissor rects only; CPU quad collection and GPU buffer writes still happen unconditionally | Chrome (damage skips quad generation + upload), Flutter (dirty layers skip repaint) |
 | ~~**Occlusion culling unwired**~~ | ~~`OcclusionTracker` built but never referenced during rendering; occluded content still drawn~~ | ~~Chrome (composited layer culling), Qt (QWidget occlusion events), macOS (CALayer occlusion)~~ **→ Fixed in Phase 9** |
 | **Interior fill waste** | Fragment shader runs full SDF + effects branch tree for every pixel; ~95% of a large shape's pixels are interior and produce identical results | *Nobody* — path renderers (Skia, Vello) tessellate edges separately by construction; SDF renderers haven't addressed this |
-| **Full instance buffer rewrite** | 112 bytes × N instances uploaded from scratch every frame; no stable GPU-side buffer identity across frames | *Nobody at instance level* — Chrome caches layer textures, not individual quad slots |
+| ~~**Full instance buffer rewrite**~~ | ~~112 bytes × N instances uploaded from scratch every frame; no stable GPU-side buffer identity across frames~~ | ~~*Nobody at instance level* — Chrome caches layer textures, not individual quad slots~~ **→ Fixed in Phase 11** |
 | **Animation frames computed on demand** | Spring animations are deterministic pure functions, but each frame is computed reactively at vsync time | *Nobody* — Flutter/CSS animations depend on layout state; Lumina's springs are hermetic |
 | **Tile-level content caching** | Damage produces scissor rects (pixel-level savings only); draw calls still set up for the entire scene | WebRender (tile-based picture caching); no other UI toolkit |
 | **No predictive damage** | Damage computed reactively after state changes; no lookahead from animation velocity | *Nobody* — requires deterministic animation (springs provide this) |
@@ -58,7 +58,7 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 | Undamaged buffer uploads | Full quad+text collection and upload despite partial damage | CPU and bandwidth overhead proportional to total scene, not damage area |
 | ~~Occlusion overdraw~~ | ~~GPU renders fully occluded content (including blur passes)~~ | ~~Wasted GPU fill rate; wasted blur passes for invisible regions~~ **→ Fixed in Phase 9** |
 | Interior fragment waste | ~95% of pixels in a 200×200 rounded rect evaluate full SDF+effects for a result of solid fill | Fragment shader ALU cycles proportional to total filled area, not edge length |
-| Instance buffer churn | 56KB upload (500 instances × 112 bytes) even when 1 instance changed | PCIe/bus bandwidth wasted; CPU memcpy of unchanged data |
+| ~~Instance buffer churn~~ | ~~56KB upload (500 instances × 112 bytes) even when 1 instance changed~~ | ~~PCIe/bus bandwidth wasted; CPU memcpy of unchanged data~~ **→ Fixed in Phase 11** |
 | Reactive animation rendering | Each spring frame computed at vsync; ~0.5ms layout+scene+upload even when result is predictable | Latency floor = full pipeline time; no opportunity for vsync-gap pre-rendering |
 | Draw call waste on clean regions | All draw calls set up even for scissor-clipped (undamaged) regions | GPU command processor overhead; vertex shader invocations for clipped instances |
 | Reactive damage computation | Damage computed after state change, not predicted from velocity | 1-frame latency in damage propagation; no pre-scheduling of GPU work |
@@ -88,7 +88,7 @@ Phase 9:  Occlusion Culling           ← independent, infrastructure already ex
 ── Beyond the frontier (SDF-specific) ──────────────────────────────────
 
 Phase 10: Interior Fill Elision       ← independent, fragment shader optimization
-Phase 11: Persistent Instance Buffer  ← independent, builds toward Phase 13
+Phase 11: Persistent Instance Buffer  ← independent, builds toward Phase 13       ✅
 Phase 12: Speculative Frame Rendering ← builds on Phase 11 for buffer identity
 Phase 13: Tile-Based Content Caching  ← builds on Phase 11 for per-tile tracking
 Phase 14: Predictive Damage           ← builds on Phase 13 for tile invalidation
