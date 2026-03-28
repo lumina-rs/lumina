@@ -1148,6 +1148,34 @@ impl QuadInstance {
     }
 
     // =========================================================================
+    // Occlusion Culling
+    // =========================================================================
+
+    /// Returns true if this quad can be used as an occluder for culling.
+    ///
+    /// A quad is an occluder when it is guaranteed to be fully opaque at every
+    /// pixel within its inscribed rectangle. This requires:
+    ///
+    /// - **Shape type 0 (RoundedRect)**: other shapes (ellipse, polygon) don't
+    ///   fill their bounding box, so their inscribed opaque area is complex.
+    /// - **Fully opaque color** (alpha >= 1.0).
+    /// - **No special material** (material_id == 0) — materials may apply
+    ///   transparency, blend modes, or texture sampling.
+    /// - **No backdrop blur** — backdrop quads composite a blur effect; they
+    ///   are not necessarily opaque.
+    ///
+    /// This is intentionally conservative: a false negative (missing an
+    /// occluder) only costs a missed optimization, while a false positive
+    /// (marking a transparent quad as opaque) would cause visible artifacts.
+    #[inline]
+    pub fn is_opaque_for_occlusion(&self) -> bool {
+        self.shape_type() == 0
+            && self.color.a >= 1.0
+            && self.material_id == 0
+            && !self.has_backdrop()
+    }
+
+    // =========================================================================
     // Utility Methods
     // =========================================================================
 
@@ -1555,6 +1583,49 @@ mod tests {
     fn quad_instance_polygon_id_accessor() {
         let instance = QuadInstance::new().with_polygon(42);
         assert_eq!(instance.polygon_id, 42);
+    }
+
+    // ==========================================================================
+    // Occlusion Culling Tests
+    // ==========================================================================
+
+    #[test]
+    fn is_opaque_for_occlusion_default_opaque() {
+        // Default quad with opaque color is an occluder
+        let mut q = QuadInstance::new();
+        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        assert!(q.is_opaque_for_occlusion());
+    }
+
+    #[test]
+    fn is_opaque_for_occlusion_transparent_color() {
+        let mut q = QuadInstance::new();
+        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 0.5 };
+        assert!(!q.is_opaque_for_occlusion());
+    }
+
+    #[test]
+    fn is_opaque_for_occlusion_with_material() {
+        let mut q = QuadInstance::new();
+        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        q.material_id = 1;
+        assert!(!q.is_opaque_for_occlusion());
+    }
+
+    #[test]
+    fn is_opaque_for_occlusion_ellipse_shape() {
+        let mut q = QuadInstance::new();
+        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        q = q.with_shape_type(1); // Ellipse
+        assert!(!q.is_opaque_for_occlusion());
+    }
+
+    #[test]
+    fn is_opaque_for_occlusion_backdrop_quad() {
+        let mut q = QuadInstance::new();
+        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        q = q.needs_backdrop();
+        assert!(!q.is_opaque_for_occlusion());
     }
 
     // ==========================================================================

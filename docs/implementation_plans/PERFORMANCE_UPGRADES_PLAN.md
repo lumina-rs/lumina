@@ -1062,7 +1062,7 @@ This composes naturally with the existing `propagate_damage()` in the render exe
 
 ---
 
-## Phase 9: Occlusion Culling
+## Phase 9: Occlusion Culling ✅
 
 **Problem:** `OcclusionTracker` and `OpaqueRegion` exist in `src/compositor/occlusion.rs` with a complete API (`add_opaque()`, `is_fully_occluded()`, `is_layer_visible()`), but the render pipeline never calls them. Fully occluded content — including expensive blur passes behind fullscreen dialogs — is rendered and discarded by the GPU's depth/stencil test or simply overdrawn.
 
