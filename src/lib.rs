@@ -84,7 +84,7 @@ pub use api::{
     Key, KeyEvent, MagnifyEvent, MagnifyHandler, Modifier,
     Modifiers, Overflow, PointerEvent, PointerEventKind, PointerType, Position, Rotation3D,
     ScrollEvent, ScrollPhase, Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId,
-    Transition, View, ViewId,
+    Transition, View, ViewId, ViewPool, ViewPoolMetrics, SharedViewPool,
     // Quad (direct GPU rendering with fluent API)
     Quad,
     // Shape primitives

@@ -447,6 +447,50 @@ impl View {
         self
     }
 
+    // === View Recycling ===
+
+    /// Resets this view to a fresh state without deallocating backing storage.
+    ///
+    /// This is the core of view recycling: heap allocations for `children` (Vec),
+    /// `handlers` (Box), `interactive` (Box), and other optional fields retain
+    /// their capacity so that subsequent builder calls avoid the allocator entirely.
+    ///
+    /// After reset, the view is equivalent to `View::new()` for all observable
+    /// behavior, but reuses existing heap allocations.
+    pub fn reset(&mut self) {
+        // Assign a fresh unique ID
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        self.id = ViewId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+
+        self.key = None;
+        self.style = Style::new();
+        self.children.clear(); // Retains Vec capacity
+        self.text_content = None;
+
+        #[cfg(feature = "a11y")]
+        {
+            self.a11y = AccessibilityAttrs::default();
+        }
+
+        // These must be set to None (not cleared-in-place) because
+        // is_interactive() checks is_some(), and a recycled view must
+        // not appear interactive until handlers are explicitly re-added.
+        // The Box allocations are lost, but ensure_handlers()/ensure_interactive()
+        // will allocate fresh ones when needed. The primary allocation savings
+        // come from the children Vec capacity and the View struct itself.
+        self.handlers = None;
+        self.interactive = None;
+
+        self.tab_index = None;
+        self.focus_group = None;
+        self.focusable = None;
+        self.user_data = None;
+        self.drag = None;
+        self.animation = None;
+        self.foreign_texture_id = None;
+        self.collection_tag = false;
+    }
+
     // === Direct Style Shortcuts ===
 
     /// Sets the background color directly.

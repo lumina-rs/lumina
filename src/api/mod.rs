@@ -34,6 +34,7 @@ pub mod text_content;
 pub mod text_decoration;
 mod transition;
 mod view;
+mod view_pool;
 
 #[cfg(feature = "hdr")]
 mod hdr;
@@ -69,6 +70,7 @@ pub use text_content::{
 };
 pub use quad::Quad;
 pub use view::{ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler, View, ViewId};
+pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};
 
 #[cfg(feature = "hdr")]
 pub use hdr::{HdrConfig, ToneMapOperator};
