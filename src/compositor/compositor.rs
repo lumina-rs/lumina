@@ -1262,6 +1262,8 @@ impl Compositor {
                 pool.resize(device, blur_w, blur_h);
             }
         }
+        // Blur pool textures changed — cached results are invalid
+        self.state.blur_cache.clear();
         // Clear bind group caches since texture views have changed
         self.clear_bind_group_caches();
     }
@@ -1315,6 +1317,8 @@ impl Compositor {
             blur_h,
             format,
         ));
+        // Pool recreated — cached blur results are invalid
+        self.state.blur_cache.clear();
         Ok(())
     }
 

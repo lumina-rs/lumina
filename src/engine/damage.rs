@@ -188,6 +188,25 @@ impl DamageRegion {
         }
     }
 
+    /// Returns true if this damage region overlaps with a UV-space rect.
+    ///
+    /// Converts the UV rect `[u, v, width, height]` (each in 0.0..1.0) to physical
+    /// pixel coordinates using the viewport dimensions, then checks for overlap.
+    /// Used by blur caching to determine if scene damage affects a blur region's source.
+    #[inline]
+    pub fn overlaps_uv_rect(
+        &self,
+        uv_rect: [f32; 4],
+        viewport_width: u32,
+        viewport_height: u32,
+    ) -> bool {
+        let phys_x = (uv_rect[0] * viewport_width as f32) as u32;
+        let phys_y = (uv_rect[1] * viewport_height as f32) as u32;
+        let phys_w = (uv_rect[2] * viewport_width as f32).ceil() as u32;
+        let phys_h = (uv_rect[3] * viewport_height as f32).ceil() as u32;
+        self.intersect_physical([phys_x, phys_y, phys_w, phys_h]).is_some()
+    }
+
     /// Returns true if this region covers the entire viewport.
     ///
     /// When the damage region equals the full viewport, scissor testing
@@ -513,6 +532,33 @@ mod tests {
         // Non-overlapping rect
         let no_overlap = region.intersect_physical([100, 100, 50, 50]);
         assert!(no_overlap.is_none());
+    }
+
+    #[test]
+    fn test_damage_region_overlaps_uv_rect() {
+        // Viewport: 800x600
+        // UV rect at center: (0.25, 0.25, 0.5, 0.5) = physical (200, 150, 400, 300)
+        let uv_rect = [0.25, 0.25, 0.5, 0.5];
+
+        // Damage overlapping the center
+        let damage = DamageRegion::new(300, 200, 100, 100);
+        assert!(damage.overlaps_uv_rect(uv_rect, 800, 600));
+
+        // Damage outside the rect (top-left corner)
+        let damage_outside = DamageRegion::new(0, 0, 50, 50);
+        assert!(!damage_outside.overlaps_uv_rect(uv_rect, 800, 600));
+
+        // Damage touching the edge
+        let damage_edge = DamageRegion::new(190, 140, 20, 20);
+        assert!(damage_edge.overlaps_uv_rect(uv_rect, 800, 600));
+
+        // Full viewport damage always overlaps
+        let damage_full = DamageRegion::new(0, 0, 800, 600);
+        assert!(damage_full.overlaps_uv_rect(uv_rect, 800, 600));
+
+        // Damage past the right edge of the UV rect
+        let damage_right = DamageRegion::new(610, 300, 100, 100);
+        assert!(!damage_right.overlaps_uv_rect(uv_rect, 800, 600));
     }
 
     #[test]

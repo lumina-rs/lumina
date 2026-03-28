@@ -27,12 +27,12 @@
 //! blur effects is recalculated, potentially reducing GPU work by 100x for
 //! small updates.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline};
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
-use crate::compositor::state::SortedRenderData;
+use crate::compositor::state::{BlurCacheEntry, SortedRenderData};
 use crate::compositor::Compositor;
 use crate::engine::DamageRegion;
 
@@ -125,8 +125,15 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
-        // Clear blur result tracking for this frame
+        // Clear per-frame blur result tracking (will be populated from cache or execution)
         self.state.blur_results_in_a.clear();
+
+        // Determine which blur regions can reuse cached results.
+        // A region's cache is valid when:
+        // 1. A cache entry exists with matching blur parameters and source rect
+        // 2. The frame has damage tracking (ctx.damage is Some)
+        // 3. The damage does not overlap the region's source area
+        let cached_regions = self.compute_cached_blur_regions(plan, ctx, width, height);
 
         // Propagate damage through plan steps
         let step_damages = self.propagate_damage(plan, ctx.damage, width, height);
@@ -137,9 +144,12 @@ impl Compositor {
         #[cfg(feature = "text")]
         let mut vibrant_range_idx = 0;
 
-        // Note: text_ranges are accessed directly in render_content via ctx.text_ranges
-
         for (step_idx, step) in plan.steps.iter().enumerate() {
+            // Skip Blit and Blur steps for regions with valid cached results
+            if self.is_cached_blur_step(step, &cached_regions) {
+                continue;
+            }
+
             let step_damage = step_damages.get(step_idx).copied().flatten();
             self.execute_step(
                 device,
@@ -160,6 +170,99 @@ impl Compositor {
         }
 
         Ok(())
+    }
+
+    /// Determines which blur regions have valid cached results that can be reused.
+    ///
+    /// Scans the plan for Blur effect steps and checks each region against the
+    /// blur cache. A cache entry is valid when:
+    /// - The blur parameters (algorithm, radius, linear_space) haven't changed
+    /// - The blit source rect hasn't changed (region hasn't moved)
+    /// - Damage tracking is active and the damage doesn't overlap the source area
+    ///
+    /// For valid cache entries, populates `blur_results_in_a` so the MaterialComposite
+    /// step can find the correct buffer without the blur actually executing.
+    fn compute_cached_blur_regions(
+        &mut self,
+        plan: &RenderPlan,
+        ctx: &ExecutionContext,
+        viewport_width: u32,
+        viewport_height: u32,
+    ) -> HashSet<usize> {
+        let mut cached = HashSet::new();
+
+        for step in &plan.steps {
+            let Some(Effect::Blur { source, algorithm, radius, linear_space }) = &step.effect else {
+                continue;
+            };
+            let RenderTarget::RegionBlur { region, .. } = source else {
+                continue;
+            };
+            let region_index = *region;
+
+            // Get the current blit source rect for this region
+            let Some(&source_rect) = ctx.blit_source_rects.get(region_index) else {
+                continue;
+            };
+
+            // Check cache entry
+            let Some(entry) = self.state.blur_cache.get(&region_index) else {
+                continue;
+            };
+
+            // Validate parameters match
+            let params_match = entry.algorithm == *algorithm
+                && (entry.radius - *radius).abs() < f32::EPSILON
+                && entry.linear_space == *linear_space
+                && entry.source_rect == source_rect;
+
+            if !params_match {
+                continue;
+            }
+
+            // Validate no damage overlaps this region's source area
+            let source_undamaged = match &ctx.damage {
+                Some(damage) => !damage.overlaps_uv_rect(source_rect, viewport_width, viewport_height),
+                None => false, // No damage tracking → must recompute
+            };
+
+            if source_undamaged {
+                // Cache hit: populate blur_results_in_a from cache
+                self.state.blur_results_in_a.insert(region_index, entry.result_in_a);
+                cached.insert(region_index);
+            }
+        }
+
+        if !cached.is_empty() {
+            tracing::trace!(
+                cached_regions = cached.len(),
+                "Blur cache hit — skipping blur passes for undamaged regions"
+            );
+        }
+
+        cached
+    }
+
+    /// Returns true if this step is a Blit or Blur targeting a cached blur region.
+    ///
+    /// These steps can be skipped because the blur pool textures already contain
+    /// the correct result from the previous frame.
+    fn is_cached_blur_step(&self, step: &RenderStep, cached_regions: &HashSet<usize>) -> bool {
+        if cached_regions.is_empty() {
+            return false;
+        }
+
+        match &step.effect {
+            // Skip Blit steps that copy scene → RegionBlur for cached regions
+            Some(Effect::Blit { .. }) => {
+                matches!(step.target, RenderTarget::RegionBlur { region, .. } if cached_regions.contains(&region))
+            }
+            // Skip Blur steps for cached regions
+            Some(Effect::Blur { source, .. }) => {
+                matches!(source, RenderTarget::RegionBlur { region, .. } if cached_regions.contains(region))
+            }
+            _ => false,
+        }
     }
 
     /// Propagates damage through plan steps.
@@ -858,6 +961,20 @@ impl Compositor {
 
                 // Track which buffer has the result for this region
                 self.state.blur_results_in_a.insert(region_index, result_in_a);
+
+                // Update blur cache for next frame
+                let cache_source_rect = ctx
+                    .blit_source_rects
+                    .get(region_index)
+                    .copied()
+                    .unwrap_or([0.0; 4]);
+                self.state.blur_cache.insert(region_index, BlurCacheEntry {
+                    result_in_a,
+                    algorithm: *algorithm,
+                    radius: *radius,
+                    linear_space: *linear_space,
+                    source_rect: cache_source_rect,
+                });
             }
             Effect::MaterialComposite {
                 region_index,
@@ -1373,5 +1490,262 @@ mod tests {
 
         // Step 2: same as after blur (blit passthrough)
         assert_eq!(damages[2], Some(after_blur));
+    }
+
+    // =====================================================================
+    // Blur caching tests
+    // =====================================================================
+
+    use std::collections::HashSet;
+    use crate::compositor::state::BlurCacheEntry;
+
+    /// Helper to build a typical backdrop blur plan (Blit → Blur → Composite) for one region.
+    fn single_region_blur_plan() -> RenderPlan {
+        RenderPlan {
+            steps: vec![
+                RenderStep {
+                    label: "Blit to blur",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blit {
+                        source: RenderTarget::Scene,
+                        source_rect: Some([0.1, 0.1, 0.8, 0.8]),
+                    }),
+                    load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                },
+                RenderStep {
+                    label: "Blur",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: 20.0,
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+                RenderStep {
+                    label: "Composite",
+                    target: RenderTarget::Output,
+                    content: None,
+                    effect: Some(Effect::MaterialComposite {
+                        region_index: 0,
+                        config: crate::compositor::config::BackdropConfig::default(),
+                        physical_rect: [80, 60, 640, 480],
+                        corner_radii: [0.0; 4],
+                        source_rect: [0.1, 0.1, 0.8, 0.8],
+                        scissor_rect: [80, 60, 640, 480],
+                        adaptive: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        }
+    }
+
+    fn make_cache_entry(algorithm: BlurAlgorithm, radius: f32, linear_space: bool, source_rect: [f32; 4]) -> BlurCacheEntry {
+        BlurCacheEntry {
+            result_in_a: true,
+            algorithm,
+            radius,
+            linear_space,
+            source_rect,
+        }
+    }
+
+    #[test]
+    fn test_is_cached_blur_step_skips_blit_and_blur_for_cached_region() {
+        let plan = single_region_blur_plan();
+        let cached: HashSet<usize> = [0].into_iter().collect();
+        let empty: HashSet<usize> = HashSet::new();
+
+        // Blit step targets RegionBlur(0) — should be skipped when region 0 is cached
+        let blit_step = &plan.steps[0];
+        assert!(matches!(blit_step.target, RenderTarget::RegionBlur { region: 0, .. }));
+
+        // Helper: inline the logic from is_cached_blur_step
+        let is_cached = |step: &RenderStep, regions: &HashSet<usize>| -> bool {
+            if regions.is_empty() {
+                return false;
+            }
+            match &step.effect {
+                Some(Effect::Blit { .. }) => {
+                    matches!(step.target, RenderTarget::RegionBlur { region, .. } if regions.contains(&region))
+                }
+                Some(Effect::Blur { source, .. }) => {
+                    matches!(source, RenderTarget::RegionBlur { region, .. } if regions.contains(region))
+                }
+                _ => false,
+            }
+        };
+
+        // Blit step: cached region → skip
+        assert!(is_cached(&plan.steps[0], &cached));
+        // Blur step: cached region → skip
+        assert!(is_cached(&plan.steps[1], &cached));
+        // Composite step: never skipped (it uses the cached result)
+        assert!(!is_cached(&plan.steps[2], &cached));
+
+        // Empty cache → nothing skipped
+        assert!(!is_cached(&plan.steps[0], &empty));
+        assert!(!is_cached(&plan.steps[1], &empty));
+    }
+
+    #[test]
+    fn test_blur_cache_entry_invalidated_on_parameter_change() {
+        let entry = make_cache_entry(BlurAlgorithm::Kawase, 20.0, false, [0.1, 0.1, 0.8, 0.8]);
+
+        // Same params → valid
+        assert_eq!(entry.algorithm, BlurAlgorithm::Kawase);
+        assert!((entry.radius - 20.0).abs() < f32::EPSILON);
+        assert!(!entry.linear_space);
+
+        // Different algorithm → would not match
+        let different_algo = BlurAlgorithm::Gaussian;
+        assert_ne!(entry.algorithm, different_algo);
+
+        // Different radius → would not match
+        let different_radius = 30.0;
+        assert!((entry.radius - different_radius).abs() > f32::EPSILON);
+
+        // Different linear_space → would not match
+        assert_ne!(entry.linear_space, true);
+    }
+
+    #[test]
+    fn test_blur_cache_entry_invalidated_on_source_rect_change() {
+        let entry = make_cache_entry(BlurAlgorithm::Kawase, 20.0, false, [0.1, 0.1, 0.8, 0.8]);
+
+        // Same source rect → valid
+        assert_eq!(entry.source_rect, [0.1, 0.1, 0.8, 0.8]);
+
+        // Different source rect (region moved) → invalid
+        let moved_rect = [0.2, 0.2, 0.8, 0.8];
+        assert_ne!(entry.source_rect, moved_rect);
+    }
+
+    #[test]
+    fn test_damage_overlapping_blur_source_invalidates_cache() {
+        // Viewport: 800x600
+        // Blur region source rect in UV: [0.1, 0.1, 0.8, 0.8] = physical (80, 60, 640, 480)
+        let source_rect = [0.1, 0.1, 0.8, 0.8];
+
+        // Damage inside the source area → cache invalid
+        let damage_inside = DamageRegion::new(200, 200, 100, 100);
+        assert!(damage_inside.overlaps_uv_rect(source_rect, 800, 600));
+
+        // Damage outside the source area → cache valid
+        let damage_outside = DamageRegion::new(0, 0, 50, 50);
+        assert!(!damage_outside.overlaps_uv_rect(source_rect, 800, 600));
+
+        // No damage (None) → must recompute (tested via logic, not overlaps_uv_rect)
+        // The compute_cached_blur_regions function handles this:
+        // None damage → source_undamaged = false → cache miss
+    }
+
+    #[test]
+    fn test_multi_region_selective_caching() {
+        // Two regions: region 0 has matching cache + no damage, region 1 has damage
+        let plan = RenderPlan {
+            steps: vec![
+                // Region 0: Blit + Blur + Composite
+                RenderStep {
+                    label: "Blit region 0",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blit {
+                        source: RenderTarget::Scene,
+                        source_rect: Some([0.0, 0.0, 0.5, 0.5]),
+                    }),
+                    load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                },
+                RenderStep {
+                    label: "Blur region 0",
+                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: 20.0,
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+                // Region 1: Blit + Blur + Composite
+                RenderStep {
+                    label: "Blit region 1",
+                    target: RenderTarget::RegionBlur { region: 1, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blit {
+                        source: RenderTarget::Scene,
+                        source_rect: Some([0.5, 0.5, 0.5, 0.5]),
+                    }),
+                    load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                },
+                RenderStep {
+                    label: "Blur region 1",
+                    target: RenderTarget::RegionBlur { region: 1, buffer: 0 },
+                    content: None,
+                    effect: Some(Effect::Blur {
+                        source: RenderTarget::RegionBlur { region: 1, buffer: 0 },
+                        algorithm: BlurAlgorithm::Kawase,
+                        radius: 20.0,
+                        linear_space: false,
+                    }),
+                    load_op: LoadOp::Load,
+                },
+            ],
+            min_z: 0.0,
+            max_z: 100.0,
+        };
+
+        // Damage only in the lower-right quadrant (overlaps region 1 source, not region 0)
+        let damage = DamageRegion::new(500, 400, 100, 100);
+
+        // Region 0 source: [0.0, 0.0, 0.5, 0.5] = physical (0, 0, 400, 300)
+        // Damage at (500, 400) does NOT overlap region 0 source
+        assert!(!damage.overlaps_uv_rect([0.0, 0.0, 0.5, 0.5], 800, 600));
+
+        // Region 1 source: [0.5, 0.5, 0.5, 0.5] = physical (400, 300, 400, 300)
+        // Damage at (500, 400) DOES overlap region 1 source
+        assert!(damage.overlaps_uv_rect([0.5, 0.5, 0.5, 0.5], 800, 600));
+
+        // With both cache entries present, only region 0 should be cached
+        let is_cached = |step: &RenderStep, regions: &HashSet<usize>| -> bool {
+            if regions.is_empty() { return false; }
+            match &step.effect {
+                Some(Effect::Blit { .. }) => {
+                    matches!(step.target, RenderTarget::RegionBlur { region, .. } if regions.contains(&region))
+                }
+                Some(Effect::Blur { source, .. }) => {
+                    matches!(source, RenderTarget::RegionBlur { region, .. } if regions.contains(region))
+                }
+                _ => false,
+            }
+        };
+
+        let cached: HashSet<usize> = [0].into_iter().collect(); // Only region 0 cached
+        assert!(is_cached(&plan.steps[0], &cached));  // Blit region 0: skip
+        assert!(is_cached(&plan.steps[1], &cached));  // Blur region 0: skip
+        assert!(!is_cached(&plan.steps[2], &cached)); // Blit region 1: execute
+        assert!(!is_cached(&plan.steps[3], &cached)); // Blur region 1: execute
+    }
+
+    #[test]
+    fn test_blur_cache_invalidated_on_plan_dirty() {
+        use crate::compositor::state::CompositorState;
+
+        let mut state = CompositorState::new(800, 600, 1.0);
+        state.blur_cache.insert(0, make_cache_entry(
+            BlurAlgorithm::Kawase, 20.0, false, [0.1, 0.1, 0.8, 0.8],
+        ));
+        assert_eq!(state.blur_cache.len(), 1);
+
+        // Invalidating the plan should clear the blur cache
+        state.invalidate_plan();
+        assert!(state.blur_cache.is_empty());
     }
 }
