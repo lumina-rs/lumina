@@ -80,6 +80,8 @@ pub struct AtlasStats {
     pub growth_events: u32,
     /// Number of shelf eviction events.
     pub eviction_events: u32,
+    /// Generation counter — increments on growth or eviction.
+    pub generation: u64,
     /// Total number of shelves evicted over the atlas lifetime.
     pub shelves_evicted_total: u64,
     /// Total number of glyphs evicted over the atlas lifetime.
@@ -168,6 +170,9 @@ pub struct GlyphAtlas {
     needs_growth: bool,
     /// Number of times the atlas has grown
     growth_events: u32,
+    /// Generation counter — increments on any UV-invalidating event (growth, eviction).
+    /// Used by text instance cache to detect when cached UVs are stale.
+    generation: u64,
     /// Current frame number (set by begin_frame)
     current_frame: u64,
     /// Number of shelf eviction events
@@ -208,6 +213,7 @@ impl GlyphAtlas {
             warned_80_percent: false,
             needs_growth: false,
             growth_events: 0,
+            generation: 0,
             current_frame: 0,
             eviction_events: 0,
             shelves_evicted_total: 0,
@@ -256,6 +262,15 @@ impl GlyphAtlas {
     #[inline]
     pub fn size(&self) -> u32 {
         self.size
+    }
+
+    /// Returns the generation counter.
+    ///
+    /// Increments on any UV-invalidating event (atlas growth or shelf eviction).
+    /// Used by the text instance cache to detect when cached glyph UVs are stale.
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Advances the LRU clock and performs deferred atlas growth.
@@ -444,6 +459,7 @@ impl GlyphAtlas {
         self.texture_view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.size = new_size;
         self.growth_events += 1;
+        self.generation += 1;
         self.warned_80_percent = false; // Reset so we can warn again at the new size
     }
 
@@ -505,6 +521,7 @@ impl GlyphAtlas {
         self.merge_empty_shelves();
 
         self.eviction_events += 1;
+        self.generation += 1;
         self.shelves_evicted_total += 1;
         self.glyphs_evicted_total += glyphs_removed;
 
@@ -674,7 +691,8 @@ impl GlyphAtlas {
         self.pixels_used = 0;
         self.warned_80_percent = false;
         self.needs_growth = false;
-        // Note: current_frame, eviction totals, and growth_events are NOT reset
+        self.generation += 1;
+        // Note: current_frame, eviction totals, growth_events, and generation are NOT reset
         // — they track lifetime stats. Only per-frame state is reset.
     }
 
@@ -735,6 +753,7 @@ impl GlyphAtlas {
             fill_percentage: self.fill_percentage(),
             growth_events: self.growth_events,
             eviction_events: self.eviction_events,
+            generation: self.generation,
             shelves_evicted_total: self.shelves_evicted_total,
             glyphs_evicted_total: self.glyphs_evicted_total,
         }
@@ -966,6 +985,7 @@ mod tests {
             fill_percentage: 42.0,
             growth_events: 1,
             eviction_events: 2,
+            generation: 3,
             shelves_evicted_total: 3,
             glyphs_evicted_total: 50,
         };
@@ -976,6 +996,7 @@ mod tests {
         assert!((stats.fill_percentage - 42.0).abs() < 0.001);
         assert_eq!(stats.growth_events, 1);
         assert_eq!(stats.eviction_events, 2);
+        assert_eq!(stats.generation, 3);
         assert_eq!(stats.shelves_evicted_total, 3);
         assert_eq!(stats.glyphs_evicted_total, 50);
     }
@@ -990,6 +1011,7 @@ mod tests {
             fill_percentage: 25.0,
             growth_events: 0,
             eviction_events: 0,
+            generation: 0,
             shelves_evicted_total: 0,
             glyphs_evicted_total: 0,
         };
@@ -997,6 +1019,7 @@ mod tests {
         assert_eq!(cloned.current_size, stats.current_size);
         assert_eq!(cloned.growth_events, stats.growth_events);
         assert_eq!(cloned.eviction_events, stats.eviction_events);
+        assert_eq!(cloned.generation, stats.generation);
     }
 
     // =========================================================================

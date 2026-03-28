@@ -67,6 +67,7 @@ mod atlas;
 mod clipboard;
 mod commands;
 mod field;
+pub(crate) mod instance_cache;
 mod renderer;
 mod selection;
 mod shortcuts;
