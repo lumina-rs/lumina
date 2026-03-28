@@ -227,6 +227,7 @@ fn render_plain_text(
                 text.font_family.as_deref(),
                 text.font_weight,
                 text.font_style,
+                text.font_features.as_ref(),
             )
         } else {
             text_renderer.create_buffer_family_weight_style(
@@ -236,6 +237,7 @@ fn render_plain_text(
                 text.font_family.as_deref(),
                 text.font_weight,
                 text.font_style,
+                text.font_features.as_ref(),
             )
         };
 
@@ -456,6 +458,7 @@ fn render_styled_text(
                 text.font_family.as_deref(),
                 text.font_weight,
                 text.font_style,
+                text.font_features.as_ref(),
             )
         } else {
             text_renderer.create_buffer_family_weight_style(
@@ -465,6 +468,7 @@ fn render_styled_text(
                 text.font_family.as_deref(),
                 text.font_weight,
                 text.font_style,
+                text.font_features.as_ref(),
             )
         };
 
@@ -684,6 +688,7 @@ fn render_sdf_text(
                 text.font_family.as_deref(),
                 text.font_weight,
                 text.font_style,
+                text.font_features.as_ref(),
             )
         } else {
             text_renderer.create_buffer_family_weight_style(
@@ -693,6 +698,7 @@ fn render_sdf_text(
                 text.font_family.as_deref(),
                 text.font_weight,
                 text.font_style,
+                text.font_features.as_ref(),
             )
         };
 
@@ -860,6 +866,7 @@ fn render_vibrant_text(
                 text.font_family.as_deref(),
                 text.font_weight,
                 text.font_style,
+                text.font_features.as_ref(),
             )
         } else {
             text_renderer.create_buffer_family_weight_style(
@@ -869,6 +876,7 @@ fn render_vibrant_text(
                 text.font_family.as_deref(),
                 text.font_weight,
                 text.font_style,
+                text.font_features.as_ref(),
             )
         };
 
@@ -1132,6 +1140,7 @@ mod tests {
             letter_spacing: 0.0,
             font_weight: None,
             font_style: None,
+            font_features: None,
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,

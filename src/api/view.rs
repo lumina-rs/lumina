@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use crate::a11y::{AccessibilityAttrs, Role};
 use crate::api::events::{Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent};
 use crate::api::ime::ImeEvent;
-use crate::api::text_content::{FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
+use crate::api::text_content::{FontFeatures, FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
 use crate::api::transition::Transition;
 use crate::api::style::StyleOverride;
 use crate::api::{Color, ForeignTextureId, Shape, Style, TextureId};
@@ -1015,6 +1015,28 @@ impl View {
     pub fn text_italic(mut self) -> Self {
         let tc = self.text_content.get_or_insert_with(TextContent::default);
         tc.style = Some(FontStyle::Italic);
+        self
+    }
+
+    /// Sets OpenType font features for this view's text content.
+    ///
+    /// Features are applied during text shaping. The font must support
+    /// the requested features for them to have any visible effect.
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::FontFeatures;
+    ///
+    /// View::new()
+    ///     .text("0123456789")
+    ///     .font_features(FontFeatures::new().tabular_figures().slashed_zero())
+    /// ```
+    #[inline]
+    pub fn font_features(mut self, features: FontFeatures) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.font_features = Some(features);
         self
     }
 

@@ -1462,6 +1462,7 @@ fn positioned_text(
         letter_spacing: 0.0,
         font_weight: None,
         font_style: None,
+        font_features: None,
         render_layer: RenderLayer::Overlay,
         text_scale: 1.0,
         scroll_container_key: None,
