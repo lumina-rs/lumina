@@ -92,3 +92,6 @@ mod sdf_compute;
 
 #[path = "visual/sdf_vs_alpha_mask_aa.rs"]
 mod sdf_vs_alpha_mask_aa;
+
+#[path = "visual/interior_fill.rs"]
+mod interior_fill;
