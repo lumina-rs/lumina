@@ -21,6 +21,175 @@ use crate::api::Color;
 /// Default font size in logical pixels.
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 
+// =============================================================================
+// OpenType Font Features
+// =============================================================================
+
+/// An OpenType feature tag — a 4-byte ASCII identifier.
+///
+/// Tags follow the [OpenType specification](https://learn.microsoft.com/en-us/typography/opentype/spec/featuretags).
+/// Common examples: `"liga"` (ligatures), `"smcp"` (small caps), `"ss01"` (stylistic set 1).
+pub type FeatureTag = [u8; 4];
+
+/// A single OpenType feature setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FontFeature {
+    /// The 4-byte OpenType feature tag.
+    pub tag: FeatureTag,
+    /// The feature value. `1` = enabled, `0` = disabled, other values for
+    /// alternates/stylistic sets.
+    pub value: u32,
+}
+
+/// OpenType font feature settings.
+///
+/// Controls typographic features like ligatures, small caps, stylistic alternates,
+/// and tabular figures. These are applied during text shaping (via HarfBuzz) and
+/// require fonts that support the requested features.
+///
+/// # Example
+///
+/// ```rust
+/// use lumina::FontFeatures;
+///
+/// let features = FontFeatures::new()
+///     .small_caps()
+///     .disable_ligatures()
+///     .stylistic_set(1);
+///
+/// // Or with explicit tags:
+/// let features = FontFeatures::new()
+///     .enable(b"smcp")
+///     .set(b"ss03", 1);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct FontFeatures {
+    features: Vec<FontFeature>,
+}
+
+impl FontFeatures {
+    /// Creates an empty feature set (all features at font defaults).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets a feature tag to a specific value.
+    ///
+    /// The tag must be exactly 4 ASCII bytes (e.g. `b"liga"`).
+    #[inline]
+    pub fn set(mut self, tag: &[u8; 4], value: u32) -> Self {
+        self.features.push(FontFeature { tag: *tag, value });
+        self
+    }
+
+    /// Enables a feature (sets value to 1).
+    #[inline]
+    pub fn enable(self, tag: &[u8; 4]) -> Self {
+        self.set(tag, 1)
+    }
+
+    /// Disables a feature (sets value to 0).
+    #[inline]
+    pub fn disable(self, tag: &[u8; 4]) -> Self {
+        self.set(tag, 0)
+    }
+
+    // -- Convenience methods for common features --
+
+    /// Enables small capitals (`smcp`).
+    #[inline]
+    pub fn small_caps(self) -> Self {
+        self.enable(b"smcp")
+    }
+
+    /// Enables small capitals for uppercase letters too (`c2sc` + `smcp`).
+    #[inline]
+    pub fn all_small_caps(self) -> Self {
+        self.enable(b"smcp").enable(b"c2sc")
+    }
+
+    /// Disables standard ligatures (`liga`).
+    #[inline]
+    pub fn disable_ligatures(self) -> Self {
+        self.disable(b"liga")
+    }
+
+    /// Enables discretionary ligatures (`dlig`).
+    #[inline]
+    pub fn discretionary_ligatures(self) -> Self {
+        self.enable(b"dlig")
+    }
+
+    /// Enables a stylistic set (1–20).
+    ///
+    /// Stylistic sets are font-specific alternate glyph collections.
+    /// The `set` parameter is clamped to 1–20.
+    #[inline]
+    pub fn stylistic_set(self, set: u8) -> Self {
+        let set = set.clamp(1, 20);
+        let tag = [b's', b's', b'0' + set / 10, b'0' + set % 10];
+        self.enable(&tag)
+    }
+
+    /// Enables tabular (monospaced) figures (`tnum`).
+    #[inline]
+    pub fn tabular_figures(self) -> Self {
+        self.enable(b"tnum")
+    }
+
+    /// Enables proportional figures (`pnum`).
+    #[inline]
+    pub fn proportional_figures(self) -> Self {
+        self.enable(b"pnum")
+    }
+
+    /// Enables oldstyle (lowercase) figures (`onum`).
+    #[inline]
+    pub fn oldstyle_figures(self) -> Self {
+        self.enable(b"onum")
+    }
+
+    /// Enables lining (uppercase-height) figures (`lnum`).
+    #[inline]
+    pub fn lining_figures(self) -> Self {
+        self.enable(b"lnum")
+    }
+
+    /// Enables swash alternates (`swsh`).
+    #[inline]
+    pub fn swash(self) -> Self {
+        self.enable(b"swsh")
+    }
+
+    /// Enables ordinals (`ordn`).
+    #[inline]
+    pub fn ordinals(self) -> Self {
+        self.enable(b"ordn")
+    }
+
+    /// Enables fractions (`frac`).
+    #[inline]
+    pub fn fractions(self) -> Self {
+        self.enable(b"frac")
+    }
+
+    /// Enables slashed zero (`zero`).
+    #[inline]
+    pub fn slashed_zero(self) -> Self {
+        self.enable(b"zero")
+    }
+
+    /// Returns the feature settings as a slice.
+    pub fn as_slice(&self) -> &[FontFeature] {
+        &self.features
+    }
+
+    /// Returns true if no features are set.
+    pub fn is_empty(&self) -> bool {
+        self.features.is_empty()
+    }
+}
+
 /// Text shadow configuration.
 ///
 /// Defines a drop shadow effect for text, with color, offset, and optional blur.
@@ -164,6 +333,8 @@ pub struct SpanStyle {
     pub font_family: Option<String>,
     /// Override letter spacing in logical pixels.
     pub letter_spacing: Option<f32>,
+    /// Override OpenType font features.
+    pub font_features: Option<FontFeatures>,
     /// Underline decoration.
     pub underline: bool,
     /// Strikethrough decoration.
@@ -230,6 +401,13 @@ impl SpanStyle {
         self
     }
 
+    /// Sets OpenType font features for this span.
+    #[inline]
+    pub fn font_features(mut self, features: FontFeatures) -> Self {
+        self.font_features = Some(features);
+        self
+    }
+
     /// Enables underline decoration.
     #[inline]
     pub fn underline(mut self) -> Self {
@@ -252,6 +430,7 @@ impl SpanStyle {
             || self.style.is_some()
             || self.font_family.is_some()
             || self.letter_spacing.is_some()
+            || self.font_features.is_some()
             || self.underline
             || self.strikethrough
     }
@@ -436,6 +615,22 @@ impl RichText {
                 if style.strikethrough {
                     open_tags.push("<s>");
                     close_tags.push("</s>");
+                }
+
+                // Font features
+                if let Some(ref features) = style.font_features {
+                    if !features.is_empty() {
+                        let css_features: Vec<String> = features
+                            .as_slice()
+                            .iter()
+                            .map(|f| {
+                                let tag = std::str::from_utf8(&f.tag).unwrap_or("????");
+                                format!("\"{tag}\" {}", f.value)
+                            })
+                            .collect();
+                        inline_styles
+                            .push(format!("font-feature-settings: {}", css_features.join(", ")));
+                    }
                 }
 
                 // Build the HTML for this span
@@ -662,6 +857,12 @@ pub struct TextContent {
     /// When set to `Oblique`, it uses an oblique/slanted variant.
     /// Falls back to the closest available style.
     pub style: Option<FontStyle>,
+    /// OpenType font features (ligatures, small caps, stylistic sets, etc.).
+    ///
+    /// When set, these features are passed to the shaping engine (HarfBuzz)
+    /// during text layout. The font must support the requested features for
+    /// them to have any visible effect.
+    pub font_features: Option<FontFeatures>,
 }
 
 impl Default for TextContent {
@@ -680,6 +881,7 @@ impl Default for TextContent {
             letter_spacing: 0.0,
             weight: None,
             style: None,
+            font_features: None,
         }
     }
 }
@@ -873,6 +1075,25 @@ impl TextContent {
     #[inline]
     pub fn bold(mut self) -> Self {
         self.weight = Some(FontWeight::Bold);
+        self
+    }
+
+    /// Sets OpenType font features.
+    ///
+    /// These features are applied during text shaping. The font must support
+    /// the requested features for them to have any visible effect.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{TextContent, FontFeatures};
+    ///
+    /// let content = TextContent::new("0123456789")
+    ///     .font_features(FontFeatures::new().tabular_figures().slashed_zero());
+    /// ```
+    #[inline]
+    pub fn font_features(mut self, features: FontFeatures) -> Self {
+        self.font_features = Some(features);
         self
     }
 
@@ -1494,5 +1715,136 @@ mod tests {
         let span = SpanStyle::new().bold().italic();
         assert_eq!(span.weight, Some(FontWeight::Bold));
         assert_eq!(span.style, Some(FontStyle::Italic));
+    }
+
+    // === FontFeatures Tests ===
+
+    #[test]
+    fn font_features_new_is_empty() {
+        let features = FontFeatures::new();
+        assert!(features.is_empty());
+        assert_eq!(features.as_slice().len(), 0);
+    }
+
+    #[test]
+    fn font_features_enable_disable() {
+        let features = FontFeatures::new()
+            .enable(b"liga")
+            .disable(b"kern");
+        assert_eq!(features.as_slice().len(), 2);
+        assert_eq!(features.as_slice()[0].tag, *b"liga");
+        assert_eq!(features.as_slice()[0].value, 1);
+        assert_eq!(features.as_slice()[1].tag, *b"kern");
+        assert_eq!(features.as_slice()[1].value, 0);
+    }
+
+    #[test]
+    fn font_features_set_value() {
+        let features = FontFeatures::new().set(b"aalt", 3);
+        assert_eq!(features.as_slice()[0].tag, *b"aalt");
+        assert_eq!(features.as_slice()[0].value, 3);
+    }
+
+    #[test]
+    fn font_features_small_caps() {
+        let features = FontFeatures::new().small_caps();
+        assert_eq!(features.as_slice().len(), 1);
+        assert_eq!(features.as_slice()[0].tag, *b"smcp");
+        assert_eq!(features.as_slice()[0].value, 1);
+    }
+
+    #[test]
+    fn font_features_all_small_caps() {
+        let features = FontFeatures::new().all_small_caps();
+        assert_eq!(features.as_slice().len(), 2);
+        assert_eq!(features.as_slice()[0].tag, *b"smcp");
+        assert_eq!(features.as_slice()[1].tag, *b"c2sc");
+    }
+
+    #[test]
+    fn font_features_stylistic_set() {
+        let f1 = FontFeatures::new().stylistic_set(1);
+        assert_eq!(f1.as_slice()[0].tag, *b"ss01");
+
+        let f9 = FontFeatures::new().stylistic_set(9);
+        assert_eq!(f9.as_slice()[0].tag, *b"ss09");
+
+        let f12 = FontFeatures::new().stylistic_set(12);
+        assert_eq!(f12.as_slice()[0].tag, *b"ss12");
+
+        let f20 = FontFeatures::new().stylistic_set(20);
+        assert_eq!(f20.as_slice()[0].tag, *b"ss20");
+    }
+
+    #[test]
+    fn font_features_stylistic_set_clamped() {
+        let f0 = FontFeatures::new().stylistic_set(0);
+        assert_eq!(f0.as_slice()[0].tag, *b"ss01");
+
+        let f25 = FontFeatures::new().stylistic_set(25);
+        assert_eq!(f25.as_slice()[0].tag, *b"ss20");
+    }
+
+    #[test]
+    fn font_features_tabular_figures() {
+        let features = FontFeatures::new().tabular_figures();
+        assert_eq!(features.as_slice()[0].tag, *b"tnum");
+    }
+
+    #[test]
+    fn font_features_chaining() {
+        let features = FontFeatures::new()
+            .small_caps()
+            .disable_ligatures()
+            .tabular_figures()
+            .slashed_zero();
+        assert_eq!(features.as_slice().len(), 4);
+    }
+
+    #[test]
+    fn font_features_hash_eq() {
+        let f1 = FontFeatures::new().small_caps().tabular_figures();
+        let f2 = FontFeatures::new().small_caps().tabular_figures();
+        assert_eq!(f1, f2);
+
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h1 = DefaultHasher::new();
+        let mut h2 = DefaultHasher::new();
+        f1.hash(&mut h1);
+        f2.hash(&mut h2);
+        assert_eq!(h1.finish(), h2.finish());
+    }
+
+    #[test]
+    fn font_features_not_empty_after_add() {
+        let features = FontFeatures::new().enable(b"liga");
+        assert!(!features.is_empty());
+    }
+
+    #[test]
+    fn span_style_font_features() {
+        let features = FontFeatures::new().small_caps();
+        let span = SpanStyle::new().font_features(features.clone());
+        assert_eq!(span.font_features, Some(features));
+        assert!(span.has_overrides());
+    }
+
+    #[test]
+    fn text_content_font_features() {
+        let features = FontFeatures::new().tabular_figures();
+        let tc = TextContent::new("123").font_features(features.clone());
+        assert_eq!(tc.font_features, Some(features));
+    }
+
+    #[test]
+    fn rich_text_to_html_font_features() {
+        let features = FontFeatures::new().small_caps().tabular_figures();
+        let rt = RichText::new()
+            .push(TextSpan::new("Styled").style(SpanStyle::new().font_features(features)));
+        let html = rt.to_html();
+        assert!(html.contains("font-feature-settings:"));
+        assert!(html.contains("\"smcp\" 1"));
+        assert!(html.contains("\"tnum\" 1"));
     }
 }

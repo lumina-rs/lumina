@@ -63,8 +63,9 @@ pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureI
 pub(crate) use foreign_texture::ForeignTextureEntry;
 pub use transition::Transition;
 pub use text_content::{
-    FontStyle, FontWeight, RichText, SpanStyle, TextAlign, TextBody, TextContent, TextOutline,
-    TextOverflow, TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
+    FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SpanStyle, TextAlign, TextBody,
+    TextContent, TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE,
+    DEFAULT_LINE_HEIGHT_RATIO,
 };
 pub use quad::Quad;
 pub use view::{ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler, View, ViewId};

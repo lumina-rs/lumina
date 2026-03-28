@@ -33,15 +33,28 @@ struct BufferCacheKey {
     font_style: u8,
     /// Ellipsize mode (0 = none, 1 = end, 2 = middle, 3 = start).
     ellipsize: u8,
+    /// Hash of OpenType font features (0 = no features).
+    font_features_hash: u64,
 }
 
 impl BufferCacheKey {
     #[cfg(test)]
     fn new(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32) -> Self {
-        Self::with_family(content, font_size, line_height, max_width, scale, None, None, None, 0)
+        Self::with_family(content, font_size, line_height, max_width, scale, None, None, None, 0, None)
     }
 
-    fn with_family(content: &str, font_size: f32, line_height: f32, max_width: Option<f32>, scale: f32, font_family: Option<&str>, font_weight: Option<u16>, font_style: Option<crate::api::FontStyle>, ellipsize: u8) -> Self {
+    fn with_family(
+        content: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        scale: f32,
+        font_family: Option<&str>,
+        font_weight: Option<u16>,
+        font_style: Option<crate::api::FontStyle>,
+        ellipsize: u8,
+        font_features: Option<&crate::api::FontFeatures>,
+    ) -> Self {
         // Use a fast hash for the content
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         content.hash(&mut hasher);
@@ -52,6 +65,15 @@ impl BufferCacheKey {
             fh.finish()
         } else {
             0
+        };
+
+        let font_features_hash = match font_features {
+            Some(features) if !features.is_empty() => {
+                let mut fh = std::collections::hash_map::DefaultHasher::new();
+                features.hash(&mut fh);
+                fh.finish()
+            }
+            _ => 0,
         };
 
         Self {
@@ -68,6 +90,7 @@ impl BufferCacheKey {
                 crate::api::FontStyle::Oblique => 2,
             }).unwrap_or(0),
             ellipsize,
+            font_features_hash,
         }
     }
 }
@@ -341,7 +364,7 @@ impl TextRenderer {
         line_height: f32,
         max_width: Option<f32>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, max_width, None, None, None, 0)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, max_width, None, None, None, 0, None)
     }
 
     /// Internal: Get or create a cached buffer with optional font family, weight, style, and ellipsize mode.
@@ -357,8 +380,9 @@ impl TextRenderer {
         font_weight: Option<u16>,
         font_style: Option<crate::api::FontStyle>,
         ellipsize: u8,
+        font_features: Option<&crate::api::FontFeatures>,
     ) -> Buffer {
-        let key = BufferCacheKey::with_family(text, font_size, line_height, max_width, self.scale_factor, font_family, font_weight, font_style, ellipsize);
+        let key = BufferCacheKey::with_family(text, font_size, line_height, max_width, self.scale_factor, font_family, font_weight, font_style, ellipsize, font_features);
 
         // Check cache first
         if let Some(entry) = self.buffer_cache.get_mut(&key) {
@@ -401,6 +425,16 @@ impl TextRenderer {
                 crate::api::FontStyle::Italic => Style::Italic,
                 crate::api::FontStyle::Oblique => Style::Oblique,
             });
+        }
+
+        if let Some(features) = font_features {
+            if !features.is_empty() {
+                let mut cosmic_features = cosmic_text::FontFeatures::new();
+                for f in features.as_slice() {
+                    cosmic_features.set(cosmic_text::FeatureTag::new(&f.tag), f.value);
+                }
+                attrs = attrs.font_features(cosmic_features);
+            }
         }
 
         buffer.set_text(
@@ -534,7 +568,7 @@ impl TextRenderer {
         line_height: f32,
         font_family: Option<&str>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family, None, None, 0)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family, None, None, 0, None)
     }
 
     /// Creates a text buffer with a specific font family and weight.
@@ -549,13 +583,14 @@ impl TextRenderer {
         font_family: Option<&str>,
         font_weight: Option<u16>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family, font_weight, None, 0)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family, font_weight, None, 0, None)
     }
 
-    /// Creates a text buffer with a specific font family, weight, and style.
+    /// Creates a text buffer with a specific font family, weight, style, and OpenType features.
     ///
     /// Font weight is specified as a numeric value (100-900).
     /// Font style selects the italic/oblique typeface variant via cosmic-text.
+    /// Font features control OpenType shaping (ligatures, small caps, etc.).
     pub fn create_buffer_family_weight_style(
         &mut self,
         text: &str,
@@ -564,8 +599,9 @@ impl TextRenderer {
         font_family: Option<&str>,
         font_weight: Option<u16>,
         font_style: Option<crate::api::FontStyle>,
+        font_features: Option<&crate::api::FontFeatures>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family, font_weight, font_style, 0)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, None, font_family, font_weight, font_style, 0, font_features)
     }
 
     /// Creates a text buffer with a specific font family and width for wrapping.
@@ -577,7 +613,7 @@ impl TextRenderer {
         width: f32,
         font_family: Option<&str>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, None, None, 0)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, None, None, 0, None)
     }
 
     /// Creates a text buffer with a specific font family, weight, and width for wrapping.
@@ -590,10 +626,10 @@ impl TextRenderer {
         font_family: Option<&str>,
         font_weight: Option<u16>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, font_weight, None, 0)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, font_weight, None, 0, None)
     }
 
-    /// Creates a text buffer with a specific font family, weight, style, and width for wrapping.
+    /// Creates a text buffer with a specific font family, weight, style, features, and width for wrapping.
     pub fn create_buffer_with_width_family_weight_style(
         &mut self,
         text: &str,
@@ -603,8 +639,9 @@ impl TextRenderer {
         font_family: Option<&str>,
         font_weight: Option<u16>,
         font_style: Option<crate::api::FontStyle>,
+        font_features: Option<&crate::api::FontFeatures>,
     ) -> Buffer {
-        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, font_weight, font_style, 0)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, font_weight, font_style, 0, font_features)
     }
 
     /// Creates an ellipsized text buffer with the full set of font options.
@@ -626,13 +663,14 @@ impl TextRenderer {
         font_weight: Option<u16>,
         font_style: Option<crate::api::FontStyle>,
         overflow: crate::api::TextOverflow,
+        font_features: Option<&crate::api::FontFeatures>,
     ) -> Buffer {
         let ellipsize = match overflow {
             crate::api::TextOverflow::Ellipsis => 1,
             crate::api::TextOverflow::MiddleEllipsis => 2,
             _ => 0,
         };
-        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, font_weight, font_style, ellipsize)
+        self.get_or_create_buffer_with_family(text, font_size, line_height, Some(width), font_family, font_weight, font_style, ellipsize, font_features)
     }
 
     /// Creates a text buffer with rich text (multiple styled spans).
@@ -752,7 +790,7 @@ impl TextRenderer {
         max_width: f32,
     ) -> (Buffer, String) {
         let buffer = self.get_or_create_buffer_with_family(
-            text, font_size, line_height, Some(max_width), None, None, None, 2,
+            text, font_size, line_height, Some(max_width), None, None, None, 2, None,
         );
         // Return the original text — the buffer handles visual truncation via layout
         (buffer, text.to_string())
@@ -2034,6 +2072,7 @@ impl TextMeasurer for TextRenderer {
                     font_weight,
                     None,
                     0,
+                    None,
                 )
             }
             (None, false) => self.create_buffer(text, font_size, line_height),
@@ -2925,46 +2964,46 @@ mod tests {
 
     #[test]
     fn buffer_cache_key_differs_with_font_family() {
-        let key_a = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("Inter"), None, None, 0);
-        let key_b = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("SF Pro"), None, None, 0);
+        let key_a = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("Inter"), None, None, 0, None);
+        let key_b = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, Some("SF Pro"), None, None, 0, None);
         assert_ne!(key_a, key_b);
     }
 
     #[test]
     fn buffer_cache_key_none_family_matches_default() {
         let key_new = BufferCacheKey::new("Hello", 16.0, 20.0, None, 1.0);
-        let key_with_none = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0);
+        let key_with_none = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0, None);
         assert_eq!(key_new, key_with_none);
     }
 
     #[test]
     fn buffer_cache_key_differs_with_font_weight() {
-        let key_normal = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0);
-        let key_bold = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, Some(700), None, 0);
+        let key_normal = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0, None);
+        let key_bold = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, Some(700), None, 0, None);
         assert_ne!(key_normal, key_bold);
     }
 
     #[test]
     fn buffer_cache_key_differs_with_font_style() {
         use crate::api::FontStyle;
-        let key_normal = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0);
-        let key_italic = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Italic), 0);
+        let key_normal = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0, None);
+        let key_italic = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Italic), 0, None);
         assert_ne!(key_normal, key_italic);
     }
 
     #[test]
     fn buffer_cache_key_italic_differs_from_oblique() {
         use crate::api::FontStyle;
-        let key_italic = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Italic), 0);
-        let key_oblique = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Oblique), 0);
+        let key_italic = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Italic), 0, None);
+        let key_oblique = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Oblique), 0, None);
         assert_ne!(key_italic, key_oblique);
     }
 
     #[test]
     fn buffer_cache_key_none_style_matches_normal() {
         use crate::api::FontStyle;
-        let key_none = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0);
-        let key_normal = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Normal), 0);
+        let key_none = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0, None);
+        let key_normal = BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, Some(FontStyle::Normal), 0, None);
         assert_eq!(key_none, key_normal);
     }
 
@@ -3005,6 +3044,7 @@ mod tests {
             Some(".NonexistentFontFamily"),
             Some(700), // Bold
             None,
+            None,
         );
         assert!((buffer.metrics().font_size - 16.0).abs() < 0.001);
     }
@@ -3022,6 +3062,7 @@ mod tests {
             Some(".FakeVirtualFont"),
             None, // Normal
             None,
+            None,
         );
         let buf_bold = renderer.create_buffer_family_weight_style(
             "Test",
@@ -3029,6 +3070,7 @@ mod tests {
             16.8,
             Some(".FakeVirtualFont"),
             Some(700), // Bold
+            None,
             None,
         );
         let (w_normal, h_normal) = renderer.measure(&buf_normal);

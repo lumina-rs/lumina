@@ -298,6 +298,7 @@ mod tests {
             letter_spacing: 0.0,
             font_weight: None,
             font_style: None,
+            font_features: None,
             render_layer: crate::backend::buffers::RenderLayer::Background,
             text_scale: 1.0,
             scroll_container_key: None,

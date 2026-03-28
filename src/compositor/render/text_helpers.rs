@@ -49,6 +49,7 @@ pub(crate) fn accumulate_text_instances(
             text.font_weight,
             text.font_style,
             text.overflow,
+            text.font_features.as_ref(),
         )
     } else if let Some(max_width) = text.max_width {
         text_renderer.create_buffer_with_width_family_weight_style(
@@ -59,9 +60,10 @@ pub(crate) fn accumulate_text_instances(
             text.font_family.as_deref(),
             text.font_weight,
             text.font_style,
+            text.font_features.as_ref(),
         )
     } else {
-        text_renderer.create_buffer_family_weight_style(&text.content, text.font_size, text.line_height, text.font_family.as_deref(), text.font_weight, text.font_style)
+        text_renderer.create_buffer_family_weight_style(&text.content, text.font_size, text.line_height, text.font_family.as_deref(), text.font_weight, text.font_style, text.font_features.as_ref())
     };
 
     let z = text.z_index;
@@ -159,6 +161,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
             text.font_weight,
             text.font_style,
             text.overflow,
+            text.font_features.as_ref(),
         )
     } else if let Some(max_width) = text.max_width {
         text_renderer.create_buffer_with_width_family_weight_style(
@@ -169,9 +172,10 @@ pub(crate) fn accumulate_vibrant_text_instances(
             text.font_family.as_deref(),
             text.font_weight,
             text.font_style,
+            text.font_features.as_ref(),
         )
     } else {
-        text_renderer.create_buffer_family_weight_style(&text.content, text.font_size, text.line_height, text.font_family.as_deref(), text.font_weight, text.font_style)
+        text_renderer.create_buffer_family_weight_style(&text.content, text.font_size, text.line_height, text.font_family.as_deref(), text.font_weight, text.font_style, text.font_features.as_ref())
     };
 
     let instances = text_renderer.prepare_buffer_spaced(

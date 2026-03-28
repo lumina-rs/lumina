@@ -63,6 +63,7 @@ pub struct TextBuilder<'c> {
     letter_spacing: f32,
     font_weight: Option<u16>,
     font_style: Option<crate::api::FontStyle>,
+    font_features: Option<crate::api::FontFeatures>,
     render_layer: RenderLayer,
 }
 
@@ -88,6 +89,7 @@ impl<'c> TextBuilder<'c> {
             letter_spacing: 0.0,
             font_weight: None,
             font_style: None,
+            font_features: None,
             render_layer: RenderLayer::Background,
         }
     }
@@ -519,6 +521,29 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Sets OpenType font features for this text.
+    ///
+    /// Features are applied during text shaping. The font must support
+    /// the requested features for them to have any visible effect.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::FontFeatures;
+    ///
+    /// compositor.text("0123456789")
+    ///     .at(10.0, 10.0)
+    ///     .size(24.0)
+    ///     .font_features(FontFeatures::new().tabular_figures().slashed_zero())
+    ///     .queue();
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn font_features(mut self, features: crate::api::FontFeatures) -> Self {
+        self.font_features = Some(features);
+        self
+    }
+
     /// Sets the render layer for this text.
     ///
     /// Controls when this text is rendered relative to other content:
@@ -567,6 +592,7 @@ impl<'c> TextBuilder<'c> {
             letter_spacing: self.letter_spacing,
             font_weight: self.font_weight,
             font_style: self.font_style,
+            font_features: self.font_features,
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,

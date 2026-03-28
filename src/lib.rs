@@ -93,8 +93,9 @@ pub use api::{
     CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO,
     MAX_POLYGON_VERTICES,
     // Text content types
-    FontStyle, FontWeight, RichText, SpanStyle, TextAlign, TextBody, TextContent, TextOutline,
-    TextOverflow, TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
+    FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SpanStyle, TextAlign, TextBody,
+    TextContent, TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE,
+    DEFAULT_LINE_HEIGHT_RATIO,
     // IME (Input Method Editor) types
     ImeEvent, ImeHandler, ImeState, PreeditStyle, TextDecoration,
 };

@@ -809,6 +809,8 @@ pub struct QueuedText {
     pub font_weight: Option<u16>,
     /// Font style (Normal, Italic, Oblique). None = default (Normal).
     pub font_style: Option<crate::api::FontStyle>,
+    /// OpenType font features. None = font defaults.
+    pub font_features: Option<crate::api::FontFeatures>,
     /// Subtree scale for GPU-level glyph scaling.
     ///
     /// When != 1.0, glyph quad positions/sizes are scaled relative to the
@@ -1488,6 +1490,7 @@ mod tests {
                 letter_spacing: 0.0,
                 font_weight: None,
                 font_style: None,
+                font_features: None,
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
@@ -1536,6 +1539,7 @@ mod tests {
                 letter_spacing: 0.0,
                 font_weight: None,
                 font_style: None,
+                font_features: None,
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
@@ -1585,6 +1589,7 @@ mod tests {
                 letter_spacing: 0.0,
                 font_weight: None,
                 font_style: None,
+                font_features: None,
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
@@ -1944,6 +1949,7 @@ mod tests {
             letter_spacing: 0.0,
             font_weight: None,
             font_style: None,
+            font_features: None,
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,

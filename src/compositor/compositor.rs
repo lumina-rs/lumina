@@ -1818,6 +1818,7 @@ impl Compositor {
                                     text.font_family.as_deref(),
                                     text.font_weight,
                                     text.font_style,
+                                    text.font_features.as_ref(),
                                 )
                             } else {
                                 text_renderer.create_buffer_family_weight_style(
@@ -1827,6 +1828,7 @@ impl Compositor {
                                     text.font_family.as_deref(),
                                     text.font_weight,
                                     text.font_style,
+                                    text.font_features.as_ref(),
                                 )
                             };
 
@@ -1920,6 +1922,7 @@ impl Compositor {
                                     text.font_family.as_deref(),
                                     text.font_weight,
                                     text.font_style,
+                                    text.font_features.as_ref(),
                                 )
                             } else {
                                 text_renderer.create_buffer_family_weight_style(
@@ -1929,6 +1932,7 @@ impl Compositor {
                                     text.font_family.as_deref(),
                                     text.font_weight,
                                     text.font_style,
+                                    text.font_features.as_ref(),
                                 )
                             };
 
@@ -4458,6 +4462,7 @@ impl Compositor {
                 letter_spacing: item.letter_spacing,
                 font_weight: item.font_weight,
                 font_style: item.font_style,
+                font_features: item.font_features.clone(),
                 text_scale: item.text_scale,
                 overflow: item.overflow,
                 scroll_container_key: item.scroll_container_key.clone(),
@@ -5080,6 +5085,7 @@ impl Compositor {
                 letter_spacing: p.letter_spacing,
                 font_weight: p.font_weight,
                 font_style: p.font_style,
+                font_features: p.font_features.clone(),
                 text_scale: p.text_scale,
                 overflow: p.overflow,
                 scroll_container_key: None,
@@ -5264,6 +5270,7 @@ impl Compositor {
                 letter_spacing: p.letter_spacing,
                 font_weight: p.font_weight,
                 font_style: p.font_style,
+                font_features: p.font_features.clone(),
                 text_scale: p.text_scale,
                 overflow: p.overflow,
                 scroll_container_key: None,
@@ -5401,6 +5408,7 @@ impl Compositor {
                     text.font_family.as_deref(),
                     text.font_weight,
                     text.font_style,
+                    text.font_features.as_ref(),
                 )
             } else {
                 text_renderer.create_buffer_family_weight_style(
@@ -5410,6 +5418,7 @@ impl Compositor {
                     text.font_family.as_deref(),
                     text.font_weight,
                     text.font_style,
+                    text.font_features.as_ref(),
                 )
             };
 

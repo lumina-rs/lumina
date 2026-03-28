@@ -440,6 +440,8 @@ pub struct PositionedText {
     pub font_weight: Option<u16>,
     /// Font style (Normal, Italic, Oblique). None = default (Normal).
     pub font_style: Option<crate::api::FontStyle>,
+    /// OpenType font features. None = font defaults.
+    pub font_features: Option<crate::api::FontFeatures>,
     /// Render layer for compositing order.
     pub render_layer: crate::backend::buffers::RenderLayer,
     /// Subtree scale factor for GPU-level text scaling.
@@ -882,6 +884,7 @@ mod tests {
             letter_spacing: 0.0,
             font_weight: None,
             font_style: None,
+            font_features: None,
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
