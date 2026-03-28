@@ -1220,6 +1220,179 @@ impl QuadInstance {
     }
 }
 
+// =========================================================================
+// Style-Indexed Instancing (Phase 15)
+// =========================================================================
+
+/// Appearance fields extracted from [`QuadInstance`] for style deduplication.
+///
+/// In typical list/table UIs, many quads share identical visual properties
+/// (color, radii, material, exposure) but differ only in position and size.
+/// By storing shared appearance in a GPU storage buffer and referencing it
+/// via a `style_id` index, we reduce per-instance vertex data from 112 bytes
+/// to 52 bytes — a ~54% bandwidth reduction for repeated-style UIs.
+///
+/// # GPU Layout
+///
+/// Uses only `f32` and `u32` fields (no `vec2`/`vec3`) to ensure identical
+/// memory layout between Rust (`#[repr(C)]`) and WGSL storage buffers.
+/// Total: 64 bytes with 4-byte alignment.
+///
+/// # Example
+///
+/// ```
+/// use lumina::backend::buffers::{QuadInstance, InstanceStyle};
+///
+/// let quad = QuadInstance::new()
+///     .color(lumina::Color::RED)
+///     .corner_radius(8.0);
+///
+/// let style = InstanceStyle::from_quad(&quad);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+#[repr(C)]
+pub struct InstanceStyle {
+    // === Appearance (16 bytes) ===
+    /// Background color [r, g, b, a].
+    pub color: Color,
+
+    // === Corner Radii (16 bytes) ===
+    /// Corner radii [top-left, top-right, bottom-right, bottom-left].
+    pub radii: [f32; 4],
+
+    // === Material References (16 bytes) ===
+    /// Index into MaterialBuffer. 0 = default material.
+    pub material_id: u32,
+    /// Instance flags (shape_type bits 0-7, layer bits 9-10, backdrop bit 8, vertex_count bits 16-23).
+    pub flags: u32,
+    /// Texture array layer index.
+    pub texture_layer: u32,
+    /// Index into PolygonBuffer for polygon/line vertex data.
+    pub polygon_id: u32,
+
+    // === Transform + HDR (16 bytes) ===
+    /// Transform origin [x, y, z] normalized (0-1). Default [0.5, 0.5, 0.5] = center.
+    pub transform_origin: [f32; 3],
+    /// Per-instance exposure adjustment in EV stops.
+    pub exposure: f32,
+}
+
+impl InstanceStyle {
+    /// Extracts appearance fields from a [`QuadInstance`].
+    #[inline]
+    pub fn from_quad(quad: &QuadInstance) -> Self {
+        Self {
+            color: quad.color,
+            radii: quad.radii,
+            material_id: quad.material_id,
+            flags: quad.flags,
+            texture_layer: quad.texture_layer,
+            polygon_id: quad.polygon_id,
+            transform_origin: quad.transform_origin,
+            exposure: quad.exposure,
+        }
+    }
+
+    /// Returns a stable hash for deduplication.
+    ///
+    /// Uses the raw byte representation for exact equality checking.
+    /// Two styles with identical bytes will always produce the same hash.
+    #[inline]
+    pub fn dedup_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytemuck::bytes_of(self).hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// Compact per-instance data for style-indexed rendering.
+///
+/// Contains only geometry fields that vary per-instance. Appearance fields
+/// are stored in [`InstanceStyle`] and referenced via `style_id`.
+///
+/// # Size
+///
+/// 52 bytes per instance (vs 112 bytes for [`QuadInstance`]).
+///
+/// # Vertex Attributes
+///
+/// Uses 5 shader locations (2-6):
+/// - loc 2: position (Float32x3)
+/// - loc 3: size (Float32x2)
+/// - loc 4: rotation (Float32x4)
+/// - loc 5: scale (Float32x3)
+/// - loc 6: style_id (Uint32) with `@interpolate(flat)`
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct CompactInstance {
+    /// Position [x, y, z] in logical pixels. Z controls depth ordering.
+    pub position: [f32; 3],
+    /// Size [width, height] in logical pixels.
+    pub size: [f32; 2],
+    /// Rotation as quaternion [x, y, z, w]. Default [0, 0, 0, 1] = no rotation.
+    pub rotation: [f32; 4],
+    /// Scale factors [x, y, z]. Default [1, 1, 1].
+    pub scale: [f32; 3],
+    /// Index into the InstanceStyle storage buffer.
+    pub style_id: u32,
+}
+
+impl CompactInstance {
+    /// Vertex buffer layout for instanced rendering.
+    ///
+    /// Uses 5 shader locations (2-6), reduced from QuadInstance's 9 locations.
+    /// Appearance data is fetched from the style storage buffer via `style_id`.
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &[
+            // position [x, y, z]
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 2,
+            },
+            // size [width, height]
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 12,
+                shader_location: 3,
+            },
+            // rotation [x, y, z, w] quaternion
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 20,
+                shader_location: 4,
+            },
+            // scale [x, y, z]
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 36,
+                shader_location: 5,
+            },
+            // style_id (index into InstanceStyle storage buffer)
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 48,
+                shader_location: 6,
+            },
+        ],
+    };
+
+    /// Creates a CompactInstance from a QuadInstance and a style_id.
+    #[inline]
+    pub fn from_quad(quad: &QuadInstance, style_id: u32) -> Self {
+        Self {
+            position: quad.position,
+            size: quad.size,
+            rotation: quad.rotation,
+            scale: quad.scale,
+            style_id,
+        }
+    }
+}
+
 /// Instance data for SDF text rendering with MTSDF atlas.
 ///
 /// Similar to [`StyledTextInstance`] but designed for resolution-independent

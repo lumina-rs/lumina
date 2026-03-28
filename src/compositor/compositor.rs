@@ -467,12 +467,15 @@ impl Compositor {
             let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            // Create combined materials + gradients + polygons bind group
+            let styles = crate::backend::style_buffer::StyleBuffer::new(&device);
+
+            // Create combined materials + gradients + polygons + styles bind group
             let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
                 &device,
                 materials.gpu_buffer(),
                 gradients.gpu_buffer(),
                 polygons.gpu_buffer(),
+                styles.gpu_buffer(),
             );
 
             Some(CompositorResources {
@@ -486,6 +489,7 @@ impl Compositor {
                 materials,
                 gradients,
                 polygons,
+                styles,
                 materials_gradients_bind_group,
                 sdf_stencil_write: None,
                 sdf_stencil_test: None,
@@ -596,12 +600,15 @@ impl Compositor {
             let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            // Create combined materials + gradients + polygons bind group
+            let styles = crate::backend::style_buffer::StyleBuffer::new(device);
+
+            // Create combined materials + gradients + polygons + styles bind group
             let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
                 device,
                 materials.gpu_buffer(),
                 gradients.gpu_buffer(),
                 polygons.gpu_buffer(),
+                styles.gpu_buffer(),
             );
 
             self.resources = Some(CompositorResources {
@@ -615,6 +622,7 @@ impl Compositor {
                 materials,
                 gradients,
                 polygons,
+                styles,
                 materials_gradients_bind_group,
                 sdf_stencil_write: None,
                 sdf_stencil_test: None,
@@ -871,12 +879,15 @@ impl Compositor {
         let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        // Create combined materials + gradients + polygons bind group
+        let styles = crate::backend::style_buffer::StyleBuffer::new(&device);
+
+        // Create combined materials + gradients + polygons + styles bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
             &device,
             materials.gpu_buffer(),
             gradients.gpu_buffer(),
             polygons.gpu_buffer(),
+            styles.gpu_buffer(),
         );
 
         let resources = CompositorResources {
@@ -890,6 +901,7 @@ impl Compositor {
             materials,
             gradients,
             polygons,
+            styles,
             materials_gradients_bind_group,
             sdf_stencil_write: None,
             sdf_stencil_test: None,
@@ -1164,12 +1176,15 @@ impl Compositor {
         let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        // Create combined materials + gradients + polygons bind group
+        let styles = crate::backend::style_buffer::StyleBuffer::new(device);
+
+        // Create combined materials + gradients + polygons + styles bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
             device,
             materials.gpu_buffer(),
             gradients.gpu_buffer(),
             polygons.gpu_buffer(),
+            styles.gpu_buffer(),
         );
 
         self.resources = Some(CompositorResources {
@@ -1183,6 +1198,7 @@ impl Compositor {
             materials,
             gradients,
             polygons,
+            styles,
             materials_gradients_bind_group,
             sdf_stencil_write: None,
             sdf_stencil_test: None,
@@ -1703,17 +1719,21 @@ impl Compositor {
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 let poly_sync = resources.polygons.sync(&device, &queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let style_sync = resources.styles.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
                 // Only rebuild bind group if any buffer was reallocated
                 if mat_sync.needs_bind_group_rebuild()
                     || grad_sync.needs_bind_group_rebuild()
                     || poly_sync.needs_bind_group_rebuild()
+                    || style_sync.needs_bind_group_rebuild()
                 {
                     resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
                         &device,
                         resources.materials.gpu_buffer(),
                         resources.gradients.gpu_buffer(),
                         resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
                     );
                 }
 
@@ -1777,6 +1797,7 @@ impl Compositor {
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     &queue,
                     &mut resources.background_buffer,
+                    &mut resources.styles,
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
@@ -2882,9 +2903,12 @@ impl Compositor {
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 let poly_sync = resources.polygons.sync(device, queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let style_sync = resources.styles.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 if mat_sync.needs_bind_group_rebuild()
                     || grad_sync.needs_bind_group_rebuild()
                     || poly_sync.needs_bind_group_rebuild()
+                    || style_sync.needs_bind_group_rebuild()
                 {
                     resources.materials_gradients_bind_group =
                         resources.sdf_pipeline.create_materials_gradients_bind_group(
@@ -2892,6 +2916,7 @@ impl Compositor {
                             resources.materials.gpu_buffer(),
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
                         );
                 }
 
@@ -3660,22 +3685,24 @@ impl Compositor {
                 });
             }
 
-            // Sync materials/polygons
+            // Sync materials/polygons/styles
             if !coalesced_masks.is_empty() {
                 if let Some(resources) = self.resources.as_mut() {
                     let _ = resources.materials.sync(&device, &queue);
                     let _ = resources.gradients.sync(&device, &queue);
                     let poly_sync = resources.polygons.sync(&device, &queue);
-                    if let Ok(sync) = &poly_sync {
-                        if sync.needs_bind_group_rebuild() {
-                            resources.materials_gradients_bind_group =
-                                resources.sdf_pipeline.create_materials_gradients_bind_group(
-                                    &device,
-                                    resources.materials.gpu_buffer(),
-                                    resources.gradients.gpu_buffer(),
-                                    resources.polygons.gpu_buffer(),
-                                );
-                        }
+                    let style_sync = resources.styles.sync(&device, &queue);
+                    let needs_rebuild = poly_sync.as_ref().map_or(false, |s| s.needs_bind_group_rebuild())
+                        || style_sync.as_ref().map_or(false, |s| s.needs_bind_group_rebuild());
+                    if needs_rebuild {
+                        resources.materials_gradients_bind_group =
+                            resources.sdf_pipeline.create_materials_gradients_bind_group(
+                                &device,
+                                resources.materials.gpu_buffer(),
+                                resources.gradients.gpu_buffer(),
+                                resources.polygons.gpu_buffer(),
+                                resources.styles.gpu_buffer(),
+                            );
                     }
                 }
             }

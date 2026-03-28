@@ -73,17 +73,21 @@ impl Compositor {
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let style_sync = resources.styles.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Only rebuild SDF bind group if any buffer was reallocated
             if mat_sync.needs_bind_group_rebuild()
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
+                || style_sync.needs_bind_group_rebuild()
             {
                 resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
                     device,
                     resources.materials.gpu_buffer(),
                     resources.gradients.gpu_buffer(),
                     resources.polygons.gpu_buffer(),
+                    resources.styles.gpu_buffer(),
                 );
             }
 
@@ -201,17 +205,21 @@ impl Compositor {
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let style_sync = resources.styles.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Only rebuild bind group if any buffer was reallocated
             if mat_sync.needs_bind_group_rebuild()
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
+                || style_sync.needs_bind_group_rebuild()
             {
                 resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
                     device,
                     resources.materials.gpu_buffer(),
                     resources.gradients.gpu_buffer(),
                     resources.polygons.gpu_buffer(),
+                    resources.styles.gpu_buffer(),
                 );
             }
         }
@@ -573,6 +581,7 @@ impl Compositor {
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     queue,
                     &mut resources.background_buffer,
+                    &mut resources.styles,
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
@@ -871,6 +880,7 @@ impl Compositor {
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     queue,
                     &mut resources.background_buffer,
+                    &mut resources.styles,
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
@@ -1244,6 +1254,7 @@ impl Compositor {
             self.state.scale_and_upload_to_buffer_with_z_range(
                 queue,
                 &mut resources.background_buffer,
+                &mut resources.styles,
                 &render_data.sorted_quads,
                 Some(render_data.min_z),
                 Some(render_data.max_z),
@@ -1463,6 +1474,7 @@ impl Compositor {
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     queue,
                     &mut resources.background_buffer,
+                    &mut resources.styles,
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
@@ -1486,7 +1498,7 @@ impl Compositor {
 
             {
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads)
+                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &mut resources.styles, &solid_quads)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 

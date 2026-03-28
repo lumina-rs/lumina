@@ -119,25 +119,43 @@ struct QuadMaterial {
     reveal_color: vec4<f32>,               // reveal overlay color
 }
 
+// Per-instance style data stored in GPU storage buffer (Phase 15: style-indexed instancing).
+// Matches Rust InstanceStyle struct layout exactly (64 bytes).
+// Uses individual f32 fields (not vec2/vec3) to avoid WGSL/Rust alignment mismatches.
+struct InstanceStyle {
+    // Color [r, g, b, a] (16 bytes)
+    color_r: f32,
+    color_g: f32,
+    color_b: f32,
+    color_a: f32,
+    // Corner radii [tl, tr, br, bl] (16 bytes)
+    radius_tl: f32,
+    radius_tr: f32,
+    radius_br: f32,
+    radius_bl: f32,
+    // Material references (16 bytes)
+    material_id: u32,
+    flags: u32,
+    texture_layer: u32,
+    polygon_id: u32,
+    // Transform origin + exposure (16 bytes)
+    transform_origin_x: f32,
+    transform_origin_y: f32,
+    transform_origin_z: f32,
+    exposure: f32,
+}
+
 struct InstanceInput {
-    // Geometry (3D-ready)
+    // Geometry (3D-ready) - CompactInstance layout (52 bytes)
     @location(2) quad_pos: vec3<f32>,         // [x, y, z]
     @location(3) quad_size: vec2<f32>,        // [width, height]
 
     // 3D Transform
     @location(4) rotation: vec4<f32>,         // quaternion [x, y, z, w]
     @location(5) scale: vec3<f32>,            // [sx, sy, sz]
-    @location(6) transform_origin: vec3<f32>, // normalized [0-1]
 
-    // Appearance
-    @location(7) color: vec4<f32>,            // [r, g, b, a]
-    @location(8) radii: vec4<f32>,            // corner radii [tl, tr, br, bl]
-
-    // Material reference and texture array support
-    @location(9) material_flags: vec4<u32>,   // [material_id, flags, texture_layer, polygon_id]
-
-    // HDR: per-instance exposure in EV stops (0.0 = no change)
-    @location(10) exposure: f32,
+    // Style reference (index into styles storage buffer)
+    @location(6) @interpolate(flat) style_id: u32,
 }
 
 struct VertexOutput {
@@ -252,6 +270,11 @@ struct PolygonData {
 @group(1) @binding(2)
 var<storage, read> polygons: array<PolygonData>;
 
+// Instance styles storage buffer - indexed by style_id from CompactInstance
+// Phase 15: style-indexed instancing (deduplicated appearance data)
+@group(1) @binding(3)
+var<storage, read> styles: array<InstanceStyle>;
+
 // Gradient type constants (matches Rust GradientType enum)
 const GRADIENT_LINEAR: u32 = 0u;
 const GRADIENT_RADIAL: u32 = 1u;
@@ -304,8 +327,11 @@ fn quat_to_mat3(q: vec4<f32>) -> mat3x3<f32> {
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
 
+    // Fetch style from storage buffer (Phase 15: style-indexed instancing)
+    let style = styles[instance.style_id];
+
     // Look up material for shadow expansion
-    let material_id = instance.material_flags.x;
+    let material_id = style.material_id;
     let mat = materials[material_id];
 
     // Calculate shadow expansion (need to expand quad to render shadow beyond shape bounds)
@@ -314,8 +340,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let expanded_size = instance.quad_size + vec2<f32>(shadow_expand * 2.0);
     let expanded_pos = instance.quad_pos.xy - vec2<f32>(shadow_expand);
 
-    // Get transform origin in normalized coords (default 0.5, 0.5, 0.5 = center)
-    let origin_2d = instance.transform_origin.xy;
+    // Get transform origin from style (default 0.5, 0.5 = center)
+    let origin_2d = vec2<f32>(style.transform_origin_x, style.transform_origin_y);
 
     // Calculate vertex position relative to transform origin (before transform)
     // Use expanded size for shadow rendering area
@@ -345,21 +371,21 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.local_pos = (vertex.position - origin_2d) * expanded_size;
     // Pass original size for SDF shape calculation (shadow is outside this)
     out.size = instance.quad_size;
-    out.color = instance.color;
-    out.radii = instance.radii;
+    out.color = vec4<f32>(style.color_r, style.color_g, style.color_b, style.color_a);
+    out.radii = vec4<f32>(style.radius_tl, style.radius_tr, style.radius_br, style.radius_bl);
     out.uv = vertex.uv;
     out.material_id = material_id;
-    out.texture_layer = instance.material_flags.z;
+    out.texture_layer = style.texture_layer;
 
-    // Extract shape rendering data from flags
+    // Extract shape rendering data from style flags
     // flags layout: bits 0-7 = shape_type, bits 16-23 = vertex_count
-    let flags = instance.material_flags.y;
+    let flags = style.flags;
     out.shape_type = flags & 0xFFu;
-    out.polygon_id = instance.material_flags.w;
+    out.polygon_id = style.polygon_id;
     out.vertex_count = (flags >> 16u) & 0xFFu;
 
-    // Pass through HDR exposure
-    out.exposure = instance.exposure;
+    // Pass through HDR exposure from style
+    out.exposure = style.exposure;
 
     return out;
 }

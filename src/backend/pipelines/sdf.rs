@@ -20,7 +20,7 @@ use std::cell::Cell;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::backend::buffers::{QuadInstance, QuadVertex};
+use crate::backend::buffers::{CompactInstance, QuadVertex};
 use crate::backend::cursors::CursorPosition;
 
 /// Per-frame uniforms for SDF pipeline (48 bytes).
@@ -305,12 +305,14 @@ pub struct SdfPipeline {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Dummy texture bind group used when no texture is provided
     dummy_texture_bind_group: wgpu::BindGroup,
-    /// Materials, Gradients & Polygons bind group layout (Group 1)
+    /// Materials, Gradients, Polygons & Styles bind group layout (Group 1)
     materials_gradients_bind_group_layout: wgpu::BindGroupLayout,
     /// Default gradients buffer with single empty gradient (for creating combined bind groups)
     default_gradients_buffer: wgpu::Buffer,
     /// Default polygons buffer with single empty polygon (for creating combined bind groups)
     default_polygons_buffer: wgpu::Buffer,
+    /// Default styles buffer with single default style (for creating combined bind groups)
+    default_styles_buffer: wgpu::Buffer,
     /// Default bind group with single default material, empty gradient, and empty polygon
     default_materials_gradients_bind_group: wgpu::BindGroup,
     /// Frame uniforms buffer (Group 2) with multiple slots for dynamic offsets
@@ -400,6 +402,17 @@ impl SdfPipeline {
                         },
                         count: None,
                     },
+                    // Binding 3: Styles storage buffer (Phase 15: style-indexed instancing)
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
                 ],
             });
 
@@ -459,7 +472,7 @@ impl SdfPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[QuadVertex::LAYOUT, QuadInstance::LAYOUT],
+                buffers: &[QuadVertex::LAYOUT, CompactInstance::LAYOUT],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -603,10 +616,34 @@ impl SdfPipeline {
             bytemuck::bytes_of(&default_polygon),
         );
 
-        // Create combined materials + gradients + polygons bind group
+        // Create default styles buffer with a single default style
+        // This is index 0 (default style) - actual styles start at index 0 per-frame
+        let default_style = crate::backend::buffers::InstanceStyle {
+            color: crate::api::Color::WHITE,
+            radii: [0.0; 4],
+            material_id: 0,
+            flags: 0,
+            texture_layer: 0,
+            polygon_id: 0,
+            transform_origin: [0.5, 0.5, 0.5],
+            exposure: 0.0,
+        };
+        let default_styles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF Default Styles Buffer"),
+            size: std::mem::size_of::<crate::backend::buffers::InstanceStyle>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &default_styles_buffer,
+            0,
+            bytemuck::bytes_of(&default_style),
+        );
+
+        // Create combined materials + gradients + polygons + styles bind group
         let default_materials_gradients_bind_group =
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("SDF Default Materials, Gradients & Polygons Bind Group"),
+                label: Some("SDF Default Materials, Gradients, Polygons & Styles Bind Group"),
                 layout: &materials_gradients_bind_group_layout,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -620,6 +657,10 @@ impl SdfPipeline {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: default_polygons_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: default_styles_buffer.as_entire_binding(),
                     },
                 ],
             });
@@ -635,6 +676,7 @@ impl SdfPipeline {
             materials_gradients_bind_group_layout,
             default_gradients_buffer,
             default_polygons_buffer,
+            default_styles_buffer,
             default_materials_gradients_bind_group,
             frame_uniforms_buffer,
             frame_uniforms_bind_group,
@@ -759,9 +801,10 @@ impl SdfPipeline {
         materials_buffer: &wgpu::Buffer,
         gradients_buffer: &wgpu::Buffer,
         polygons_buffer: &wgpu::Buffer,
+        styles_buffer: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Materials, Gradients & Polygons Bind Group"),
+            label: Some("Materials, Gradients, Polygons & Styles Bind Group"),
             layout: &self.materials_gradients_bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -775,6 +818,10 @@ impl SdfPipeline {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: polygons_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: styles_buffer.as_entire_binding(),
                 },
             ],
         })
@@ -805,6 +852,7 @@ impl SdfPipeline {
             materials_buffer,
             &self.default_gradients_buffer,
             &self.default_polygons_buffer,
+            &self.default_styles_buffer,
         )
     }
 
@@ -833,6 +881,7 @@ impl SdfPipeline {
             materials_buffer,
             gradients_buffer,
             &self.default_polygons_buffer,
+            &self.default_styles_buffer,
         )
     }
 
@@ -887,7 +936,7 @@ impl SdfPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[QuadVertex::LAYOUT, QuadInstance::LAYOUT],
+                buffers: &[QuadVertex::LAYOUT, CompactInstance::LAYOUT],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -951,7 +1000,7 @@ impl SdfPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[QuadVertex::LAYOUT, QuadInstance::LAYOUT],
+                buffers: &[QuadVertex::LAYOUT, CompactInstance::LAYOUT],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "text")]
 use crate::api::Color;
-use crate::backend::buffers::{QuadInstance, RenderLayer};
+use crate::backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::render::RenderPlan;
 use crate::compositor::resources::BufferCapacityError;
@@ -921,6 +921,9 @@ pub struct CompositorState {
     /// Reusable buffer for scaled quad instances (avoids per-frame allocations)
     pub scaled_quad_buffer: Vec<QuadInstance>,
 
+    /// Reusable buffer for compact instances after style extraction (avoids per-frame allocations)
+    pub compact_instance_buffer: Vec<CompactInstance>,
+
     /// Reusable buffer for scaled text instances (avoids per-frame allocations)
     #[cfg(feature = "text")]
     pub scaled_text_buffer: Vec<TextInstance>,
@@ -1057,6 +1060,7 @@ impl CompositorState {
             text_buffer_needs_growth: false,
             solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
+            compact_instance_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             #[cfg(feature = "text")]
             scaled_text_buffer: Vec::with_capacity(256),
             #[cfg(feature = "text")]
@@ -1184,15 +1188,19 @@ impl CompositorState {
         &mut self,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
+        styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
     ) -> Result<usize, BufferCapacityError> {
-        self.scale_and_upload_to_buffer_with_z_range(queue, buffer, quads, None, None)
+        self.scale_and_upload_to_buffer_with_z_range(queue, buffer, styles, quads, None, None)
     }
 
     /// Same as `scale_and_upload_to_buffer` but with explicit z range for consistent normalization.
     ///
     /// When quads and text are interleaved, pass the global min_z and max_z from `SortedRenderData`
     /// to ensure both use the same z-normalization scale.
+    ///
+    /// Performs style-indexed instancing (Phase 15): extracts appearance fields into the
+    /// shared `StyleBuffer` and uploads compact geometry-only instances to the vertex buffer.
     ///
     /// # Errors
     ///
@@ -1201,6 +1209,7 @@ impl CompositorState {
         &mut self,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
+        styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
         global_min_z: Option<f32>,
         global_max_z: Option<f32>,
@@ -1224,7 +1233,7 @@ impl CompositorState {
         let needs_scaling = self.needs_scaling();
         let scale_factor = self.scale_factor;
 
-        // Apply both HiDPI scaling and z normalization
+        // Phase 15: Scale quads, extract styles, and build compact instances
         self.scaled_quad_buffer.clear();
         self.scaled_quad_buffer.extend(quads.iter().map(|q| {
             let mut scaled = if needs_scaling {
@@ -1237,7 +1246,16 @@ impl CompositorState {
             scaled.position[2] = normalize_z(q.position[2], min_z, max_z);
             scaled
         }));
-        buffer.upload(queue, &self.scaled_quad_buffer)
+
+        // Extract styles and build compact instances
+        self.compact_instance_buffer.clear();
+        self.compact_instance_buffer.extend(self.scaled_quad_buffer.iter().map(|q| {
+            let style = InstanceStyle::from_quad(q);
+            let style_id = styles.add_or_get(style);
+            CompactInstance::from_quad(q, style_id)
+        }));
+
+        buffer.upload(queue, &self.compact_instance_buffer)
     }
 
     /// Scales text instances for HiDPI and uploads to the GPU buffer.

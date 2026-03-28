@@ -61,6 +61,7 @@ pub mod pipelines;
 pub mod polygon_buffer;
 pub mod readback;
 pub mod render_targets;
+pub mod style_buffer;
 pub mod textures;
 
 mod renderer;
@@ -88,6 +89,7 @@ pub use textures::{
 pub use textures::rasterize_svg_to_straight_alpha;
 pub use materials::{DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial, SurfaceEffect};
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
+pub use style_buffer::{StyleBuffer, StyleError};
 pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
     GradientType, MAX_GRADIENT_STOPS,
