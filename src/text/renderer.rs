@@ -233,8 +233,8 @@ pub struct TextRenderer {
     /// Cache statistics.
     cache_stats: BufferCacheStats,
     /// Font family names known to fontdb, built at init.  Used to detect
-    /// virtual/alias names (like macOS `.AppleSystemUIFont`) that fontdb can't
-    /// resolve, so we can fall back to `Family::SansSerif` instead.
+    /// virtual/alias names that fontdb can't resolve, so we can fall back to
+    /// `Family::SansSerif` instead.
     known_families: HashSet<String>,
 }
 
@@ -248,7 +248,7 @@ impl TextRenderer {
     pub fn new() -> Self {
         tracing::info!("Initializing text renderer");
         #[cfg(target_arch = "wasm32")]
-        let font_system = {
+        let mut font_system = {
             let mut db = cosmic_text::fontdb::Database::new();
             #[cfg(feature = "default-fonts")]
             {
@@ -258,13 +258,23 @@ impl TextRenderer {
             FontSystem::new_with_locale_and_db("en-US".to_string(), db)
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let font_system = FontSystem::new();
+        let mut font_system = FontSystem::new();
 
         let known_families: HashSet<String> = font_system
             .db()
             .faces()
             .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
             .collect();
+
+        // Configure fontdb's generic sans-serif to a font that actually exists.
+        // The built-in default ("Arial") may not be available on all systems.
+        {
+            let candidates = ["Helvetica Neue", "Helvetica", "Arial",
+                              "DejaVu Sans", "Liberation Sans"];
+            if let Some(&name) = candidates.iter().find(|n| known_families.contains(**n)) {
+                font_system.db_mut().set_sans_serif_family(name);
+            }
+        }
 
         Self {
             font_system,
@@ -369,12 +379,9 @@ impl TextRenderer {
         }
 
         let mut attrs = if let Some(family) = font_family {
-            // Check if fontdb knows this font family name. Virtual names like
-            // macOS's ".AppleSystemUIFont" aren't real PostScript families and
-            // won't match any face, causing cosmic-text to fall back to an
-            // arbitrary font (especially bad when bold is requested).  When the
-            // name isn't found, use SansSerif so cosmic-text resolves to the
-            // actual system sans-serif font, which has proper weight variants.
+            // Check if fontdb knows this font family name.  If not (e.g. a
+            // stale virtual alias), fall back to the generic SansSerif which we
+            // configured to a real font at init.
             if self.known_families.contains(family) {
                 Attrs::new().family(Family::Name(family))
             } else {
@@ -3038,6 +3045,37 @@ mod tests {
             (w_normal - w_bold).abs() < w_normal * 0.5,
             "Normal width {w_normal} and bold width {w_bold} should be similar \
              (same font family, not a different family)"
+        );
+    }
+
+    #[test]
+    fn sans_serif_configured_to_real_font() {
+        use cosmic_text::fontdb;
+        let renderer = TextRenderer::new();
+        let db = renderer.font_system.db();
+        let families = [fontdb::Family::SansSerif];
+        // fontdb's SansSerif should resolve to a font that actually exists,
+        // not the built-in default which may be absent on some systems.
+        let query = fontdb::Query {
+            families: &families,
+            weight: fontdb::Weight::NORMAL,
+            stretch: fontdb::Stretch::Normal,
+            style: fontdb::Style::Normal,
+        };
+        assert!(
+            db.query(&query).is_some(),
+            "SansSerif should resolve to a real font after init"
+        );
+        // Bold variant should also resolve
+        let query_bold = fontdb::Query {
+            families: &families,
+            weight: fontdb::Weight::BOLD,
+            stretch: fontdb::Stretch::Normal,
+            style: fontdb::Style::Normal,
+        };
+        assert!(
+            db.query(&query_bold).is_some(),
+            "SansSerif Bold should resolve to a real font after init"
         );
     }
 }
