@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn overflow_hidden_with_corner_radius_auto_promotes_to_stencil_clip() {
+    fn overflow_hidden_with_corner_radius_auto_promotes_to_alpha_mask() {
         use crate::api::Shape;
 
         let child = View::new().with_style(|mut s| {
@@ -525,17 +525,20 @@ mod tests {
 
         let groups = tree.generate_clipped_quads();
 
-        // Child should get auto-promoted RoundedRect stencil clip
-        let stencil_group = groups.iter().find(|g| !g.clip_shapes.is_empty());
+        // Child should get auto-promoted RoundedRect alpha mask (not stencil)
+        // for antialiased rounded clipping
+        let mask_group = groups.iter().find(|g| g.alpha_mask.is_some());
         assert!(
-            stencil_group.is_some(),
-            "overflow:hidden + corner_radius should auto-promote to stencil clip"
+            mask_group.is_some(),
+            "overflow:hidden + corner_radius should auto-promote to alpha mask"
         );
-        let group = stencil_group.unwrap();
+        let group = mask_group.unwrap();
         assert!(group.clip_rect.is_some());
-        assert_eq!(group.clip_shapes.len(), 1);
-        assert_eq!(group.clip_shapes[0].shape, Shape::RoundedRect);
-        assert_eq!(group.clip_shapes[0].corner_radii, [16.0; 4]);
+        assert!(group.clip_shapes.is_empty(), "should NOT have stencil clips");
+        let mask = group.alpha_mask.as_ref().unwrap();
+        assert_eq!(mask.shape, Shape::RoundedRect);
+        assert_eq!(mask.corner_radii, [16.0; 4]);
+        assert_eq!(mask.feather, 0.0, "auto-promoted mask should use 0.0 feather (shader clamps to 0.5px AA)");
     }
 
     #[test]

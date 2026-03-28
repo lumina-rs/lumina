@@ -445,16 +445,10 @@ fn generate_clipped_quads_recursive(
     };
 
     // Build clip shape stack for children.
-    // If the view has an explicit clip_shape, use that. Otherwise, if overflow
-    // clips and corner radii are non-zero, auto-promote to RoundedRect stencil
-    // clipping (matching CSS overflow:hidden + border-radius behavior).
-    let clip_shape_for_children = style.clip_shape.clone().or_else(|| {
-        if style.overflow.clips() && style.corner_radii.iter().any(|&r| r > 0.0) {
-            Some(Shape::RoundedRect)
-        } else {
-            None
-        }
-    });
+    // Explicit clip_shape goes through stencil clipping (binary, hard-edge).
+    // overflow:hidden + corner_radius auto-promotes to alpha mask (see below)
+    // for antialiased rounded corners.
+    let clip_shape_for_children = style.clip_shape.clone();
 
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
@@ -472,7 +466,11 @@ fn generate_clipped_quads_recursive(
         current_clip_shapes
     };
 
-    // Build alpha mask for children (overrides any inherited mask)
+    // Build alpha mask for children (overrides any inherited mask).
+    // Explicit alpha_mask takes priority. Otherwise, overflow:hidden + corner_radius
+    // auto-promotes to alpha mask for antialiased rounded clipping (matching CSS
+    // overflow:hidden + border-radius). Without this, rounded clips would go through
+    // stencil which is binary (aliased edges).
     let child_alpha_mask_owned: Option<AlphaMaskRegion>;
     let child_alpha_mask = if let Some(ref mask_shape) = style.alpha_mask {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
@@ -480,6 +478,19 @@ fn generate_clipped_quads_recursive(
             bounds: [x, y, width, height],
             corner_radii: style.corner_radii,
             feather: style.alpha_mask_feather,
+        });
+        child_alpha_mask_owned.as_ref()
+    } else if style.clip_shape.is_none()
+        && style.overflow.clips()
+        && style.corner_radii.iter().any(|&r| r > 0.0)
+    {
+        // Auto-promote overflow:hidden + corner_radius to alpha mask.
+        // Feather 0.0 → shader clamps to 0.5px minimum for crisp AA.
+        child_alpha_mask_owned = Some(AlphaMaskRegion {
+            shape: Shape::RoundedRect,
+            bounds: [x, y, width, height],
+            corner_radii: style.corner_radii,
+            feather: 0.0,
         });
         child_alpha_mask_owned.as_ref()
     } else {
@@ -932,13 +943,9 @@ fn generate_animated_clipped_quads_recursive(
     };
 
     // Build clip shape stack for children (see first path for rationale).
-    let clip_shape_for_children = view.style.clip_shape.clone().or_else(|| {
-        if view.style.overflow.clips() && view.style.corner_radii.iter().any(|&r| r > 0.0) {
-            Some(Shape::RoundedRect)
-        } else {
-            None
-        }
-    });
+    // Explicit clip_shape goes through stencil; overflow:hidden + corner_radius
+    // auto-promotes to alpha mask (see below).
+    let clip_shape_for_children = view.style.clip_shape.clone();
 
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
@@ -956,7 +963,7 @@ fn generate_animated_clipped_quads_recursive(
         current_clip_shapes
     };
 
-    // Build alpha mask for children (overrides any inherited mask)
+    // Build alpha mask for children (see first path for rationale).
     let child_alpha_mask_owned: Option<AlphaMaskRegion>;
     let child_alpha_mask = if let Some(ref mask_shape) = view.style.alpha_mask {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
@@ -964,6 +971,17 @@ fn generate_animated_clipped_quads_recursive(
             bounds: [x, y, width, height],
             corner_radii: view.style.corner_radii,
             feather: view.style.alpha_mask_feather,
+        });
+        child_alpha_mask_owned.as_ref()
+    } else if view.style.clip_shape.is_none()
+        && view.style.overflow.clips()
+        && view.style.corner_radii.iter().any(|&r| r > 0.0)
+    {
+        child_alpha_mask_owned = Some(AlphaMaskRegion {
+            shape: Shape::RoundedRect,
+            bounds: [x, y, width, height],
+            corner_radii: view.style.corner_radii,
+            feather: 0.0,
         });
         child_alpha_mask_owned.as_ref()
     } else {

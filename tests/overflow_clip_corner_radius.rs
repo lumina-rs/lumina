@@ -107,11 +107,11 @@ fn overflow_hidden_corner_radius_clips_child_headless() {
 }
 
 // =============================================================================
-// Scene generation: verify groups have correct clip_shapes
+// Scene generation: verify groups have correct alpha mask (not stencil)
 // =============================================================================
 
 #[test]
-fn overflow_hidden_corner_radius_generates_stencil_groups() {
+fn overflow_hidden_corner_radius_generates_alpha_mask_groups() {
     let ui = test_scene();
     let mut tree = ViewTree::new(ui).expect("tree");
     tree.compute_layout(W as f32, H as f32).unwrap();
@@ -120,77 +120,85 @@ fn overflow_hidden_corner_radius_generates_stencil_groups() {
     let interaction = lumina::layout::InteractionContext::new();
     let groups_headless = tree.generate_animated_clipped_quads(&interaction, 0.0);
 
-    let stencil_groups: Vec<_> = groups_headless
+    let mask_groups: Vec<_> = groups_headless
         .iter()
-        .filter(|g| !g.clip_shapes.is_empty())
+        .filter(|g| g.alpha_mask.is_some())
         .collect();
 
     assert!(
-        !stencil_groups.is_empty(),
-        "Headless path: overflow:hidden + corner_radius should produce stencil clip groups"
+        !mask_groups.is_empty(),
+        "Headless path: overflow:hidden + corner_radius should produce alpha mask groups"
     );
 
-    // The stencil group should contain the child quad (red)
-    let child_group = &stencil_groups[0];
+    // The mask group should contain the child quad (red)
+    let child_group = &mask_groups[0];
     assert!(
         !child_group.quads.is_empty(),
-        "Stencil group should contain child quads"
+        "Alpha mask group should contain child quads"
+    );
+    let mask = child_group.alpha_mask.as_ref().unwrap();
+    assert_eq!(
+        mask.corner_radii,
+        [16.0, 16.0, 16.0, 16.0],
+        "Alpha mask should have 16px corner radii"
     );
     assert_eq!(
-        child_group.clip_shapes[0].corner_radii,
-        [16.0, 16.0, 16.0, 16.0],
-        "Clip shape should have 16px corner radii"
+        mask.feather, 0.0,
+        "Auto-promoted mask should use 0.0 feather"
     );
 
-    // The stencil group should also have a clip_rect (from overflow:hidden)
+    // Should NOT have stencil clips (auto-promotion goes to alpha mask now)
+    assert!(
+        child_group.clip_shapes.is_empty(),
+        "Auto-promoted overflow:hidden should not produce stencil clips"
+    );
+
+    // The mask group should also have a clip_rect (from overflow:hidden)
     assert!(
         child_group.clip_rect.is_some(),
-        "overflow:hidden + corner_radius group should have BOTH clip_rect AND clip_shapes"
+        "overflow:hidden + corner_radius group should have BOTH clip_rect AND alpha_mask"
     );
 
     // Test the live generation path (generate_clipped_scene_with_cache)
     let cached_keys = std::collections::HashSet::new();
     let scene = tree.generate_clipped_scene_with_cache(&interaction, 0.0, &cached_keys);
 
-    let stencil_groups_live: Vec<_> = scene
+    let mask_groups_live: Vec<_> = scene
         .quad_groups
         .iter()
-        .filter(|g| !g.clip_shapes.is_empty())
+        .filter(|g| g.alpha_mask.is_some())
         .collect();
 
     assert!(
-        !stencil_groups_live.is_empty(),
-        "Live path: overflow:hidden + corner_radius should produce stencil clip groups"
+        !mask_groups_live.is_empty(),
+        "Live path: overflow:hidden + corner_radius should produce alpha mask groups"
     );
 
-    // Compare: both paths should produce equivalent stencil groups
+    // Compare: both paths should produce equivalent mask groups
     assert_eq!(
-        stencil_groups.len(),
-        stencil_groups_live.len(),
-        "Both paths should produce the same number of stencil groups"
+        mask_groups.len(),
+        mask_groups_live.len(),
+        "Both paths should produce the same number of alpha mask groups"
     );
 
-    let headless_group = &stencil_groups[0];
-    let live_group = &stencil_groups_live[0];
+    let headless_group = &mask_groups[0];
+    let live_group = &mask_groups_live[0];
 
     assert_eq!(
         headless_group.clip_rect, live_group.clip_rect,
         "clip_rect should match between paths"
     );
+
+    let headless_mask = headless_group.alpha_mask.as_ref().unwrap();
+    let live_mask = live_group.alpha_mask.as_ref().unwrap();
+
     assert_eq!(
-        headless_group.clip_shapes.len(),
-        live_group.clip_shapes.len(),
-        "clip_shapes count should match"
+        headless_mask.bounds, live_mask.bounds,
+        "alpha_mask bounds should match"
     );
     assert_eq!(
-        headless_group.clip_shapes[0].bounds,
-        live_group.clip_shapes[0].bounds,
-        "clip_shape bounds should match"
-    );
-    assert_eq!(
-        headless_group.clip_shapes[0].corner_radii,
-        live_group.clip_shapes[0].corner_radii,
-        "clip_shape corner_radii should match"
+        headless_mask.corner_radii, live_mask.corner_radii,
+        "alpha_mask corner_radii should match"
     );
     assert_eq!(
         headless_group.quads.len(),

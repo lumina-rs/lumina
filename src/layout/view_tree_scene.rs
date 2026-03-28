@@ -436,14 +436,9 @@ fn generate_clipped_scene_recursive(
         current_clip
     };
 
-    // Clip shape stack (auto-promote overflow:hidden + corner_radii to stencil clip)
-    let clip_shape_for_children = view.style.clip_shape.clone().or_else(|| {
-        if view.style.overflow.clips() && view.style.corner_radii.iter().any(|&r| r > 0.0) {
-            Some(Shape::RoundedRect)
-        } else {
-            None
-        }
-    });
+    // Clip shape stack: explicit clip_shape goes through stencil;
+    // overflow:hidden + corner_radius auto-promotes to alpha mask (see below).
+    let clip_shape_for_children = view.style.clip_shape.clone();
 
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
@@ -461,7 +456,8 @@ fn generate_clipped_scene_recursive(
         current_clip_shapes
     };
 
-    // Alpha mask
+    // Alpha mask: explicit alpha_mask takes priority, then auto-promote
+    // overflow:hidden + corner_radius for antialiased rounded clipping.
     let child_alpha_mask_owned: Option<AlphaMaskRegion>;
     let child_alpha_mask = if let Some(ref mask_shape) = view.style.alpha_mask {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
@@ -469,6 +465,17 @@ fn generate_clipped_scene_recursive(
             bounds: [x, y, width, height],
             corner_radii: view.style.corner_radii,
             feather: view.style.alpha_mask_feather,
+        });
+        child_alpha_mask_owned.as_ref()
+    } else if view.style.clip_shape.is_none()
+        && view.style.overflow.clips()
+        && view.style.corner_radii.iter().any(|&r| r > 0.0)
+    {
+        child_alpha_mask_owned = Some(AlphaMaskRegion {
+            shape: Shape::RoundedRect,
+            bounds: [x, y, width, height],
+            corner_radii: view.style.corner_radii,
+            feather: 0.0,
         });
         child_alpha_mask_owned.as_ref()
     } else {
