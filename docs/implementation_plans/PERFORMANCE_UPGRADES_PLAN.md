@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 2, 3, 4, 5, 6, 8, 9, and 11 complete. Phase 7 (parity) and 10, 12–15 (frontier) not started.
+> **Status:** Phases 1, 2, 3, 4, 5, 6, 8, 9, 11, and 15 complete. Phase 7 (parity) and 10, 12–14 (frontier) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
@@ -92,7 +92,7 @@ Phase 11: Persistent Instance Buffer  ← independent, builds toward Phase 13   
 Phase 12: Speculative Frame Rendering ← builds on Phase 11 for buffer identity
 Phase 13: Tile-Based Content Caching  ← builds on Phase 11 for per-tile tracking
 Phase 14: Predictive Damage           ← builds on Phase 13 for tile invalidation
-Phase 15: Style-Indexed Instancing    ← independent, bandwidth optimization
+Phase 15: Style-Indexed Instancing    ← independent, bandwidth optimization    ✅
 ```
 
 ---
@@ -661,14 +661,14 @@ Phase 14: Predictive Damage           [requires Phase 13 for tile invalidation]
   ├── 14.2 Pre-scheduled GPU work
   └── 14.3 Benchmark
 
-Phase 15: Style-Indexed Instancing    [independent, composes with Phase 11]
-  ├── 15.1 Style table + CompactInstance struct
-  ├── 15.2 Style deduplication
-  ├── 15.3 Vertex shader storage buffer fetch
-  └── 15.4 Benchmark
+Phase 15: Style-Indexed Instancing    [independent, composes with Phase 11] ✅
+  ├── 15.1 Style table + CompactInstance struct                             ✅
+  ├── 15.2 Style deduplication                                              ✅
+  ├── 15.3 Vertex shader storage buffer fetch                               ✅
+  └── 15.4 Benchmark                                                        ✅
 ```
 
-**Parallelism:** Phases 6, 8, and 9 are complete. Phases 10, 11, and 15 are fully independent and can be developed in any order. Phases 4, 5, and 7 form a sequential chain depending on Phase 1. Phases 12, 13, and 14 form a chain building on Phase 11. Phase 9 composes with Phase 8 (skip blur for occluded regions). Phase 15 composes with Phase 11 (smaller per-slot writes).
+**Parallelism:** Phases 6, 8, 9, and 15 are complete. Phases 10 and 11 are fully independent and can be developed in any order. Phases 4, 5, and 7 form a sequential chain depending on Phase 1. Phases 12, 13, and 14 form a chain building on Phase 11. Phase 9 composes with Phase 8 (skip blur for occluded regions). Phase 15 composes with Phase 11 (smaller per-slot writes).
 
 ---
 
@@ -1386,7 +1386,7 @@ Predictive damage tells Phase 12 (speculative frame rendering) exactly which til
 
 ---
 
-## Phase 15: Style-Indexed Instancing
+## Phase 15: Style-Indexed Instancing ✅
 
 **Problem:** Each `QuadInstance` is 112 bytes. In a typical list/table UI, many instances share the same visual style (color, corner radii, material flags, exposure) but differ only in position and size. A 100-item list with 5 column styles uploads 11.2KB of instance data, but ~6KB of that is duplicated appearance data.
 

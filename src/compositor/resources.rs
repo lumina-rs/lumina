@@ -4,7 +4,7 @@
 //! independently from mutable per-frame state. This separation enables
 //! clean borrowing patterns in the unified render API.
 
-use crate::backend::buffers::QuadInstance;
+use crate::backend::buffers::CompactInstance;
 
 /// Error when an instance buffer's capacity is exceeded.
 ///
@@ -507,12 +507,12 @@ impl InstanceBuffer {
     /// # Arguments
     ///
     /// * `device` - The wgpu device for buffer allocation
-    /// * `capacity` - Maximum number of `QuadInstance` elements
+    /// * `capacity` - Maximum number of [`CompactInstance`] elements
     /// * `label` - Debug label for GPU debugging tools (e.g., RenderDoc)
     pub fn new(device: &wgpu::Device, capacity: usize, label: &'static str) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: (capacity * std::mem::size_of::<QuadInstance>()) as u64,
+            size: (capacity * std::mem::size_of::<CompactInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -525,7 +525,7 @@ impl InstanceBuffer {
         }
     }
 
-    /// Uploads quad instances to the buffer.
+    /// Uploads compact instances to the buffer.
     ///
     /// # Returns
     ///
@@ -533,27 +533,19 @@ impl InstanceBuffer {
     ///
     /// # Errors
     ///
-    /// Returns `BufferCapacityError` if `quads.len() > capacity`.
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let quads = vec![QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0)];
-    /// let count = buffer.upload(queue, &quads)?;
-    /// assert_eq!(count, 1);
-    /// ```
-    pub fn upload(&mut self, queue: &wgpu::Queue, quads: &[QuadInstance]) -> Result<usize, BufferCapacityError> {
-        if quads.len() > self.capacity {
+    /// Returns `BufferCapacityError` if `instances.len() > capacity`.
+    pub fn upload(&mut self, queue: &wgpu::Queue, instances: &[CompactInstance]) -> Result<usize, BufferCapacityError> {
+        if instances.len() > self.capacity {
             return Err(BufferCapacityError {
                 buffer_label: self.label,
-                requested: quads.len(),
+                requested: instances.len(),
                 capacity: self.capacity,
             });
         }
 
-        let count = quads.len();
+        let count = instances.len();
         if count > 0 {
-            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(quads));
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(instances));
         }
 
         self.len = count;
@@ -595,19 +587,19 @@ impl InstanceBuffer {
     /// # Panics
     ///
     /// Panics in debug builds if `start_index + quads.len() > capacity`.
-    pub fn upload_range(&self, queue: &wgpu::Queue, start_index: usize, quads: &[QuadInstance]) {
+    pub fn upload_range(&self, queue: &wgpu::Queue, start_index: usize, instances: &[CompactInstance]) {
         debug_assert!(
-            start_index + quads.len() <= self.capacity,
+            start_index + instances.len() <= self.capacity,
             "upload_range out of bounds: {}..{} exceeds capacity {}",
             start_index,
-            start_index + quads.len(),
+            start_index + instances.len(),
             self.capacity,
         );
-        if quads.is_empty() {
+        if instances.is_empty() {
             return;
         }
-        let byte_offset = (start_index * std::mem::size_of::<QuadInstance>()) as u64;
-        queue.write_buffer(&self.buffer, byte_offset, bytemuck::cast_slice(quads));
+        let byte_offset = (start_index * std::mem::size_of::<CompactInstance>()) as u64;
+        queue.write_buffer(&self.buffer, byte_offset, bytemuck::cast_slice(instances));
     }
 
     /// Returns a reference to the underlying wgpu buffer.
@@ -683,10 +675,16 @@ pub struct CompositorResources {
     /// Use `compositor.polygons_mut()` to add polygons.
     pub polygons: PolygonBuffer,
 
-    /// Combined materials + gradients + polygons bind group (group 1).
+    /// Style buffer for deduplicated instance appearance data (Phase 15).
     ///
-    /// This bind group contains materials, gradients, and polygons storage buffers,
-    /// consolidated to stay within wgpu's default max_bind_groups limit of 4.
+    /// Stores shared appearance fields (color, radii, material, etc.) in a GPU
+    /// storage buffer, indexed by `style_id` from [`CompactInstance`].
+    pub styles: crate::backend::style_buffer::StyleBuffer,
+
+    /// Combined materials + gradients + polygons + styles bind group (group 1).
+    ///
+    /// This bind group contains materials, gradients, polygons, and styles storage
+    /// buffers, consolidated to stay within wgpu's default max_bind_groups limit of 4.
     /// Use `rebuild_materials_gradients_bind_group()` after syncing to update.
     pub materials_gradients_bind_group: wgpu::BindGroup,
 

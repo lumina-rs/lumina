@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "text")]
 use crate::api::Color;
-use crate::backend::buffers::{QuadInstance, RenderLayer};
+use crate::backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::render::RenderPlan;
 use crate::compositor::resources::BufferCapacityError;
@@ -900,8 +900,8 @@ pub struct DeltaUploadStats {
 /// reduces GPU bandwidth from 56KB/frame to 0 bytes; a single hover change
 /// uploads just 112 bytes.
 pub(crate) struct DeltaUploadTracker {
-    /// Previous frame's scaled instances (the data most recently uploaded to GPU).
-    previous: Vec<QuadInstance>,
+    /// Previous frame's compact instances (the data most recently uploaded to GPU).
+    previous: Vec<CompactInstance>,
     /// Upload statistics for the most recent frame.
     pub stats: DeltaUploadStats,
 }
@@ -921,7 +921,7 @@ impl DeltaUploadTracker {
 /// instance and `count` is the number of consecutive changed instances. Adjacent
 /// dirty ranges separated by a gap of [`COALESCE_GAP_THRESHOLD`] or fewer clean
 /// instances are merged into a single range to reduce `write_buffer` call overhead.
-fn compute_dirty_ranges(prev: &[QuadInstance], curr: &[QuadInstance]) -> Vec<(usize, usize)> {
+fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> Vec<(usize, usize)> {
     debug_assert_eq!(prev.len(), curr.len());
     let len = prev.len();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -1011,6 +1011,9 @@ pub struct CompositorState {
 
     /// Reusable buffer for scaled quad instances (avoids per-frame allocations)
     pub scaled_quad_buffer: Vec<QuadInstance>,
+
+    /// Reusable buffer for compact instances after style extraction (avoids per-frame allocations)
+    pub compact_instance_buffer: Vec<CompactInstance>,
 
     /// Reusable buffer for scaled text instances (avoids per-frame allocations)
     #[cfg(feature = "text")]
@@ -1170,6 +1173,7 @@ impl CompositorState {
             text_buffer_needs_growth: false,
             solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
+            compact_instance_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             #[cfg(feature = "text")]
             scaled_text_buffer: Vec::with_capacity(256),
             #[cfg(feature = "text")]
@@ -1304,15 +1308,19 @@ impl CompositorState {
         &mut self,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
+        styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
     ) -> Result<usize, BufferCapacityError> {
-        self.scale_and_upload_to_buffer_with_z_range(queue, buffer, quads, None, None)
+        self.scale_and_upload_to_buffer_with_z_range(queue, buffer, styles, quads, None, None)
     }
 
     /// Same as `scale_and_upload_to_buffer` but with explicit z range for consistent normalization.
     ///
     /// When quads and text are interleaved, pass the global min_z and max_z from `SortedRenderData`
     /// to ensure both use the same z-normalization scale.
+    ///
+    /// Performs style-indexed instancing (Phase 15): extracts appearance fields into the
+    /// shared `StyleBuffer` and uploads compact geometry-only instances to the vertex buffer.
     ///
     /// # Errors
     ///
@@ -1321,6 +1329,7 @@ impl CompositorState {
         &mut self,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
+        styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
         global_min_z: Option<f32>,
         global_max_z: Option<f32>,
@@ -1346,7 +1355,7 @@ impl CompositorState {
         let needs_scaling = self.needs_scaling();
         let scale_factor = self.scale_factor;
 
-        // Apply both HiDPI scaling and z normalization
+        // Phase 15: Scale quads, extract styles, and build compact instances
         self.scaled_quad_buffer.clear();
         self.scaled_quad_buffer.extend(quads.iter().map(|q| {
             let mut scaled = if needs_scaling {
@@ -1360,16 +1369,24 @@ impl CompositorState {
             scaled
         }));
 
+        // Phase 15: Extract styles and build compact instances
+        self.compact_instance_buffer.clear();
+        self.compact_instance_buffer.extend(self.scaled_quad_buffer.iter().map(|q| {
+            let style = InstanceStyle::from_quad(q);
+            let style_id = styles.add_or_get(style);
+            CompactInstance::from_quad(q, style_id)
+        }));
+
         // --- Delta upload (Phase 11) ---
         // Compare against previous frame to upload only changed ranges.
-        let instance_size = std::mem::size_of::<QuadInstance>() as u64;
-        let count = self.scaled_quad_buffer.len();
+        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
+        let count = self.compact_instance_buffer.len();
 
         if self.delta_tracker.previous.len() == count {
             // Same instance count — diff for dirty ranges
             let dirty_ranges = compute_dirty_ranges(
                 &self.delta_tracker.previous,
-                &self.scaled_quad_buffer,
+                &self.compact_instance_buffer,
             );
 
             if dirty_ranges.is_empty() {
@@ -1391,7 +1408,7 @@ impl CompositorState {
                 buffer.upload_range(
                     queue,
                     start,
-                    &self.scaled_quad_buffer[start..start + range_count],
+                    &self.compact_instance_buffer[start..start + range_count],
                 );
                 dirty_count += range_count as u32;
                 bytes += range_count as u64 * instance_size;
@@ -1405,7 +1422,7 @@ impl CompositorState {
             };
         } else {
             // Instance count changed — full upload required
-            buffer.upload(queue, &self.scaled_quad_buffer)?;
+            buffer.upload(queue, &self.compact_instance_buffer)?;
 
             self.delta_tracker.stats = DeltaUploadStats {
                 total_instances: count as u32,
@@ -1416,7 +1433,7 @@ impl CompositorState {
         }
 
         // Store current frame for next frame's comparison (O(1) pointer swap)
-        std::mem::swap(&mut self.delta_tracker.previous, &mut self.scaled_quad_buffer);
+        std::mem::swap(&mut self.delta_tracker.previous, &mut self.compact_instance_buffer);
 
         Ok(count)
     }
@@ -2230,11 +2247,14 @@ mod tests {
     // =========================================================================
 
     /// Helper to create a QuadInstance with a distinguishing color.
-    fn make_instance(x: f32, y: f32, z: f32) -> QuadInstance {
-        let mut q = QuadInstance::default();
-        q.position = [x, y, z];
-        q.size = [100.0, 50.0];
-        q
+    fn make_instance(x: f32, y: f32, z: f32) -> CompactInstance {
+        CompactInstance {
+            position: [x, y, z],
+            size: [100.0, 50.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            style_id: 0,
+        }
     }
 
     #[test]
@@ -2349,13 +2369,13 @@ mod tests {
         tracker.previous = instances.clone();
 
         let mut frame2 = instances;
-        frame2[42].color = crate::api::Color::RED;
+        frame2[42].position[0] = 999.0;
 
         let ranges = compute_dirty_ranges(&tracker.previous, &frame2);
         assert_eq!(ranges, vec![(42, 1)]);
 
         // Verify stats calculation
-        let instance_size = std::mem::size_of::<QuadInstance>() as u64;
+        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
         let mut dirty_count: u32 = 0;
         let mut bytes: u64 = 0;
         for &(_start, count) in &ranges {
@@ -2363,6 +2383,6 @@ mod tests {
             bytes += count as u64 * instance_size;
         }
         assert_eq!(dirty_count, 1);
-        assert_eq!(bytes, 112); // QuadInstance is 112 bytes
+        assert_eq!(bytes, 52); // CompactInstance is 52 bytes
     }
 }
