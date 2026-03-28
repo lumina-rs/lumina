@@ -23,6 +23,7 @@
 //! assert!(tracker.is_fully_occluded(&wallpaper_bounds, 0));
 //! ```
 
+use crate::backend::buffers::QuadInstance;
 use crate::layout::Rect;
 
 /// A rectangular region that is fully opaque (alpha = 1.0).
@@ -360,6 +361,52 @@ impl OcclusionTracker {
             OcclusionResult::Visible
         }
     }
+
+    /// Populates the tracker from sorted quad instances.
+    ///
+    /// Scans all quads and adds opaque ones as occluder regions. Only
+    /// RoundedRect shapes (shape_type == 0) with fully opaque color and no
+    /// special material effects are considered opaque.
+    ///
+    /// The tracker is cleared before populating. Quads are processed
+    /// in the order provided; the tracker sorts internally by z-index.
+    ///
+    /// # Arguments
+    ///
+    /// * `sorted_quads` - Quad instances (typically from `SortedRenderData.sorted_quads`)
+    pub fn populate_from_instances(&mut self, sorted_quads: &[QuadInstance]) {
+        self.clear();
+        for quad in sorted_quads {
+            if !quad.is_opaque_for_occlusion() {
+                continue;
+            }
+            let max_radius = quad.radii.iter().copied().fold(0.0f32, f32::max);
+            if let Some(region) = OpaqueRegion::from_quad_bounds(
+                quad.position[0],
+                quad.position[1],
+                quad.size[0],
+                quad.size[1],
+                max_radius,
+                quad.position[2] as i32,
+            ) {
+                self.add_opaque(region);
+            }
+        }
+    }
+
+    /// Checks if a backdrop blur region is fully occluded by foreground content.
+    ///
+    /// Used during render plan execution to skip expensive blur passes when
+    /// opaque content above the region completely covers it.
+    ///
+    /// # Arguments
+    ///
+    /// * `region_rect` - The backdrop region bounds in logical pixels
+    /// * `z_threshold` - The z-index threshold separating background from foreground.
+    ///   Content above this threshold can occlude the region.
+    pub fn is_region_occluded(&mut self, region_rect: &Rect, z_threshold: i32) -> bool {
+        self.is_fully_occluded(region_rect, z_threshold)
+    }
 }
 
 impl Default for OcclusionTracker {
@@ -677,5 +724,151 @@ mod tests {
             tracker.query_visibility(&rect2, 15),
             OcclusionResult::FullyOccluded
         );
+    }
+
+    // =========================================================================
+    // populate_from_instances tests
+    // =========================================================================
+
+    fn opaque_quad(x: f32, y: f32, w: f32, h: f32, z: f32) -> QuadInstance {
+        QuadInstance {
+            position: [x, y, z],
+            size: [w, h],
+            color: crate::api::Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+            material_id: 0,
+            flags: 0, // shape_type 0 = RoundedRect
+            ..QuadInstance::new()
+        }
+    }
+
+    fn transparent_quad(x: f32, y: f32, w: f32, h: f32, z: f32) -> QuadInstance {
+        QuadInstance {
+            position: [x, y, z],
+            size: [w, h],
+            color: crate::api::Color { r: 1.0, g: 0.0, b: 0.0, a: 0.5 },
+            material_id: 0,
+            flags: 0,
+            ..QuadInstance::new()
+        }
+    }
+
+    #[test]
+    fn populate_from_instances_empty() {
+        let mut tracker = OcclusionTracker::new(800.0, 600.0);
+        tracker.populate_from_instances(&[]);
+        assert_eq!(tracker.region_count(), 0);
+    }
+
+    #[test]
+    fn populate_from_instances_opaque_quads() {
+        let quads = vec![
+            opaque_quad(0.0, 0.0, 800.0, 600.0, 10.0),
+            opaque_quad(100.0, 100.0, 200.0, 200.0, 5.0),
+        ];
+        let mut tracker = OcclusionTracker::new(800.0, 600.0);
+        tracker.populate_from_instances(&quads);
+        assert_eq!(tracker.region_count(), 2);
+
+        // Background quad at z=0 should be occluded by the fullscreen z=10 quad
+        let bg = Rect::new(0.0, 0.0, 800.0, 600.0);
+        assert!(tracker.is_fully_occluded(&bg, 0));
+    }
+
+    #[test]
+    fn populate_from_instances_skips_transparent() {
+        let quads = vec![
+            transparent_quad(0.0, 0.0, 800.0, 600.0, 10.0),
+            opaque_quad(100.0, 100.0, 200.0, 200.0, 5.0),
+        ];
+        let mut tracker = OcclusionTracker::new(800.0, 600.0);
+        tracker.populate_from_instances(&quads);
+        // Only the opaque quad should be an occluder
+        assert_eq!(tracker.region_count(), 1);
+    }
+
+    #[test]
+    fn populate_from_instances_skips_material_quads() {
+        let mut quad = opaque_quad(0.0, 0.0, 800.0, 600.0, 10.0);
+        quad.material_id = 1; // Has material effects — not safe to treat as opaque
+        let quads = vec![quad];
+        let mut tracker = OcclusionTracker::new(800.0, 600.0);
+        tracker.populate_from_instances(&quads);
+        assert_eq!(tracker.region_count(), 0);
+    }
+
+    #[test]
+    fn populate_from_instances_skips_non_rect_shapes() {
+        let mut quad = opaque_quad(0.0, 0.0, 800.0, 600.0, 10.0);
+        quad = quad.with_shape_type(1); // Ellipse
+        let quads = vec![quad];
+        let mut tracker = OcclusionTracker::new(800.0, 600.0);
+        tracker.populate_from_instances(&quads);
+        assert_eq!(tracker.region_count(), 0);
+    }
+
+    #[test]
+    fn populate_from_instances_rounded_corners_inscribe() {
+        let mut quad = opaque_quad(0.0, 0.0, 100.0, 100.0, 10.0);
+        quad.radii = [20.0, 20.0, 20.0, 20.0]; // 20px corner radius
+        let quads = vec![quad];
+        let mut tracker = OcclusionTracker::new(800.0, 600.0);
+        tracker.populate_from_instances(&quads);
+        assert_eq!(tracker.region_count(), 1);
+
+        // The inscribed rect should be [20, 20, 60, 60]
+        // A rect at [25, 25, 50, 50] should be occluded
+        let inner = Rect::new(25.0, 25.0, 50.0, 50.0);
+        assert!(tracker.is_fully_occluded(&inner, 0));
+
+        // A rect at [0, 0, 100, 100] should NOT be fully occluded
+        // (corners are outside inscribed rect)
+        let outer = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert!(!tracker.is_fully_occluded(&outer, 0));
+    }
+
+    #[test]
+    fn is_region_occluded_fullscreen_dialog() {
+        // Simulate: fullscreen opaque dialog covers a small blur region
+        let quads = vec![
+            opaque_quad(0.0, 0.0, 1920.0, 1080.0, 50.0), // Fullscreen dialog
+        ];
+        let mut tracker = OcclusionTracker::new(1920.0, 1080.0);
+        tracker.populate_from_instances(&quads);
+
+        // The blur region at z_threshold=25 should be occluded
+        let blur_rect = Rect::new(100.0, 100.0, 400.0, 300.0);
+        assert!(tracker.is_region_occluded(&blur_rect, 25));
+    }
+
+    #[test]
+    fn is_region_occluded_partial_coverage() {
+        // Dialog covers only part of the blur region
+        let quads = vec![
+            opaque_quad(0.0, 0.0, 200.0, 200.0, 50.0), // Small dialog
+        ];
+        let mut tracker = OcclusionTracker::new(1920.0, 1080.0);
+        tracker.populate_from_instances(&quads);
+
+        // Blur region is larger than the dialog — NOT fully occluded
+        let blur_rect = Rect::new(0.0, 0.0, 400.0, 300.0);
+        assert!(!tracker.is_region_occluded(&blur_rect, 25));
+    }
+
+    #[test]
+    fn populate_clears_previous_state() {
+        let quads1 = vec![opaque_quad(0.0, 0.0, 800.0, 600.0, 10.0)];
+        let quads2 = vec![opaque_quad(100.0, 100.0, 50.0, 50.0, 5.0)];
+
+        let mut tracker = OcclusionTracker::new(800.0, 600.0);
+        tracker.populate_from_instances(&quads1);
+        assert_eq!(tracker.region_count(), 1);
+
+        // Re-populate should clear and start fresh
+        tracker.populate_from_instances(&quads2);
+        assert_eq!(tracker.region_count(), 1);
+
+        // Fullscreen should NOT be occluded anymore (old occluder was cleared)
+        let fullscreen = Rect::new(0.0, 0.0, 800.0, 600.0);
+        assert!(!tracker.is_fully_occluded(&fullscreen, 0));
     }
 }

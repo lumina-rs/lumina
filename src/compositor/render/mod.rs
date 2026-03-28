@@ -681,6 +681,16 @@ impl Compositor {
             // Convert batch ranges to executor format
             let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
+            // Build occlusion tracker from sorted quads
+            let occlusion = if self.occlusion_culling_enabled() {
+                let (w, h) = self.logical_size();
+                let mut tracker = crate::compositor::occlusion::OcclusionTracker::new(w, h);
+                tracker.populate_from_instances(&render_data.sorted_quads);
+                Some(std::cell::RefCell::new(tracker))
+            } else {
+                None
+            };
+
             // Build execution context
             let ctx = ExecutionContext {
                 sorted_data: &render_data,
@@ -695,6 +705,7 @@ impl Compositor {
                 composite_scissor_rects: Vec::new(),
                 composite_source_rects: Vec::new(),
                 composite_corner_radii: Vec::new(),
+                occlusion,
             };
 
             // Build and execute the render plan (with caching)
@@ -986,6 +997,7 @@ impl Compositor {
             composite_scissor_rects: Vec::new(),
             composite_source_rects: Vec::new(),
             composite_corner_radii: Vec::new(),
+            occlusion: None, // Feedback path does not use occlusion culling
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
@@ -1353,6 +1365,17 @@ impl Compositor {
             .map(|expanded| expanded.source_uv_rect((logical_width, logical_height)))
             .collect();
 
+        // Build occlusion tracker for backdrop path — enables skipping blur passes
+        // when foreground content fully covers a backdrop region.
+        let occlusion = if self.occlusion_culling_enabled() {
+            let (w, h) = self.logical_size();
+            let mut tracker = crate::compositor::occlusion::OcclusionTracker::new(w, h);
+            tracker.populate_from_instances(&render_data.sorted_quads);
+            Some(std::cell::RefCell::new(tracker))
+        } else {
+            None
+        };
+
         let ctx = ExecutionContext {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
@@ -1367,6 +1390,7 @@ impl Compositor {
             composite_scissor_rects,
             composite_source_rects,
             composite_corner_radii,
+            occlusion,
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
@@ -1608,6 +1632,7 @@ impl Compositor {
             composite_scissor_rects: Vec::new(),
             composite_source_rects: Vec::new(),
             composite_corner_radii: Vec::new(),
+            occlusion: None, // Solid backdrop doesn't need occlusion culling
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;

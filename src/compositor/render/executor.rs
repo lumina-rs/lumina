@@ -27,14 +27,17 @@
 //! blur effects is recalculated, potentially reducing GPU work by 100x for
 //! small updates.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline};
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
+use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::state::SortedRenderData;
 use crate::compositor::Compositor;
 use crate::engine::DamageRegion;
+use crate::layout::Rect;
 
 #[cfg(feature = "text")]
 use crate::compositor::render::TextBatchRange;
@@ -87,6 +90,14 @@ pub(crate) struct ExecutionContext<'a> {
     pub composite_source_rects: Vec<[f32; 4]>,
     /// Dynamic corner radii for material composite.
     pub composite_corner_radii: Vec<[f32; 4]>,
+    /// Occlusion tracker populated from sorted quads.
+    ///
+    /// Wrapped in `RefCell` because visibility queries require `&mut self`
+    /// (for lazy sorting), but the execution context is shared immutably.
+    ///
+    /// When present, the executor skips fully occluded content batches and
+    /// blur passes for regions covered by opaque foreground content.
+    pub occlusion: Option<RefCell<OcclusionTracker>>,
 }
 
 impl Compositor {
@@ -248,6 +259,39 @@ impl Compositor {
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
+        // =====================================================================
+        // Occlusion culling: skip entire blur/composite steps for occluded regions
+        // =====================================================================
+        // If this step targets a RegionBlur or is a MaterialComposite for a
+        // specific backdrop region, check if that region is fully covered by
+        // opaque foreground content. If so, the blur result will never be
+        // visible — skip the step entirely.
+        if let Some(ref tracker_cell) = ctx.occlusion {
+            if let Some(region_idx) = Self::step_region_index(step) {
+                if let Some(physical_rect) = ctx.composite_physical_rects.get(region_idx) {
+                    let logical_rect = Rect::new(
+                        physical_rect[0] as f32 / scale,
+                        physical_rect[1] as f32 / scale,
+                        physical_rect[2] as f32 / scale,
+                        physical_rect[3] as f32 / scale,
+                    );
+                    // Use z_threshold=0 — any opaque quad above z=0 can
+                    // occlude the backdrop region result.
+                    // Backdrop composites render before foreground content,
+                    // so any foreground occluder fully covers them.
+                    let z_threshold = ctx.sorted_data.layer_z_threshold() as i32;
+                    if tracker_cell.borrow_mut().is_fully_occluded(&logical_rect, z_threshold) {
+                        // For blur steps, record a default result so the
+                        // MaterialComposite step doesn't error on missing blur.
+                        if let Some(Effect::Blur { .. }) = &step.effect {
+                            self.state.blur_results_in_a.insert(region_idx, true);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
         // wgpu debug group — visible in RenderDoc/Xcode GPU Debugger
         let step_label = format!("lumina::step::{}", step.target.debug_label());
         encoder.push_debug_group(&step_label);
@@ -431,6 +475,26 @@ impl Compositor {
         for batch_ref in &batches {
             match batch_ref.batch {
                 RenderBatch::Quads { start, count } => {
+                    // Occlusion culling: skip fully occluded quad batches
+                    if let Some(ref tracker_cell) = ctx.occlusion {
+                        let batch_bounds = Self::compute_batch_bounds(
+                            &ctx.sorted_data.sorted_quads,
+                            *start as usize,
+                            *count as usize,
+                        );
+                        if let Some(bounds) = batch_bounds {
+                            // Use the minimum z in the batch — if even the frontmost
+                            // quad in the batch is fully occluded, skip the whole batch
+                            let min_z = ctx.sorted_data.sorted_quads
+                                .get(*start as usize)
+                                .map(|q| q.position[2] as i32)
+                                .unwrap_or(0);
+                            if tracker_cell.borrow_mut().is_fully_occluded(&bounds, min_z) {
+                                continue;
+                            }
+                        }
+                    }
+
                     if is_feedback_target {
                         // Render to feedback target
                         let current_buffer = self.state.feedback_buffer_index;
@@ -1013,6 +1077,60 @@ impl Compositor {
                 .ok_or_else(|| CompositorError::RenderFailed("Feedback A not initialized".to_string()))
         }
     }
+
+    /// Extracts the backdrop region index from a render step, if applicable.
+    ///
+    /// Returns `Some(index)` for steps that target a `RegionBlur` buffer or
+    /// apply a `Blur`/`MaterialComposite` effect to a specific region.
+    /// Returns `None` for steps unrelated to backdrop regions.
+    fn step_region_index(step: &RenderStep) -> Option<usize> {
+        // Check target first (Blit-to-RegionBlur steps)
+        if let RenderTarget::RegionBlur { region, .. } = &step.target {
+            return Some(*region);
+        }
+        // Check effect (Blur source or MaterialComposite)
+        match &step.effect {
+            Some(Effect::Blur { source: RenderTarget::RegionBlur { region, .. }, .. }) => {
+                Some(*region)
+            }
+            Some(Effect::MaterialComposite { region_index, .. }) => {
+                Some(*region_index)
+            }
+            _ => None,
+        }
+    }
+
+    /// Computes the axis-aligned bounding box of a quad batch.
+    ///
+    /// Returns the union of all quad rects in the batch range, or `None` if
+    /// the range is empty. Used for occlusion culling batch checks.
+    fn compute_batch_bounds(
+        sorted_quads: &[crate::backend::buffers::QuadInstance],
+        start: usize,
+        count: usize,
+    ) -> Option<Rect> {
+        if count == 0 {
+            return None;
+        }
+        let end = (start + count).min(sorted_quads.len());
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+
+        for quad in &sorted_quads[start..end] {
+            min_x = min_x.min(quad.position[0]);
+            min_y = min_y.min(quad.position[1]);
+            max_x = max_x.max(quad.position[0] + quad.size[0]);
+            max_y = max_y.max(quad.position[1] + quad.size[1]);
+        }
+
+        if min_x < max_x && min_y < max_y {
+            Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1373,5 +1491,131 @@ mod tests {
 
         // Step 2: same as after blur (blit passthrough)
         assert_eq!(damages[2], Some(after_blur));
+    }
+
+    // =========================================================================
+    // Occlusion culling helper tests
+    // =========================================================================
+
+    mod occlusion {
+        use super::*;
+        use crate::backend::buffers::QuadInstance;
+        use crate::compositor::Compositor;
+        use crate::layout::Rect;
+
+        fn make_quad(x: f32, y: f32, w: f32, h: f32, z: f32) -> QuadInstance {
+            QuadInstance {
+                position: [x, y, z],
+                size: [w, h],
+                ..QuadInstance::new()
+            }
+        }
+
+        #[test]
+        fn compute_batch_bounds_empty() {
+            assert!(Compositor::compute_batch_bounds(&[], 0, 0).is_none());
+        }
+
+        #[test]
+        fn compute_batch_bounds_single_quad() {
+            let quads = vec![make_quad(10.0, 20.0, 100.0, 50.0, 1.0)];
+            let bounds = Compositor::compute_batch_bounds(&quads, 0, 1).unwrap();
+            assert_eq!(bounds.x, 10.0);
+            assert_eq!(bounds.y, 20.0);
+            assert_eq!(bounds.width, 100.0);
+            assert_eq!(bounds.height, 50.0);
+        }
+
+        #[test]
+        fn compute_batch_bounds_multiple_quads() {
+            let quads = vec![
+                make_quad(10.0, 20.0, 100.0, 50.0, 1.0),
+                make_quad(50.0, 60.0, 200.0, 80.0, 2.0),
+                make_quad(0.0, 0.0, 30.0, 30.0, 3.0),
+            ];
+            let bounds = Compositor::compute_batch_bounds(&quads, 0, 3).unwrap();
+            assert_eq!(bounds.x, 0.0);
+            assert_eq!(bounds.y, 0.0);
+            // Max x = max(10+100, 50+200, 0+30) = 250
+            // Max y = max(20+50, 60+80, 0+30) = 140
+            assert_eq!(bounds.width, 250.0);
+            assert_eq!(bounds.height, 140.0);
+        }
+
+        #[test]
+        fn compute_batch_bounds_partial_range() {
+            let quads = vec![
+                make_quad(0.0, 0.0, 10.0, 10.0, 1.0),
+                make_quad(100.0, 100.0, 50.0, 50.0, 2.0),
+                make_quad(200.0, 200.0, 20.0, 20.0, 3.0),
+            ];
+            // Only middle quad
+            let bounds = Compositor::compute_batch_bounds(&quads, 1, 1).unwrap();
+            assert_eq!(bounds.x, 100.0);
+            assert_eq!(bounds.y, 100.0);
+            assert_eq!(bounds.width, 50.0);
+            assert_eq!(bounds.height, 50.0);
+        }
+
+        #[test]
+        fn step_region_index_region_blur_target() {
+            let step = RenderStep {
+                label: "test",
+                target: RenderTarget::RegionBlur { region: 3, buffer: 0 },
+                content: None,
+                effect: None,
+                load_op: LoadOp::Load,
+            };
+            assert_eq!(Compositor::step_region_index(&step), Some(3));
+        }
+
+        #[test]
+        fn step_region_index_blur_effect() {
+            let step = RenderStep {
+                label: "test",
+                target: RenderTarget::Output,
+                content: None,
+                effect: Some(Effect::Blur {
+                    source: RenderTarget::RegionBlur { region: 2, buffer: 0 },
+                    algorithm: BlurAlgorithm::Kawase,
+                    radius: 10.0,
+                    linear_space: false,
+                }),
+                load_op: LoadOp::Load,
+            };
+            assert_eq!(Compositor::step_region_index(&step), Some(2));
+        }
+
+        #[test]
+        fn step_region_index_material_composite() {
+            let step = RenderStep {
+                label: "test",
+                target: RenderTarget::Output,
+                content: None,
+                effect: Some(Effect::MaterialComposite {
+                    region_index: 1,
+                    config: Default::default(),
+                    physical_rect: [0, 0, 100, 100],
+                    corner_radii: [0.0; 4],
+                    source_rect: [0.0; 4],
+                    scissor_rect: [0, 0, 100, 100],
+                    adaptive: false,
+                }),
+                load_op: LoadOp::Load,
+            };
+            assert_eq!(Compositor::step_region_index(&step), Some(1));
+        }
+
+        #[test]
+        fn step_region_index_simple_step() {
+            let step = RenderStep {
+                label: "test",
+                target: RenderTarget::Output,
+                content: Some(ContentSelector::All),
+                effect: None,
+                load_op: LoadOp::Clear(wgpu::Color::BLACK),
+            };
+            assert_eq!(Compositor::step_region_index(&step), None);
+        }
     }
 }
