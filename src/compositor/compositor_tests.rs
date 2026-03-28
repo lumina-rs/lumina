@@ -542,3 +542,57 @@ fn compositor_queue_positioned_text_appends_to_existing() {
     assert_eq!(compositor.state.queued_text[0].content, "Existing");
     assert_eq!(compositor.state.queued_text[1].content, "New");
 }
+
+// --- Alpha mask coalescing tests ---
+
+fn make_mask(bounds: [f32; 4], radii: [f32; 4], feather: f32) -> crate::layout::AlphaMaskRegion {
+    crate::layout::AlphaMaskRegion {
+        shape: crate::api::Shape::RoundedRect,
+        bounds,
+        corner_radii: radii,
+        feather,
+    }
+}
+
+#[test]
+fn alpha_masks_match_identical() {
+    let a = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
+    let b = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
+    assert!(super::alpha_masks_match(&a, &b));
+}
+
+#[test]
+fn alpha_masks_mismatch_bounds() {
+    let a = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
+    let b = make_mask([10.0, 20.0, 200.0, 50.0], [5.0; 4], 1.0);
+    assert!(!super::alpha_masks_match(&a, &b));
+}
+
+#[test]
+fn alpha_masks_mismatch_radii() {
+    let a = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
+    let b = make_mask([10.0, 20.0, 100.0, 50.0], [8.0, 5.0, 5.0, 5.0], 1.0);
+    assert!(!super::alpha_masks_match(&a, &b));
+}
+
+#[test]
+fn alpha_masks_mismatch_feather() {
+    let a = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
+    let b = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 2.0);
+    assert!(!super::alpha_masks_match(&a, &b));
+}
+
+#[test]
+fn alpha_masks_match_feather_within_epsilon() {
+    let a = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
+    let b = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0005);
+    assert!(super::alpha_masks_match(&a, &b));
+}
+
+#[test]
+fn alpha_masks_mismatch_shape() {
+    let mut a = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
+    a.shape = crate::api::Shape::Ellipse;
+    let b = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
+    assert!(!super::alpha_masks_match(&a, &b));
+}

@@ -113,6 +113,17 @@ struct ClippedGroupRange {
     scroll_container_key: Option<String>,
 }
 
+/// Returns true if two `AlphaMaskRegion` values describe the same mask shape.
+///
+/// Two masks match when they have the same bounds, corner radii, shape
+/// discriminant, and feather (within epsilon). Used by coalescing logic to
+/// merge consecutive groups into a single RTT + mask + blit cycle.
+fn alpha_masks_match(a: &crate::layout::AlphaMaskRegion, b: &crate::layout::AlphaMaskRegion) -> bool {
+    a.bounds == b.bounds
+        && a.corner_radii == b.corner_radii
+        && (a.feather - b.feather).abs() < 0.001
+        && std::mem::discriminant(&a.shape) == std::mem::discriminant(&b.shape)
+}
 
 impl Compositor {
     /// Creates a new compositor with STANDARD pipelines pre-warmed.
@@ -3483,10 +3494,16 @@ impl Compositor {
         use crate::backend::pipelines::SdfFrameUniforms;
 
         // --- Alpha-mask pre-processing (data prep only, no render passes) ---
+        // Coalesces consecutive alpha-mask groups sharing the same mask into a
+        // single RTT + mask + blit cycle. Groups with different masks or separated
+        // by non-alpha-mask groups render independently.
         let has_alpha_mask_groups = group_ranges.iter().any(|g| filter(g) && g.has_alpha_mask);
 
-        struct AlphaMaskWork {
-            group_idx: usize,
+        /// A coalesced set of alpha-mask groups sharing the same mask shape.
+        /// All content renders into one RTT with per-group scissor rects.
+        struct CoalescedMask {
+            /// Indices into `group_ranges` for all groups in this set.
+            group_indices: Vec<usize>,
             mask_x: u32,
             mask_y: u32,
             mask_w: u32,
@@ -3495,7 +3512,9 @@ impl Compositor {
             mask_instance_start: u32,
             mask_instance_count: u32,
         }
-        let mut mask_work: Vec<AlphaMaskWork> = Vec::new();
+        let mut coalesced_masks: Vec<CoalescedMask> = Vec::new();
+        // Maps group_idx → index into coalesced_masks (for render loop lookup).
+        let mut group_to_coalesced: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
 
         if has_alpha_mask_groups {
             let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
@@ -3525,25 +3544,61 @@ impl Compositor {
                 }
             }
 
-            let mut all_mask_instances: Vec<crate::backend::buffers::QuadInstance> = Vec::new();
+            // Collect eligible alpha-mask group indices (filtered, non-empty, valid mask).
+            let eligible: Vec<usize> = group_ranges.iter().enumerate()
+                .filter(|(_, gr)| filter(gr) && gr.has_alpha_mask && gr.content_count > 0 && gr.alpha_mask.is_some())
+                .filter(|(_, gr)| {
+                    let m = gr.alpha_mask.as_ref().unwrap();
+                    let w = (m.bounds[2] * scale).ceil() as u32;
+                    let h = (m.bounds[3] * scale).ceil() as u32;
+                    w > 0 && h > 0
+                })
+                .map(|(i, _)| i)
+                .collect();
 
-            for (gi, gr) in group_ranges.iter().enumerate() {
-                if !filter(gr) || !gr.has_alpha_mask || gr.content_count == 0 {
-                    continue;
+            // Build coalesced sets from consecutive eligible groups with matching masks.
+            // Two groups can coalesce only if:
+            //   1. Their AlphaMaskRegions match (same bounds, radii, shape, feather)
+            //   2. No non-alpha-mask group (that passes the filter) exists between them
+            let mut all_mask_instances: Vec<crate::backend::buffers::QuadInstance> = Vec::new();
+            let mut ei = 0;
+            while ei < eligible.len() {
+                let set_start = ei;
+                let first_gi = eligible[ei];
+                let first_mask = group_ranges[first_gi].alpha_mask.as_ref().unwrap();
+                ei += 1;
+
+                // Try to extend the coalesced set with consecutive eligible entries
+                while ei < eligible.len() {
+                    let prev_gi = eligible[ei - 1];
+                    let curr_gi = eligible[ei];
+                    let curr_mask = group_ranges[curr_gi].alpha_mask.as_ref().unwrap();
+
+                    // Masks must match
+                    if !alpha_masks_match(first_mask, curr_mask) {
+                        break;
+                    }
+
+                    // Check no filtered-in non-alpha-mask group sits between prev_gi and curr_gi
+                    let has_interleaved = (prev_gi + 1..curr_gi).any(|between| {
+                        let bg = &group_ranges[between];
+                        filter(bg) && !bg.has_alpha_mask
+                    });
+                    if has_interleaved {
+                        break;
+                    }
+
+                    ei += 1;
                 }
 
-                let Some(mask_region) = gr.alpha_mask.as_ref() else {
-                    continue;
-                };
+                let group_indices: Vec<usize> = eligible[set_start..ei].to_vec();
 
+                // All groups in the set share the same mask bounds
+                let mask_region = first_mask;
                 let mask_x = (mask_region.bounds[0] * scale) as u32;
                 let mask_y = (mask_region.bounds[1] * scale) as u32;
                 let mask_w = (mask_region.bounds[2] * scale).ceil() as u32;
                 let mask_h = (mask_region.bounds[3] * scale).ceil() as u32;
-
-                if mask_w == 0 || mask_h == 0 {
-                    continue;
-                }
 
                 let target_idx = {
                     let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
@@ -3553,6 +3608,7 @@ impl Compositor {
                         .ok_or_else(|| CompositorError::RenderFailed("alpha mask target pool exhausted".into()))?
                 };
 
+                // One mask quad per coalesced set (not per group)
                 let mask_quad = crate::api::Quad {
                     position: [0.0, 0.0, 0.5],
                     size: [mask_w as f32, mask_h as f32],
@@ -3572,8 +3628,20 @@ impl Compositor {
                 let mask_instance_count = instances.len() as u32;
                 all_mask_instances.extend(instances);
 
-                mask_work.push(AlphaMaskWork {
-                    group_idx: gi,
+                let coalesced_idx = coalesced_masks.len();
+                for &gi in &group_indices {
+                    group_to_coalesced.insert(gi, coalesced_idx);
+                }
+
+                tracing::debug!(
+                    group_count = group_indices.len(),
+                    groups = ?group_indices,
+                    mask_bounds = ?[mask_x, mask_y, mask_w, mask_h],
+                    "Coalesced alpha-mask groups"
+                );
+
+                coalesced_masks.push(CoalescedMask {
+                    group_indices,
                     mask_x,
                     mask_y,
                     mask_w,
@@ -3585,7 +3653,7 @@ impl Compositor {
             }
 
             // Sync materials/polygons
-            if !mask_work.is_empty() {
+            if !coalesced_masks.is_empty() {
                 if let Some(resources) = self.resources.as_mut() {
                     let _ = resources.materials.sync(&device, &queue);
                     let _ = resources.gradients.sync(&device, &queue);
@@ -3619,8 +3687,10 @@ impl Compositor {
         // --- Unified rendering loop: render groups in their original order ---
         // This preserves the paint order established by view_tree_render.rs,
         // interleaving non-stencil, stencil, and alpha-mask groups correctly.
+        // Coalesced alpha-mask sets are rendered entirely when the first group
+        // in the set is encountered; subsequent groups are skipped.
         let mut surface_cleared = !matches!(load_op, wgpu::LoadOp::Clear(_));
-        let mut mask_work_pos = 0usize;
+        let mut rendered_coalesced: std::collections::HashSet<usize> = std::collections::HashSet::new();
         let mut gi = 0;
 
         while gi < group_ranges.len() {
@@ -3759,57 +3829,61 @@ impl Compositor {
 
                 gi += 1;
             } else if gr.has_alpha_mask {
-                // --- Alpha-masked group ---
-                // Ensure surface is cleared before blit (it composites onto existing content)
-                if !surface_cleared {
-                    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Surface Clear"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: load_op,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    surface_cleared = true;
-                }
+                // --- Alpha-masked group (coalesced or standalone) ---
+                // Look up the coalesced set this group belongs to.
+                if let Some(&coalesced_idx) = group_to_coalesced.get(&gi) {
+                    if rendered_coalesced.contains(&coalesced_idx) {
+                        // Already rendered as part of a coalesced set — skip.
+                        gi += 1;
+                        continue;
+                    }
+                    rendered_coalesced.insert(coalesced_idx);
 
-                // Find the pre-computed work for this group index
-                while mask_work_pos < mask_work.len() && mask_work[mask_work_pos].group_idx < gi {
-                    mask_work_pos += 1;
-                }
-                if mask_work_pos < mask_work.len() && mask_work[mask_work_pos].group_idx == gi {
-                    let work = &mask_work[mask_work_pos];
-                    mask_work_pos += 1;
+                    // Ensure surface is cleared before blit (it composites onto existing content)
+                    if !surface_cleared {
+                        let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Lumina Surface Clear"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: target,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: load_op,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        surface_cleared = true;
+                    }
+
+                    let coalesced = &coalesced_masks[coalesced_idx];
 
                     let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
                     let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
                     let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                     let pool_target = resources.alpha_mask_pool.as_ref()
                         .ok_or_else(|| CompositorError::RenderFailed("alpha mask pool not available".into()))?
-                        .get(work.target_idx);
+                        .get(coalesced.target_idx);
                     let mask_write_pipeline = resources.sdf_mask_write.as_ref()
                         .ok_or_else(|| CompositorError::RenderFailed("mask write pipeline not initialized".into()))?;
                     let masked_blit = resources.masked_blit.as_ref()
                         .ok_or_else(|| CompositorError::RenderFailed("masked blit pipeline not initialized".into()))?;
 
+                    // --- Pass 1: Render ALL content groups into one RTT ---
                     let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
-                        [work.mask_w as f32, work.mask_h as f32],
+                        [coalesced.mask_w as f32, coalesced.mask_h as f32],
                         time,
                     ).with_debug_mode(self.state.debug_mode);
-                    rtt_uniforms.viewport_offset = [work.mask_x as f32, work.mask_y as f32];
+                    rtt_uniforms.viewport_offset = [coalesced.mask_x as f32, coalesced.mask_y as f32];
                     let rtt_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &rtt_uniforms);
 
                     {
                         let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Alpha Mask RTT Pass"),
+                            label: Some("Alpha Mask RTT Pass (coalesced)"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                 view: &pool_target.rtt_view,
                                 resolve_target: None,
@@ -3831,20 +3905,44 @@ impl Compositor {
                         rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
-                        crate::compositor::texture_batching::draw_textured_instances(
-                            &mut rtt_pass,
-                            &self.state.scaled_quad_buffer,
-                            gr.content_start,
-                            gr.content_count,
-                            &resources.materials,
-                            textures,
-                            None,
-                            resources.sdf_pipeline.dummy_texture_bind_group(),
-                        );
+                        // Draw each group's content with its own scissor rect
+                        for &content_gi in &coalesced.group_indices {
+                            let content_gr = &group_ranges[content_gi];
+
+                            // Apply clip_rect as scissor within the RTT viewport
+                            if let Some([x, y, w, h]) = content_gr.clip_rect {
+                                let sx = ((x * scale) as f32 - coalesced.mask_x as f32).max(0.0) as u32;
+                                let sy = ((y * scale) as f32 - coalesced.mask_y as f32).max(0.0) as u32;
+                                let sw = (w * scale).ceil() as u32;
+                                let sh = (h * scale).ceil() as u32;
+
+                                if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(
+                                    sx, sy, sw, sh, coalesced.mask_w, coalesced.mask_h,
+                                ) {
+                                    rtt_pass.set_scissor_rect(cx, cy, cw, ch);
+                                } else {
+                                    continue; // Scissor fully clipped — skip this group's content
+                                }
+                            } else {
+                                rtt_pass.set_scissor_rect(0, 0, coalesced.mask_w, coalesced.mask_h);
+                            }
+
+                            crate::compositor::texture_batching::draw_textured_instances(
+                                &mut rtt_pass,
+                                &self.state.scaled_quad_buffer,
+                                content_gr.content_start,
+                                content_gr.content_count,
+                                &resources.materials,
+                                textures,
+                                None,
+                                resources.sdf_pipeline.dummy_texture_bind_group(),
+                            );
+                        }
                     }
 
+                    // --- Pass 2: Render mask shape (once) ---
                     let mask_uniforms = SdfFrameUniforms::without_cursor(
-                        [work.mask_w as f32, work.mask_h as f32],
+                        [coalesced.mask_w as f32, coalesced.mask_h as f32],
                         time,
                     ).with_debug_mode(self.state.debug_mode);
                     let mask_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(&queue, &mask_uniforms);
@@ -3873,9 +3971,10 @@ impl Compositor {
                         mask_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[mask_uniforms_offset]);
                         mask_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                        mask_pass.draw(0..6, work.mask_instance_start..work.mask_instance_start + work.mask_instance_count);
+                        mask_pass.draw(0..6, coalesced.mask_instance_start..coalesced.mask_instance_start + coalesced.mask_instance_count);
                     }
 
+                    // --- Pass 3: Blit (once) ---
                     masked_blit.encode(
                         encoder,
                         &device,
@@ -3885,10 +3984,10 @@ impl Compositor {
                             target,
                             source_rect: [0.0, 0.0, 1.0, 1.0],
                             dest_rect: [
-                                work.mask_x as f32,
-                                work.mask_y as f32,
-                                work.mask_w as f32,
-                                work.mask_h as f32,
+                                coalesced.mask_x as f32,
+                                coalesced.mask_y as f32,
+                                coalesced.mask_w as f32,
+                                coalesced.mask_h as f32,
                             ],
                             viewport_size: [width as f32, height as f32],
                             opacity: 1.0,
