@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 3, and 6 complete. Phases 2, 4, 5, 7, 8, 9 not started.
+> **Status:** Phases 1, 3, and 6 complete. Phases 2, 4, 5, 7–9 (parity) and 10–15 (frontier) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
@@ -35,6 +35,12 @@
 | **Blur recomputed every frame** | Backdrop blur re-executed even when content/geometry unchanged | Chrome (cached composited layer textures), Skia (cached image filters) |
 | **Damage doesn't prevent uploads** | Damage tracking produces scissor rects only; CPU quad collection and GPU buffer writes still happen unconditionally | Chrome (damage skips quad generation + upload), Flutter (dirty layers skip repaint) |
 | **Occlusion culling unwired** | `OcclusionTracker` built but never referenced during rendering; occluded content still drawn | Chrome (composited layer culling), Qt (QWidget occlusion events), macOS (CALayer occlusion) |
+| **Interior fill waste** | Fragment shader runs full SDF + effects branch tree for every pixel; ~95% of a large shape's pixels are interior and produce identical results | *Nobody* — path renderers (Skia, Vello) tessellate edges separately by construction; SDF renderers haven't addressed this |
+| **Full instance buffer rewrite** | 112 bytes × N instances uploaded from scratch every frame; no stable GPU-side buffer identity across frames | *Nobody at instance level* — Chrome caches layer textures, not individual quad slots |
+| **Animation frames computed on demand** | Spring animations are deterministic pure functions, but each frame is computed reactively at vsync time | *Nobody* — Flutter/CSS animations depend on layout state; Lumina's springs are hermetic |
+| **Tile-level content caching** | Damage produces scissor rects (pixel-level savings only); draw calls still set up for the entire scene | WebRender (tile-based picture caching); no other UI toolkit |
+| **No predictive damage** | Damage computed reactively after state changes; no lookahead from animation velocity | *Nobody* — requires deterministic animation (springs provide this) |
+| **Redundant style data per instance** | 112 bytes per QuadInstance includes ~60 bytes of appearance data repeated across instances sharing the same visual style | *Nobody* — most renderers don't have uniform per-element instance data to deduplicate |
 
 ### Quantified Cost of Each Gap
 
@@ -51,6 +57,12 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 | Blur recomputation | ~0.5-2ms per backdrop blur region (multi-pass GPU) | Constant GPU cost per blur region even when static |
 | Undamaged buffer uploads | Full quad+text collection and upload despite partial damage | CPU and bandwidth overhead proportional to total scene, not damage area |
 | Occlusion overdraw | GPU renders fully occluded content (including blur passes) | Wasted GPU fill rate; wasted blur passes for invisible regions |
+| Interior fragment waste | ~95% of pixels in a 200×200 rounded rect evaluate full SDF+effects for a result of solid fill | Fragment shader ALU cycles proportional to total filled area, not edge length |
+| Instance buffer churn | 56KB upload (500 instances × 112 bytes) even when 1 instance changed | PCIe/bus bandwidth wasted; CPU memcpy of unchanged data |
+| Reactive animation rendering | Each spring frame computed at vsync; ~0.5ms layout+scene+upload even when result is predictable | Latency floor = full pipeline time; no opportunity for vsync-gap pre-rendering |
+| Draw call waste on clean regions | All draw calls set up even for scissor-clipped (undamaged) regions | GPU command processor overhead; vertex shader invocations for clipped instances |
+| Reactive damage computation | Damage computed after state change, not predicted from velocity | 1-frame latency in damage propagation; no pre-scheduling of GPU work |
+| Style data duplication | 100-item list uploads 11.2KB of instance data; ~6KB is identical appearance data | 53% upload bandwidth wasted for repeated-style UIs (lists, tables, grids) |
 
 ---
 
@@ -58,16 +70,29 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 
 The phases are ordered by dependency and impact. Each is independently shippable — later phases build on earlier ones but don't block on them.
 
+**Phases 1–9** close the gap with production compositors (Chrome, Flutter, Skia, Core Animation). **Phases 10–15** push past the current efficiency frontier — optimizations enabled by Lumina's unique SDF instanced-quad architecture that no production compositor has implemented.
+
 ```
-Phase 1: Incremental Layout          ← highest impact, no dependencies           ✅
-Phase 2: View Recycling              ← builds on Phase 1's stable keying
-Phase 3: Tree View Virtualization    ← independent, high-value for specific apps  ✅
-Phase 4: Fine-Grained Dirty Tracking ← builds on Phase 1's dirty flags
-Phase 5: GPU Text Caching            ← builds on Phase 4's change detection
-Phase 6: Alpha Mask Coalescing       ← independent                               ✅
-Phase 7: Damage-Gated Buffer Uploads ← builds on Phase 4's change detection
-Phase 8: Blur Result Caching         ← independent
-Phase 9: Occlusion Culling           ← independent, infrastructure already exists
+── Parity with production compositors ──────────────────────────────────
+
+Phase 1:  Incremental Layout          ← highest impact, no dependencies           ✅
+Phase 2:  View Recycling              ← builds on Phase 1's stable keying
+Phase 3:  Tree View Virtualization    ← independent, high-value for specific apps  ✅
+Phase 4:  Fine-Grained Dirty Tracking ← builds on Phase 1's dirty flags
+Phase 5:  GPU Text Caching            ← builds on Phase 4's change detection
+Phase 6:  Alpha Mask Coalescing       ← independent                               ✅
+Phase 7:  Damage-Gated Buffer Uploads ← builds on Phase 4's change detection
+Phase 8:  Blur Result Caching         ← independent
+Phase 9:  Occlusion Culling           ← independent, infrastructure already exists
+
+── Beyond the frontier (SDF-specific) ──────────────────────────────────
+
+Phase 10: Interior Fill Elision       ← independent, fragment shader optimization
+Phase 11: Persistent Instance Buffer  ← independent, builds toward Phase 13
+Phase 12: Speculative Frame Rendering ← builds on Phase 11 for buffer identity
+Phase 13: Tile-Based Content Caching  ← builds on Phase 11 for per-tile tracking
+Phase 14: Predictive Damage           ← builds on Phase 13 for tile invalidation
+Phase 15: Style-Indexed Instancing    ← independent, bandwidth optimization
 ```
 
 ---
@@ -604,9 +629,44 @@ Phase 9: Occlusion Culling           [independent, infrastructure exists]
   ├── 9.1 Wire OcclusionTracker into render plan
   ├── 9.2 Skip occluded blur passes
   └── 9.3 Benchmark
+
+Phase 10: Interior Fill Elision      [independent]
+  ├── 10.1 FLAG_INTERIOR_FILL + inner rect computation
+  ├── 10.2 Fragment shader fast path
+  ├── 10.3 Size threshold tuning
+  └── 10.4 Benchmark
+
+Phase 11: Persistent Instance Buffer [independent]
+  ├── 11.1 Stable slot mapping (view key → buffer index)
+  ├── 11.2 Delta upload (dirty slots only)
+  ├── 11.3 Free-list and compaction
+  └── 11.4 Benchmark
+
+Phase 12: Speculative Frame Rendering [requires Phase 11 for buffer identity]
+  ├── 12.1 Spring state snapshot + lookahead
+  ├── 12.2 Double-buffered instances
+  ├── 12.3 Input cancellation
+  └── 12.4 Benchmark
+
+Phase 13: Tile-Based Content Caching  [requires Phase 11 for per-tile tracking]
+  ├── 13.1 Tile grid + cached textures
+  ├── 13.2 Instance-to-tile mapping + invalidation
+  ├── 13.3 Tile composition
+  └── 13.4 Benchmark
+
+Phase 14: Predictive Damage           [requires Phase 13 for tile invalidation]
+  ├── 14.1 Velocity-based damage prediction
+  ├── 14.2 Pre-scheduled GPU work
+  └── 14.3 Benchmark
+
+Phase 15: Style-Indexed Instancing    [independent, composes with Phase 11]
+  ├── 15.1 Style table + CompactInstance struct
+  ├── 15.2 Style deduplication
+  ├── 15.3 Vertex shader storage buffer fetch
+  └── 15.4 Benchmark
 ```
 
-**Parallelism:** Phases 6, 8, and 9 are fully independent. Phases 1 and 3 can be developed simultaneously. Phases 4, 5, and 7 are sequential and depend on Phase 1. Phase 9 composes well with Phase 8 (skip blur for occluded regions).
+**Parallelism:** Phases 6, 8, 9, 10, 11, and 15 are all fully independent and can be developed in any order. Phases 4, 5, and 7 form a sequential chain depending on Phase 1. Phases 12, 13, and 14 form a chain building on Phase 11. Phase 9 composes with Phase 8 (skip blur for occluded regions). Phase 15 composes with Phase 11 (smaller per-slot writes).
 
 ---
 
@@ -625,6 +685,11 @@ Each phase must include before/after measurements on standardized test scenes. P
 | `bench_static_frame_upload` | 500-view static scene, measure write_buffer bytes/frame | <1 KB when nothing changed (Phase 7) |
 | `bench_static_blur` | 3 backdrop blur regions, no content change, measure GPU time | 0ms blur cost when static (Phase 8) |
 | `bench_occluded_content` | Fullscreen opaque overlay, measure render pass count and GPU fill | 0 passes for occluded content (Phase 9) |
+| `bench_large_card_fill` | 50 cards (200×150), measure fragment shader time | ~80% reduction for cards above threshold (Phase 10) |
+| `bench_persistent_buffer_hover` | 500-view scene, 1 hover, measure write_buffer bytes | 112 bytes per hover (Phase 11) |
+| `bench_spring_animation_latency` | 30-frame spring, measure frame-start-to-present latency | <0.5ms for pre-rendered frames (Phase 12) |
+| `bench_tile_cache_single_change` | 500-view scene, 1 widget, measure total GPU time | ~90% GPU time reduction vs full redraw (Phase 13) |
+| `bench_style_indexed_table` | 1000-row table, measure instance buffer upload size | ~52% bandwidth reduction (Phase 15) |
 
 Use `criterion` for statistical rigor. Report P50 and P99 to catch variance.
 
@@ -1033,6 +1098,364 @@ The highest-value application: when a fullscreen opaque overlay (dialog, splash 
 
 ---
 
+## Phase 10: Interior Fill Elision
+
+**Problem:** The SDF fragment shader evaluates the full branch tree — SDF distance, shadow, border, specular, inset, ripples, surface effects — for every pixel in the quad. For a 200×200px rounded rect with 8px corner radii, ~95% of pixels are deep interior where `dist << -aa_width`. These pixels produce `smoothstep() → 0.0` for every edge-dependent effect, but the GPU still evaluates every branch. The ALU cycles are wasted — the result is always just the fill color.
+
+Path renderers (Skia, Vello) don't have this problem because they tessellate edges and fill interiors separately by construction. SDF renderers pay a uniform per-pixel cost regardless of distance from the edge. No SDF-based compositor has addressed this.
+
+**Why it matters:** Fragment shader ALU is the primary bottleneck for fill-rate-limited scenes. A fullscreen rounded rect at 1920×1080 evaluates ~2M pixels through the full shader. With interior fill elision, ~1.9M of those pixels run a trivial flat-fill shader instead.
+
+### Design
+
+#### 10.1 Two-Draw Split
+
+For each QuadInstance, compute a conservative **inner rect** — the largest axis-aligned rectangle fully inside the shape, shrunk by the maximum corner radius. This rect is guaranteed to have `dist < -aa_width` for every pixel.
+
+Split each instance into two draws:
+
+1. **Interior draw:** The inner rect, using a trivial shader that outputs `fill_color * material_blend` with no SDF evaluation. This shader is ~5 instructions vs ~50-200 for the full SDF.
+2. **Edge draw:** The original quad, using the full SDF shader but with a scissor rect that excludes the inner rect (or equivalently, the edge band shader discards interior pixels via `if dist < -edge_threshold { output fill; return; }`).
+
+**Vertex shader approach (preferred):** Compute the inner rect in the vertex shader. Emit the inner rect as a separate instance with a flag bit (`FLAG_INTERIOR_FILL`) in `material_flags`. The fragment shader branches on this flag:
+
+```wgsl
+if (flags & FLAG_INTERIOR_FILL) != 0u {
+    return vec4<f32>(fill_color.rgb * fill_color.a, fill_color.a);
+}
+// ... full SDF evaluation for edge pixels
+```
+
+This adds 1 instance per shape but the interior instance's fragment shader is nearly free. The GPU's early-Z and warp occupancy handle the overlap correctly.
+
+#### 10.2 Applicability Threshold
+
+Only split instances larger than a threshold (e.g., 64×64 pixels). For small shapes, the interior rect is tiny and the overhead of the extra draw exceeds the savings. The threshold should be tunable per-platform (mobile GPUs benefit more than desktop discrete GPUs).
+
+#### 10.3 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| Fullscreen rounded rect (1920×1080) | ~2M pixels × full shader | ~100K edge pixels × full shader + ~1.9M × trivial shader |
+| 50 card components (200×150 each) | 1.5M pixels × full shader | ~200K edge + ~1.3M trivial |
+| Small buttons (80×32) | 128K pixels × full shader | No split (below threshold), same as today |
+
+#### 10.4 Implementation Steps
+
+1. **Add `FLAG_INTERIOR_FILL` bit** to the flags field in `QuadInstance`.
+2. **Compute inner rect dimensions** in `convert_quads()` — shrink by max corner radius per axis.
+3. **Emit two instances** for shapes above the size threshold: original + inner rect with fill flag.
+4. **Add fast path** to fragment shader: check flag, return fill color immediately.
+5. **Benchmark:** Measure fragment shader time on a fullscreen card grid before/after.
+
+---
+
+## Phase 11: Persistent Instance Buffer
+
+**Problem:** The compositor writes the entire instance buffer from offset 0 every frame — `queue.write_buffer(buffer, 0, all_instances)`. For 500 views at 112 bytes each, that's 56KB of PCIe bandwidth per frame even when only 1 instance changed (a hover state). The CPU also copies the full buffer into `scaled_quad_buffer` regardless of changes.
+
+No production compositor maintains per-element GPU buffer identity across frames. Chrome caches at the layer texture level. Flutter caches at the picture level. Neither has the concept of "instance slot 42 hasn't changed since last frame."
+
+Lumina's 1:1 mapping between View and QuadInstance makes stable GPU slots natural. Each view has a key; each key maps to a buffer slot. The buffer persists across frames.
+
+### Design
+
+#### 11.1 Stable Slot Mapping
+
+Maintain a `HashMap<ViewKey, SlotIndex>` that maps view keys to GPU buffer slots. The GPU buffer is allocated once and grows as needed (doubling, like a Vec). Slots are reused via a free-list when views are removed.
+
+```rust
+struct PersistentInstanceBuffer {
+    buffer: wgpu::Buffer,
+    slot_map: HashMap<Cow<'static, str>, u32>,  // view key → slot index
+    free_list: Vec<u32>,                         // recycled slots
+    capacity: u32,                               // total slots
+    dirty_slots: Vec<u32>,                       // changed this frame
+}
+```
+
+#### 11.2 Delta Upload
+
+Each frame, `convert_quads()` produces the new instance list. Compare against slot contents:
+
+- **Unchanged slot:** Skip. The GPU buffer already has the correct data.
+- **Changed slot:** Add to `dirty_slots`. Write only that slot's 112 bytes via `queue.write_buffer(buffer, slot * 112, &instance)`.
+- **New slot:** Allocate from free-list or grow buffer. Write and add to dirty list.
+- **Removed slot:** Return to free-list. No GPU write needed (slot won't be drawn).
+
+For the hover case: 1 dirty slot → 112 bytes uploaded instead of 56KB.
+
+#### 11.3 Draw Range Management
+
+The draw call uses `draw(0..6, 0..instance_count)`. With a persistent buffer and free-list holes, instances may not be contiguous. Options:
+
+- **Compaction:** Periodically compact the buffer (move instances to fill holes). Amortized O(1) per frame.
+- **Indirect draw:** Use `draw_indirect` with a compute-shader-maintained instance list. More complex but avoids compaction.
+- **Ignore holes:** Small gaps don't matter — the vertex shader can skip instances with a `disabled` flag. Simplest approach, works until fragmentation exceeds ~20%.
+
+#### 11.4 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| 500 views, 1 hover change | 56KB write_buffer | 112 bytes write_buffer |
+| 500 views, static frame | 56KB write_buffer | 0 bytes (no dirty slots) |
+| 500 views, full rebuild | 56KB write_buffer | 56KB (same, all slots dirty) |
+| Scrolling list, 20 items change | 56KB write_buffer | 2.2KB write_buffer |
+
+#### 11.5 Implementation Steps
+
+1. **Add `PersistentInstanceBuffer`** to compositor state.
+2. **Map view keys to slots** during `convert_quads()`.
+3. **Diff against previous frame** and collect dirty slots.
+4. **Write only dirty slots** via offset `write_buffer()` calls.
+5. **Handle free-list and growth** for view additions/removals.
+6. **Benchmark:** Measure write_buffer bytes/frame on a 500-view dashboard with 1 widget changing.
+
+---
+
+## Phase 12: Speculative Frame Pre-Rendering
+
+**Problem:** Spring animations are deterministic pure functions — `spring_step(position, velocity, target, stiffness, damping, dt)` depends only on its inputs and has no side effects. When a spring animation starts, every future frame until convergence is mathematically determined. Yet the compositor computes each frame reactively at vsync time: wait for vsync → update springs → layout → scene gen → GPU upload → render → present.
+
+The vsync gap (time between presenting a frame and the next vsync) is idle. On a 60Hz display with 4ms render time, there's ~12ms of idle time per frame. This time could be used to pre-compute the next frame.
+
+No production compositor does this because their animation systems aren't pure. CSS transitions depend on layout. Flutter animations can be interrupted by gestures mid-frame. Lumina's springs are hermetic — the only thing that changes them is a new target value from user input.
+
+### Design
+
+#### 12.1 Pre-Compute During Vsync Gap
+
+After presenting frame N:
+
+1. **Predict frame N+1's spring state:** Advance all active springs by `1/display_hz` seconds.
+2. **Generate frame N+1's instance data:** Run `convert_quads()` with predicted spring positions.
+3. **Upload to GPU:** Write predicted instances to a secondary buffer (double-buffered).
+4. **At vsync N+1:** If no input events arrived since frame N, present from the pre-computed buffer (just a blit or draw from the secondary buffer). If input arrived, discard and compute fresh.
+
+#### 12.2 Input Event Cancellation
+
+The pre-computed frame is speculative. If user input arrives between frame N and N+1 (mouse move, key press), the pre-computed state may be wrong. Detection is simple: check an atomic flag set by the event loop. If set, fall back to the normal reactive pipeline.
+
+For pure animations (no user interaction), the pre-computed frame is always correct. For hover animations (cursor-driven), the pre-computed frame is correct as long as the cursor didn't move — which is common during spring convergence (the cursor stopped, the animation is settling).
+
+#### 12.3 Multi-Frame Lookahead
+
+Springs converge over ~20-30 frames. Pre-computing 2-3 frames ahead during a single vsync gap is feasible (instance data generation is ~0.5ms). Store a small queue of pre-computed frames. Present them in sequence, skipping the full pipeline for each one.
+
+This transforms animation rendering from O(N × pipeline_cost) to O(1 × pipeline_cost + N × present_cost), where present_cost is near-zero (buffer swap or blit).
+
+#### 12.4 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| 30-frame spring animation, no input | 30 × full pipeline (~4ms each) | 1 × full pipeline + 29 × blit (~0.1ms each) |
+| Hover animation, cursor stationary | Full pipeline per frame | Pre-computed, blit per frame |
+| Hover animation, cursor moving | Full pipeline per frame | Pre-compute discarded, full pipeline (same as today) |
+| Complex dashboard, 5 springs active | 5 × scene gen per frame | 1 × scene gen + pre-computed instances |
+
+#### 12.5 Implementation Steps
+
+1. **Add spring state snapshot** — capture all active spring states after frame N.
+2. **Add pre-compute worker** — during vsync gap, advance springs and generate instances.
+3. **Double-buffer instances** — pre-computed instances go to a secondary buffer.
+4. **Input cancellation flag** — atomic bool set by event loop, checked before presenting pre-computed frame.
+5. **Benchmark:** Measure frame time distribution for a 30-frame spring animation before/after.
+
+---
+
+## Phase 13: Tile-Based Content Caching
+
+**Problem:** Damage tracking produces scissor rects that clip fragments, but the GPU still sets up all draw calls, binds all pipeline state, and the vertex shader processes all instances. For a 1920×1080 viewport with one changed button, scissor saves ~95% of fragment work but 100% of draw setup and vertex processing still happens.
+
+WebRender (Mozilla) pioneered tile-based caching for CSS rendering, but no other UI toolkit has adopted it. Lumina's SDF architecture makes it uniquely suited: SDFs evaluate per-pixel relative to shape center, not relative to tile boundaries, so tile edges don't create visual artifacts. Path renderers must handle anti-aliased edges at tile boundaries carefully; SDFs are seamless.
+
+### Design
+
+#### 13.1 Tile Grid
+
+Divide the viewport into fixed-size tiles (e.g., 256×256 pixels). Each tile is backed by a cached texture. Track which instances overlap which tiles — trivial with Phase 11's stable slot mapping.
+
+```rust
+struct TileCache {
+    tiles: Vec<CachedTile>,       // grid of tiles covering viewport
+    tile_size: u32,               // pixels per tile edge (power of 2)
+    columns: u32,                 // tiles across viewport
+    rows: u32,                    // tiles down viewport
+}
+
+struct CachedTile {
+    texture: wgpu::Texture,       // cached rendered content
+    instance_set: HashSet<u32>,   // slot indices of overlapping instances
+    valid: bool,                  // false if any instance changed
+}
+```
+
+#### 13.2 Per-Tile Invalidation
+
+When an instance changes (from Phase 11's dirty slot tracking), invalidate all tiles it overlaps. The overlap test is an AABB-vs-tile-grid intersection — O(1) per instance.
+
+For unchanged tiles, skip rendering entirely. Don't set up draw calls, don't bind pipeline state, don't invoke the vertex shader. Composite the cached tile texture directly into the final framebuffer.
+
+#### 13.3 Tile Rendering
+
+For invalidated tiles, render only the instances that overlap that tile:
+
+1. Set scissor rect to the tile bounds
+2. Set up SDF pipeline once
+3. Draw only the instances in the tile's `instance_set`
+4. Store result in the tile's cached texture
+
+This requires drawing subsets of the instance buffer — achievable with indirect draws or by maintaining per-tile instance lists.
+
+#### 13.4 Composition
+
+The final frame is composed by blitting cached tile textures. For a mostly-static UI, this is ~30 tile blits (1920×1080 / 256×256 ≈ 32 tiles) instead of 500 SDF instance draws.
+
+#### 13.5 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| 1920×1080, 1 button hover | 500 instance draws + scissor | ~2 tile re-renders + 30 tile blits |
+| Static dashboard | 500 instance draws | 0 re-renders + 30 tile blits |
+| Full scroll | 500 instance draws | ~30 tile re-renders (all invalidated, same as today) |
+| Window resize | 500 instance draws + clear | Tile grid rebuilt, all tiles re-rendered |
+
+#### 13.6 Implementation Steps
+
+1. **Add `TileCache`** to compositor resources.
+2. **Track instance-to-tile mapping** — update on instance add/move/remove.
+3. **Invalidate tiles** when their instance set changes (from Phase 11 dirty slots).
+4. **Render invalidated tiles** to cached textures.
+5. **Composite tiles** into final framebuffer via blit.
+6. **Handle tile grid resize** on viewport size changes.
+7. **Benchmark:** Measure total GPU time on a 500-view dashboard with 1 widget changing.
+
+---
+
+## Phase 14: Predictive Damage
+
+**Problem:** Damage is computed reactively — after a state change, the system asks "what changed?" and computes damage regions. This introduces a 1-frame latency in damage propagation and prevents pre-scheduling of GPU work for the damaged regions.
+
+Springs provide velocity. Velocity predicts where an element will be next frame. This makes damage predictable before the state change happens.
+
+No compositor does this because it requires deterministic animation, which most frameworks don't have. CSS transitions depend on layout recalculation. Flutter animations can be interrupted by gestures. Lumina's springs are pure functions of `(position, velocity, target, stiffness, damping, dt)` — the next state is fully determined by the current state.
+
+### Design
+
+#### 14.1 Velocity-Based Damage Prediction
+
+After frame N renders, for each active spring:
+
+1. Read current `(position, velocity)`.
+2. Compute predicted position at `t + dt` via `spring_step()`.
+3. Compute the bounding box union of current and predicted position.
+4. Mark tiles overlapping this bounding box as "predicted dirty."
+
+At frame N+1, the predicted dirty set is already computed. If no new input arrived, it's exact. If input arrived, augment with additional damage from the input-driven state change.
+
+#### 14.2 Pre-Scheduled GPU Work
+
+With predictive damage, the compositor can pre-schedule GPU work during the vsync gap:
+
+1. Identify predicted dirty tiles (from Phase 13)
+2. Pre-allocate command buffer space for those tiles
+3. Pre-bind pipeline state for the predicted draw calls
+4. At vsync, execute the pre-scheduled work (or discard if input invalidated predictions)
+
+#### 14.3 Composing with Phase 12
+
+Predictive damage tells Phase 12 (speculative frame rendering) exactly which tiles to pre-render. Instead of pre-rendering the entire frame, pre-render only the predicted dirty tiles. This reduces pre-computation cost proportionally.
+
+#### 14.4 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| Spring animation, 1 element moving | Damage computed at vsync, then rendered | Damage predicted during previous vsync gap; rendering starts immediately |
+| 5 simultaneous spring animations | 5 damage computations at vsync | 5 predictions pre-computed; tile pre-scheduling ready |
+| Input event arrives during animation | Damage computed from input + animation | Predicted damage augmented with input damage (no wasted prediction) |
+
+#### 14.5 Implementation Steps
+
+1. **Add `PredictedDamage`** — stores predicted dirty regions/tiles from spring velocities.
+2. **Compute predictions** in post-frame phase using `spring_step()` lookahead.
+3. **Pre-invalidate tiles** based on predictions.
+4. **Integrate with Phase 12** — limit speculative rendering to predicted dirty tiles.
+5. **Benchmark:** Measure frame-start-to-first-pixel latency for spring animations before/after.
+
+---
+
+## Phase 15: Style-Indexed Instancing
+
+**Problem:** Each `QuadInstance` is 112 bytes. In a typical list/table UI, many instances share the same visual style (color, corner radii, material flags, exposure) but differ only in position and size. A 100-item list with 5 column styles uploads 11.2KB of instance data, but ~6KB of that is duplicated appearance data.
+
+No production compositor has this specific optimization because most don't use uniform per-element instance data. Path renderers (Skia) encode shapes as paths with shared paint objects. Retained-mode toolkits (Flutter, Qt) cache at the widget/layer level. Lumina's instanced-quad architecture creates a unique opportunity for style indirection.
+
+### Design
+
+#### 15.1 Style Table
+
+Extract appearance-only fields from `QuadInstance` into a shared style table stored in a GPU storage buffer:
+
+```rust
+// Per-style (stored in storage buffer, deduplicated)
+struct InstanceStyle {          // ~64 bytes
+    color: [f32; 4],            // 16 bytes
+    radii: [f32; 4],            // 16 bytes
+    material_flags: [u32; 4],   // 16 bytes
+    exposure: f32,              // 4 bytes
+    _padding: [f32; 3],         // 12 bytes (alignment)
+}
+
+// Per-instance (stored in vertex buffer, one per quad)
+struct CompactInstance {         // ~52 bytes
+    position: [f32; 3],         // 12 bytes
+    size: [f32; 2],             // 8 bytes
+    rotation: [f32; 4],         // 16 bytes
+    scale: [f32; 3],            // 12 bytes
+    style_id: u32,              // 4 bytes (index into style table)
+}
+```
+
+#### 15.2 Style Deduplication
+
+During `convert_quads()`, hash the appearance fields. Identical styles share a `style_id`. The style table is typically small (< 100 entries for most UIs) and changes rarely.
+
+The vertex shader fetches the style from the storage buffer using `style_id`:
+
+```wgsl
+@group(1) @binding(3) var<storage, read> styles: array<InstanceStyle>;
+
+@vertex fn vs_main(...) -> VertexOutput {
+    let style = styles[instance.style_id];
+    // ... use style.color, style.radii, etc.
+}
+```
+
+#### 15.3 Bandwidth Savings
+
+| Scenario | Before (112 bytes/instance) | After (52 bytes/instance + styles) |
+|---|---|---|
+| 100-item list, 5 styles | 11.2 KB | 5.2 KB + 320 bytes = 5.5 KB (51% reduction) |
+| 1000-item table, 20 styles | 112 KB | 52 KB + 1.3 KB = 53.3 KB (52% reduction) |
+| 50 unique widgets | 5.6 KB | 2.6 KB + 3.2 KB = 5.8 KB (no improvement) |
+
+The optimization is most effective for repeated-style UIs (lists, tables, grids) and least effective for fully unique layouts. The style table adds a storage buffer fetch in the vertex shader, but this is L1-cached after the first access per style.
+
+#### 15.4 Composing with Phase 11
+
+Phase 11's persistent instance buffer benefits directly: smaller instances mean smaller dirty-slot writes (52 bytes instead of 112) and lower total buffer size. The style table changes rarely and can be uploaded once.
+
+#### 15.5 Implementation Steps
+
+1. **Define `InstanceStyle` and `CompactInstance`** structs with proper WGSL alignment.
+2. **Add style deduplication** to `convert_quads()` — hash appearance fields, build style table.
+3. **Add style storage buffer** to compositor resources, bind in the SDF pipeline.
+4. **Modify vertex shader** to fetch style from storage buffer via `style_id`.
+5. **Update `PersistentInstanceBuffer`** (Phase 11) to use `CompactInstance` size.
+6. **Benchmark:** Measure write_buffer bytes/frame and vertex shader time on a 1000-row table.
+
+---
+
 ## Risks and Mitigations
 
 | Risk | Likelihood | Mitigation |
@@ -1046,12 +1469,20 @@ The highest-value application: when a fullscreen opaque overlay (dialog, splash 
 | Quad buffer diff overhead (Phase 7) | Low | Diffing is O(N) but operates on POD data (memcmp-friendly). Skip diff and do full upload if > 50% of quads changed |
 | Occlusion false negatives (Phase 9) | Low | Under-culling is safe (wastes GPU but renders correctly). Over-culling causes visible bugs — only cull when `is_fully_occluded()` returns true with margin |
 | Blur cache memory pressure (Phase 8) | Medium | Cap cached blur textures to a budget (e.g., 4 regions). LRU eviction for inactive regions. Pool already exists |
+| Interior fill flag overhead (Phase 10) | Low | Extra instance per large shape; threshold prevents splitting small shapes. Measure fragment savings vs instance count increase |
+| Buffer fragmentation (Phase 11) | Medium | Free-list holes reduce draw efficiency. Periodic compaction or indirect draws. Monitor fragmentation ratio; compact when > 20% |
+| Speculative frame waste (Phase 12) | Low | Pre-computed frames discarded on input. Cost is ~0.5ms of vsync-gap work; no visible impact. Track discard rate for tuning |
+| Tile cache memory (Phase 13) | High | 32 tiles × 256×256 × 4 bytes = 32MB VRAM. Use smaller tiles (128×128 = 8MB) or lazy allocation. Budget must be tunable |
+| Prediction miss rate (Phase 14) | Low | Wrong predictions cause unnecessary tile invalidation (renders that would have been skipped). No correctness risk — just wasted work |
+| Style table vertex fetch latency (Phase 15) | Low | One storage buffer fetch per vertex. Style table is tiny (<10KB); fits in L1 cache after first access. Profile on mobile/WebGPU |
 
 ---
 
 ## Non-Goals
 
-- **GPU-level compositing layers** (Flutter-style layer tree with per-layer textures). The scene fragment cache achieves similar benefits at lower complexity. GPU layers add texture memory pressure and compositing overhead. Revisit if scene caching proves insufficient.
+- **GPU-level compositing layers** (Flutter-style layer tree with per-layer textures). Tile-based content caching (Phase 13) achieves similar benefits with finer granularity and lower memory overhead. GPU layers add texture memory pressure and compositing overhead per layer; tiles share a fixed-size grid.
 - **Multi-threaded layout.** Taffy is single-threaded. Parallelizing layout requires a different layout engine or significant Taffy work. Not worth the complexity for current UI sizes.
-- **Async rendering / off-main-thread paint.** Chrome does this for scroll; we already handle it with RTT. No additional work needed.
+- **Async rendering / off-main-thread paint.** Chrome does this for scroll; we already handle it with RTT. Speculative frame rendering (Phase 12) achieves a similar latency benefit for animations without the threading complexity.
 - **Variable-height tree view rows.** Fixed height covers 95% of use cases. Defer until needed.
+- **GPU-side compute shader sorting.** UI requires deterministic paint order — GPU sorting adds complexity without enabling new batching strategies. CPU sort is fast enough for instance counts under 10K.
+- **Order-independent transparency.** UI paint order is semantic, not just visual. OIT would break z-order expectations. Not applicable.
