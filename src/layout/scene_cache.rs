@@ -1,0 +1,284 @@
+//! Scene fragment caching for fine-grained dirty tracking.
+//!
+//! Caches the scene output (quads + text) of keyed subtrees so that unchanged
+//! subtrees can skip traversal entirely during scene generation. This is the
+//! core mechanism of Phase 4 (fine-grained dirty tracking).
+//!
+//! # How It Works
+//!
+//! 1. **During rebuild** (`build_layout_tree`): visual hashes are compared to detect
+//!    style changes, building a set of dirty keys. Dirty flags propagate up through
+//!    keyed ancestors so that parent caches are also invalidated.
+//!
+//! 2. **Before scene generation**: interaction state (hover, pressed, focused, spring
+//!    positions) is compared against cached state to detect interaction-driven changes.
+//!    These also propagate up through ancestors.
+//!
+//! 3. **During scene generation**: each keyed view checks the dirty set. Clean views
+//!    emit their cached quads/text and skip subtree recursal. Dirty views regenerate
+//!    normally and update their cache entry.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+
+use crate::api::Quad;
+use crate::math::Spring1D;
+
+use super::interaction_state::InteractionContext;
+use super::types::{AlphaMaskRegion, ClipRegion, PositionedText, ScrollContainerInfo};
+
+// =============================================================================
+// Cache Data Structures
+// =============================================================================
+
+/// A single raw quad entry as produced by scene generation.
+///
+/// This mirrors the tuple `(z, clip, clip_shapes, alpha_mask, quad, scroll_key)`
+/// used in `generate_clipped_scene_recursive`, but as a named struct for clarity.
+#[derive(Clone, Debug)]
+pub(super) struct CachedRawQuad {
+    pub z: f32,
+    pub clip: Option<[f32; 4]>,
+    pub clip_shapes: Vec<ClipRegion>,
+    pub alpha_mask: Option<AlphaMaskRegion>,
+    pub quad: Quad,
+    pub scroll_key: Option<String>,
+}
+
+/// Cached scene output for a single keyed subtree.
+///
+/// Contains all quads, text, and scroll containers produced by the subtree,
+/// along with the input hash that produced them and the absolute position.
+#[derive(Clone, Debug)]
+pub(super) struct CachedSceneFragment {
+    /// Raw quads produced by this keyed view and all its descendants.
+    pub raw_quads: Vec<CachedRawQuad>,
+    /// Positioned text items produced by this subtree.
+    pub text: Vec<PositionedText>,
+    /// Scroll containers discovered in this subtree.
+    pub scroll_containers: Vec<ScrollContainerInfo>,
+    /// Absolute position (x, y) when this fragment was cached.
+    pub position: (f32, f32),
+    /// Hash of interaction state when this fragment was cached.
+    pub interaction_hash: u64,
+}
+
+/// Maps keyed views to their nearest keyed ancestor.
+///
+/// Built during `build_layout_tree` by tracking the key stack during recursion.
+/// Used to propagate dirty flags upward: when a key is dirty, all its keyed
+/// ancestors are also marked dirty (their cached subtree output is stale).
+pub(super) type ParentKeyMap = HashMap<Cow<'static, str>, Option<Cow<'static, str>>>;
+
+/// Scene fragment cache. Persists across frames on the ViewTree.
+#[derive(Debug, Default)]
+pub struct SceneCache {
+    /// Cached scene fragments keyed by view key.
+    pub(super) fragments: HashMap<Cow<'static, str>, CachedSceneFragment>,
+    /// Mapping from each key to its nearest keyed ancestor.
+    /// Rebuilt during each `build_layout_tree` call.
+    pub(super) parent_key_map: ParentKeyMap,
+    /// Keys marked dirty during the current frame (style changes from rebuild
+    /// + interaction state changes). Includes propagated ancestor keys.
+    pub(super) dirty_keys: HashSet<Cow<'static, str>>,
+    /// Visual hashes from the previous frame, keyed by view key.
+    /// Compared during rebuild to detect style changes.
+    pub(super) prev_visual_hashes: HashMap<Cow<'static, str>, u64>,
+    /// Visual hashes being built for the current frame.
+    pub(super) next_visual_hashes: HashMap<Cow<'static, str>, u64>,
+}
+
+impl SceneCache {
+    /// Creates an empty scene cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns true if the given key is in the dirty set.
+    pub(super) fn is_dirty(&self, key: &str) -> bool {
+        self.dirty_keys.contains(key)
+    }
+
+    /// Returns the cached fragment for a key, if one exists.
+    pub(super) fn get(&self, key: &str) -> Option<&CachedSceneFragment> {
+        self.fragments.get(key)
+    }
+
+    /// Stores a scene fragment for the given key.
+    pub(super) fn insert(&mut self, key: Cow<'static, str>, fragment: CachedSceneFragment) {
+        self.fragments.insert(key, fragment);
+    }
+
+    /// Records a visual hash for a key during the current rebuild.
+    ///
+    /// If the hash differs from the previous frame's hash, the key is marked
+    /// dirty. Called from `build_layout_tree` for each keyed view.
+    pub(super) fn record_visual_hash(&mut self, key: Cow<'static, str>, hash: u64) {
+        // Compare with previous frame
+        if let Some(&prev_hash) = self.prev_visual_hashes.get(&key) {
+            if prev_hash != hash {
+                self.dirty_keys.insert(key.clone());
+            }
+        } else {
+            // New key — no previous cache, mark dirty
+            self.dirty_keys.insert(key.clone());
+        }
+        self.next_visual_hashes.insert(key, hash);
+    }
+
+    /// Records the parent key mapping for a keyed view.
+    pub(super) fn record_parent_key(
+        &mut self,
+        key: Cow<'static, str>,
+        parent: Option<Cow<'static, str>>,
+    ) {
+        self.parent_key_map.insert(key, parent);
+    }
+
+    /// Marks a key dirty and propagates to all keyed ancestors.
+    fn propagate_dirty(&mut self, key: &str) {
+        let mut current = self.parent_key_map.get(key).cloned();
+        while let Some(Some(ancestor)) = current {
+            if !self.dirty_keys.insert(ancestor.clone()) {
+                break; // Already dirty, ancestors already propagated
+            }
+            current = self.parent_key_map.get(&ancestor).cloned();
+        }
+    }
+
+    /// Detects interaction state changes and marks affected keys dirty.
+    ///
+    /// Called before scene generation. Compares the current interaction state
+    /// for each cached key against the stored interaction hash. Keys with
+    /// changed interaction state are marked dirty and propagated to ancestors.
+    pub(super) fn detect_interaction_changes(&mut self, state: &InteractionContext) {
+        let changed: Vec<Cow<'static, str>> = self
+            .fragments
+            .iter()
+            .filter_map(|(key, fragment)| {
+                let current_hash = compute_interaction_hash(key, state);
+                if current_hash != fragment.interaction_hash {
+                    Some(key.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for key in &changed {
+            self.dirty_keys.insert(key.clone());
+        }
+        for key in &changed {
+            self.propagate_dirty(key);
+        }
+    }
+
+    /// Propagates all dirty keys upward through ancestors.
+    ///
+    /// Must be called after `record_visual_hash` during rebuild, before
+    /// `detect_interaction_changes`.
+    pub(super) fn propagate_rebuild_dirty(&mut self) {
+        let dirty_snapshot: Vec<Cow<'static, str>> = self.dirty_keys.iter().cloned().collect();
+        for key in &dirty_snapshot {
+            self.propagate_dirty(key);
+        }
+    }
+
+    /// Finalizes the rebuild phase of the frame.
+    ///
+    /// Rotates visual hashes (next → prev), removes stale cache entries,
+    /// and clears the parent key map. Dirty keys are preserved — they're
+    /// consumed during scene generation and cleared by [`clear_dirty`].
+    pub(super) fn finish_rebuild(&mut self, live_keys: &HashSet<Cow<'static, str>>) {
+        // Remove stale cache entries
+        self.fragments.retain(|k, _| live_keys.contains(k));
+
+        // Rotate visual hashes
+        std::mem::swap(&mut self.prev_visual_hashes, &mut self.next_visual_hashes);
+        self.next_visual_hashes.clear();
+    }
+
+    /// Prepares for a new rebuild by clearing per-rebuild state.
+    ///
+    /// Called at the beginning of `build_layout_tree`. Preserves dirty_keys
+    /// from the rebuild (they're consumed during scene generation).
+    pub(super) fn begin_rebuild(&mut self) {
+        self.dirty_keys.clear();
+        self.parent_key_map.clear();
+        self.next_visual_hashes.clear();
+    }
+
+    /// Clears dirty keys after scene generation has consumed them.
+    pub(super) fn clear_dirty(&mut self) {
+        self.dirty_keys.clear();
+    }
+
+    /// Returns the number of cached fragments.
+    #[cfg(test)]
+    pub fn cached_count(&self) -> usize {
+        self.fragments.len()
+    }
+
+    /// Returns true if the cache is empty.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.fragments.is_empty()
+    }
+}
+
+// =============================================================================
+// Interaction Hash
+// =============================================================================
+
+/// Computes a hash of the interaction state relevant to a keyed view.
+///
+/// This captures hover/press/focus/selected/disabled state plus animation
+/// spring positions. When this hash changes between frames, the view's
+/// effective style has changed and its cached scene fragment is stale.
+pub(super) fn compute_interaction_hash(key: &str, state: &InteractionContext) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+
+    state.is_hovered(key).hash(&mut hasher);
+    state.is_pressed(key).hash(&mut hasher);
+    state.is_focused(key).hash(&mut hasher);
+    state.is_selected(key).hash(&mut hasher);
+    state.is_disabled(key).hash(&mut hasher);
+    state.is_drag_over(key).hash(&mut hasher);
+
+    // Spring positions (animation progress affects effective style)
+    if let Some(anim) = state.get_animation(key) {
+        hash_spring(&anim.hover, &mut hasher);
+        hash_spring(&anim.pressed, &mut hasher);
+        hash_spring(&anim.focused, &mut hasher);
+        hash_spring(&anim.selected, &mut hasher);
+        hash_spring(&anim.disabled, &mut hasher);
+        hash_spring(&anim.value, &mut hasher);
+    }
+
+    // Ripple state (affects inline material via inject_interaction_effects)
+    if state.has_ripples(key) {
+        if let Some(ripples) = state.get_ripples(key) {
+            ripples.ripples.len().hash(&mut hasher);
+            for ripple in &ripples.ripples {
+                ripple.progress.to_bits().hash(&mut hasher);
+                ripple.fade.to_bits().hash(&mut hasher);
+                ripple.origin[0].to_bits().hash(&mut hasher);
+                ripple.origin[1].to_bits().hash(&mut hasher);
+            }
+        }
+    }
+
+    // Reveal state (affects inline material)
+    if let Some(reveal) = state.get_reveal(key) {
+        reveal.opacity.to_bits().hash(&mut hasher);
+        reveal.position[0].to_bits().hash(&mut hasher);
+        reveal.position[1].to_bits().hash(&mut hasher);
+    }
+
+    hasher.finish()
+}
+
+fn hash_spring(spring: &Spring1D, hasher: &mut impl Hasher) {
+    spring.position().to_bits().hash(hasher);
+}

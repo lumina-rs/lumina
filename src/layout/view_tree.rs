@@ -247,6 +247,11 @@ pub struct ViewTree {
     /// has changed (any Signal-driven rebuild increments this).
     rebuild_counter: u64,
 
+    // === Scene Fragment Cache ===
+    /// Caches the scene output (quads + text) of keyed subtrees across frames.
+    /// Clean subtrees reuse cached output, skipping full subtree traversal.
+    scene_cache: super::scene_cache::SceneCache,
+
     /// Whether any view in the current tree has a `ContinuousAnimation`.
     /// Computed during `set_root()` — used to bypass content layer caches
     /// when time-dependent animations exist in the tree.
@@ -318,6 +323,7 @@ impl ViewTree {
             cursor_position: (0.0, 0.0),
             line_delta_multiplier: DEFAULT_LINE_DELTA_MULTIPLIER,
             rebuild_counter: 0,
+            scene_cache: super::scene_cache::SceneCache::new(),
             has_continuous_animations: has_animations,
             // Overlay system
             overlays: Vec::new(),
@@ -407,6 +413,19 @@ impl ViewTree {
         for (key, id) in keys {
             self.key_to_id.insert(key, id);
         }
+
+        // Phase 6: Record visual hashes for scene fragment caching
+        self.scene_cache.begin_rebuild();
+        super::tree_helpers::record_visual_hashes(&self.root, &mut self.scene_cache, None);
+        self.scene_cache.propagate_rebuild_dirty();
+
+        // Collect live keys and finalize the rebuild phase
+        let live_keys: HashSet<Cow<'static, str>> = self
+            .key_to_id
+            .keys()
+            .cloned()
+            .collect();
+        self.scene_cache.finish_rebuild(&live_keys);
 
         Ok(())
     }
@@ -1157,7 +1176,7 @@ impl ViewTree {
     /// // Render with interpolation
     /// let alpha = engine.interpolation_alpha();
     /// renderer.frame(...)
-    ///     .animated_clipped_view_tree(&tree, alpha)
+    ///     .animated_clipped_view_tree(&mut tree, alpha)
     ///     .present()?;
     /// ```
     ///
@@ -2084,13 +2103,11 @@ impl ViewTree {
     /// `generate_clipped_positioned_text` separately, halving tree traversals,
     /// layout lookups, and effective style computations.
     pub fn generate_clipped_scene(
-        &self,
+        &mut self,
         state: &super::InteractionContext,
         alpha: f32,
     ) -> super::SceneOutput {
-        super::view_tree_scene::generate_clipped_scene(
-            self, state, alpha, &std::collections::HashSet::new(),
-        )
+        self.generate_clipped_scene_with_cache(state, alpha, &std::collections::HashSet::new())
     }
 
     /// Generates the complete scene, skipping scroll containers with valid caches.
@@ -2098,13 +2115,31 @@ impl ViewTree {
     /// `cached_scroll_keys` contains keys of scroll containers whose content layer
     /// RTT is still valid. Their subtrees are skipped entirely — the compositor
     /// will blit the cached texture instead.
+    ///
+    /// Uses scene fragment caching: keyed subtrees whose style and interaction
+    /// state haven't changed since the previous frame reuse their cached scene
+    /// output, skipping subtree traversal entirely.
     pub fn generate_clipped_scene_with_cache(
-        &self,
+        &mut self,
         state: &super::InteractionContext,
         alpha: f32,
         cached_scroll_keys: &std::collections::HashSet<String>,
     ) -> super::SceneOutput {
-        super::view_tree_scene::generate_clipped_scene(self, state, alpha, cached_scroll_keys)
+        // Detect interaction state changes since last frame
+        self.scene_cache.detect_interaction_changes(state);
+
+        // Take scene cache to avoid borrow conflicts (self is borrowed by
+        // the scene generation which reads layout/style data from ViewTree)
+        let mut scene_cache = std::mem::take(&mut self.scene_cache);
+
+        let result = super::view_tree_scene::generate_clipped_scene(
+            self, state, alpha, cached_scroll_keys, &mut scene_cache,
+        );
+
+        // Dirty keys have been consumed — clear for the next frame
+        scene_cache.clear_dirty();
+        self.scene_cache = scene_cache;
+        result
     }
 
     /// Returns the rebuild counter, incremented on each `set_root()` call.

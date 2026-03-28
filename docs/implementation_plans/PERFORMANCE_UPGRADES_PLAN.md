@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 3, and 6 complete. Phases 2, 4, 5, 7–9 (parity) and 10–15 (frontier) not started.
+> **Status:** Phases 1, 3, 4, and 6 complete. Phases 2, 5, 7–9 (parity) and 10–15 (frontier) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
@@ -28,7 +28,7 @@
 | **Incremental layout** | Full Taffy rebuild on every signal change; O(N) for all views | Flutter (dirty subtree), Qt (per-widget), Chrome (style+layout invalidation) |
 | **View recycling** | ~500-900 bytes allocated per View per frame; list items rebuilt from scratch | Flutter (Element tree), Android (RecyclerView), Qt (delegate recycling) |
 | ~~**Tree view virtualization**~~ | ~~All expanded nodes rendered regardless of viewport~~ | ~~Qt `QTreeView`, VS Code tree, Flutter `TreeView`~~ **→ Fixed in Phase 3** |
-| **Fine-grained dirty tracking** | Any change triggers full scene regeneration | Flutter (layer tree), Chrome (composited layers), Qt (update regions) |
+| ~~**Fine-grained dirty tracking**~~ | ~~Any change triggers full scene regeneration~~ | ~~Flutter (layer tree), Chrome (composited layers), Qt (update regions)~~ **→ Fixed in Phase 4** |
 | **GPU text instance caching** | Text instances regenerated and re-uploaded every frame | Flutter (paragraph caching), Chrome (text layer caching) |
 | ~~**Alpha mask per-group RTT**~~ | ~~N identical RTT+mask+blit cycles per rounded container~~ | ~~Core Animation, Skia, WebRender (single offscreen layer)~~ **→ Fixed in Phase 6** |
 | **Full quad buffer re-upload** | Entire quad buffer (176KB+) re-uploaded every frame regardless of changes | Chrome (partial buffer updates), Flutter (dirty layer textures) |

@@ -2288,14 +2288,14 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// let alpha = engine.interpolation_alpha();
     /// renderer.frame(clear_color, time)?
-    ///     .animated_clipped_view_tree(&view_tree, alpha)
+    ///     .animated_clipped_view_tree(&mut view_tree, alpha)
     ///     .present()?;
     /// ```
     ///
     /// Requires the `text` feature.
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn animated_clipped_view_tree(mut self, tree: &crate::layout::ViewTree, alpha: f32) -> Self {
+    pub fn animated_clipped_view_tree(mut self, tree: &mut crate::layout::ViewTree, alpha: f32) -> Self {
         debug_assert!(
             !self.used_add_view_tree,
             "Cannot mix animated_clipped_view_tree() and add_view_tree() on the same frame."
