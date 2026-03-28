@@ -247,6 +247,11 @@ pub struct ViewTree {
     /// has changed (any Signal-driven rebuild increments this).
     rebuild_counter: u64,
 
+    /// Whether any view in the current tree has a `ContinuousAnimation`.
+    /// Computed during `set_root()` — used to bypass content layer caches
+    /// when time-dependent animations exist in the tree.
+    has_continuous_animations: bool,
+
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
     ///
@@ -275,6 +280,7 @@ impl ViewTree {
     pub fn new(root: View) -> Result<Self, LayoutError> {
         let _span = tracing::debug_span!("ViewTree::new").entered();
         let now = Instant::now();
+        let has_animations = view_has_continuous_animation(&root);
         let mut tree = Self {
             root,
             layout: Layout::new(),
@@ -312,6 +318,7 @@ impl ViewTree {
             cursor_position: (0.0, 0.0),
             line_delta_multiplier: DEFAULT_LINE_DELTA_MULTIPLIER,
             rebuild_counter: 0,
+            has_continuous_animations: has_animations,
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,
@@ -523,6 +530,7 @@ impl ViewTree {
 
         // Rebuild with new root
         self.root = root;
+        self.has_continuous_animations = view_has_continuous_animation(&self.root);
         self.build_layout_tree()?;
 
         // Restore captured_view by key
@@ -2109,6 +2117,16 @@ impl ViewTree {
         self.rebuild_counter
     }
 
+    /// Returns true if any view in the current tree has a [`ContinuousAnimation`].
+    ///
+    /// Used by the renderer to bypass content layer caches when time-dependent
+    /// animations (rotation, pulse, breathe) are present — these change every
+    /// frame without triggering a view tree rebuild.
+    #[inline]
+    pub fn has_continuous_animations(&self) -> bool {
+        self.has_continuous_animations
+    }
+
     /// Computes the effective style for a view using external interaction state.
     ///
     /// This applies style overrides in precedence order:
@@ -2373,6 +2391,14 @@ impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
         }
         None
     }
+}
+
+/// Recursively checks whether any view in the subtree has a `ContinuousAnimation`.
+fn view_has_continuous_animation(view: &View) -> bool {
+    if view.animation.is_some() {
+        return true;
+    }
+    view.children.iter().any(view_has_continuous_animation)
 }
 
 #[cfg(test)]

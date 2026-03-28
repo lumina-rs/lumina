@@ -5508,3 +5508,43 @@ fn incremental_layout_diff_stats_detects_child_addition() {
         stats.nodes_created
     );
 }
+
+// === ContinuousAnimation detection ===
+
+#[test]
+fn has_continuous_animations_false_when_no_animations() {
+    let root = View::new().child(View::new().background(Color::RED));
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    assert!(!tree.has_continuous_animations());
+}
+
+#[test]
+fn has_continuous_animations_true_on_root() {
+    use crate::api::ContinuousAnimation;
+    let root = View::new().animate(ContinuousAnimation::Rotate(1.0));
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    assert!(tree.has_continuous_animations());
+}
+
+#[test]
+fn has_continuous_animations_true_on_nested_child() {
+    use crate::api::ContinuousAnimation;
+    let spinner = View::new().animate(ContinuousAnimation::Rotate(1.0));
+    let root = View::new().child(View::new().child(spinner));
+    let tree = ViewTree::new(root).expect("failed to create view tree");
+    assert!(tree.has_continuous_animations());
+}
+
+#[test]
+fn has_continuous_animations_updates_on_set_root() {
+    use crate::api::ContinuousAnimation;
+    // Start with animation
+    let root = View::new().animate(ContinuousAnimation::Rotate(1.0));
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    assert!(tree.has_continuous_animations());
+
+    // Rebuild without animation
+    let root2 = View::new().background(Color::WHITE);
+    tree.set_root(root2).expect("set_root failed");
+    assert!(!tree.has_continuous_animations());
+}
