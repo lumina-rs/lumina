@@ -585,6 +585,31 @@ impl InstanceBuffer {
         self.len = 0;
     }
 
+    /// Uploads a contiguous range of instances at a specific buffer offset.
+    ///
+    /// Used for delta uploads — writes only changed instances instead of the
+    /// full buffer. The instance count (`len`) is not modified; the caller is
+    /// responsible for ensuring the buffer was previously populated via
+    /// [`upload()`](Self::upload).
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds if `start_index + quads.len() > capacity`.
+    pub fn upload_range(&self, queue: &wgpu::Queue, start_index: usize, quads: &[QuadInstance]) {
+        debug_assert!(
+            start_index + quads.len() <= self.capacity,
+            "upload_range out of bounds: {}..{} exceeds capacity {}",
+            start_index,
+            start_index + quads.len(),
+            self.capacity,
+        );
+        if quads.is_empty() {
+            return;
+        }
+        let byte_offset = (start_index * std::mem::size_of::<QuadInstance>()) as u64;
+        queue.write_buffer(&self.buffer, byte_offset, bytemuck::cast_slice(quads));
+    }
+
     /// Returns a reference to the underlying wgpu buffer.
     ///
     /// This is useful for code that needs direct buffer access for legacy patterns

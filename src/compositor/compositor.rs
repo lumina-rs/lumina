@@ -1093,6 +1093,15 @@ impl Compositor {
         self.state.physical_size
     }
 
+    /// Returns statistics from the most recent delta upload.
+    ///
+    /// Delta uploads (Phase 11) compare each frame's instance buffer against the
+    /// previous frame and upload only changed byte ranges. Use this to monitor
+    /// GPU bandwidth savings — a static UI should show 0 `bytes_uploaded`.
+    pub fn delta_upload_stats(&self) -> crate::compositor::state::DeltaUploadStats {
+        self.state.delta_tracker.stats
+    }
+
     /// Converts physical coordinates to logical coordinates.
     ///
     /// Use this for mouse/touch events, which are typically reported in

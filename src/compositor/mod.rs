@@ -77,6 +77,7 @@ pub use request::{
     AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
     RenderRequest, RttComposite,
 };
+pub use state::DeltaUploadStats;
 #[cfg(feature = "text")]
 pub use state::VibrantTextConfig;
 #[cfg(feature = "debug-overlay")]

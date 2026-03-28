@@ -608,7 +608,7 @@ impl QuadVertex {
 /// - loc 8: radii (Float32x4)
 /// - loc 9: material_flags (Uint32x4)
 /// - loc 10: exposure (Float32)
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct QuadInstance {
     // === Geometry (3D-ready) ===
