@@ -89,3 +89,6 @@ mod overflow_clip;
 
 #[path = "visual/sdf_compute.rs"]
 mod sdf_compute;
+
+#[path = "visual/sdf_vs_alpha_mask_aa.rs"]
+mod sdf_vs_alpha_mask_aa;

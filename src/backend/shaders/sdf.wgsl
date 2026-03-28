@@ -1861,12 +1861,16 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
         mat.corner_smoothing
     );
 
-    // Feather width encoded in the quad's color alpha channel.
-    // 0.0 = hard edge (equivalent to binary stencil), >0 = soft edge.
-    let feather = max(in.color.a, 0.5); // minimum 0.5px for anti-aliasing
+    // Anti-aliasing width: use screen-space derivatives (fwidth) for the base
+    // AA, matching fs_main's quality. When feather > 0, widen the transition
+    // for soft/gradient edges.
+    let aa_width = max(fwidth(dist), 0.5);
+    let feather = in.color.a;
+    let half_width = max(aa_width, feather);
 
-    // Smooth falloff: 1.0 inside shape, 0.0 outside, gradual at edge
-    let alpha = 1.0 - smoothstep(-feather, 0.0, dist);
+    // Smooth falloff: 1.0 inside shape, 0.0 outside, gradual at edge.
+    // Symmetric smoothstep centered at dist=0, matching fs_main's formula.
+    let alpha = 1.0 - smoothstep(-half_width, half_width, dist);
 
     return vec4<f32>(alpha, 0.0, 0.0, 1.0);
 }
