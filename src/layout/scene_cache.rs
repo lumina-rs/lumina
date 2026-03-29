@@ -100,6 +100,14 @@ impl SceneCache {
         self.dirty_keys.contains(key)
     }
 
+    /// Unconditionally marks a key dirty.
+    ///
+    /// Used for views with continuous animations whose cached output is
+    /// stale every frame (time-dependent rotation, pulse, breathe).
+    pub(super) fn force_dirty(&mut self, key: Cow<'static, str>) {
+        self.dirty_keys.insert(key);
+    }
+
     /// Returns the cached fragment for a key, if one exists.
     pub(super) fn get(&self, key: &str) -> Option<&CachedSceneFragment> {
         self.fragments.get(key)

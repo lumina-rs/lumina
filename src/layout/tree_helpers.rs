@@ -665,14 +665,71 @@ fn build_collection_children_with_text(
 // Scene Cache: Visual Hash + Parent Key Recording
 // =============================================================================
 
+/// Hashes a single view's visual state (style + text content) into a hasher.
+fn hash_view_visual(view: &View, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+
+    view.style.visual_hash().hash(hasher);
+    if let Some(ref tc) = view.text_content {
+        tc.text.hash(hasher);
+        tc.font_size.to_bits().hash(hasher);
+        tc.line_height.to_bits().hash(hasher);
+        std::mem::discriminant(&tc.overflow).hash(hasher);
+        std::mem::discriminant(&tc.align).hash(hasher);
+        std::mem::discriminant(&tc.valign).hash(hasher);
+        tc.color.is_some().hash(hasher);
+        if let Some(ref c) = tc.color {
+            c.r.to_bits().hash(hasher);
+            c.g.to_bits().hash(hasher);
+            c.b.to_bits().hash(hasher);
+            c.a.to_bits().hash(hasher);
+        }
+        tc.font_family.hash(hasher);
+        tc.letter_spacing.to_bits().hash(hasher);
+        tc.weight.map(|w| w.to_value()).hash(hasher);
+        std::mem::discriminant(&tc.style).hash(hasher);
+    }
+    view.animation.is_some().hash(hasher);
+}
+
+/// Recursively hashes the visual state of all unkeyed descendants.
+///
+/// Keyed children are excluded — they have their own cache entries and
+/// propagate dirty flags through the parent-key map. But unkeyed children
+/// are part of the parent key's cached fragment, so their styles, text,
+/// structure, and animations must be reflected in the parent's hash.
+///
+/// Returns `true` if any descendant (or the children themselves) has a
+/// continuous animation — the caller must force-dirty the key in that case
+/// since time-dependent output changes every frame.
+fn hash_unkeyed_children(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
+    use std::hash::Hash;
+
+    let mut has_animation = view.animation.is_some();
+    view.children.len().hash(hasher);
+    for child in &view.children {
+        if child.key.is_some() {
+            // Keyed children are handled by their own cache entries.
+            // Hash the key itself to detect structural reordering.
+            child.key.hash(hasher);
+        } else {
+            hash_view_visual(child, hasher);
+            has_animation |= hash_unkeyed_children(child, hasher);
+        }
+    }
+    has_animation
+}
+
 /// Walks the view tree to record visual hashes and parent-key relationships
 /// into the scene cache.
 ///
 /// This is a lightweight O(N) pass that runs after `build_layout_tree`. It:
-/// 1. Computes `visual_hash()` for each keyed view and compares with the
-///    previous frame to detect style changes (marking dirty keys).
+/// 1. Computes `visual_hash()` for each keyed view — including its entire
+///    unkeyed subtree — and compares with the previous frame to detect
+///    style/structure changes (marking dirty keys).
 /// 2. Builds a `key → nearest_keyed_ancestor` map for dirty propagation.
-/// 3. Includes text content in the hash so text changes also trigger dirty.
+/// 3. Force-marks keys dirty when continuous animations exist anywhere in
+///    the keyed subtree, since time-dependent output changes every frame.
 ///
 /// Both user keys and auto-keys participate in scene caching.
 pub fn record_visual_hashes(
@@ -683,37 +740,24 @@ pub fn record_visual_hashes(
     let current_key = view.key.as_ref();
 
     if let Some(key) = current_key {
-        // Compute visual hash: style + text content
-        let hash = {
-            use std::hash::{Hash, Hasher};
+        let has_animation = {
+            use std::hash::Hasher;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            view.style.visual_hash().hash(&mut hasher);
-            // Text content affects PositionedText output
-            if let Some(ref tc) = view.text_content {
-                tc.text.hash(&mut hasher);
-                tc.font_size.to_bits().hash(&mut hasher);
-                tc.line_height.to_bits().hash(&mut hasher);
-                std::mem::discriminant(&tc.overflow).hash(&mut hasher);
-                std::mem::discriminant(&tc.align).hash(&mut hasher);
-                std::mem::discriminant(&tc.valign).hash(&mut hasher);
-                tc.color.is_some().hash(&mut hasher);
-                if let Some(ref c) = tc.color {
-                    c.r.to_bits().hash(&mut hasher);
-                    c.g.to_bits().hash(&mut hasher);
-                    c.b.to_bits().hash(&mut hasher);
-                    c.a.to_bits().hash(&mut hasher);
-                }
-                tc.font_family.hash(&mut hasher);
-                tc.letter_spacing.to_bits().hash(&mut hasher);
-                tc.weight.map(|w| w.to_value()).hash(&mut hasher);
-                std::mem::discriminant(&tc.style).hash(&mut hasher);
-            }
-            // Continuous animation presence (time-dependent → always dirty)
-            view.animation.is_some().hash(&mut hasher);
-            hasher.finish()
+            hash_view_visual(view, &mut hasher);
+            let has_animation = hash_unkeyed_children(view, &mut hasher);
+
+            // Record the hash — this detects style/structure changes
+            cache.record_visual_hash(key.clone(), hasher.finish());
+
+            has_animation
         };
 
-        cache.record_visual_hash(key.clone(), hash);
+        // Continuous animations are time-dependent: their cached output is
+        // stale every frame regardless of whether the hash changed.
+        if has_animation {
+            cache.force_dirty(key.clone());
+        }
+
         cache.record_parent_key(key.clone(), parent_key.cloned());
     }
 
