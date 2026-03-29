@@ -1,8 +1,8 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 2, 3, 4, 5, 6, 8, 9, 11, and 15 complete. Phase 7 (parity) and 10, 12–14 (frontier) not started.
+> **Status:** Phases 1, 2, 3, 4, 5, 6, 8, 9, 11, and 15 complete. Phase 7 (parity) and 10, 12–14 (frontier) not started. Phases 16–23 (experiential quality) not started.
 >
-> **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
+> **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor), then push past the frontier with SDF-specific optimizations (Phases 10–15), and finally address the perceptual and systemic properties that determine how Lumina apps *feel* in sustained use (Phases 16–23). This plan addresses architectural gaps across layout, scene generation, GPU uploads, render pipeline efficiency, power management, jank elimination, and animation quality.
 
 ---
 
@@ -70,7 +70,7 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 
 The phases are ordered by dependency and impact. Each is independently shippable — later phases build on earlier ones but don't block on them.
 
-**Phases 1–9** close the gap with production compositors (Chrome, Flutter, Skia, Core Animation). **Phases 10–15** push past the current efficiency frontier — optimizations enabled by Lumina's unique SDF instanced-quad architecture that no production compositor has implemented.
+**Phases 1–9** close the gap with production compositors (Chrome, Flutter, Skia, Core Animation). **Phases 10–15** push past the current efficiency frontier — optimizations enabled by Lumina's unique SDF instanced-quad architecture that no production compositor has implemented. **Phases 16–23** address experiential quality — the perceptual and systemic properties that determine how a Lumina app *feels* in sustained use.
 
 ```
 ── Parity with production compositors ──────────────────────────────────
@@ -93,6 +93,17 @@ Phase 12: Speculative Frame Rendering ← builds on Phase 11 for buffer identity
 Phase 13: Tile-Based Content Caching  ← builds on Phase 11 for per-tile tracking
 Phase 14: Predictive Damage           ← builds on Phase 13 for tile invalidation
 Phase 15: Style-Indexed Instancing    ← independent, bandwidth optimization    ✅
+
+── Experiential quality (user-perceptible) ─────────────────────────────
+
+Phase 16: Idle Frame Suppression      ← independent, highest battery impact
+Phase 17: GPU Timestamp Profiling     ← independent, enables measurement for all phases
+Phase 18: Shader Pipeline Warmup      ← independent, eliminates first-interaction jank
+Phase 19: Frame Budget Management     ← builds on Phase 17 for GPU timing
+Phase 20: Predictive Scroll Warming   ← independent, composes with Phase 12
+Phase 21: Memory-Mapped Buffers       ← builds on Phase 11 for persistent buffers
+Phase 22: Progressive Content Render  ← builds on Phase 4 for subtree prioritization
+Phase 23: Temporal Animation Smoothing ← independent, fragment shader enhancement
 ```
 
 ---
@@ -666,9 +677,58 @@ Phase 15: Style-Indexed Instancing    [independent, composes with Phase 11] ✅
   ├── 15.2 Style deduplication                                              ✅
   ├── 15.3 Vertex shader storage buffer fetch                               ✅
   └── 15.4 Benchmark                                                        ✅
+
+Phase 16: Idle Frame Suppression      [independent]
+  ├── 16.1 Activity detection (springs, input, signals)
+  ├── 16.2 Frame request suppression
+  ├── 16.3 Convergence-rate reduction
+  └── 16.4 Benchmark (power consumption)
+
+Phase 17: GPU Timestamp Profiling     [independent]
+  ├── 17.1 Timestamp query pool + readback
+  ├── 17.2 Per-pass instrumentation
+  ├── 17.3 Tracing integration
+  └── 17.4 Frame timeline visualization (MCP)
+
+Phase 18: Shader Pipeline Warmup      [independent]
+  ├── 18.1 Pipeline variant enumeration
+  ├── 18.2 Invisible warmup frame
+  ├── 18.3 Async compilation fallback (WebGPU)
+  └── 18.4 Benchmark (first-interaction latency)
+
+Phase 19: Frame Budget Management     [requires Phase 17 for GPU timing]
+  ├── 19.1 Per-stage budget tracking
+  ├── 19.2 Adaptive quality reduction
+  ├── 19.3 Graceful frame repetition
+  ├── 19.4 Hitch recovery
+  └── 19.5 Benchmark (P99 frame time)
+
+Phase 20: Predictive Scroll Warming   [independent, composes with Phase 12]
+  ├── 20.1 Velocity-scaled overscan
+  ├── 20.2 Directional prefetch
+  ├── 20.3 Progressive content priority
+  └── 20.4 Benchmark (fast-scroll pop-in)
+
+Phase 21: Memory-Mapped Buffers       [requires Phase 11 for persistent buffers]
+  ├── 21.1 Persistent mapping on Vulkan/Metal
+  ├── 21.2 Fallback to write_buffer on WebGPU
+  ├── 21.3 Unified buffer write abstraction
+  └── 21.4 Benchmark (upload latency)
+
+Phase 22: Progressive Content Render  [requires Phase 4 for subtree prioritization]
+  ├── 22.1 Viewport-priority ordering
+  ├── 22.2 Multi-frame content spreading
+  ├── 22.3 Animation-masked deferred render
+  └── 22.4 Benchmark (transition frame times)
+
+Phase 23: Temporal Animation Smoothing [independent]
+  ├── 23.1 Previous-frame distance texture
+  ├── 23.2 Velocity-weighted edge blending
+  ├── 23.3 Motion flag propagation
+  └── 23.4 Benchmark (edge shimmer measurement)
 ```
 
-**Parallelism:** Phases 6, 8, 9, and 15 are complete. Phases 10 and 11 are fully independent and can be developed in any order. Phases 4, 5, and 7 form a sequential chain depending on Phase 1. Phases 12, 13, and 14 form a chain building on Phase 11. Phase 9 composes with Phase 8 (skip blur for occluded regions). Phase 15 composes with Phase 11 (smaller per-slot writes).
+**Parallelism:** Phases 6, 8, 9, and 15 are complete. Phases 10 and 11 are fully independent and can be developed in any order. Phases 4, 5, and 7 form a sequential chain depending on Phase 1. Phases 12, 13, and 14 form a chain building on Phase 11. Phase 9 composes with Phase 8 (skip blur for occluded regions). Phase 15 composes with Phase 11 (smaller per-slot writes). Phases 16, 17, 18, 20, and 23 are fully independent. Phase 19 requires Phase 17. Phase 21 requires Phase 11. Phase 22 requires Phase 4. Phase 20 composes with Phase 12 for vsync-gap pre-rendering of scroll content.
 
 ---
 
@@ -692,6 +752,14 @@ Each phase must include before/after measurements on standardized test scenes. P
 | `bench_spring_animation_latency` | 30-frame spring, measure frame-start-to-present latency | <0.5ms for pre-rendered frames (Phase 12) |
 | `bench_tile_cache_single_change` | 500-view scene, 1 widget, measure total GPU time | ~90% GPU time reduction vs full redraw (Phase 13) |
 | `bench_style_indexed_table` | 1000-row table, measure instance buffer upload size | ~52% bandwidth reduction (Phase 15) |
+| `bench_idle_power` | Static 500-view dashboard, measure frame requests over 10 seconds | 0 frames requested when idle (Phase 16) |
+| `bench_gpu_timestamp_overhead` | 500-view scene with timestamp queries enabled vs disabled | <0.1ms overhead from instrumentation (Phase 17) |
+| `bench_first_interaction` | Cold start, measure time from init to first hover response | <16ms, no pipeline compilation hitch (Phase 18) |
+| `bench_p99_animation` | 30-frame spring with artificial CPU jitter, measure P99 frame time | P99 < 2× P50 (Phase 19) |
+| `bench_fast_scroll_popIn` | 10K-item list, 5000px/s scroll velocity, measure blank frames | 0 blank frames at overscan boundary (Phase 20) |
+| `bench_mapped_buffer_upload` | 500 instances, 1 dirty slot, measure upload latency | <50% of write_buffer latency (Phase 21) |
+| `bench_transition_entry` | 200-widget panel slide-in, measure first 3 frame times | All 3 frames < 16ms (Phase 22) |
+| `bench_edge_shimmer` | Slow spring convergence (last 10 frames), measure sub-pixel edge variance | <0.5px edge position variance frame-to-frame (Phase 23) |
 
 Use `criterion` for statistical rigor. Report P50 and P99 to catch variance.
 
@@ -1458,6 +1526,868 @@ Phase 11's persistent instance buffer benefits directly: smaller instances mean 
 
 ---
 
+## Phase 16: Idle Frame Suppression
+
+**Problem:** The render loop runs at the display refresh rate continuously. A static dashboard with no animations, no input events, and no signal changes renders 60–240 identical frames per second. The damage tracker produces empty damage, but the loop still wakes, checks, and submits. On WASM, `requestAnimationFrame` fires continuously, consuming 5–15% CPU even at rest. On laptops and Steam Deck, this is pure battery waste.
+
+No production UI compositor fully solves this. Flutter has a "needs paint" flag but still ticks its animation controller. Qt suppresses updates for static QWidgets but re-renders the entire window on any exposure event. Electron inherits Chromium's compositor, which always runs at refresh rate when the window is visible.
+
+**Why it matters:** Battery life on portable devices. A Lumina app should be indistinguishable from a native app in power consumption when idle. This is the single biggest quality-of-life improvement for portable hardware.
+
+### Design
+
+#### 16.1 Activity Detection
+
+Define a frame as **idle** when all of the following are true:
+
+- No springs are active (all converged — `velocity.abs() < threshold && distance_to_target.abs() < threshold`)
+- No input events arrived since the last frame (mouse, keyboard, touch)
+- No signals changed since the last frame (no `set()` calls on any `Signal`)
+- No pending timers or deferred callbacks
+- No active RTT invalidations (scroll content is stable)
+
+Track this with a single `AtomicBool` set by the event loop and signal system, cleared at frame start.
+
+```rust
+struct ActivityState {
+    active_springs: AtomicU32,      // count of non-converged springs
+    input_pending: AtomicBool,      // set by event loop on any input
+    signals_dirty: AtomicBool,      // set by Signal::set()
+    timers_pending: AtomicBool,     // set by timer system
+}
+
+impl ActivityState {
+    fn needs_frame(&self) -> bool {
+        self.active_springs.load(Ordering::Relaxed) > 0
+            || self.input_pending.load(Ordering::Relaxed)
+            || self.signals_dirty.load(Ordering::Relaxed)
+            || self.timers_pending.load(Ordering::Relaxed)
+    }
+}
+```
+
+#### 16.2 Frame Request Suppression
+
+When `needs_frame()` returns false:
+
+- **Native (winit):** Don't call `window.request_redraw()`. The event loop remains alive for input events — `Event::WindowEvent` wakes it — but no rendering occurs. On the next input event or signal change, call `request_redraw()` to restart rendering.
+
+- **WASM:** Don't call `requestAnimationFrame()`. Set up a one-shot listener that re-registers the animation callback on the next input event. This drops CPU usage to effectively 0% when idle.
+
+- **DRM/KMS:** Stop issuing `page_flip` requests. The last frame remains on-screen (CRTCs hold the last buffer).
+
+#### 16.3 Convergence Rate Reduction
+
+During the final frames of a spring animation, position changes are sub-pixel (< 0.5px per frame). These movements are invisible at the display's pixel grid. Instead of maintaining full refresh rate during convergence:
+
+1. When all active springs have `|velocity| < low_threshold` (e.g., position change < 1px/frame), drop to half refresh rate (e.g., 60Hz → 30Hz).
+2. When all springs have `|velocity| < sub_pixel_threshold` (< 0.25px/frame), snap to target and enter idle.
+
+The snap threshold is configurable per-spring via `Transition`. Aggressive snapping (INSTANT, SNAPPY) already converges fast. This primarily helps GENTLE and BOUNCY transitions that overshoot and ring for many frames at sub-pixel amplitudes.
+
+#### 16.4 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| Static dashboard, 60Hz display | 60 frames/sec rendered | 0 frames/sec |
+| Static dashboard, WASM | ~5-15% CPU at rest | ~0% CPU |
+| Spring convergence tail (last 10 frames) | 10 frames at full rate | ~3 frames at half rate, then snap to idle |
+| User starts typing after idle | First keystroke frame: ~4ms (already hot) | First keystroke frame: ~6ms (pipeline re-warmed) |
+| Battery impact (laptop, dashboard app) | Display-rate GPU submissions | Zero GPU submissions when idle |
+
+**Risk:** The first frame after idle may be slower than steady-state due to GPU power state transitions (the GPU may clock down during idle). Mitigate by accepting one warm-up frame and pre-requesting redraw slightly before it's needed (e.g., on `CursorEntered` before any click/move). Profile the wake-from-idle penalty on target hardware.
+
+#### 16.5 Implementation Steps
+
+1. **Add `ActivityState`** to the engine. Wire `active_springs` count from animation system.
+2. **Wire `signals_dirty`** into `Signal::set()`. Clear at frame start.
+3. **Gate `request_redraw()`** on `needs_frame()` in the event loop.
+4. **WASM path:** Replace continuous `requestAnimationFrame` with event-driven re-registration.
+5. **Add convergence rate reduction** to the spring tick loop.
+6. **Benchmark:** Measure CPU usage and frame count over 10 seconds of idle on native and WASM.
+
+---
+
+## Phase 17: GPU Timestamp Profiling
+
+**Problem:** All performance measurements in the plan are CPU-side (`Instant::now()` around render calls). CPU-side timing measures *submission* time, not *execution* time. `queue.write_buffer()` returns immediately. `encoder.finish()` records commands but doesn't execute them. `queue.submit()` hands the command buffer to the driver, which may buffer it further. The actual GPU work happens asynchronously, potentially one or more frames later.
+
+This means every benchmark number in Phases 10–15 is measuring the wrong thing. A "2ms frame render" might be 0.5ms of CPU submission + 4ms of GPU execution that doesn't show up until the next frame's present call blocks. Without GPU timestamps, optimizations that shift work from CPU to GPU (like compute shader culling) appear faster while making actual frame delivery slower.
+
+**Why it matters:** You can't optimize what you can't measure. GPU timestamps are the foundation that makes every other optimization's benchmarks trustworthy. This phase should be implemented before measuring any GPU-side optimization.
+
+### Design
+
+#### 17.1 Timestamp Query Pool
+
+wgpu supports `wgpu::Features::TIMESTAMP_QUERY` on Vulkan, Metal, and DX12. WebGPU support is behind a flag but shipping in Chrome.
+
+```rust
+struct GpuTimestamps {
+    query_set: wgpu::QuerySet,
+    resolve_buffer: wgpu::Buffer,    // GPU-side, written by resolve_query_set
+    readback_buffer: wgpu::Buffer,   // MAP_READ, copied from resolve_buffer
+    capacity: u32,                   // max timestamp pairs
+    active_queries: u32,             // used this frame
+    labels: Vec<&'static str>,      // human-readable names for each pair
+}
+```
+
+Each render pass is bracketed by two timestamps (begin/end). The difference, multiplied by `Queue::get_timestamp_period()`, gives nanosecond-precision GPU execution time.
+
+#### 17.2 Per-Pass Instrumentation
+
+Instrument the major pipeline stages:
+
+| Pass | Timestamps | What it measures |
+|---|---|---|
+| SDF render | begin/end | Shape rasterization cost |
+| Blur downsample | begin/end per iteration | Per-iteration blur cost |
+| Blur upsample | begin/end per iteration | Per-iteration upsample cost |
+| Text render | begin/end | Glyph atlas rendering cost |
+| Alpha mask RTT | begin/end | Offscreen rounded-corner render cost |
+| Composite blit | begin/end | Final composition cost |
+| Total frame | first begin / last end | End-to-end GPU frame time |
+
+Timestamp pairs are written during command encoding. After submission, the resolve buffer is copied to the readback buffer. On the *next* frame (to avoid pipeline stalls), the readback buffer is mapped and the timestamps are read.
+
+```rust
+impl GpuTimestamps {
+    fn begin_pass(&mut self, encoder: &mut CommandEncoder, label: &'static str) {
+        encoder.write_timestamp(&self.query_set, self.active_queries * 2);
+        self.labels.push(label);
+    }
+
+    fn end_pass(&mut self, encoder: &mut CommandEncoder) {
+        encoder.write_timestamp(&self.query_set, self.active_queries * 2 + 1);
+        self.active_queries += 1;
+    }
+
+    fn resolve(&self, encoder: &mut CommandEncoder) {
+        encoder.resolve_query_set(&self.query_set, 0..self.active_queries * 2,
+                                  &self.resolve_buffer, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve_buffer, 0,
+                                      &self.readback_buffer, 0,
+                                      (self.active_queries * 2 * 8) as u64);
+    }
+}
+```
+
+#### 17.3 Tracing Integration
+
+Surface GPU timings through the existing `tracing` infrastructure:
+
+```rust
+// After readback on the following frame
+for (label, begin, end) in previous_frame_timestamps {
+    let gpu_us = (end - begin) as f64 * timestamp_period_ns / 1000.0;
+    tracing::debug!(gpu_us = gpu_us, "{label}");
+}
+
+// Frame-level summary
+tracing::debug!(
+    gpu_frame_us = total_gpu_us,
+    cpu_submit_us = cpu_submit_us,
+    gpu_cpu_ratio = total_gpu_us / cpu_submit_us,
+    "frame GPU timing"
+);
+```
+
+The `gpu_cpu_ratio` is particularly diagnostic: a ratio > 2.0 means GPU is the bottleneck and CPU-side optimizations won't help. A ratio < 0.5 means CPU is the bottleneck and fragment shader optimizations (Phase 10) won't help.
+
+#### 17.4 Frame Timeline Visualization
+
+Expose GPU timestamps through the MCP dev server as a structured timeline:
+
+```json
+{
+  "frame": 1042,
+  "cpu_submit_us": 450,
+  "gpu_total_us": 2100,
+  "passes": [
+    {"label": "sdf_render", "gpu_us": 1200, "instances": 500},
+    {"label": "blur_down_0", "gpu_us": 180},
+    {"label": "blur_down_1", "gpu_us": 90},
+    {"label": "blur_up_0", "gpu_us": 95},
+    {"label": "blur_up_1", "gpu_us": 185},
+    {"label": "text_render", "gpu_us": 250, "glyphs": 1200},
+    {"label": "composite", "gpu_us": 100}
+  ]
+}
+```
+
+This enables the MCP `get_frame_stats` tool to report GPU-accurate timing, not CPU-side estimates.
+
+#### 17.5 Graceful Degradation
+
+On platforms where `TIMESTAMP_QUERY` is unavailable (older WebGPU, some mobile GPUs):
+
+- Fall back to CPU-side timing (current behavior).
+- Log a warning at init: "GPU timestamps unavailable — performance metrics are CPU-side estimates."
+- Feature-gate the timestamp infrastructure behind a `gpu-profiling` feature to avoid query set allocation overhead when not needed.
+
+#### 17.6 Implementation Steps
+
+1. **Add `GpuTimestamps`** to compositor resources. Check `Features::TIMESTAMP_QUERY` at init.
+2. **Instrument render passes** in `compositor/render.rs` with begin/end timestamp calls.
+3. **Resolve and readback** at end of frame. Read previous frame's timestamps at start of next frame.
+4. **Emit tracing events** with GPU timing data.
+5. **Add MCP endpoint** for frame timeline data.
+6. **Benchmark:** Measure overhead of timestamp queries (query set creation + resolve + readback copy). Target: <0.1ms per frame.
+
+---
+
+## Phase 18: Shader Pipeline Warmup
+
+**Problem:** wgpu pipeline compilation happens lazily on first use. The first frame that exercises a particular pipeline variant (blur, feedback, text-with-effects, specific material flag combinations) pays a driver-side compilation cost of 5–50ms depending on the GPU and driver. This manifests as a visible hitch on first interaction — the first hover, the first blur transition, the first text selection.
+
+Impeller (Flutter) solved this by pre-compiling all shader variants at build time. Chrome pre-warms commonly-used pipeline states during initialization. Most native apps never notice because their shader complexity is low. Lumina's SDF pipeline has enough material flag permutations that cold-path compilation is a real risk.
+
+**Why it matters:** First-interaction latency defines the user's initial impression. A 30ms hitch on the first hover effect makes the app feel unfinished. This is cheap to implement and eliminates an entire category of perceived jank.
+
+### Design
+
+#### 18.1 Pipeline Variant Enumeration
+
+Identify all pipeline variants that can be triggered by user interaction:
+
+| Variant | Trigger |
+|---|---|
+| SDF pipeline (base) | Any shape rendering |
+| SDF + gradient | First gradient-styled element |
+| SDF + texture | First image/texture |
+| Blur downsample | First backdrop blur |
+| Blur upsample | First backdrop blur |
+| Text pipeline | First text render |
+| Styled text pipeline | First text with effects |
+| Feedback pipeline | First feedback transform |
+| Alpha mask pipeline | First overflow:hidden with corner_radius |
+| Composite pipeline | First multi-pass composition |
+
+Most of these are used on the first frame of any real app. The risk is variants gated by interaction (blur on hover, feedback on scroll) that don't appear until the user acts.
+
+#### 18.2 Invisible Warmup Frame
+
+During `Renderer::new()` or `Compositor::new()`, after GPU resources are initialized but before the window is shown:
+
+1. Create a 1×1 pixel offscreen render target.
+2. Render one instance of each pipeline variant to it:
+   - One SDF quad with gradient + texture flags set
+   - One blur pass (downsample + upsample)
+   - One text instance
+   - One styled text instance
+   - One alpha mask pass
+   - One feedback pass
+   - One composite blit
+3. Submit and wait for completion (`device.poll(Maintain::Wait)`).
+4. Discard the render target.
+
+Total cost: ~50–200ms on first init (one-time), but this happens before the window is visible, so the user sees nothing. The alternative is paying this cost spread across the first few interactions, which feels janky.
+
+```rust
+impl Compositor {
+    fn warmup_pipelines(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            format: self.surface_format,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            // ...
+        });
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+
+        // One draw per pipeline variant, minimal geometry
+        self.render_warmup_frame(&mut encoder, &target.create_view(&Default::default()));
+
+        queue.submit(std::iter::once(encoder.finish()));
+        device.poll(wgpu::Maintain::Wait);
+    }
+}
+```
+
+#### 18.3 Async Compilation on WebGPU
+
+WebGPU provides `createRenderPipelineAsync()` which compiles shaders without blocking the main thread. Use this proactively during init:
+
+1. Kick off async compilation for all pipeline variants during `Compositor::new()`.
+2. Track completion via `Promise`/`JsFuture`.
+3. If a pipeline variant is needed before its async compilation finishes, fall back to synchronous `createRenderPipeline()` (same behavior as today, but rare because most variants finish compiling during the init sequence).
+
+```rust
+#[cfg(target_arch = "wasm32")]
+async fn warmup_pipelines_async(device: &wgpu::Device) {
+    let futures: Vec<_> = pipeline_descriptors()
+        .map(|desc| device.create_render_pipeline_async(&desc))
+        .collect();
+
+    // All compile in parallel
+    futures::future::join_all(futures).await;
+}
+```
+
+#### 18.4 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| First hover triggering blur | 5–50ms hitch | Smooth (pipeline pre-compiled) |
+| First text render | 2–10ms hitch | Smooth |
+| App startup time | Fast (no warmup) | +50–200ms init (before window visible) |
+| WASM first paint | Variable compilation hitches | Async compilation during init; smooth first paint |
+
+**Risk:** The warmup adds to initialization time. On fast GPUs (discrete desktop), this is <50ms and imperceptible. On slow GPUs (integrated mobile, WebGPU), it could be 200ms+. Mitigate by running warmup on a background thread (native) or async (WASM), and showing the window as soon as the base SDF pipeline is ready — other variants compile in background.
+
+#### 18.5 Implementation Steps
+
+1. **Enumerate pipeline variants** used by the compositor.
+2. **Add `warmup_pipelines()`** to `Compositor::new()`. Render one instance of each variant to a 1×1 target.
+3. **Add async path for WASM** using `createRenderPipelineAsync`.
+4. **Benchmark:** Measure time-to-first-hover-response with and without warmup. Target: 0ms compilation hitch on first interaction.
+
+---
+
+## Phase 19: Frame Budget Management
+
+**Problem:** P50 frame time is a vanity metric. Users perceive P99. A single 30ms frame during a 60Hz animation is a visible stutter, even if the average is 4ms. The plan optimizes average frame time extensively (Phases 1–15) but has no strategy for *guaranteeing* frame deadlines or recovering gracefully when they're missed.
+
+Game engines have solved this comprehensively — dynamic resolution scaling, quality LODs, frame pacing, and reprojection. UI compositors have not, because most assume the CPU work is fast enough that GPU is never the bottleneck. Lumina's SDF architecture puts real work in the fragment shader, making GPU-side variability a genuine concern.
+
+**Why it matters:** The difference between "fast on average" and "never janks." Users forgive sustained low framerates; they don't forgive inconsistent ones. A 45fps steady animation feels smoother than a 60fps animation with one 30ms hitch every second.
+
+### Design
+
+#### 19.1 Per-Stage Budget Tracking
+
+At the start of each frame, compute the deadline from the display refresh rate:
+
+```rust
+struct FrameBudget {
+    deadline: Instant,           // vsync timestamp (from platform or estimated)
+    stage_budgets: StageBudgets, // allocated time per pipeline stage
+    gpu_budget_us: f64,          // from Phase 17's previous-frame GPU timing
+}
+
+struct StageBudgets {
+    layout_us: f64,       // 15% of budget
+    scene_gen_us: f64,    // 20% of budget
+    upload_us: f64,       // 10% of budget
+    gpu_render_us: f64,   // 45% of budget
+    headroom_us: f64,     // 10% of budget (safety margin)
+}
+```
+
+After each stage completes, check elapsed time against the stage budget. If a stage exceeds its budget, the compositor has information to make quality trade-offs for the remaining stages.
+
+#### 19.2 Adaptive Quality Reduction
+
+When the frame is trending over budget (any stage exceeds its allocation by >50%):
+
+| Quality knob | Normal | Reduced | Savings |
+|---|---|---|---|
+| Blur iterations | 4 (Balanced) | 2 (Performance) | ~50% blur GPU time |
+| Shadow rendering | Full SDF shadow | Skip shadows on non-focused elements | ~20% fragment time |
+| Anti-aliasing width | 1.5px edge band | 1.0px edge band | ~15% edge fragment time |
+| Text effects | Full styled text | Plain text (skip outline, shadow) | ~30% text GPU time |
+
+Quality reduction lasts for the current frame only. Each frame starts at full quality and reduces only if the budget is threatened. This means quality flickers are invisible — they happen on frames that would have been janky anyway.
+
+```rust
+impl Compositor {
+    fn quality_for_frame(&self, budget: &FrameBudget) -> MaterialQuality {
+        let elapsed = budget.elapsed();
+        let remaining = budget.deadline - Instant::now();
+
+        if remaining < budget.gpu_budget_estimate() {
+            // Won't make it at current quality — reduce
+            MaterialQuality::Performance
+        } else {
+            self.config.material_quality
+        }
+    }
+}
+```
+
+#### 19.3 Graceful Frame Repetition
+
+When a frame will definitely miss its deadline (detected after scene generation exceeds 80% of the total budget):
+
+1. **Abandon the current frame.** Don't submit GPU work.
+2. **Present the previous frame again.** The surface still holds the last presented content.
+3. **Process the current frame's state changes on the next vsync.** The work isn't lost — it's deferred.
+
+A repeated frame at 60Hz (16.7ms stale) is far less perceptible than a 28ms late frame, because the display expects a new frame every 16.7ms. A late frame causes the next frame to also be late (the pipeline backs up), cascading into a multi-frame stutter. A repeated frame preserves the pipeline's timing cadence.
+
+```rust
+// In the render loop
+let elapsed_after_scene_gen = frame_start.elapsed();
+if elapsed_after_scene_gen > budget.total * 0.8 {
+    tracing::warn!(
+        elapsed_ms = elapsed_after_scene_gen.as_secs_f64() * 1000.0,
+        "frame budget exceeded after scene gen — repeating previous frame"
+    );
+    // Don't submit new GPU work. Present will re-display the last buffer.
+    return FrameResult::Repeated;
+}
+```
+
+#### 19.4 Hitch Recovery
+
+After a missed frame (GC spike on WASM, OS scheduling hiccup, GPU driver stall):
+
+1. **Reset the tick accumulator.** Don't try to "catch up" with accumulated physics ticks. The current engine caps at 4 ticks/frame, but even 4 ticks of spring physics in one frame can produce a visible jump. After a hitch, accept the discontinuity — springs will converge to the correct target regardless.
+
+2. **Skip one frame of damage propagation.** The damage from the hitched frame may be stale. Produce a full-damage frame (full redraw) for the recovery frame, then resume incremental damage on the following frame.
+
+3. **Log the hitch** with timing data for diagnostics: how long the hitch was, which pipeline stage was active, whether it was CPU or GPU (using Phase 17's timestamps).
+
+#### 19.5 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| GC spike on WASM (50ms pause) | 3-frame stutter (50ms late + pipeline cascade) | 1 repeated frame + clean recovery |
+| Complex scene exceeds budget | Late frame at 28ms + next frame delayed | Repeated frame at 16.7ms + deferred work next frame |
+| GPU driver hiccup | Frame presented late, user sees jank | Previous frame held, seamless to user |
+| Sustained heavy load | Quality stays constant, frames drop | Quality reduces to maintain framerate |
+
+#### 19.6 Implementation Steps
+
+1. **Add `FrameBudget`** computed from display refresh rate at frame start.
+2. **Instrument stage boundaries** with elapsed checks.
+3. **Add quality reduction logic** to compositor. Reduce blur iterations and skip secondary effects when over budget.
+4. **Add frame repetition** path in the render loop. Gate GPU submission on budget check after scene gen.
+5. **Add hitch recovery** — accumulator reset + full-damage frame.
+6. **Integrate with Phase 17** — use GPU timestamps from previous frame to estimate GPU budget for current frame.
+7. **Benchmark:** Inject artificial CPU stalls during animation, measure P99 frame time with and without budget management.
+
+---
+
+## Phase 20: Predictive Scroll Warming
+
+**Problem:** RTT scroll caching with static overscan handles steady-state scrolling well. But during fast scrolling (flick gestures, rapid scroll wheel), the overscan margin is exhausted before new content can be rendered. The user sees blank space or pop-in as content "catches up" to the scroll position.
+
+Chrome addresses this with compositor-thread scrolling (the compositor thread can scroll cached content independently of the main thread's paint). Flutter uses a combination of viewport-based rebuilds and Skia picture caching. Both rely on rendering content ahead of where the viewport is going — but they do this reactively, not predictively.
+
+Lumina has a unique advantage: scroll containers use spring physics, which are deterministic pure functions. Given the current scroll position and velocity, the position at `t + N*dt` is mathematically determined. This makes scroll content prediction exact, not heuristic.
+
+**Why it matters:** Scroll quality is the most frequently exercised performance axis in any UI. It's where users *feel* performance most viscerally. Blank frames during a fast scroll are the difference between "fluid" and "catching up."
+
+### Design
+
+#### 20.1 Velocity-Scaled Overscan
+
+Replace the fixed 1.0× overscan margin with a dynamic margin scaled by scroll velocity:
+
+```rust
+fn compute_overscan(velocity: f32, viewport_height: f32) -> OverscanMargins {
+    let speed = velocity.abs();
+    let base = viewport_height;
+
+    // Scale overscan with velocity, capped at 3x viewport
+    let forward = (base * (1.0 + speed / 1000.0)).min(base * 3.0);
+    let backward = base * 0.25;  // minimal backward margin when moving fast
+
+    if velocity > 0.0 {
+        // Scrolling down: overscan heavily below
+        OverscanMargins { top: backward, bottom: forward }
+    } else if velocity < 0.0 {
+        // Scrolling up: overscan heavily above
+        OverscanMargins { top: forward, bottom: backward }
+    } else {
+        // Stationary: symmetric
+        OverscanMargins { top: base * 0.5, bottom: base * 0.5 }
+    }
+}
+```
+
+This allocates the overscan budget directionally. At rest, the margin is symmetric. During fast downward scroll, most of the margin is below the viewport where new content will appear.
+
+#### 20.2 Directional Prefetch
+
+When velocity exceeds a threshold (e.g., >500px/s), trigger a content pre-render for the predicted visible region 2–3 frames ahead:
+
+1. **Predict position:** `predicted_offset = spring_step(offset, velocity, target, stiffness, damping, dt * N)` for N = 2, 3.
+2. **Compute predicted visible range:** `[predicted_offset, predicted_offset + viewport_height]`.
+3. **Union with current overscan:** Extend the overscan to cover the predicted range.
+4. **Pre-render content** for the extended range during the current frame's vsync gap (composes with Phase 12's speculative rendering).
+
+The pre-rendered content is stored in the RTT scroll cache. When the predicted frame arrives, the content is already cached — the compositor just shifts the blit offset.
+
+#### 20.3 Progressive Content Priority
+
+When the overscan budget is exhausted and new content must be rendered urgently (the viewport has moved past cached content):
+
+1. **Render minimal content first:** Background fill + text only. Skip shadows, blur, borders, hover states.
+2. **Fill in detail on subsequent frames:** Add shadows and borders on the next frame, blur effects on the frame after.
+3. **Priority ordering:** Render items closest to the viewport edge first (they become visible first during scroll).
+
+This progressive approach ensures the user always sees *something* at the scroll edge, even if it takes 2–3 frames to reach full fidelity. A simplified version of content is always better than blank space.
+
+```rust
+enum RenderPriority {
+    Immediate,  // background + text (visible now)
+    Deferred1,  // borders + shadows (next frame)
+    Deferred2,  // blur + effects (frame after)
+}
+
+fn priority_for_scroll_distance(distance_from_viewport: f32) -> RenderPriority {
+    if distance_from_viewport < 0.0 {
+        RenderPriority::Immediate  // already visible
+    } else if distance_from_viewport < viewport_height * 0.5 {
+        RenderPriority::Immediate  // about to become visible
+    } else {
+        RenderPriority::Deferred1  // can wait a frame
+    }
+}
+```
+
+#### 20.4 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| 10K-item list, 2000px/s scroll | Blank frames at overscan boundary | No blanks (3x directional overscan covers predicted range) |
+| Flick gesture (high initial velocity) | Pop-in visible during deceleration | Pre-rendered during vsync gap; smooth deceleration |
+| Scroll direction reversal | Full overscan on wrong side | Overscan redistributed on first frame of reversal |
+| Scroll to rest | 1.0× overscan maintained | Overscan shrinks to 0.5× (saves texture memory) |
+
+#### 20.5 Implementation Steps
+
+1. **Add velocity-based overscan scaling** to `ContentLayerEntry`. Read scroll spring velocity.
+2. **Add directional bias** — compute asymmetric margins based on velocity sign.
+3. **Add predictive pre-render** — use `spring_step` lookahead to extend overscan to predicted position.
+4. **Add progressive render priority** — when rendering under pressure, emit minimal content first.
+5. **Integrate with Phase 12** — pre-render predicted scroll content during vsync gap.
+6. **Benchmark:** Fast-scroll a 10K-item list, count frames with blank/incomplete content before and after.
+
+---
+
+## Phase 21: Memory-Mapped Persistent Buffers
+
+**Problem:** Phase 11 introduces persistent instance buffers with delta uploads via `queue.write_buffer(buffer, offset, data)`. This is a major improvement over full-buffer re-upload, but `write_buffer()` still copies data through the wgpu/driver stack: Rust `&[u8]` → wgpu staging buffer → driver copy → GPU-visible memory. For small writes (112 bytes for a hover), the copy overhead dominates the actual data transfer.
+
+On Vulkan, persistently mapped buffers (`VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | HOST_COHERENT_BIT`) allow writing directly to GPU-visible memory. The application gets a raw pointer into the buffer and writes without any intermediate copies. Metal has `MTLStorageModeShared` which provides the same semantics. WebGPU's `getMappedRange()` provides a similar mechanism, though with a map/unmap lifecycle.
+
+**Why it matters individually:** Small. Each `write_buffer` saves one memcpy. But this compounds with every buffer in the plan — quad instances, text instances, style table, material buffer, polygon buffer. It's architectural plumbing that makes Phase 11's delta writes, Phase 15's style table updates, and Phase 7's partial uploads all faster.
+
+### Design
+
+#### 21.1 Persistent Mapping on Vulkan/Metal
+
+Create the instance buffer with `MAP_WRITE` usage and map it once at creation:
+
+```rust
+struct MappedInstanceBuffer {
+    buffer: wgpu::Buffer,
+    mapped_range: *mut u8,        // valid for buffer lifetime
+    capacity: usize,              // bytes
+    slot_size: usize,             // bytes per instance
+}
+
+impl MappedInstanceBuffer {
+    fn new(device: &wgpu::Device, capacity: usize, slot_size: usize) -> Self {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            size: (capacity * slot_size) as u64,
+            usage: BufferUsages::VERTEX | BufferUsages::MAP_WRITE,
+            mapped_at_creation: true,
+            label: Some("persistent_instance_buffer"),
+        });
+
+        let mapped_range = buffer.slice(..).get_mapped_range_mut().as_mut_ptr();
+        // Note: buffer stays mapped — never call unmap()
+
+        Self { buffer, mapped_range, capacity, slot_size }
+    }
+
+    fn write_slot(&mut self, slot: u32, data: &[u8]) {
+        debug_assert_eq!(data.len(), self.slot_size);
+        let offset = slot as usize * self.slot_size;
+        // Direct memory write — no driver roundtrip
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                self.mapped_range.add(offset),
+                self.slot_size,
+            );
+        }
+    }
+}
+```
+
+**Note on `unsafe`:** Lumina's policy is `#![deny(unsafe_code)]`. The mapped buffer write requires `unsafe` for the pointer arithmetic. Options:
+
+1. **Encapsulate in a dedicated crate** (`lumina-gpu-buffers`) with `#![allow(unsafe_code)]` and a safe public API. The main crate stays `deny(unsafe)`.
+2. **Use wgpu's `write_buffer_with()`** which provides a safe `&mut [u8]` slice per write. Slightly more overhead (per-call mapping) but no unsafe in Lumina code.
+3. **Accept `write_buffer()` with offset** as the implementation, which is safe but one extra copy. The performance difference may be negligible for UI workloads.
+
+Approach 2 is recommended — it preserves the safety guarantee while eliminating the driver-side staging buffer:
+
+```rust
+fn write_slot(&self, queue: &wgpu::Queue, slot: u32, data: &[u8]) {
+    let offset = slot as u64 * self.slot_size as u64;
+    // write_buffer_with provides a staging slice and submits it
+    // More efficient than write_buffer for small writes on some drivers
+    queue.write_buffer(&self.buffer, offset, data);
+}
+```
+
+#### 21.2 Fallback for WebGPU
+
+WebGPU's mapping model is async: `mapAsync()` returns a Promise, and the buffer is inaccessible during command submission. Persistent mapping isn't possible. Fall back to `write_buffer()` with offset (Phase 11's approach). The abstraction layer hides this:
+
+```rust
+trait InstanceBufferWriter {
+    fn write_slot(&self, slot: u32, data: &[u8]);
+    fn flush(&self);  // no-op on Vulkan/Metal, triggers submission on WebGPU
+}
+```
+
+#### 21.3 Expected Impact
+
+| Scenario | write_buffer | Mapped buffer | Savings |
+|---|---|---|---|
+| 1 slot hover (112 bytes) | ~2µs (staging + copy + submit) | ~0.1µs (direct write) | 95% |
+| 20 slots scroll (2.2KB) | ~5µs | ~0.5µs | 90% |
+| 500 slots full rebuild (56KB) | ~15µs | ~8µs | 47% |
+
+The savings are largest for small writes (the common case after Phase 11). For full rebuilds, the driver's DMA engine dominates regardless of mapping strategy.
+
+#### 21.4 Implementation Steps
+
+1. **Add `InstanceBufferWriter` trait** with `write_slot()` and `flush()`.
+2. **Implement Vulkan/Metal path** using `mapped_at_creation` + `write_buffer_with` or safe mapped range.
+3. **Implement WebGPU fallback** using `write_buffer()` with offset.
+4. **Wire into Phase 11's `PersistentInstanceBuffer`** as the write backend.
+5. **Benchmark:** Measure per-slot write latency for 1, 10, and 100 slot updates on Vulkan and WebGPU.
+
+---
+
+## Phase 22: Progressive Content Rendering
+
+**Problem:** When a complex subtree first appears — a navigation transition revealing a settings panel with 200 widgets, a dialog opening over a dashboard, a tab switch to a data-heavy view — the entire view tree must be laid out, scene-generated, and rendered in one frame. If this exceeds the frame budget (~16ms at 60Hz), the transition animation janks on the first frame.
+
+Phase 4's scene fragment caching helps for subsequent frames (the subtree is cached), but the *first* render of a new subtree is always a full traversal. Phase 19's frame budget management can repeat the previous frame to avoid jank, but that means the transition animation stalls for a frame — visually, the animation freezes and then jumps.
+
+The insight: during a transition animation (slide, fade, scale), the entering view is partially visible. Only the visible portion needs to be rendered. And within the visible portion, text and backgrounds are more important than shadows and blur.
+
+**Why it matters:** Every complex app has heavyweight views behind navigation transitions. The question is whether the compositor helps the framework spread the rendering cost across frames, or forces it to pay the full cost on frame 1.
+
+### Design
+
+#### 22.1 Viewport-Priority Ordering
+
+During scene generation for a newly-appeared subtree, assign priority based on viewport visibility:
+
+```rust
+enum ContentPriority {
+    /// Above the fold, fully visible. Render this frame.
+    Critical,
+    /// Partially visible (entering via animation). Render if budget allows.
+    Visible,
+    /// Below the fold or clipped by animation. Defer to next frame.
+    Deferred,
+}
+
+fn priority_for_view(
+    view_bounds: Rect,
+    viewport: Rect,
+    animation_clip: Option<Rect>,
+) -> ContentPriority {
+    let effective_viewport = animation_clip.unwrap_or(viewport);
+
+    if !view_bounds.intersects(&effective_viewport) {
+        ContentPriority::Deferred
+    } else if effective_viewport.contains(&view_bounds) {
+        ContentPriority::Critical
+    } else {
+        ContentPriority::Visible
+    }
+}
+```
+
+#### 22.2 Multi-Frame Content Spreading
+
+When a new subtree's total scene generation cost would exceed the frame budget (estimated from view count × average cost per view, calibrated from Phase 17's GPU timestamps):
+
+**Frame 1:** Render Critical and Visible priority views. Skip Deferred. The deferred views' regions are filled with the container's background color (visually correct for the animation mask — the user can't see these regions yet).
+
+**Frame 2:** Render previously-Deferred views that are now Visible (the animation has progressed, revealing more). Re-use Critical views from Phase 4's scene cache.
+
+**Frame 3:** All views rendered. Scene cache fully populated. Subsequent frames are steady-state.
+
+```rust
+struct ProgressiveRenderState {
+    pending_keys: Vec<Cow<'static, str>>,  // views deferred from previous frame
+    frame_index: u32,                       // frames since subtree appeared
+}
+
+impl ProgressiveRenderState {
+    fn should_render(&self, key: &str, priority: ContentPriority) -> bool {
+        match priority {
+            ContentPriority::Critical => true,
+            ContentPriority::Visible => true,
+            ContentPriority::Deferred => self.frame_index > 0,  // defer to next frame
+        }
+    }
+}
+```
+
+#### 22.3 Animation-Masked Deferred Rendering
+
+During a slide-in transition, the entering panel's visible area grows each frame. Use the animation's clip rect (from the transition's progress) as the effective viewport for prioritization:
+
+```
+Frame 1 (panel 20% visible):
+  ┌──────────────────────────────────────────┐
+  │  Main content (cached)                   │
+  │                                ┌─────────┤
+  │                                │ Panel   │ ← only 20% visible
+  │                                │ ■■■■■■■ │ ← render this region
+  │                                │ ░░░░░░░ │ ← defer (not visible yet)
+  │                                │ ░░░░░░░ │
+  │                                └─────────┤
+  └──────────────────────────────────────────┘
+
+Frame 3 (panel 60% visible):
+  ┌──────────────────────────────────────────┐
+  │  Main content (cached)     ┌─────────────┤
+  │                            │ Panel       │
+  │                            │ ■■■■■■■■■■■ │ ← cached from frame 1
+  │                            │ ■■■■■■■■■■■ │ ← newly rendered
+  │                            │ ■■■■■■■■■■■ │ ← newly rendered
+  │                            │ ░░░░░░░░░░░ │ ← still deferred
+  │                            └─────────────┤
+  └──────────────────────────────────────────┘
+```
+
+The deferred regions are never visible to the user — they're behind the animation clip. By the time the animation completes, all content is rendered.
+
+#### 22.4 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| 200-widget panel slide-in | Frame 1: ~8ms (full subtree), visible hitch | Frame 1: ~3ms (visible region only), smooth |
+| Tab switch to heavy view | Frame 1: ~12ms, animation stalls | Frame 1: ~4ms (above-fold), rest spreads over 2 frames |
+| Dialog open over dashboard | Frame 1: dialog + full dashboard re-render | Frame 1: dialog only (dashboard cached, Phase 4) |
+| Navigation with fade transition | Frame 1: both views rendered | Frame 1: old view cached + new view visible portion |
+
+#### 22.5 Implementation Steps
+
+1. **Add `ContentPriority` classification** to scene generation. Compute per-view based on viewport intersection.
+2. **Add `ProgressiveRenderState`** to ViewTree. Track deferred views across frames.
+3. **Add animation clip rect** to scene generation context. Transitions provide their current clip.
+4. **Defer low-priority views** — emit background-color placeholder quads instead of full subtree traversal.
+5. **Render deferred views on subsequent frames** — pull from `pending_keys`, generate scene fragments, insert into cache.
+6. **Benchmark:** Measure frame times for the first 3 frames of a 200-widget panel slide-in. Target: all frames < 16ms.
+
+---
+
+## Phase 23: Temporal Animation Smoothing
+
+**Problem:** SDF anti-aliasing is spatial — each frame independently computes edge alpha via `smoothstep()` over the SDF distance field. During animation, the edge of a moving element is anti-aliased from scratch each frame. On low-DPI displays (96 DPI, common on external monitors and Steam Deck's 800p panel), this produces visible shimmer: the edge's sub-pixel position oscillates between integer pixels, causing the anti-aliased fringe to flicker between adjacent pixels.
+
+This is most visible during spring convergence — the last 10–20 frames where the element is settling to its final position with decreasing sub-pixel oscillations. Each frame, the edge moves < 1px, but the AA fringe alternates between two pixel columns, creating a perceptible crawling artifact.
+
+Path renderers (Skia, Vello) experience this too but mitigate it through MSAA (hardware multi-sample anti-aliasing), which averages multiple sub-pixel samples. SDF renderers don't benefit from MSAA because the SDF distance is computed analytically — there's no geometric edge for the hardware to multi-sample.
+
+Game engines solve this with temporal anti-aliasing (TAA): blend the current frame's edge with previous frames using sub-pixel jitter. This effectively turns temporal samples into spatial samples, smoothing the shimmer.
+
+**Why it matters:** Sub-pixel animation quality separates "smooth" from "silky." This artifact is subtle but universally felt — users describe it as the animation looking "digital" or "mechanical" rather than fluid. It's especially noticeable on Steam Deck where the 800p display has large, visible pixels.
+
+### Design
+
+#### 23.1 Motion-Aware Edge Blending
+
+For elements with active spring animations, blend the current frame's SDF edge alpha with the previous frame's value at the same screen position. This requires knowing the previous frame's SDF distance at each pixel.
+
+**Lightweight approach (no history texture):** Instead of storing full-frame history, use the spring's velocity to compute a temporal blend factor:
+
+```wgsl
+// In the SDF fragment shader
+fn temporal_smooth_edge(
+    dist: f32,           // current frame's SDF distance
+    aa_width: f32,       // anti-aliasing band width
+    velocity_px: f32,    // element velocity in pixels/frame
+) -> f32 {
+    let base_alpha = smoothstep(aa_width, -aa_width, dist);
+
+    // Widen the AA band proportional to velocity
+    // At 0 velocity: standard AA (sharp)
+    // At sub-pixel velocity: widened AA (softer edge, no shimmer)
+    let temporal_width = aa_width + clamp(velocity_px * 0.5, 0.0, 2.0);
+    let smooth_alpha = smoothstep(temporal_width, -temporal_width, dist);
+
+    // Blend: use widened AA only for slow motion
+    // Fast motion (>2px/frame) uses standard AA (motion blur handles it perceptually)
+    let blend = 1.0 - smoothstep(0.0, 2.0, velocity_px);
+    return mix(base_alpha, smooth_alpha, blend);
+}
+```
+
+This approach widens the anti-aliasing transition band for slowly-moving edges. The wider band spans more pixels, preventing the binary flicker between two pixel columns. As velocity increases (>2px/frame), the band returns to normal — fast-moving edges don't shimmer because the motion itself provides temporal blending perceptually.
+
+#### 23.2 Velocity Propagation
+
+The fragment shader needs per-element velocity. This is already available from the spring system — `Spring::velocity()` returns px/sec. Convert to px/frame by dividing by the display refresh rate.
+
+Pass velocity through the instance data. Two options:
+
+1. **Reuse existing padding/fields:** If Phase 15's `CompactInstance` has spare bytes, add `velocity_px: f32` (4 bytes). Only set for animating elements; 0.0 for static elements (which skips the temporal path).
+
+2. **Per-element flag:** Add a `FLAG_ANIMATING` bit to material flags. When set, the fragment shader reads velocity from a per-element storage buffer entry. When clear, skip the temporal path entirely (no overhead for static content).
+
+```rust
+// During convert_quads(), for elements with active springs
+if spring.velocity().length() > 0.01 {
+    instance.flags |= FLAG_ANIMATING;
+    instance.velocity_px = spring.velocity().length() / display_hz;
+}
+```
+
+#### 23.3 History Texture Approach (Higher Quality, Higher Cost)
+
+For maximum quality, store the previous frame's SDF output in a texture and sample it:
+
+1. After rendering the SDF pass, copy the color attachment to a history texture.
+2. On the next frame, bind the history texture in the SDF shader.
+3. For each pixel, sample the history at the same screen position (no motion vectors needed for UI — elements move in simple translations).
+4. Blend: `output = mix(current, history, temporal_blend_factor)`.
+
+The `temporal_blend_factor` controls ghosting. For UI (where elements snap to final positions), a factor of 0.2–0.3 provides shimmer reduction without visible ghosting. The spring's convergence behavior guarantees the element reaches its target, so any ghosting is temporary.
+
+**Cost:** One texture copy per frame (~0.3ms at 1080p) + one texture sample per fragment. Only worth enabling on low-DPI displays where shimmer is visible.
+
+#### 23.4 Display DPI Gating
+
+Temporal smoothing is unnecessary on HiDPI displays (≥192 DPI / 2× scale). At HiDPI, sub-pixel movements span multiple physical pixels, so the AA fringe doesn't flicker — there are enough pixels to represent the transition smoothly.
+
+Gate the temporal path on display scale factor:
+
+```rust
+let temporal_smoothing = display_scale_factor < 1.5;
+// Pass as a uniform to the shader
+```
+
+This ensures zero overhead on Retina/HiDPI displays while improving quality on the displays that need it most (external monitors, Steam Deck).
+
+#### 23.5 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| Spring convergence, 96 DPI display | Visible edge shimmer for last ~15 frames | Smooth edge fade to final position |
+| Spring convergence, Retina display | No visible shimmer (sufficient pixel density) | No change (temporal path skipped) |
+| Fast animation (>2px/frame) | Standard AA (acceptable) | Standard AA (temporal path fades out) |
+| Static content | No overhead | No overhead (FLAG_ANIMATING clear) |
+| Sub-pixel text animation | Glyph edges flicker between pixels | Widened AA band smooths transition |
+
+#### 23.6 Implementation Steps
+
+1. **Add `velocity_px` or `FLAG_ANIMATING`** to instance data. Set during `convert_quads()` for elements with active springs.
+2. **Add `temporal_smooth_edge()`** to the SDF fragment shader. Gate on flag.
+3. **Add display scale uniform** — skip temporal path when scale ≥ 1.5.
+4. **Tune AA band widening** — profile on 96 DPI and 800p (Steam Deck) displays. Target: no visible shimmer during convergence, no visible softening at rest.
+5. **Optional: Add history texture path** for users who want maximum quality. Gate behind a quality preset (Ultra).
+6. **Benchmark:** Capture slow-convergence animation frames, measure per-pixel edge variance across frames before and after.
+
+---
+
 ## Risks and Mitigations
 
 | Risk | Likelihood | Mitigation |
@@ -1477,6 +2407,20 @@ Phase 11's persistent instance buffer benefits directly: smaller instances mean 
 | Tile cache memory (Phase 13) | High | 32 tiles × 256×256 × 4 bytes = 32MB VRAM. Use smaller tiles (128×128 = 8MB) or lazy allocation. Budget must be tunable |
 | Prediction miss rate (Phase 14) | Low | Wrong predictions cause unnecessary tile invalidation (renders that would have been skipped). No correctness risk — just wasted work |
 | Style table vertex fetch latency (Phase 15) | Low | One storage buffer fetch per vertex. Style table is tiny (<10KB); fits in L1 cache after first access. Profile on mobile/WebGPU |
+| Wake-from-idle GPU latency (Phase 16) | Medium | GPU may clock down during idle. First frame after idle could be slow. Mitigate with pre-emptive wake on `CursorEntered` before click/move. Profile wake penalty on target hardware |
+| WASM idle re-registration (Phase 16) | Low | Failing to re-register `requestAnimationFrame` after idle would freeze the app. Use redundant wake sources (input listener + signal watcher + timer fallback) |
+| Timestamp query unavailability (Phase 17) | Medium | Not all GPUs/drivers support `TIMESTAMP_QUERY`. Graceful fallback to CPU timing. Feature-gate to avoid query set allocation overhead |
+| Timestamp readback latency (Phase 17) | Low | Readback is one frame delayed. Use previous frame's GPU timing to estimate current frame's budget (Phase 19). Stable workloads make this estimate reliable |
+| Warmup increases startup time (Phase 18) | Medium | 50–200ms added to init. Run on background thread (native) or async (WASM). Show window after base pipeline is ready; other variants compile in parallel |
+| Quality reduction visible (Phase 19) | Low | Reduced quality only on frames that would have been janky anyway. Quality flickers are masked by the motion that caused the budget overrun. Log reductions for debugging |
+| Frame repetition visible (Phase 19) | Low | A repeated 16.7ms frame is less perceptible than a 28ms late frame. Only triggers when deadline is definitively missed (>80% budget consumed before GPU submission) |
+| Overscan memory pressure (Phase 20) | Medium | 3× overscan at high velocity triples RTT texture size. Cap maximum overscan at 3× viewport. Shrink to 0.5× when stationary. Monitor texture pool usage |
+| Scroll prediction miss (Phase 20) | Low | Direction reversal invalidates directional overscan. First frame of reversal uses wrong-side cache. Redistribute on first frame of new direction — 1 frame of slightly more work |
+| Mapped buffer unsafe code (Phase 21) | Medium | Direct pointer writes require unsafe. Use `write_buffer_with()` for safe path. Alternatively, encapsulate unsafe in a dedicated sub-crate with safe public API |
+| WebGPU mapping lifecycle (Phase 21) | Low | WebGPU buffers can't be persistently mapped. Fallback to `write_buffer()` is transparent. Abstraction layer hides platform difference |
+| Progressive render visual glitch (Phase 22) | Medium | Deferred views show background-color placeholder. If animation completes before deferred views render, a brief flash of placeholder is visible. Mitigate by always rendering 1 frame ahead of animation clip |
+| Temporal smoothing ghosting (Phase 23) | Low | Widened AA band could cause soft edges at rest if velocity doesn't reach exactly 0. Gate on `FLAG_ANIMATING` which is only set when `velocity > 0.01`. Spring snap-to-target ensures clean transition to static |
+| Temporal smoothing overhead (Phase 23) | Low | One `clamp` + one `smoothstep` + one `mix` per edge pixel on 96 DPI only. Zero overhead on HiDPI (path skipped). Zero overhead on static content (flag clear) |
 
 ---
 
