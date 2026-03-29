@@ -3945,26 +3945,14 @@ impl Compositor {
                     }
                     rendered_coalesced.insert(coalesced_idx);
 
-                    // Ensure surface is cleared before blit (it composites onto existing content)
-                    if !surface_cleared {
-                        let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Lumina Surface Clear"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: target,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: load_op,
-                                    store: wgpu::StoreOp::Store,
-                                },
-                                depth_slice: None,
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        surface_cleared = true;
-                    }
+                    // Alpha mask blits composite onto existing content — do NOT
+                    // pre-clear the surface here. The masked blit's blend mode
+                    // handles transparency correctly: masked-out regions remain
+                    // untouched (preserving whatever was already drawn or the
+                    // initial transparent state). Pre-clearing to the clear color
+                    // would fill corners with that color instead of transparency.
+                    let first_blit = !surface_cleared;
+                    surface_cleared = true;
 
                     let coalesced = &coalesced_masks[coalesced_idx];
 
@@ -4011,7 +3999,14 @@ impl Compositor {
                         rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
-                        // Draw each group's content with its own scissor rect
+                        // Draw each group's content with its own scissor rect.
+                        // Note: pool textures may be larger than mask dimensions
+                        // (power-of-2 rounding). When no clip_rect is set, we must
+                        // NOT scissor to mask_w x mask_h — the SDF shader maps NDC
+                        // to the full attachment, so the shape fills the entire texture.
+                        // Scissoring to mask dimensions would clip the shape.
+                        let tex_w = pool_target.width;
+                        let tex_h = pool_target.height;
                         for &content_gi in &coalesced.group_indices {
                             let content_gr = &group_ranges[content_gi];
 
@@ -4023,14 +4018,14 @@ impl Compositor {
                                 let sh = (h * scale).ceil() as u32;
 
                                 if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(
-                                    sx, sy, sw, sh, coalesced.mask_w, coalesced.mask_h,
+                                    sx, sy, sw, sh, tex_w, tex_h,
                                 ) {
                                     rtt_pass.set_scissor_rect(cx, cy, cw, ch);
                                 } else {
                                     continue; // Scissor fully clipped — skip this group's content
                                 }
                             } else {
-                                rtt_pass.set_scissor_rect(0, 0, coalesced.mask_w, coalesced.mask_h);
+                                rtt_pass.set_scissor_rect(0, 0, tex_w, tex_h);
                             }
 
                             crate::compositor::texture_batching::draw_textured_instances(
@@ -4098,7 +4093,7 @@ impl Compositor {
                             viewport_size: [width as f32, height as f32],
                             opacity: 1.0,
                             corner_radii: [0.0; 4],
-                            clear: false,
+                            clear: first_blit,
                         },
                     );
                 }
