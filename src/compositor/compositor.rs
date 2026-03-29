@@ -5731,7 +5731,11 @@ fn render_clipped_quad_groups_to_target(
     textures: Option<&crate::backend::textures::TextureManager>,
     filter: impl Fn(&ClippedGroupRange) -> bool,
 ) -> Result<(), CompositorError> {
-    let has_any = group_ranges.iter().any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
+    // Render both plain and alpha-mask groups. Alpha-mask groups are rendered
+    // with scissor-rect clipping only (no SDF masking) — the full alpha mask
+    // pipeline requires RTT+mask+blit cycles that aren't yet wired for
+    // content layer targets. Stencil groups are still skipped.
+    let has_any = group_ranges.iter().any(|g| filter(g) && !g.has_stencil);
     if !has_any {
         return Ok(());
     }
@@ -5754,7 +5758,7 @@ fn render_clipped_quad_groups_to_target(
     });
 
     for gr in group_ranges {
-        if !filter(gr) || gr.has_stencil || gr.has_alpha_mask {
+        if !filter(gr) || gr.has_stencil {
             continue;
         }
 
