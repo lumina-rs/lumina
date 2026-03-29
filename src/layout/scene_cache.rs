@@ -108,14 +108,17 @@ impl SceneCache {
         self.dirty_keys.insert(key);
     }
 
-    /// Marks a key dirty and propagates to all keyed ancestors.
+    /// Marks a key dirty, propagates to ancestors, and invalidates all descendants.
     ///
-    /// Used when scroll offsets change: the cached fragment has positions
-    /// baked in from the old scroll offset, so the key and all ancestors
-    /// whose cached output includes this subtree must be regenerated.
+    /// Used when scroll offsets change: cached fragments have positions and
+    /// clip rects baked in from the old scroll offset. The delta mechanism
+    /// shifts clip rects along with content, but clip rects come from the
+    /// fixed viewport — they must NOT move. Invalidating descendants forces
+    /// regeneration with correct clip rects from the current clip chain.
     pub(crate) fn invalidate_key(&mut self, key: &str) {
         if self.dirty_keys.insert(Cow::Owned(key.to_owned())) {
             self.propagate_dirty(key);
+            self.propagate_dirty_to_descendants(key);
         }
     }
 
@@ -163,6 +166,38 @@ impl SceneCache {
                 break; // Already dirty, ancestors already propagated
             }
             current = self.parent_key_map.get(&ancestor).cloned();
+        }
+    }
+
+    /// Marks all descendant keys dirty.
+    ///
+    /// Walks the parent_key_map to find every key whose ancestor chain
+    /// includes `ancestor_key` and marks it dirty. This ensures cached
+    /// fragments within scroll containers are regenerated with correct
+    /// clip rects rather than using delta-shifted stale clip rects.
+    fn propagate_dirty_to_descendants(&mut self, ancestor_key: &str) {
+        let parent_map = &self.parent_key_map;
+        let descendants: Vec<Cow<'static, str>> = parent_map
+            .keys()
+            .filter(|child_key| {
+                let mut current = parent_map
+                    .get(child_key.as_ref())
+                    .and_then(|p| p.as_ref().map(|p| p.as_ref()));
+                while let Some(parent) = current {
+                    if parent == ancestor_key {
+                        return true;
+                    }
+                    current = parent_map
+                        .get(parent)
+                        .and_then(|p| p.as_ref().map(|p| p.as_ref()));
+                }
+                false
+            })
+            .cloned()
+            .collect();
+
+        for desc in descendants {
+            self.dirty_keys.insert(desc);
         }
     }
 
