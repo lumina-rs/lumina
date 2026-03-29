@@ -463,33 +463,109 @@ use crate::text::{SdfAtlas, SdfGenerator};
 pub const DEFAULT_SOLID_REGION_CAPACITY: usize = 64;
 
 // ============================================================================
+// Delta upload support
+// ============================================================================
+
+/// Maximum gap (in instances) between two dirty ranges before they are coalesced
+/// into a single write. The overhead of an extra `queue.write_buffer` call (~0.5-1µs)
+/// exceeds the cost of uploading a few unchanged instances (~0.05µs per 52 bytes),
+/// so merging ranges with small gaps reduces total upload latency.
+const COALESCE_GAP_THRESHOLD: usize = 4;
+
+/// Statistics from a delta upload operation.
+///
+/// Tracks how much GPU bandwidth was actually used compared to the full buffer size.
+/// A static UI should show 0 `bytes_uploaded`; a single hover change should show
+/// only the bytes for the affected instances.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeltaUploadStats {
+    /// Total instances in the buffer this frame.
+    pub total_instances: u32,
+    /// Number of instances that changed since the previous frame.
+    pub dirty_instances: u32,
+    /// Bytes actually uploaded to the GPU this frame.
+    pub bytes_uploaded: u64,
+    /// Whether a full upload was required (e.g., instance count changed).
+    pub full_upload: bool,
+}
+
+/// Compares two equal-length instance slices and returns contiguous dirty ranges.
+///
+/// Each range is `(start_index, count)` where `start_index` is the first changed
+/// instance and `count` is the number of consecutive changed instances. Adjacent
+/// dirty ranges separated by a gap of [`COALESCE_GAP_THRESHOLD`] or fewer clean
+/// instances are merged into a single range to reduce `write_buffer` call overhead.
+fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> Vec<(usize, usize)> {
+    debug_assert_eq!(prev.len(), curr.len());
+    let len = prev.len();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+
+    while i < len {
+        if prev[i] != curr[i] {
+            let start = i;
+            i += 1;
+            while i < len && prev[i] != curr[i] {
+                i += 1;
+            }
+            ranges.push((start, i - start));
+        } else {
+            i += 1;
+        }
+    }
+
+    // Coalesce ranges with small gaps
+    if ranges.len() < 2 {
+        return ranges;
+    }
+    let mut coalesced: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    coalesced.push(ranges[0]);
+    for &(start, count) in &ranges[1..] {
+        let (prev_start, prev_count) = coalesced.last_mut().expect("coalesced is non-empty");
+        let prev_end = *prev_start + *prev_count;
+        if start - prev_end <= COALESCE_GAP_THRESHOLD {
+            *prev_count = start + count - *prev_start;
+        } else {
+            coalesced.push((start, count));
+        }
+    }
+    coalesced
+}
+
+// ============================================================================
 // InstanceBuffer - Owned GPU buffer for quad instances
 // ============================================================================
 
-/// GPU instance buffer with capacity tracking and clear ownership semantics.
+/// GPU instance buffer with capacity tracking, clear ownership semantics, and
+/// delta uploads.
 ///
 /// Each `InstanceBuffer` is owned by exactly one render stage, eliminating
 /// timing-dependent buffer overwrites that occur when multiple passes share
 /// a single buffer.
 ///
+/// # Delta Uploads (Phase 7)
+///
+/// Each buffer tracks its previous frame's data. On [`upload_delta`](Self::upload_delta),
+/// only changed byte ranges are written to the GPU:
+/// - **Static frame:** 0 bytes uploaded (skip entirely)
+/// - **Single hover:** ~52 bytes (1 CompactInstance)
+/// - **Structural change:** Full re-upload (same as [`upload`](Self::upload))
+///
 /// # Why Separate Buffers?
 ///
-/// In wgpu, `queue.write_buffer()` is immediate - the CPU writes data to the
+/// In wgpu, `queue.write_buffer()` is immediate — the CPU writes data to the
 /// buffer before the command encoder is submitted. If multiple render passes
 /// share a buffer and write to it at offset 0, later writes overwrite earlier
 /// data before the GPU reads it.
 ///
 /// With separate buffers, each pass owns its data exclusively:
-/// - `background_buffer` - Pass 1a/1b (scene rendering)
-/// - `foreground_buffer` - Pass 4 (overlay rendering)
+/// - `background_buffer` — Pass 1a/1b (scene rendering)
+/// - `foreground_buffer` — Pass 4 (overlay rendering)
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// // Upload quads to the buffer
 /// let count = buffer.upload(queue, &scaled_quads);
-///
-/// // In render pass - bind and draw
 /// render_pass.set_vertex_buffer(1, buffer.slice());
 /// render_pass.draw(0..6, 0..buffer.len() as u32);
 /// ```
@@ -499,6 +575,9 @@ pub struct InstanceBuffer {
     /// Number of instances currently in the buffer (set after upload)
     len: usize,
     label: &'static str,
+    /// Previous frame's compact instances for delta comparison.
+    /// When the current frame's data matches, GPU upload is skipped entirely.
+    previous: Vec<CompactInstance>,
 }
 
 impl InstanceBuffer {
@@ -522,6 +601,7 @@ impl InstanceBuffer {
             capacity,
             len: 0,
             label,
+            previous: Vec::new(),
         }
     }
 
@@ -570,13 +650,6 @@ impl InstanceBuffer {
         self.len
     }
 
-    /// Clears the buffer's instance count without deallocating.
-    ///
-    /// Call this at the start of a frame to reset state.
-    pub fn clear(&mut self) {
-        self.len = 0;
-    }
-
     /// Uploads a contiguous range of instances at a specific buffer offset.
     ///
     /// Used for delta uploads — writes only changed instances instead of the
@@ -600,6 +673,92 @@ impl InstanceBuffer {
         }
         let byte_offset = (start_index * std::mem::size_of::<CompactInstance>()) as u64;
         queue.write_buffer(&self.buffer, byte_offset, bytemuck::cast_slice(instances));
+    }
+
+    /// Uploads instances using delta comparison against the previous frame.
+    ///
+    /// Compares `instances` against the data from the last `upload_delta` call:
+    /// - **No changes:** Skips GPU upload entirely. Returns 0 bytes uploaded.
+    /// - **Localized changes:** Writes only the changed byte ranges via `upload_range`.
+    /// - **Structural change (count differs):** Falls back to full `upload`.
+    ///
+    /// After the upload, stores `instances` for the next frame's comparison.
+    ///
+    /// # Returns
+    ///
+    /// `(instance_count, stats)` on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns `BufferCapacityError` if `instances.len() > capacity`.
+    pub fn upload_delta(
+        &mut self,
+        queue: &wgpu::Queue,
+        instances: &[CompactInstance],
+    ) -> Result<(usize, DeltaUploadStats), BufferCapacityError> {
+        if instances.is_empty() {
+            self.previous.clear();
+            self.len = 0;
+            return Ok((0, DeltaUploadStats::default()));
+        }
+
+        if instances.len() > self.capacity {
+            return Err(BufferCapacityError {
+                buffer_label: self.label,
+                requested: instances.len(),
+                capacity: self.capacity,
+            });
+        }
+
+        let count = instances.len();
+        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
+
+        if count == self.previous.len() {
+            let dirty_ranges = compute_dirty_ranges(&self.previous, instances);
+
+            if dirty_ranges.is_empty() {
+                // Nothing changed — skip GPU upload entirely.
+                // `self.len` is already correct from the previous frame.
+                return Ok((count, DeltaUploadStats {
+                    total_instances: count as u32,
+                    dirty_instances: 0,
+                    bytes_uploaded: 0,
+                    full_upload: false,
+                }));
+            }
+
+            // Partial upload: write only dirty ranges
+            let mut dirty_count = 0u32;
+            let mut bytes = 0u64;
+            for &(start, range_count) in &dirty_ranges {
+                self.upload_range(queue, start, &instances[start..start + range_count]);
+                dirty_count += range_count as u32;
+                bytes += range_count as u64 * instance_size;
+            }
+
+            self.previous.clear();
+            self.previous.extend_from_slice(instances);
+
+            Ok((count, DeltaUploadStats {
+                total_instances: count as u32,
+                dirty_instances: dirty_count,
+                bytes_uploaded: bytes,
+                full_upload: false,
+            }))
+        } else {
+            // Structural change — full re-upload
+            self.previous.clear();
+            self.previous.extend_from_slice(instances);
+
+            let count = self.upload(queue, instances)?;
+
+            Ok((count, DeltaUploadStats {
+                total_instances: count as u32,
+                dirty_instances: count as u32,
+                bytes_uploaded: count as u64 * instance_size,
+                full_upload: true,
+            }))
+        }
     }
 
     /// Returns a reference to the underlying wgpu buffer.
@@ -1026,6 +1185,131 @@ mod tests {
         pool.reset();
         assert_eq!(pool.active.len(), 0);
         assert_eq!(pool.available.len(), 0);
+    }
+
+    // =========================================================================
+    // Delta upload / compute_dirty_ranges tests (Phase 7)
+    // =========================================================================
+
+    fn make_instance(x: f32, y: f32, z: f32) -> CompactInstance {
+        CompactInstance {
+            position: [x, y, z],
+            size: [100.0, 50.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            style_id: 0,
+        }
+    }
+
+    #[test]
+    fn dirty_ranges_empty_slices() {
+        let ranges = compute_dirty_ranges(&[], &[]);
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn dirty_ranges_identical_slices() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
+        let ranges = compute_dirty_ranges(&a, &a);
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn dirty_ranges_single_difference() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 5];
+        let mut b = a.clone();
+        b[2].position[0] = 999.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(2, 1)]);
+    }
+
+    #[test]
+    fn dirty_ranges_all_different() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 5];
+        let b = vec![make_instance(1.0, 1.0, 2.0); 5];
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(0, 5)]);
+    }
+
+    #[test]
+    fn dirty_ranges_scattered_changes() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
+        let mut b = a.clone();
+        b[2].position[0] = 1.0;
+        b[15].position[0] = 1.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(2, 1), (15, 1)]);
+    }
+
+    #[test]
+    fn dirty_ranges_coalesces_small_gaps() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
+        let mut b = a.clone();
+        b[3].position[0] = 1.0;
+        b[6].position[0] = 1.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        // Gap between index 3 (end=4) and index 6 (start=6) is 2, ≤ COALESCE_GAP_THRESHOLD (4)
+        assert_eq!(ranges, vec![(3, 4)]);
+    }
+
+    #[test]
+    fn dirty_ranges_does_not_coalesce_large_gaps() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
+        let mut b = a.clone();
+        b[1].position[0] = 1.0;
+        b[10].position[0] = 1.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(1, 1), (10, 1)]);
+    }
+
+    #[test]
+    fn dirty_ranges_consecutive_dirty() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
+        let mut b = a.clone();
+        b[3].position[0] = 1.0;
+        b[4].position[0] = 1.0;
+        b[5].position[0] = 1.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(3, 3)]);
+    }
+
+    #[test]
+    fn dirty_ranges_first_and_last() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
+        let mut b = a.clone();
+        b[0].position[0] = 1.0;
+        b[9].position[0] = 1.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(0, 1), (9, 1)]);
+    }
+
+    #[test]
+    fn delta_upload_stats_default_is_zero() {
+        let stats = DeltaUploadStats::default();
+        assert_eq!(stats.total_instances, 0);
+        assert_eq!(stats.dirty_instances, 0);
+        assert_eq!(stats.bytes_uploaded, 0);
+        assert!(!stats.full_upload);
+    }
+
+    #[test]
+    fn delta_upload_stats_single_change_calculation() {
+        let instances = vec![make_instance(0.0, 0.0, 1.0); 100];
+        let mut frame2 = instances.clone();
+        frame2[42].position[0] = 999.0;
+
+        let ranges = compute_dirty_ranges(&instances, &frame2);
+        assert_eq!(ranges, vec![(42, 1)]);
+
+        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
+        let mut dirty_count = 0u32;
+        let mut bytes = 0u64;
+        for &(_start, count) in &ranges {
+            dirty_count += count as u32;
+            bytes += count as u64 * instance_size;
+        }
+        assert_eq!(dirty_count, 1);
+        assert_eq!(bytes, 52); // CompactInstance is 52 bytes
     }
 
 }

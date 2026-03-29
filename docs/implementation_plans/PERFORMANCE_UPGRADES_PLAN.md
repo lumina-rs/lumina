@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 2, 3, 4, 5, 6, 8, 9, 11, and 15 complete. Phase 7 (parity) and 10, 12–14 (frontier) not started.
+> **Status:** Phases 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, and 15 complete. Phases 10, 12–14 (frontier) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor). The recent RTT scroll caching was a major win for scroll-heavy UIs. This plan addresses the remaining architectural gaps across layout, scene generation, GPU uploads, and render pipeline efficiency.
 
@@ -990,7 +990,7 @@ The compositor's `render_clipped_quad_groups` method now:
 
 ---
 
-## Phase 7: Damage-Gated Buffer Uploads
+## Phase 7: Damage-Gated Buffer Uploads ✅ (2026-03-29)
 
 **Problem:** The compositor re-uploads the entire quad buffer (`write_buffer()` at offset 0) every frame, even when nothing changed. For 500 views at 176 bytes per `QuadInstance`, that's ~88KB of unconditional PCIe bandwidth per frame. Text buffers have the same pattern — full re-upload regardless of changes.
 
