@@ -108,6 +108,17 @@ impl SceneCache {
         self.dirty_keys.insert(key);
     }
 
+    /// Marks a key dirty and propagates to all keyed ancestors.
+    ///
+    /// Used when scroll offsets change: the cached fragment has positions
+    /// baked in from the old scroll offset, so the key and all ancestors
+    /// whose cached output includes this subtree must be regenerated.
+    pub(crate) fn invalidate_key(&mut self, key: &str) {
+        if self.dirty_keys.insert(Cow::Owned(key.to_owned())) {
+            self.propagate_dirty(key);
+        }
+    }
+
     /// Returns the cached fragment for a key, if one exists.
     pub(super) fn get(&self, key: &str) -> Option<&CachedSceneFragment> {
         self.fragments.get(key)

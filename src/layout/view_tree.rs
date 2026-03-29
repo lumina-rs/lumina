@@ -1034,6 +1034,46 @@ impl ViewTree {
     // Scroll Offsets
     // ==========================================================================
 
+    /// Updates the scroll offset without invalidating the scene cache.
+    fn set_scroll_offset_raw(&mut self, view_id: ViewId, x: f32, y: f32) {
+        if x == 0.0 && y == 0.0 {
+            self.scroll_offsets.remove(&view_id);
+        } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
+            offset.advance(x, y);
+        } else {
+            self.scroll_offsets
+                .insert(view_id, InterpolatedOffset::new(x, y));
+        }
+    }
+
+    /// Updates the current scroll offset without invalidating the scene cache.
+    fn set_scroll_offset_current_raw(&mut self, view_id: ViewId, x: f32, y: f32) {
+        if x == 0.0 && y == 0.0 {
+            self.scroll_offsets.remove(&view_id);
+        } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
+            offset.current = (x, y);
+        } else {
+            self.scroll_offsets
+                .insert(view_id, InterpolatedOffset::new(x, y));
+        }
+    }
+
+    /// Invalidates the scene cache for the view with the given id.
+    ///
+    /// Performs a reverse lookup from ViewId → key. O(n) in the number of
+    /// keyed views, but called at most once per scroll offset update per frame.
+    fn invalidate_scene_cache_for_view(&mut self, view_id: ViewId) {
+        // Find the key for this ViewId (reverse lookup)
+        let key = self
+            .key_to_id
+            .iter()
+            .find(|&(_, &id)| id == view_id)
+            .map(|(k, _)| k.clone());
+        if let Some(key) = key {
+            self.scene_cache.invalidate_key(&key);
+        }
+    }
+
     /// Sets a scroll offset for a view that will be applied to its children at render time.
     ///
     /// This allows scroll containers to update their visual scroll position without
@@ -1053,14 +1093,8 @@ impl ViewTree {
     /// tree.set_scroll_offset(content_view_id, 0.0, -100.0);
     /// ```
     pub fn set_scroll_offset(&mut self, view_id: ViewId, x: f32, y: f32) {
-        if x == 0.0 && y == 0.0 {
-            self.scroll_offsets.remove(&view_id);
-        } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
-            offset.advance(x, y);
-        } else {
-            self.scroll_offsets
-                .insert(view_id, InterpolatedOffset::new(x, y));
-        }
+        self.set_scroll_offset_raw(view_id, x, y);
+        self.invalidate_scene_cache_for_view(view_id);
     }
 
     /// Sets a scroll offset by the view's stable key.
@@ -1079,7 +1113,11 @@ impl ViewTree {
     /// `true` if the key was found and offset was set, `false` otherwise.
     pub fn set_scroll_offset_by_key(&mut self, key: &str, x: f32, y: f32) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
-            self.set_scroll_offset(id, x, y);
+            self.set_scroll_offset_raw(id, x, y);
+            // Invalidate scene cache: the cached fragment has positions baked
+            // from the old scroll offset. Without this, the cache serves stale
+            // quads and clip rects that make scrolling appear to have no effect.
+            self.scene_cache.invalidate_key(key);
             true
         } else {
             false
@@ -1113,14 +1151,8 @@ impl ViewTree {
     /// // alpha≈0 renders near prev, alpha≈1 renders near current
     /// ```
     pub fn set_scroll_offset_current(&mut self, view_id: ViewId, x: f32, y: f32) {
-        if x == 0.0 && y == 0.0 {
-            self.scroll_offsets.remove(&view_id);
-        } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
-            offset.current = (x, y);
-        } else {
-            self.scroll_offsets
-                .insert(view_id, InterpolatedOffset::new(x, y));
-        }
+        self.set_scroll_offset_current_raw(view_id, x, y);
+        self.invalidate_scene_cache_for_view(view_id);
     }
 
     /// Updates only the `current` scroll offset by stable key.
@@ -1128,7 +1160,8 @@ impl ViewTree {
     /// See [`set_scroll_offset_current`] for usage details.
     pub fn set_scroll_offset_current_by_key(&mut self, key: &str, x: f32, y: f32) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
-            self.set_scroll_offset_current(id, x, y);
+            self.set_scroll_offset_current_raw(id, x, y);
+            self.scene_cache.invalidate_key(key);
             true
         } else {
             false
