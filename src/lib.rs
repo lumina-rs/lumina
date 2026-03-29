@@ -101,7 +101,9 @@ pub use api::{
 };
 
 // Backend re-exports - buffer types
-pub use backend::buffers::{QuadInstance, RenderLayer};
+pub use backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};
+// Backend re-exports - style buffer (Phase 15: style-indexed instancing)
+pub use backend::{StyleBuffer, StyleError};
 #[cfg(feature = "text")]
 pub use backend::buffers::{StyledTextInstance, TextInstance};
 

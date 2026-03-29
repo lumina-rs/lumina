@@ -75,6 +75,7 @@ impl Compositor {
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Only rebuild SDF bind group if any buffer was reallocated
+            // Note: style sync is deferred until after quad upload populates the style buffer
             if mat_sync.needs_bind_group_rebuild()
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
@@ -84,6 +85,7 @@ impl Compositor {
                     resources.materials.gpu_buffer(),
                     resources.gradients.gpu_buffer(),
                     resources.polygons.gpu_buffer(),
+                    resources.styles.gpu_buffer(),
                 );
             }
 
@@ -203,6 +205,7 @@ impl Compositor {
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Only rebuild bind group if any buffer was reallocated
+            // Note: style sync is deferred until after quad upload populates the style buffer
             if mat_sync.needs_bind_group_rebuild()
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
@@ -212,6 +215,7 @@ impl Compositor {
                     resources.materials.gpu_buffer(),
                     resources.gradients.gpu_buffer(),
                     resources.polygons.gpu_buffer(),
+                    resources.styles.gpu_buffer(),
                 );
             }
         }
@@ -573,10 +577,27 @@ impl Compositor {
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     queue,
                     &mut resources.background_buffer,
+                    &mut resources.styles,
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
                 ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            }
+
+            // Sync styles to GPU after quad upload populated them
+            {
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+                }
             }
 
             // =========================================================================
@@ -585,6 +606,8 @@ impl Compositor {
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
+            self.state.text_instance_cache.advance_frame();
+            self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
             let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
@@ -620,58 +643,68 @@ impl Compositor {
                 }
             }
 
-            // Normalize z_index values and upload ALL text instances ONCE
-            // Use full z range to support negative z-indices
+            // Normalize z_index values and upload text instances.
+            // Skip upload entirely when all text instances are cache hits with zero delta
+            // and buffer lengths are unchanged from the previous frame.
             let min_z = render_data.min_z;
             let max_z = render_data.max_z;
+            let current_text_lens = (
+                self.state.scaled_text_buffer.len(),
+                self.state.scaled_styled_text_buffer.len(),
+                self.state.scaled_vibrant_text_buffer.len(),
+            );
+            let text_upload_needed = self.state.text_upload_needed
+                || current_text_lens != self.state.prev_text_buffer_lens;
+            self.state.prev_text_buffer_lens = current_text_lens;
 
-            if !self.state.scaled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+            if text_upload_needed {
+                if !self.state.scaled_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+
+                    queue.write_buffer(
+                        text_instance_buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]),
+                    );
                 }
 
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+                if !self.state.scaled_styled_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_styled_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
 
-                queue.write_buffer(
-                    text_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]),
-                );
-            }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
 
-            if !self.state.scaled_styled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    queue.write_buffer(
+                        styled_text_instance_buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]),
+                    );
                 }
 
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
+                if !self.state.scaled_vibrant_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_vibrant_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
 
-                queue.write_buffer(
-                    styled_text_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]),
-                );
-            }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
 
-            // Upload vibrant text instances
-            if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    queue.write_buffer(
+                        vibrant_instance_buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]),
+                    );
                 }
-
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-
-                queue.write_buffer(
-                    vibrant_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]),
-                );
             }
 
             // =========================================================================
@@ -679,6 +712,17 @@ impl Compositor {
             // =========================================================================
 
             // Convert batch ranges to executor format
+            {
+                let cache_stats = self.state.text_instance_cache.frame_stats();
+                tracing::debug!(
+                    cache_hits = cache_stats.hits,
+                    cache_misses = cache_stats.misses,
+                    cache_entries = cache_stats.entries,
+                    upload_skipped = !text_upload_needed,
+                    "text instance cache frame summary"
+                );
+            }
+
             let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
             // Build occlusion tracker from sorted quads
@@ -871,16 +915,35 @@ impl Compositor {
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     queue,
                     &mut resources.background_buffer,
+                    &mut resources.styles,
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
                 ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
+            // Sync styles to GPU after quad upload populated them
+            {
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+                }
+            }
+
             // PRE-PASS: Accumulate ALL text glyph instances using shared helpers
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
+            self.state.text_instance_cache.advance_frame();
+            self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
             let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
@@ -916,38 +979,59 @@ impl Compositor {
                 }
             }
 
-            // Normalize z_index values and upload ALL text instances ONCE
+            // Normalize z_index values and upload text instances (skip if unchanged)
             let min_z = render_data.min_z;
             let max_z = render_data.max_z;
+            let current_text_lens = (
+                self.state.scaled_text_buffer.len(),
+                self.state.scaled_styled_text_buffer.len(),
+                self.state.scaled_vibrant_text_buffer.len(),
+            );
+            let text_upload_needed = self.state.text_upload_needed
+                || current_text_lens != self.state.prev_text_buffer_lens;
+            self.state.prev_text_buffer_lens = current_text_lens;
 
-            if !self.state.scaled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+            if text_upload_needed {
+                if !self.state.scaled_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+                    queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]));
                 }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
-                queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]));
+
+                if !self.state.scaled_styled_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_styled_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let styled_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
+                    queue.write_buffer(styled_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]));
+                }
+
+                if !self.state.scaled_vibrant_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_vibrant_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
+                    queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
+                }
             }
 
-            if !self.state.scaled_styled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let styled_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
-                queue.write_buffer(styled_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]));
-            }
-
-            if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-                queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
+            {
+                let cache_stats = self.state.text_instance_cache.frame_stats();
+                tracing::debug!(
+                    cache_hits = cache_stats.hits,
+                    cache_misses = cache_stats.misses,
+                    cache_entries = cache_stats.entries,
+                    upload_skipped = !text_upload_needed,
+                    "text instance cache frame summary"
+                );
             }
 
             let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
@@ -1151,6 +1235,8 @@ impl Compositor {
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
+            self.state.text_instance_cache.advance_frame();
+            self.state.text_upload_needed = false;
 
             let scale = self.state.scale_factor;
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
@@ -1186,41 +1272,62 @@ impl Compositor {
                 }
             }
 
-            // Normalize z_index values for all text
+            // Normalize z_index values and upload text instances (skip if unchanged)
             let min_z = render_data.min_z;
             let max_z = render_data.max_z;
+            let current_text_lens = (
+                self.state.scaled_text_buffer.len(),
+                self.state.scaled_styled_text_buffer.len(),
+                self.state.scaled_vibrant_text_buffer.len(),
+            );
+            let text_upload_needed = self.state.text_upload_needed
+                || current_text_lens != self.state.prev_text_buffer_lens;
+            self.state.prev_text_buffer_lens = current_text_lens;
 
-            if !self.state.scaled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+            if text_upload_needed {
+                if !self.state.scaled_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+                    queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]));
                 }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
-                queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]));
-            }
 
-            if !self.state.scaled_styled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                if !self.state.scaled_styled_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_styled_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
+                    queue.write_buffer(styled_text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]));
                 }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
-                queue.write_buffer(styled_text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]));
-            }
 
-            if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                if !self.state.scaled_vibrant_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_vibrant_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
+                    queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]));
                 }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-                queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]));
             }
 
             // Convert to executor text_ranges format
+            {
+                let cache_stats = self.state.text_instance_cache.frame_stats();
+                tracing::debug!(
+                    cache_hits = cache_stats.hits,
+                    cache_misses = cache_stats.misses,
+                    cache_entries = cache_stats.entries,
+                    upload_skipped = !text_upload_needed,
+                    "text instance cache frame summary"
+                );
+            }
+
             let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
             (render_data, text_ranges)
@@ -1244,10 +1351,27 @@ impl Compositor {
             self.state.scale_and_upload_to_buffer_with_z_range(
                 queue,
                 &mut resources.background_buffer,
+                &mut resources.styles,
                 &render_data.sorted_quads,
                 Some(render_data.min_z),
                 Some(render_data.max_z),
             ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+        }
+
+        // Sync styles to GPU after quad upload populated them
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let style_sync = resources.styles.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            if style_sync.needs_bind_group_rebuild() {
+                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                    device,
+                    resources.materials.gpu_buffer(),
+                    resources.gradients.gpu_buffer(),
+                    resources.polygons.gpu_buffer(),
+                    resources.styles.gpu_buffer(),
+                );
+            }
         }
 
         // =========================================================================
@@ -1463,6 +1587,7 @@ impl Compositor {
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     queue,
                     &mut resources.background_buffer,
+                    &mut resources.styles,
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
@@ -1486,14 +1611,32 @@ impl Compositor {
 
             {
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads)
+                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &mut resources.styles, &solid_quads)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            }
+
+            // Sync styles to GPU after quad upload populated them
+            {
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+                }
             }
 
             // Accumulate text using shared helpers
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
+            self.state.text_instance_cache.advance_frame();
+            self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
             let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
@@ -1529,38 +1672,59 @@ impl Compositor {
                 }
             }
 
-            // Normalize z_index values and upload ALL text instances
+            // Normalize z_index values and upload text instances (skip if unchanged)
             let min_z = render_data.min_z;
             let max_z = render_data.max_z;
+            let current_text_lens = (
+                self.state.scaled_text_buffer.len(),
+                self.state.scaled_styled_text_buffer.len(),
+                self.state.scaled_vibrant_text_buffer.len(),
+            );
+            let text_upload_needed = self.state.text_upload_needed
+                || current_text_lens != self.state.prev_text_buffer_lens;
+            self.state.prev_text_buffer_lens = current_text_lens;
 
-            if !self.state.scaled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+            if text_upload_needed {
+                if !self.state.scaled_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+                    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]));
                 }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
-                queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]));
+
+                if !self.state.scaled_styled_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_styled_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
+                    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]));
+                }
+
+                if !self.state.scaled_vibrant_text_buffer.is_empty() {
+                    for inst in &mut self.state.scaled_vibrant_text_buffer {
+                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                    }
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
+                    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
+                }
             }
 
-            if !self.state.scaled_styled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
-                queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]));
-            }
-
-            if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                }
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                let total = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-                queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
+            {
+                let cache_stats = self.state.text_instance_cache.frame_stats();
+                tracing::debug!(
+                    cache_hits = cache_stats.hits,
+                    cache_misses = cache_stats.misses,
+                    cache_entries = cache_stats.entries,
+                    upload_skipped = !text_upload_needed,
+                    "text instance cache frame summary"
+                );
             }
 
             let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);

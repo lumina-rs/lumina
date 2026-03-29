@@ -3,6 +3,12 @@
 //! These functions accumulate text instances into state buffers for later rendering.
 //! They are separated from the render paths because they're shared across multiple
 //! render implementations (simple, backdrop, feedback).
+//!
+//! # Text Instance Caching (Phase 5)
+//!
+//! A content-hash-keyed cache stores the `Vec<TextInstance>` / `Vec<StyledTextInstance>`
+//! output from `prepare_buffer`. On cache hit, cached instances are reused with a
+//! position delta applied, completely skipping the glyph iteration and atlas lookup path.
 
 use std::collections::HashMap;
 
@@ -10,12 +16,14 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::render::TextBatchRange;
 use crate::compositor::resources::CompositorResources;
 use crate::compositor::state::{CompositorState, QueuedText};
+#[cfg(feature = "text")]
+use crate::text::instance_cache::{CachedInstances, ContentHashParams, compute_content_hash};
 
 /// Accumulates text instances (plain or styled) into state buffers.
 ///
-/// This function prepares text glyphs and adds them to either `scaled_text_buffer`
-/// (for plain text) or `scaled_styled_text_buffer` (for styled text) based on
-/// whether a style is specified.
+/// Checks the text instance cache before calling `prepare_buffer`. On cache hit,
+/// cached instances are reused with position delta applied. On miss, instances are
+/// generated normally and stored in the cache for future frames.
 #[cfg(feature = "text")]
 pub(crate) fn accumulate_text_instances(
     state: &mut CompositorState,
@@ -33,6 +41,68 @@ pub(crate) fn accumulate_text_instances(
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
 
+    let scale_factor = text_renderer.scale_factor();
+    let atlas_gen = glyph_atlas.generation();
+    let content_hash = compute_content_hash(&ContentHashParams {
+        content: &text.content,
+        font_size: text.font_size,
+        line_height: text.line_height,
+        max_width: text.max_width,
+        color: text.color.into(),
+        font_family: text.font_family.as_deref(),
+        font_weight: text.font_weight,
+        font_style: text.font_style,
+        font_features: text.font_features.as_ref(),
+        letter_spacing: text.letter_spacing,
+        overflow: text.overflow,
+        scale_factor,
+        style: text.style.as_ref(),
+    });
+
+    let z = text.z_index;
+    let ts = text.text_scale;
+    let has_ts = (ts - 1.0).abs() >= 0.001;
+    let origin = text.position;
+
+    // Check cache — clone data to release borrow before extending buffers
+    let cached = state
+        .text_instance_cache
+        .get(content_hash, atlas_gen)
+        .map(|(instances, base_pos)| (instances.clone(), base_pos));
+
+    if let Some((cached_instances, base_pos)) = cached {
+        let delta = [
+            text.position[0] - base_pos[0],
+            text.position[1] - base_pos[1],
+        ];
+        let has_delta = delta[0].abs() > f32::EPSILON || delta[1].abs() > f32::EPSILON;
+        let params = TextTransformParams {
+            delta: if has_delta { Some(delta) } else { None },
+            z_index: z,
+            text_scale: ts,
+            has_text_scale: has_ts,
+            origin,
+            compositor_scale: scale,
+        };
+
+        match cached_instances {
+            CachedInstances::Plain(instances) => {
+                append_plain_instances(&mut state.scaled_text_buffer, &instances, &params);
+            }
+            CachedInstances::Styled(instances) => {
+                append_styled_instances(&mut state.scaled_styled_text_buffer, &instances, &params);
+            }
+        }
+
+        if has_delta {
+            state.text_upload_needed = true;
+        }
+        return Ok(());
+    }
+
+    // Cache miss — generate instances via prepare_buffer
+    state.text_upload_needed = true;
+
     let needs_ellipsize = matches!(
         text.overflow,
         crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
@@ -63,36 +133,35 @@ pub(crate) fn accumulate_text_instances(
             text.font_features.as_ref(),
         )
     } else {
-        text_renderer.create_buffer_family_weight_style(&text.content, text.font_size, text.line_height, text.font_family.as_deref(), text.font_weight, text.font_style, text.font_features.as_ref())
+        text_renderer.create_buffer_family_weight_style(
+            &text.content,
+            text.font_size,
+            text.line_height,
+            text.font_family.as_deref(),
+            text.font_weight,
+            text.font_style,
+            text.font_features.as_ref(),
+        )
     };
-
-    let z = text.z_index;
-    let ts = text.text_scale;
-    let has_ts = (ts - 1.0).abs() >= 0.001;
-    let origin = text.position;
 
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
         let instances =
             text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, text.position, style);
-        if (scale - 1.0).abs() >= 0.001 {
-            state
-                .scaled_styled_text_buffer
-                .extend(instances.iter().map(|i| {
-                    let base = if has_ts { super::text::scale_styled_glyph(i, ts, origin) } else { *i };
-                    let mut scaled = base.scaled(scale);
-                    scaled.z_index[0] = z;
-                    scaled
-                }));
-        } else {
-            state
-                .scaled_styled_text_buffer
-                .extend(instances.into_iter().map(|mut i| {
-                    if has_ts { i = super::text::scale_styled_glyph(&i, ts, origin); }
-                    i.z_index[0] = z;
-                    i
-                }));
-        }
+
+        // Cache the raw instances
+        state.text_instance_cache.insert(
+            content_hash,
+            CachedInstances::Styled(instances.clone()),
+            text.position,
+            atlas_gen,
+        );
+
+        let params = TextTransformParams {
+            delta: None, z_index: z, text_scale: ts, has_text_scale: has_ts,
+            origin, compositor_scale: scale,
+        };
+        append_styled_instances(&mut state.scaled_styled_text_buffer, &instances, &params);
     } else {
         let instances = text_renderer.prepare_buffer_spaced(
             &buffer,
@@ -102,22 +171,20 @@ pub(crate) fn accumulate_text_instances(
             text.color.into(),
             text.letter_spacing,
         );
-        if (scale - 1.0).abs() >= 0.001 {
-            state.scaled_text_buffer.extend(instances.iter().map(|i| {
-                let base = if has_ts { super::text::scale_plain_glyph(i, ts, origin) } else { *i };
-                let mut scaled = base.scaled(scale);
-                scaled.z_index[0] = z;
-                scaled
-            }));
-        } else {
-            state
-                .scaled_text_buffer
-                .extend(instances.into_iter().map(|mut i| {
-                    if has_ts { i = super::text::scale_plain_glyph(&i, ts, origin); }
-                    i.z_index[0] = z;
-                    i
-                }));
-        }
+
+        // Cache the raw instances
+        state.text_instance_cache.insert(
+            content_hash,
+            CachedInstances::Plain(instances.clone()),
+            text.position,
+            atlas_gen,
+        );
+
+        let params = TextTransformParams {
+            delta: None, z_index: z, text_scale: ts, has_text_scale: has_ts,
+            origin, compositor_scale: scale,
+        };
+        append_plain_instances(&mut state.scaled_text_buffer, &instances, &params);
     }
 
     Ok(())
@@ -126,8 +193,7 @@ pub(crate) fn accumulate_text_instances(
 /// Accumulates vibrant text instances into the vibrant text buffer.
 ///
 /// Vibrant text is rendered with a special shader that samples the background
-/// for vibrancy effects. This function prepares those instances separately
-/// from regular text.
+/// for vibrancy effects. Uses the same text instance cache as plain text.
 #[cfg(feature = "text")]
 pub(crate) fn accumulate_vibrant_text_instances(
     state: &mut CompositorState,
@@ -145,6 +211,60 @@ pub(crate) fn accumulate_vibrant_text_instances(
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
 
+    let scale_factor = text_renderer.scale_factor();
+    let atlas_gen = glyph_atlas.generation();
+    let content_hash = compute_content_hash(&ContentHashParams {
+        content: &text.content,
+        font_size: text.font_size,
+        line_height: text.line_height,
+        max_width: text.max_width,
+        color: text.color.into(),
+        font_family: text.font_family.as_deref(),
+        font_weight: text.font_weight,
+        font_style: text.font_style,
+        font_features: text.font_features.as_ref(),
+        letter_spacing: text.letter_spacing,
+        overflow: text.overflow,
+        scale_factor,
+        style: text.style.as_ref(),
+    });
+
+    let z = text.z_index;
+    let ts = text.text_scale;
+    let has_ts = (ts - 1.0).abs() >= 0.001;
+    let origin = text.position;
+
+    // Check cache
+    let cached = state
+        .text_instance_cache
+        .get(content_hash, atlas_gen)
+        .map(|(instances, base_pos)| (instances.clone(), base_pos));
+
+    if let Some((cached_instances, base_pos)) = cached {
+        let delta = [
+            text.position[0] - base_pos[0],
+            text.position[1] - base_pos[1],
+        ];
+        let has_delta = delta[0].abs() > f32::EPSILON || delta[1].abs() > f32::EPSILON;
+
+        if let CachedInstances::Plain(instances) = cached_instances {
+            let params = TextTransformParams {
+                delta: if has_delta { Some(delta) } else { None },
+                z_index: z, text_scale: ts, has_text_scale: has_ts,
+                origin, compositor_scale: scale,
+            };
+            append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
+        }
+
+        if has_delta {
+            state.text_upload_needed = true;
+        }
+        return Ok(());
+    }
+
+    // Cache miss
+    state.text_upload_needed = true;
+
     let needs_ellipsize = matches!(
         text.overflow,
         crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
@@ -175,7 +295,15 @@ pub(crate) fn accumulate_vibrant_text_instances(
             text.font_features.as_ref(),
         )
     } else {
-        text_renderer.create_buffer_family_weight_style(&text.content, text.font_size, text.line_height, text.font_family.as_deref(), text.font_weight, text.font_style, text.font_features.as_ref())
+        text_renderer.create_buffer_family_weight_style(
+            &text.content,
+            text.font_size,
+            text.line_height,
+            text.font_family.as_deref(),
+            text.font_weight,
+            text.font_style,
+            text.font_features.as_ref(),
+        )
     };
 
     let instances = text_renderer.prepare_buffer_spaced(
@@ -187,30 +315,84 @@ pub(crate) fn accumulate_vibrant_text_instances(
         text.letter_spacing,
     );
 
-    let z = text.z_index;
-    let ts = text.text_scale;
-    let has_ts = (ts - 1.0).abs() >= 0.001;
-    let origin = text.position;
-    if (scale - 1.0).abs() >= 0.001 {
-        state
-            .scaled_vibrant_text_buffer
-            .extend(instances.iter().map(|i| {
-                let base = if has_ts { super::text::scale_plain_glyph(i, ts, origin) } else { *i };
-                let mut scaled = base.scaled(scale);
-                scaled.z_index[0] = z;
-                scaled
-            }));
-    } else {
-        state
-            .scaled_vibrant_text_buffer
-            .extend(instances.into_iter().map(|mut i| {
-                if has_ts { i = super::text::scale_plain_glyph(&i, ts, origin); }
-                i.z_index[0] = z;
-                i
-            }));
-    }
+    // Cache the raw instances
+    state.text_instance_cache.insert(
+        content_hash,
+        CachedInstances::Plain(instances.clone()),
+        text.position,
+        atlas_gen,
+    );
+
+    let params = TextTransformParams {
+        delta: None, z_index: z, text_scale: ts, has_text_scale: has_ts,
+        origin, compositor_scale: scale,
+    };
+    append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
 
     Ok(())
+}
+
+/// Transform parameters applied to cached text instances.
+#[cfg(feature = "text")]
+struct TextTransformParams {
+    delta: Option<[f32; 2]>,
+    z_index: f32,
+    text_scale: f32,
+    has_text_scale: bool,
+    origin: [f32; 2],
+    compositor_scale: f32,
+}
+
+/// Appends plain text instances to a buffer with optional position delta,
+/// text scale, and compositor scale applied.
+#[cfg(feature = "text")]
+fn append_plain_instances(
+    buffer: &mut Vec<crate::backend::buffers::TextInstance>,
+    instances: &[crate::backend::buffers::TextInstance],
+    params: &TextTransformParams,
+) {
+    let needs_scale = (params.compositor_scale - 1.0).abs() >= 0.001;
+    buffer.extend(instances.iter().map(|inst| {
+        let mut i = *inst;
+        if let Some(d) = params.delta {
+            i.position[0] += d[0];
+            i.position[1] += d[1];
+        }
+        if params.has_text_scale {
+            i = super::text::scale_plain_glyph(&i, params.text_scale, params.origin);
+        }
+        if needs_scale {
+            i = i.scaled(params.compositor_scale);
+        }
+        i.z_index[0] = params.z_index;
+        i
+    }));
+}
+
+/// Appends styled text instances to a buffer with optional position delta,
+/// text scale, and compositor scale applied.
+#[cfg(feature = "text")]
+fn append_styled_instances(
+    buffer: &mut Vec<crate::backend::buffers::StyledTextInstance>,
+    instances: &[crate::backend::buffers::StyledTextInstance],
+    params: &TextTransformParams,
+) {
+    let needs_scale = (params.compositor_scale - 1.0).abs() >= 0.001;
+    buffer.extend(instances.iter().map(|inst| {
+        let mut i = *inst;
+        if let Some(d) = params.delta {
+            i.position[0] += d[0];
+            i.position[1] += d[1];
+        }
+        if params.has_text_scale {
+            i = super::text::scale_styled_glyph(&i, params.text_scale, params.origin);
+        }
+        if needs_scale {
+            i = i.scaled(params.compositor_scale);
+        }
+        i.z_index[0] = params.z_index;
+        i
+    }));
 }
 
 /// Converts old-style batch ranges to the unified TextBatchRange format.

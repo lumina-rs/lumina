@@ -467,12 +467,15 @@ impl Compositor {
             let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            // Create combined materials + gradients + polygons bind group
+            let styles = crate::backend::style_buffer::StyleBuffer::new(&device);
+
+            // Create combined materials + gradients + polygons + styles bind group
             let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
                 &device,
                 materials.gpu_buffer(),
                 gradients.gpu_buffer(),
                 polygons.gpu_buffer(),
+                styles.gpu_buffer(),
             );
 
             Some(CompositorResources {
@@ -486,6 +489,7 @@ impl Compositor {
                 materials,
                 gradients,
                 polygons,
+                styles,
                 materials_gradients_bind_group,
                 sdf_stencil_write: None,
                 sdf_stencil_test: None,
@@ -596,12 +600,15 @@ impl Compositor {
             let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            // Create combined materials + gradients + polygons bind group
+            let styles = crate::backend::style_buffer::StyleBuffer::new(device);
+
+            // Create combined materials + gradients + polygons + styles bind group
             let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
                 device,
                 materials.gpu_buffer(),
                 gradients.gpu_buffer(),
                 polygons.gpu_buffer(),
+                styles.gpu_buffer(),
             );
 
             self.resources = Some(CompositorResources {
@@ -615,6 +622,7 @@ impl Compositor {
                 materials,
                 gradients,
                 polygons,
+                styles,
                 materials_gradients_bind_group,
                 sdf_stencil_write: None,
                 sdf_stencil_test: None,
@@ -871,12 +879,15 @@ impl Compositor {
         let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        // Create combined materials + gradients + polygons bind group
+        let styles = crate::backend::style_buffer::StyleBuffer::new(&device);
+
+        // Create combined materials + gradients + polygons + styles bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
             &device,
             materials.gpu_buffer(),
             gradients.gpu_buffer(),
             polygons.gpu_buffer(),
+            styles.gpu_buffer(),
         );
 
         let resources = CompositorResources {
@@ -890,6 +901,7 @@ impl Compositor {
             materials,
             gradients,
             polygons,
+            styles,
             materials_gradients_bind_group,
             sdf_stencil_write: None,
             sdf_stencil_test: None,
@@ -1093,6 +1105,15 @@ impl Compositor {
         self.state.physical_size
     }
 
+    /// Returns statistics from the most recent delta upload.
+    ///
+    /// Delta uploads (Phase 11) compare each frame's instance buffer against the
+    /// previous frame and upload only changed byte ranges. Use this to monitor
+    /// GPU bandwidth savings — a static UI should show 0 `bytes_uploaded`.
+    pub fn delta_upload_stats(&self) -> crate::compositor::state::DeltaUploadStats {
+        self.state.delta_tracker.stats
+    }
+
     /// Converts physical coordinates to logical coordinates.
     ///
     /// Use this for mouse/touch events, which are typically reported in
@@ -1164,12 +1185,15 @@ impl Compositor {
         let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        // Create combined materials + gradients + polygons bind group
+        let styles = crate::backend::style_buffer::StyleBuffer::new(device);
+
+        // Create combined materials + gradients + polygons + styles bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
             device,
             materials.gpu_buffer(),
             gradients.gpu_buffer(),
             polygons.gpu_buffer(),
+            styles.gpu_buffer(),
         );
 
         self.resources = Some(CompositorResources {
@@ -1183,6 +1207,7 @@ impl Compositor {
             materials,
             gradients,
             polygons,
+            styles,
             materials_gradients_bind_group,
             sdf_stencil_write: None,
             sdf_stencil_test: None,
@@ -1705,6 +1730,7 @@ impl Compositor {
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
                 // Only rebuild bind group if any buffer was reallocated
+                // Note: style sync is deferred until after quad upload populates the style buffer
                 if mat_sync.needs_bind_group_rebuild()
                     || grad_sync.needs_bind_group_rebuild()
                     || poly_sync.needs_bind_group_rebuild()
@@ -1714,6 +1740,7 @@ impl Compositor {
                         resources.materials.gpu_buffer(),
                         resources.gradients.gpu_buffer(),
                         resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
                     );
                 }
 
@@ -1777,10 +1804,29 @@ impl Compositor {
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     &queue,
                     &mut resources.background_buffer,
+                    &mut resources.styles,
                     &render_data.sorted_quads,
                     Some(render_data.min_z),
                     Some(render_data.max_z),
                 ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            }
+
+            // Sync styles to GPU after quad upload populated them
+            {
+                let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+                let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        &device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+                }
             }
 
             // =========================================================================
@@ -2872,6 +2918,7 @@ impl Compositor {
         }
 
         // Sync materials, gradients, and polygons to GPU (registered during convert_quads)
+        // Note: style sync is deferred until after quad upload populates the style buffer
         {
             let device = self.state.stored_device.as_ref().ok_or(CompositorError::NotInitialized)?;
             let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -2892,6 +2939,7 @@ impl Compositor {
                             resources.materials.gpu_buffer(),
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
                         );
                 }
 
@@ -2933,7 +2981,6 @@ impl Compositor {
             }
         }
 
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
         let queue = &queue_arc;
 
@@ -3012,17 +3059,47 @@ impl Compositor {
             });
         }
 
-        // Single upload of all instance data
-        if !self.state.scaled_quad_buffer.is_empty() {
-            trace_quad_upload(&self.state.scaled_quad_buffer, group_ranges.len() as u32, "background");
-            queue.write_buffer(
-                resources.background_buffer.raw_buffer(),
-                0,
-                bytemuck::cast_slice(&self.state.scaled_quad_buffer),
-            );
+        // Convert QuadInstances to CompactInstances + populate style buffer
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.compact_instance_buffer.clear();
+            self.state.compact_instance_buffer.extend(self.state.scaled_quad_buffer.iter().map(|q| {
+                let style = crate::backend::buffers::InstanceStyle::from_quad(q);
+                let style_id = resources.styles.add_or_get(style);
+                crate::backend::buffers::CompactInstance::from_quad(q, style_id)
+            }));
+        }
+
+        // Upload compact instances and sync styles to GPU
+        {
+            let device = self.state.stored_device.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            if !self.state.compact_instance_buffer.is_empty() {
+                trace_quad_upload(&self.state.scaled_quad_buffer, group_ranges.len() as u32, "background");
+                queue.write_buffer(
+                    resources.background_buffer.raw_buffer(),
+                    0,
+                    bytemuck::cast_slice(&self.state.compact_instance_buffer),
+                );
+            }
+
+            // Sync styles to GPU after quad upload populated them
+            let style_sync = resources.styles.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            if style_sync.needs_bind_group_rebuild() {
+                resources.materials_gradients_bind_group =
+                    resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+            }
         }
 
         // Prepare frame uniforms
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             time,
@@ -3660,35 +3737,56 @@ impl Compositor {
                 });
             }
 
-            // Sync materials/polygons
+            // Sync materials/polygons (style sync deferred until after compact conversion)
             if !coalesced_masks.is_empty() {
                 if let Some(resources) = self.resources.as_mut() {
                     let _ = resources.materials.sync(&device, &queue);
                     let _ = resources.gradients.sync(&device, &queue);
                     let poly_sync = resources.polygons.sync(&device, &queue);
-                    if let Ok(sync) = &poly_sync {
-                        if sync.needs_bind_group_rebuild() {
-                            resources.materials_gradients_bind_group =
-                                resources.sdf_pipeline.create_materials_gradients_bind_group(
-                                    &device,
-                                    resources.materials.gpu_buffer(),
-                                    resources.gradients.gpu_buffer(),
-                                    resources.polygons.gpu_buffer(),
-                                );
-                        }
+                    if poly_sync.as_ref().map_or(false, |s| s.needs_bind_group_rebuild()) {
+                        resources.materials_gradients_bind_group =
+                            resources.sdf_pipeline.create_materials_gradients_bind_group(
+                                &device,
+                                resources.materials.gpu_buffer(),
+                                resources.gradients.gpu_buffer(),
+                                resources.polygons.gpu_buffer(),
+                                resources.styles.gpu_buffer(),
+                            );
                     }
                 }
             }
 
-            // Upload mask instances
+            // Convert mask QuadInstances to CompactInstances and upload
             if !all_mask_instances.is_empty() {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let compact_masks: Vec<crate::backend::buffers::CompactInstance> = all_mask_instances.iter().map(|q| {
+                    let style = crate::backend::buffers::InstanceStyle::from_quad(q);
+                    let style_id = resources.styles.add_or_get(style);
+                    crate::backend::buffers::CompactInstance::from_quad(q, style_id)
+                }).collect();
                 trace_quad_upload(&all_mask_instances, 1, "foreground");
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 queue.write_buffer(
                     resources.foreground_buffer.raw_buffer(),
                     0,
-                    bytemuck::cast_slice(&all_mask_instances),
+                    bytemuck::cast_slice(&compact_masks),
                 );
+
+                // Sync styles after mask conversion populated them
+                let device_ref = self.state.stored_device.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(device_ref, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group =
+                        resources.sdf_pipeline.create_materials_gradients_bind_group(
+                            device_ref,
+                            resources.materials.gpu_buffer(),
+                            resources.gradients.gpu_buffer(),
+                            resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
+                        );
+                }
             }
         }
 
@@ -3847,26 +3945,14 @@ impl Compositor {
                     }
                     rendered_coalesced.insert(coalesced_idx);
 
-                    // Ensure surface is cleared before blit (it composites onto existing content)
-                    if !surface_cleared {
-                        let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Lumina Surface Clear"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: target,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: load_op,
-                                    store: wgpu::StoreOp::Store,
-                                },
-                                depth_slice: None,
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        surface_cleared = true;
-                    }
+                    // Alpha mask blits composite onto existing content — do NOT
+                    // pre-clear the surface here. The masked blit's blend mode
+                    // handles transparency correctly: masked-out regions remain
+                    // untouched (preserving whatever was already drawn or the
+                    // initial transparent state). Pre-clearing to the clear color
+                    // would fill corners with that color instead of transparency.
+                    let first_blit = !surface_cleared;
+                    surface_cleared = true;
 
                     let coalesced = &coalesced_masks[coalesced_idx];
 
@@ -3913,7 +3999,14 @@ impl Compositor {
                         rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
-                        // Draw each group's content with its own scissor rect
+                        // Draw each group's content with its own scissor rect.
+                        // Note: pool textures may be larger than mask dimensions
+                        // (power-of-2 rounding). When no clip_rect is set, we must
+                        // NOT scissor to mask_w x mask_h — the SDF shader maps NDC
+                        // to the full attachment, so the shape fills the entire texture.
+                        // Scissoring to mask dimensions would clip the shape.
+                        let tex_w = pool_target.width;
+                        let tex_h = pool_target.height;
                         for &content_gi in &coalesced.group_indices {
                             let content_gr = &group_ranges[content_gi];
 
@@ -3925,14 +4018,14 @@ impl Compositor {
                                 let sh = (h * scale).ceil() as u32;
 
                                 if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(
-                                    sx, sy, sw, sh, coalesced.mask_w, coalesced.mask_h,
+                                    sx, sy, sw, sh, tex_w, tex_h,
                                 ) {
                                     rtt_pass.set_scissor_rect(cx, cy, cw, ch);
                                 } else {
                                     continue; // Scissor fully clipped — skip this group's content
                                 }
                             } else {
-                                rtt_pass.set_scissor_rect(0, 0, coalesced.mask_w, coalesced.mask_h);
+                                rtt_pass.set_scissor_rect(0, 0, tex_w, tex_h);
                             }
 
                             crate::compositor::texture_batching::draw_textured_instances(
@@ -4000,7 +4093,7 @@ impl Compositor {
                             viewport_size: [width as f32, height as f32],
                             opacity: 1.0,
                             corner_radii: [0.0; 4],
-                            clear: false,
+                            clear: first_blit,
                         },
                     );
                 }

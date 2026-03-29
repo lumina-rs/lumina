@@ -222,6 +222,7 @@ impl SceneCache {
 
     /// Returns true if the cache is empty.
     #[cfg(test)]
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.fragments.is_empty()
     }

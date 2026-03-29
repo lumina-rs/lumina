@@ -1,0 +1,580 @@
+//! Text instance caching for GPU text rendering.
+//!
+//! Caches `Vec<TextInstance>` and `Vec<StyledTextInstance>` output from
+//! `prepare_buffer_spaced()` / `prepare_buffer_styled()`, keyed by a content
+//! hash of the text and its styling parameters. On cache hit, cached instances
+//! are reused with a position delta applied, skipping the expensive glyph
+//! iteration and atlas lookup path entirely.
+//!
+//! # Atlas Invalidation
+//!
+//! Cached instances store UV coordinates into the glyph atlas. When the atlas
+//! grows or evicts shelves, these UVs become stale. Each cache entry records
+//! the atlas generation at creation time; mismatches trigger regeneration.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use crate::backend::buffers::{StyledTextInstance, TextInstance};
+
+/// Maximum number of entries before LRU eviction kicks in.
+const MAX_ENTRIES: usize = 512;
+
+/// Number of frames after which an unaccessed entry is eligible for eviction.
+const STALE_FRAME_THRESHOLD: u64 = 120;
+
+/// Cached text instances — either plain or styled.
+#[derive(Debug, Clone)]
+pub(crate) enum CachedInstances {
+    /// Plain text glyphs (no outline/shadow effects).
+    Plain(Vec<TextInstance>),
+    /// Styled text glyphs with outline and/or shadow effects.
+    Styled(Vec<StyledTextInstance>),
+}
+
+/// A single cache entry storing generated text instances.
+#[derive(Debug, Clone)]
+struct TextInstanceCacheEntry {
+    /// The generated glyph instances.
+    instances: CachedInstances,
+    /// Position at which instances were generated (for delta computation).
+    base_position: [f32; 2],
+    /// Atlas generation when instances were created.
+    atlas_generation: u64,
+    /// Last frame this entry was accessed.
+    last_access_frame: u64,
+}
+
+/// Per-frame cache statistics.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TextInstanceCacheStats {
+    /// Cache hits this frame.
+    pub hits: u64,
+    /// Cache misses this frame.
+    pub misses: u64,
+    /// Total entries in the cache.
+    pub entries: usize,
+}
+
+/// Cache for text instance generation results.
+///
+/// Keyed by content hash (a hash of all fields that affect the generated
+/// `TextInstance` values — text content, font parameters, color, etc.).
+/// Position is excluded from the hash and handled via delta adjustment.
+#[derive(Debug)]
+pub(crate) struct TextInstanceCache {
+    entries: HashMap<u64, TextInstanceCacheEntry>,
+    current_frame: u64,
+    frame_hits: u64,
+    frame_misses: u64,
+}
+
+impl TextInstanceCache {
+    /// Creates a new empty cache.
+    pub fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            current_frame: 0,
+            frame_hits: 0,
+            frame_misses: 0,
+        }
+    }
+
+    /// Advances to the next frame. Resets per-frame stats and evicts stale entries.
+    pub fn advance_frame(&mut self) {
+        self.current_frame += 1;
+        self.frame_hits = 0;
+        self.frame_misses = 0;
+        self.evict_stale();
+    }
+
+    /// Looks up cached instances by content hash.
+    ///
+    /// Returns `None` if:
+    /// - No entry exists for this hash
+    /// - The atlas generation doesn't match (UVs are stale)
+    pub fn get(
+        &mut self,
+        content_hash: u64,
+        atlas_generation: u64,
+    ) -> Option<(&CachedInstances, [f32; 2])> {
+        // Check atlas generation first to decide hit vs stale
+        let atlas_matches = self
+            .entries
+            .get(&content_hash)
+            .is_some_and(|e| e.atlas_generation == atlas_generation);
+
+        if !atlas_matches {
+            // Remove stale entry if it exists (atlas generation mismatch) or no entry
+            if self.entries.remove(&content_hash).is_some() {
+                // Was stale — count as miss
+            }
+            self.frame_misses += 1;
+            return None;
+        }
+
+        // Atlas matches — update LRU and return
+        let current_frame = self.current_frame;
+        if let Some(entry) = self.entries.get_mut(&content_hash) {
+            entry.last_access_frame = current_frame;
+            self.frame_hits += 1;
+            Some((&entry.instances, entry.base_position))
+        } else {
+            self.frame_misses += 1;
+            None
+        }
+    }
+
+    /// Inserts generated instances into the cache.
+    pub fn insert(
+        &mut self,
+        content_hash: u64,
+        instances: CachedInstances,
+        base_position: [f32; 2],
+        atlas_generation: u64,
+    ) {
+        self.entries.insert(
+            content_hash,
+            TextInstanceCacheEntry {
+                instances,
+                base_position,
+                atlas_generation,
+                last_access_frame: self.current_frame,
+            },
+        );
+
+        // Evict if over capacity
+        if self.entries.len() > MAX_ENTRIES {
+            self.evict_lru();
+        }
+    }
+
+    /// Returns per-frame statistics.
+    pub fn frame_stats(&self) -> TextInstanceCacheStats {
+        TextInstanceCacheStats {
+            hits: self.frame_hits,
+            misses: self.frame_misses,
+            entries: self.entries.len(),
+        }
+    }
+
+    /// Evicts entries not accessed within the stale threshold.
+    fn evict_stale(&mut self) {
+        if self.current_frame < STALE_FRAME_THRESHOLD {
+            return;
+        }
+        let cutoff = self.current_frame - STALE_FRAME_THRESHOLD;
+        self.entries.retain(|_, entry| entry.last_access_frame >= cutoff);
+    }
+
+    /// Evicts the least-recently-used entry to bring the cache under capacity.
+    fn evict_lru(&mut self) {
+        if let Some((&oldest_key, _)) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_access_frame)
+        {
+            self.entries.remove(&oldest_key);
+        }
+    }
+
+    /// Clears all cached entries.
+    #[allow(dead_code)]
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// Parameters for computing a text instance content hash.
+///
+/// Contains all fields that affect the generated `TextInstance` values.
+/// Excludes position (handled via delta), z_index and text_scale (applied post-generation),
+/// clip_bounds (used for scissor, not instance data), and vibrant config (rendering-only).
+pub(crate) struct ContentHashParams<'a> {
+    pub content: &'a str,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub max_width: Option<f32>,
+    pub color: [f32; 4],
+    pub font_family: Option<&'a str>,
+    pub font_weight: Option<u16>,
+    pub font_style: Option<crate::api::FontStyle>,
+    pub font_features: Option<&'a crate::api::FontFeatures>,
+    pub letter_spacing: f32,
+    pub overflow: crate::api::TextOverflow,
+    pub scale_factor: f32,
+    pub style: Option<&'a crate::text::TextStyle>,
+}
+
+/// Computes a content hash from all fields that affect generated text instances.
+pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
+    let ContentHashParams {
+        content,
+        font_size,
+        line_height,
+        max_width,
+        color,
+        font_family,
+        font_weight,
+        font_style,
+        font_features,
+        letter_spacing,
+        overflow,
+        scale_factor,
+        style,
+    } = params;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+
+    content.hash(&mut hasher);
+    font_size.to_bits().hash(&mut hasher);
+    line_height.to_bits().hash(&mut hasher);
+    max_width.map(|w| w.to_bits()).hash(&mut hasher);
+    scale_factor.to_bits().hash(&mut hasher);
+
+    // Color as bits
+    for c in color {
+        c.to_bits().hash(&mut hasher);
+    }
+
+    // Font selection
+    font_family.hash(&mut hasher);
+    font_weight.hash(&mut hasher);
+    font_style.map(|s| s as u8).hash(&mut hasher);
+
+    // Font features — hash the debug representation as a stable proxy.
+    // FontFeatures doesn't implement Hash, but its content determines glyph selection.
+    if let Some(features) = font_features {
+        format!("{features:?}").hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+    }
+
+    letter_spacing.to_bits().hash(&mut hasher);
+    std::mem::discriminant(overflow).hash(&mut hasher);
+
+    // Styled text parameters
+    if let Some(s) = style {
+        1u8.hash(&mut hasher);
+        for c in &s.fill {
+            c.to_bits().hash(&mut hasher);
+        }
+        for c in &s.outline_color {
+            c.to_bits().hash(&mut hasher);
+        }
+        s.outline_width.to_bits().hash(&mut hasher);
+        for c in &s.shadow_color {
+            c.to_bits().hash(&mut hasher);
+        }
+        for o in &s.shadow_offset {
+            o.to_bits().hash(&mut hasher);
+        }
+        s.shadow_blur.to_bits().hash(&mut hasher);
+        s.letter_spacing.to_bits().hash(&mut hasher);
+        // Transform affects glyph positions
+        s.transform.skew.to_bits().hash(&mut hasher);
+        s.transform.rotation.to_bits().hash(&mut hasher);
+        s.transform.scale.0.to_bits().hash(&mut hasher);
+        s.transform.scale.1.to_bits().hash(&mut hasher);
+        s.transform.origin.0.to_bits().hash(&mut hasher);
+        s.transform.origin.1.to_bits().hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+    }
+
+    hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{FontStyle, TextOverflow};
+    use crate::backend::buffers::TextInstance;
+
+    fn make_test_instance(x: f32, y: f32) -> TextInstance {
+        TextInstance {
+            position: [x, y],
+            size: [10.0, 12.0],
+            uv: [0.1, 0.2, 0.3, 0.4],
+            color: [1.0, 1.0, 1.0, 1.0],
+            transform: [0.0, 0.0, 1.0, 1.0],
+            origin: [0.0; 4],
+            z_index: [0.0; 4],
+        }
+    }
+
+    fn base_params() -> ContentHashParams<'static> {
+        ContentHashParams {
+            content: "Hello",
+            font_size: 16.0,
+            line_height: 24.0,
+            max_width: None,
+            color: [1.0, 1.0, 1.0, 1.0],
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            overflow: TextOverflow::Clip,
+            scale_factor: 1.0,
+            style: None,
+        }
+    }
+
+    fn base_hash() -> u64 {
+        compute_content_hash(&base_params())
+    }
+
+    // =========================================================================
+    // Content Hash Tests
+    // =========================================================================
+
+    #[test]
+    fn content_hash_deterministic() {
+        let h1 = base_hash();
+        let h2 = base_hash();
+        assert_eq!(h1, h2, "Same inputs must produce same hash");
+    }
+
+    #[test]
+    fn content_hash_text_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { content: "World", ..base_params() });
+        assert_ne!(h1, h2, "Different text must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_font_size_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { font_size: 20.0, ..base_params() });
+        assert_ne!(h1, h2, "Different font_size must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_color_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { color: [1.0, 0.0, 0.0, 1.0], ..base_params() });
+        assert_ne!(h1, h2, "Different color must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_font_family_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { font_family: Some("Roboto"), ..base_params() });
+        assert_ne!(h1, h2, "Different font_family must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_font_weight_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { font_weight: Some(700), ..base_params() });
+        assert_ne!(h1, h2, "Different font_weight must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_font_style_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { font_style: Some(FontStyle::Italic), ..base_params() });
+        assert_ne!(h1, h2, "Different font_style must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_letter_spacing_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { letter_spacing: 2.0, ..base_params() });
+        assert_ne!(h1, h2, "Different letter_spacing must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_overflow_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { overflow: TextOverflow::Ellipsis, ..base_params() });
+        assert_ne!(h1, h2, "Different overflow must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_max_width_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { max_width: Some(200.0), ..base_params() });
+        assert_ne!(h1, h2, "Different max_width must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_scale_factor_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { scale_factor: 2.0, ..base_params() });
+        assert_ne!(h1, h2, "Different scale_factor must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_style_change() {
+        let h1 = base_hash();
+        let style = crate::text::TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 2.0);
+        let h2 = compute_content_hash(&ContentHashParams { style: Some(&style), ..base_params() });
+        assert_ne!(h1, h2, "Styled vs unstyled must produce different hash");
+    }
+
+    #[test]
+    fn content_hash_line_height_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams { line_height: 30.0, ..base_params() });
+        assert_ne!(h1, h2, "Different line_height must produce different hash");
+    }
+
+    // =========================================================================
+    // Cache Get/Insert Tests
+    // =========================================================================
+
+    #[test]
+    fn cache_hit_returns_instances() {
+        let mut cache = TextInstanceCache::new();
+        let instances = vec![make_test_instance(100.0, 200.0)];
+        let hash = 42;
+        let atlas_gen = 0;
+
+        cache.insert(hash, CachedInstances::Plain(instances.clone()), [100.0, 200.0], atlas_gen);
+
+        let result = cache.get(hash, atlas_gen);
+        assert!(result.is_some());
+        let (cached, base_pos) = result.unwrap();
+        assert_eq!(base_pos, [100.0, 200.0]);
+        match cached {
+            CachedInstances::Plain(insts) => assert_eq!(insts.len(), 1),
+            CachedInstances::Styled(_) => panic!("Expected plain instances"),
+        }
+    }
+
+    #[test]
+    fn cache_miss_returns_none() {
+        let mut cache = TextInstanceCache::new();
+        assert!(cache.get(42, 0).is_none());
+    }
+
+    #[test]
+    fn cache_atlas_invalidation() {
+        let mut cache = TextInstanceCache::new();
+        let instances = vec![make_test_instance(0.0, 0.0)];
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0);
+
+        // Same atlas generation → hit
+        assert!(cache.get(42, 0).is_some());
+        // Different atlas generation → miss (and entry removed)
+        assert!(cache.get(42, 1).is_none());
+        // Entry was removed, so another lookup also misses
+        assert!(cache.get(42, 0).is_none());
+    }
+
+    #[test]
+    fn cache_position_delta() {
+        let mut cache = TextInstanceCache::new();
+        let instances = vec![
+            make_test_instance(110.0, 205.0),
+            make_test_instance(120.0, 205.0),
+        ];
+        cache.insert(42, CachedInstances::Plain(instances), [100.0, 200.0], 0);
+
+        let (cached, base_pos) = cache.get(42, 0).unwrap();
+        let new_pos = [150.0, 300.0];
+        let delta = [new_pos[0] - base_pos[0], new_pos[1] - base_pos[1]];
+
+        match cached {
+            CachedInstances::Plain(insts) => {
+                let adjusted: Vec<_> = insts.iter().map(|inst| {
+                    let mut out = *inst;
+                    out.position[0] += delta[0];
+                    out.position[1] += delta[1];
+                    out
+                }).collect();
+                // Original was at (110, 205), delta is (50, 100)
+                assert!((adjusted[0].position[0] - 160.0).abs() < f32::EPSILON);
+                assert!((adjusted[0].position[1] - 305.0).abs() < f32::EPSILON);
+                assert!((adjusted[1].position[0] - 170.0).abs() < f32::EPSILON);
+                assert!((adjusted[1].position[1] - 305.0).abs() < f32::EPSILON);
+            }
+            CachedInstances::Styled(_) => panic!("Expected plain instances"),
+        }
+    }
+
+    #[test]
+    fn cache_lru_eviction() {
+        let mut cache = TextInstanceCache::new();
+        let instances = vec![make_test_instance(0.0, 0.0)];
+
+        // Fill beyond capacity
+        for i in 0..=MAX_ENTRIES as u64 {
+            cache.insert(i, CachedInstances::Plain(instances.clone()), [0.0, 0.0], 0);
+        }
+
+        // Should have evicted the oldest
+        assert!(cache.entries.len() <= MAX_ENTRIES);
+    }
+
+    #[test]
+    fn cache_stale_eviction() {
+        let mut cache = TextInstanceCache::new();
+        let instances = vec![make_test_instance(0.0, 0.0)];
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0);
+
+        // Advance past stale threshold
+        for _ in 0..STALE_FRAME_THRESHOLD + 1 {
+            cache.advance_frame();
+        }
+
+        // Entry should have been evicted
+        assert!(cache.get(42, 0).is_none());
+    }
+
+    #[test]
+    fn cache_frame_stats() {
+        let mut cache = TextInstanceCache::new();
+        let instances = vec![make_test_instance(0.0, 0.0)];
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0);
+
+        cache.advance_frame();
+        cache.get(42, 0); // hit
+        cache.get(99, 0); // miss
+
+        let stats = cache.frame_stats();
+        assert_eq!(stats.hits, 1);
+        assert_eq!(stats.misses, 1);
+        assert_eq!(stats.entries, 1);
+    }
+
+    #[test]
+    fn cache_clear() {
+        let mut cache = TextInstanceCache::new();
+        let instances = vec![make_test_instance(0.0, 0.0)];
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0);
+        assert_eq!(cache.entries.len(), 1);
+
+        cache.clear();
+        assert_eq!(cache.entries.len(), 0);
+        assert!(cache.get(42, 0).is_none());
+    }
+
+    #[test]
+    fn cache_styled_instances() {
+        let mut cache = TextInstanceCache::new();
+        let instance = StyledTextInstance {
+            position: [10.0, 20.0],
+            size: [8.0, 12.0],
+            uv: [0.0; 4],
+            color: [1.0; 4],
+            transform: [0.0, 0.0, 1.0, 1.0],
+            origin: [0.0; 4],
+            outline_color: [0.0, 0.0, 0.0, 1.0],
+            outline_params: [2.0, 0.0, 0.0, 0.0],
+            shadow_color: [0.0; 4],
+            shadow_params: [0.0; 4],
+            glyph_uv_bounds: [0.0; 4],
+            z_index: [0.0; 4],
+        };
+        cache.insert(42, CachedInstances::Styled(vec![instance]), [0.0, 0.0], 0);
+
+        let result = cache.get(42, 0);
+        assert!(result.is_some());
+        match result.unwrap().0 {
+            CachedInstances::Plain(_) => panic!("Expected styled instances"),
+            CachedInstances::Styled(insts) => assert_eq!(insts.len(), 1),
+        }
+    }
+}

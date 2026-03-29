@@ -202,6 +202,8 @@ pub struct SdfAtlas {
     needs_growth: bool,
     /// Number of times the atlas has grown
     growth_events: u32,
+    /// Generation counter — increments on any UV-invalidating event (growth, eviction).
+    generation: u64,
     /// Current frame number (set by begin_frame)
     current_frame: u64,
     /// Number of shelf eviction events
@@ -244,6 +246,7 @@ impl SdfAtlas {
             warned_80_percent: false,
             needs_growth: false,
             growth_events: 0,
+            generation: 0,
             current_frame: 0,
             eviction_events: 0,
             shelves_evicted_total: 0,
@@ -467,6 +470,7 @@ impl SdfAtlas {
         self.texture_view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.size = new_size;
         self.growth_events += 1;
+        self.generation += 1;
         self.warned_80_percent = false;
     }
 
@@ -522,6 +526,7 @@ impl SdfAtlas {
         self.merge_empty_shelves();
 
         self.eviction_events += 1;
+        self.generation += 1;
         self.shelves_evicted_total += 1;
         self.glyphs_evicted_total += glyphs_removed;
 
@@ -677,6 +682,7 @@ impl SdfAtlas {
         self.pixels_used = 0;
         self.warned_80_percent = false;
         self.needs_growth = false;
+        self.generation += 1;
         // Note: current_frame, eviction totals, and growth_events are NOT reset
     }
 
@@ -727,6 +733,7 @@ impl SdfAtlas {
             fill_percentage: self.fill_percentage(),
             growth_events: self.growth_events,
             eviction_events: self.eviction_events,
+            generation: self.generation,
             shelves_evicted_total: self.shelves_evicted_total,
             glyphs_evicted_total: self.glyphs_evicted_total,
         }

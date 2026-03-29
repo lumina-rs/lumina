@@ -4599,7 +4599,7 @@ mod keyed_reuse_proptests {
             let make_view = |ids: &[u64]| {
                 View::new()
                     .style(Style::new().width(800.0).height(600.0).column())
-                    .for_each(ids, |&id| id, |&id| {
+                    .for_each(ids, |&id| id, |&_id| {
                         View::new().style(Style::new().width(100.0).height(30.0))
                     })
             };

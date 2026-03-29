@@ -259,7 +259,6 @@ impl App {
 
         // Phase 2: Prepare text instances using queue_arc and text_resources_mut
         let main_text_instances = {
-            let device = renderer.device_arc();
             let queue = renderer.queue_arc();
             let (text_renderer, glyph_atlas) =
                 renderer.compositor_mut().text_resources_mut().unwrap();

@@ -1618,7 +1618,7 @@ mod tests {
         use super::*;
         use crate::backend::buffers::QuadInstance;
         use crate::compositor::Compositor;
-        use crate::layout::Rect;
+
 
         fn make_quad(x: f32, y: f32, w: f32, h: f32, z: f32) -> QuadInstance {
             QuadInstance {

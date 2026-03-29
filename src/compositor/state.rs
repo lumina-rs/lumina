@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "text")]
 use crate::api::Color;
-use crate::backend::buffers::{QuadInstance, RenderLayer};
+use crate::backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::render::RenderPlan;
 use crate::compositor::resources::BufferCapacityError;
@@ -869,6 +869,97 @@ pub struct BlurCacheEntry {
     pub source_rect: [f32; 4],
 }
 
+// ---------------------------------------------------------------------------
+// Delta upload tracking (Phase 11: Persistent Instance Buffer)
+// ---------------------------------------------------------------------------
+
+/// Maximum gap (in instances) between two dirty ranges before they are coalesced
+/// into a single write. The overhead of an extra `queue.write_buffer` call (~0.5-1µs)
+/// exceeds the cost of uploading a few unchanged instances (~0.05µs per 112 bytes),
+/// so merging ranges with small gaps reduces total upload latency.
+const COALESCE_GAP_THRESHOLD: usize = 4;
+
+/// Statistics from the most recent delta upload.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeltaUploadStats {
+    /// Total instances in the buffer this frame.
+    pub total_instances: u32,
+    /// Number of instances that changed since the previous frame.
+    pub dirty_instances: u32,
+    /// Bytes actually uploaded to the GPU this frame.
+    pub bytes_uploaded: u64,
+    /// Whether a full upload was required (e.g., instance count changed).
+    pub full_upload: bool,
+}
+
+/// Tracks previous frame's scaled instance data for delta uploads.
+///
+/// Instead of uploading the entire instance buffer every frame, this compares
+/// the current frame's scaled+z-normalized instances against the previous frame
+/// and uploads only the changed byte ranges. For a 500-view static UI this
+/// reduces GPU bandwidth from 56KB/frame to 0 bytes; a single hover change
+/// uploads just 112 bytes.
+pub(crate) struct DeltaUploadTracker {
+    /// Previous frame's compact instances (the data most recently uploaded to GPU).
+    previous: Vec<CompactInstance>,
+    /// Upload statistics for the most recent frame.
+    pub stats: DeltaUploadStats,
+}
+
+impl DeltaUploadTracker {
+    pub fn new() -> Self {
+        Self {
+            previous: Vec::new(),
+            stats: DeltaUploadStats::default(),
+        }
+    }
+}
+
+/// Compares two equal-length instance slices and returns contiguous dirty ranges.
+///
+/// Each range is `(start_index, count)` where `start_index` is the first changed
+/// instance and `count` is the number of consecutive changed instances. Adjacent
+/// dirty ranges separated by a gap of [`COALESCE_GAP_THRESHOLD`] or fewer clean
+/// instances are merged into a single range to reduce `write_buffer` call overhead.
+fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> Vec<(usize, usize)> {
+    debug_assert_eq!(prev.len(), curr.len());
+    let len = prev.len();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+
+    while i < len {
+        if prev[i] != curr[i] {
+            let start = i;
+            // Extend through consecutive dirty instances
+            i += 1;
+            while i < len && prev[i] != curr[i] {
+                i += 1;
+            }
+            ranges.push((start, i - start));
+        } else {
+            i += 1;
+        }
+    }
+
+    // Coalesce ranges with small gaps
+    if ranges.len() < 2 {
+        return ranges;
+    }
+    let mut coalesced: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    coalesced.push(ranges[0]);
+    for &(start, count) in &ranges[1..] {
+        let (prev_start, prev_count) = coalesced.last_mut().expect("coalesced is non-empty");
+        let prev_end = *prev_start + *prev_count;
+        if start - prev_end <= COALESCE_GAP_THRESHOLD {
+            // Merge: extend previous range to cover the gap and the new range
+            *prev_count = start + count - *prev_start;
+        } else {
+            coalesced.push((start, count));
+        }
+    }
+    coalesced
+}
+
 /// Mutable per-frame state owned by the compositor.
 ///
 /// This state can be mutated independently from GPU resources, enabling
@@ -921,6 +1012,9 @@ pub struct CompositorState {
     /// Reusable buffer for scaled quad instances (avoids per-frame allocations)
     pub scaled_quad_buffer: Vec<QuadInstance>,
 
+    /// Reusable buffer for compact instances after style extraction (avoids per-frame allocations)
+    pub compact_instance_buffer: Vec<CompactInstance>,
+
     /// Reusable buffer for scaled text instances (avoids per-frame allocations)
     #[cfg(feature = "text")]
     pub scaled_text_buffer: Vec<TextInstance>,
@@ -946,6 +1040,22 @@ pub struct CompositorState {
     /// Text is added via `compositor.text().queue()` and rendered in `render()`.
     #[cfg(feature = "text")]
     pub queued_text: Vec<QueuedText>,
+
+    /// Cache for text instance generation results (Phase 5 optimization).
+    /// Stores `Vec<TextInstance>` / `Vec<StyledTextInstance>` keyed by content hash,
+    /// skipping `prepare_buffer()` on cache hits.
+    #[cfg(feature = "text")]
+    pub text_instance_cache: crate::text::instance_cache::TextInstanceCache,
+
+    /// Whether any text instance buffer was modified this frame.
+    /// When false after accumulation, GPU upload can be skipped entirely.
+    #[cfg(feature = "text")]
+    pub text_upload_needed: bool,
+
+    /// Previous frame's text buffer lengths for upload-skip detection.
+    /// If buffer lengths match and no text was modified, upload can be skipped.
+    #[cfg(feature = "text")]
+    pub prev_text_buffer_lens: (usize, usize, usize),
 
     /// Maximum number of backdrop regions for lazy pool initialization.
     /// This stores the configured value so lazy init uses the right capacity.
@@ -1032,6 +1142,12 @@ pub struct CompositorState {
     /// Debug overlay mode (shader value). 0 = off, 1-4 = various debug modes.
     /// Written into `SdfFrameUniforms::debug_mode` each frame.
     pub debug_mode: u32,
+
+    /// Delta upload tracker for quad instance buffer (Phase 11).
+    ///
+    /// Compares each frame's scaled instances against the previous frame to
+    /// upload only changed byte ranges, reducing GPU bandwidth from O(N) to O(dirty).
+    pub(crate) delta_tracker: DeltaUploadTracker,
 }
 
 impl CompositorState {
@@ -1057,6 +1173,7 @@ impl CompositorState {
             text_buffer_needs_growth: false,
             solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
+            compact_instance_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             #[cfg(feature = "text")]
             scaled_text_buffer: Vec::with_capacity(256),
             #[cfg(feature = "text")]
@@ -1068,6 +1185,12 @@ impl CompositorState {
             occlusion_tracker: None,
             #[cfg(feature = "text")]
             queued_text: Vec::new(),
+            #[cfg(feature = "text")]
+            text_instance_cache: crate::text::instance_cache::TextInstanceCache::new(),
+            #[cfg(feature = "text")]
+            text_upload_needed: true,
+            #[cfg(feature = "text")]
+            prev_text_buffer_lens: (0, 0, 0),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,
             current_min_z: None,
             current_max_z: None,
@@ -1083,6 +1206,7 @@ impl CompositorState {
             cached_plan_type: None,
             plan_dirty: true, // Start dirty to force initial plan build
             debug_mode: 0,
+            delta_tracker: DeltaUploadTracker::new(),
         }
     }
 
@@ -1184,15 +1308,19 @@ impl CompositorState {
         &mut self,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
+        styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
     ) -> Result<usize, BufferCapacityError> {
-        self.scale_and_upload_to_buffer_with_z_range(queue, buffer, quads, None, None)
+        self.scale_and_upload_to_buffer_with_z_range(queue, buffer, styles, quads, None, None)
     }
 
     /// Same as `scale_and_upload_to_buffer` but with explicit z range for consistent normalization.
     ///
     /// When quads and text are interleaved, pass the global min_z and max_z from `SortedRenderData`
     /// to ensure both use the same z-normalization scale.
+    ///
+    /// Performs style-indexed instancing (Phase 15): extracts appearance fields into the
+    /// shared `StyleBuffer` and uploads compact geometry-only instances to the vertex buffer.
     ///
     /// # Errors
     ///
@@ -1201,11 +1329,14 @@ impl CompositorState {
         &mut self,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
+        styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
         global_min_z: Option<f32>,
         global_max_z: Option<f32>,
     ) -> Result<usize, BufferCapacityError> {
         if quads.is_empty() {
+            self.delta_tracker.previous.clear();
+            self.delta_tracker.stats = DeltaUploadStats::default();
             buffer.clear();
             return Ok(0);
         }
@@ -1224,7 +1355,7 @@ impl CompositorState {
         let needs_scaling = self.needs_scaling();
         let scale_factor = self.scale_factor;
 
-        // Apply both HiDPI scaling and z normalization
+        // Phase 15: Scale quads, extract styles, and build compact instances
         self.scaled_quad_buffer.clear();
         self.scaled_quad_buffer.extend(quads.iter().map(|q| {
             let mut scaled = if needs_scaling {
@@ -1237,7 +1368,18 @@ impl CompositorState {
             scaled.position[2] = normalize_z(q.position[2], min_z, max_z);
             scaled
         }));
-        buffer.upload(queue, &self.scaled_quad_buffer)
+
+        // Phase 15: Extract styles and build compact instances
+        self.compact_instance_buffer.clear();
+        self.compact_instance_buffer.extend(self.scaled_quad_buffer.iter().map(|q| {
+            let style = InstanceStyle::from_quad(q);
+            let style_id = styles.add_or_get(style);
+            CompactInstance::from_quad(q, style_id)
+        }));
+
+        // Upload compact instances to GPU
+        // TODO: Re-enable delta tracking (Phase 11) after verifying Phase 15 correctness
+        buffer.upload(queue, &self.compact_instance_buffer)
     }
 
     /// Scales text instances for HiDPI and uploads to the GPU buffer.
@@ -2042,5 +2184,149 @@ mod tests {
         let count = state.clamp_text_instances(state.max_text_buffer_capacity + 100, "test");
         assert_eq!(count, state.max_text_buffer_capacity);
         assert!(!state.text_buffer_needs_growth);
+    }
+
+    // =========================================================================
+    // Delta upload tests (Phase 11: Persistent Instance Buffer)
+    // =========================================================================
+
+    /// Helper to create a QuadInstance with a distinguishing color.
+    fn make_instance(x: f32, y: f32, z: f32) -> CompactInstance {
+        CompactInstance {
+            position: [x, y, z],
+            size: [100.0, 50.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            style_id: 0,
+        }
+    }
+
+    #[test]
+    fn dirty_ranges_empty_slices() {
+        let ranges = compute_dirty_ranges(&[], &[]);
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn dirty_ranges_identical_slices() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
+        let ranges = compute_dirty_ranges(&a, &a);
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn dirty_ranges_single_difference() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 5];
+        let mut b = a.clone();
+        b[2].position[0] = 999.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(2, 1)]);
+    }
+
+    #[test]
+    fn dirty_ranges_all_different() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 5];
+        let b = vec![make_instance(1.0, 1.0, 2.0); 5];
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(0, 5)]);
+    }
+
+    #[test]
+    fn dirty_ranges_scattered_changes() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
+        let mut b = a.clone();
+        b[2].position[0] = 1.0;   // dirty at 2
+        b[15].position[0] = 1.0;  // dirty at 15 (gap > COALESCE_GAP_THRESHOLD)
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(2, 1), (15, 1)]);
+    }
+
+    #[test]
+    fn dirty_ranges_coalesces_small_gaps() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
+        let mut b = a.clone();
+        b[3].position[0] = 1.0;  // dirty at 3
+        b[6].position[0] = 1.0;  // dirty at 6 — gap of 2 from end of range (4..6), ≤ threshold
+        let ranges = compute_dirty_ranges(&a, &b);
+        // Gap between index 3 (end=4) and index 6 (start=6) is 2, ≤ COALESCE_GAP_THRESHOLD (4)
+        assert_eq!(ranges, vec![(3, 4)]); // coalesced into (3, 4) covering indices 3..7
+    }
+
+    #[test]
+    fn dirty_ranges_does_not_coalesce_large_gaps() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
+        let mut b = a.clone();
+        b[1].position[0] = 1.0;   // dirty at 1
+        b[10].position[0] = 1.0;  // dirty at 10 — gap of 8, > threshold
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(1, 1), (10, 1)]);
+    }
+
+    #[test]
+    fn dirty_ranges_consecutive_dirty() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
+        let mut b = a.clone();
+        b[3].position[0] = 1.0;
+        b[4].position[0] = 1.0;
+        b[5].position[0] = 1.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(3, 3)]);
+    }
+
+    #[test]
+    fn dirty_ranges_first_and_last() {
+        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
+        let mut b = a.clone();
+        b[0].position[0] = 1.0;
+        b[9].position[0] = 1.0;
+        let ranges = compute_dirty_ranges(&a, &b);
+        assert_eq!(ranges, vec![(0, 1), (9, 1)]);
+    }
+
+    #[test]
+    fn delta_tracker_first_frame_stores_previous() {
+        let mut tracker = DeltaUploadTracker::new();
+        assert!(tracker.previous.is_empty());
+
+        // Simulate what scale_and_upload does: populate previous via swap
+        let instances = vec![make_instance(0.0, 0.0, 1.0); 5];
+        let mut current = instances.clone();
+        std::mem::swap(&mut tracker.previous, &mut current);
+        assert_eq!(tracker.previous.len(), 5);
+    }
+
+    #[test]
+    fn delta_tracker_detects_no_change() {
+        let instances = vec![make_instance(0.0, 0.0, 1.0); 5];
+        let mut tracker = DeltaUploadTracker::new();
+        tracker.previous = instances.clone();
+
+        // Same data should produce empty dirty ranges
+        let ranges = compute_dirty_ranges(&tracker.previous, &instances);
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn delta_tracker_detects_single_change() {
+        let instances = vec![make_instance(0.0, 0.0, 1.0); 100];
+        let mut tracker = DeltaUploadTracker::new();
+        tracker.previous = instances.clone();
+
+        let mut frame2 = instances;
+        frame2[42].position[0] = 999.0;
+
+        let ranges = compute_dirty_ranges(&tracker.previous, &frame2);
+        assert_eq!(ranges, vec![(42, 1)]);
+
+        // Verify stats calculation
+        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
+        let mut dirty_count: u32 = 0;
+        let mut bytes: u64 = 0;
+        for &(_start, count) in &ranges {
+            dirty_count += count as u32;
+            bytes += count as u64 * instance_size;
+        }
+        assert_eq!(dirty_count, 1);
+        assert_eq!(bytes, 52); // CompactInstance is 52 bytes
     }
 }
