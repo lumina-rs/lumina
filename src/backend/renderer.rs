@@ -2312,13 +2312,15 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Their subtrees will be skipped during scene generation — the compositor
         // blits the cached RTT texture instead of re-rendering.
         //
-        // Bypass content layer caches when any animation requires per-frame updates:
+        // Bypass content layer caches when any per-frame update is needed:
         // - Interaction springs (hover/pressed in motion) change effective styles
         // - ContinuousAnimation (rotate/pulse/breathe) changes every frame by time
+        // - Scroll offset changes require re-rendering at the new position
         // Phase 0a in the compositor re-renders the RTT when fresh groups exist.
         let rebuild = tree.rebuild_counter();
         let cached_keys = if self.renderer.interaction_state.is_animating()
             || tree.has_continuous_animations()
+            || tree.scroll_offsets_changed()
         {
             std::collections::HashSet::new()
         } else {

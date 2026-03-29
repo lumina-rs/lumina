@@ -257,6 +257,11 @@ pub struct ViewTree {
     /// when time-dependent animations exist in the tree.
     has_continuous_animations: bool,
 
+    /// Set when any scroll offset changes this frame. Cleared after scene
+    /// generation. Used by the renderer to bypass content layer caches so
+    /// the RTT is re-rendered at the new scroll position.
+    scroll_offsets_changed: bool,
+
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
     ///
@@ -325,6 +330,7 @@ impl ViewTree {
             rebuild_counter: 0,
             scene_cache: super::scene_cache::SceneCache::new(),
             has_continuous_animations: has_animations,
+            scroll_offsets_changed: false,
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,
@@ -1036,6 +1042,7 @@ impl ViewTree {
 
     /// Updates the scroll offset without invalidating the scene cache.
     fn set_scroll_offset_raw(&mut self, view_id: ViewId, x: f32, y: f32) {
+        self.scroll_offsets_changed = true;
         if x == 0.0 && y == 0.0 {
             self.scroll_offsets.remove(&view_id);
         } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
@@ -1048,6 +1055,7 @@ impl ViewTree {
 
     /// Updates the current scroll offset without invalidating the scene cache.
     fn set_scroll_offset_current_raw(&mut self, view_id: ViewId, x: f32, y: f32) {
+        self.scroll_offsets_changed = true;
         if x == 0.0 && y == 0.0 {
             self.scroll_offsets.remove(&view_id);
         } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
@@ -2172,6 +2180,7 @@ impl ViewTree {
         // Dirty keys have been consumed — clear for the next frame
         scene_cache.clear_dirty();
         self.scene_cache = scene_cache;
+        self.scroll_offsets_changed = false;
         result
     }
 
@@ -2193,6 +2202,16 @@ impl ViewTree {
     #[inline]
     pub fn has_continuous_animations(&self) -> bool {
         self.has_continuous_animations
+    }
+
+    /// Returns true if any scroll offset has changed since the last scene generation.
+    ///
+    /// Used by the renderer to bypass content layer caches when scroll
+    /// positions have changed — the cached RTT was rendered at the old
+    /// scroll position and must be re-rendered.
+    #[inline]
+    pub fn scroll_offsets_changed(&self) -> bool {
+        self.scroll_offsets_changed
     }
 
     /// Computes the effective style for a view using external interaction state.
