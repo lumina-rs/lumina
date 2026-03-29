@@ -1377,65 +1377,9 @@ impl CompositorState {
             CompactInstance::from_quad(q, style_id)
         }));
 
-        // --- Delta upload (Phase 11) ---
-        // Compare against previous frame to upload only changed ranges.
-        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
-        let count = self.compact_instance_buffer.len();
-
-        if self.delta_tracker.previous.len() == count {
-            // Same instance count — diff for dirty ranges
-            let dirty_ranges = compute_dirty_ranges(
-                &self.delta_tracker.previous,
-                &self.compact_instance_buffer,
-            );
-
-            if dirty_ranges.is_empty() {
-                // Nothing changed — skip GPU upload entirely
-                self.delta_tracker.stats = DeltaUploadStats {
-                    total_instances: count as u32,
-                    dirty_instances: 0,
-                    bytes_uploaded: 0,
-                    full_upload: false,
-                };
-                // Ensure buffer.len is still correct (it was set by the previous full upload)
-                return Ok(count);
-            }
-
-            // Upload only dirty ranges
-            let mut dirty_count: u32 = 0;
-            let mut bytes: u64 = 0;
-            for &(start, range_count) in &dirty_ranges {
-                buffer.upload_range(
-                    queue,
-                    start,
-                    &self.compact_instance_buffer[start..start + range_count],
-                );
-                dirty_count += range_count as u32;
-                bytes += range_count as u64 * instance_size;
-            }
-
-            self.delta_tracker.stats = DeltaUploadStats {
-                total_instances: count as u32,
-                dirty_instances: dirty_count,
-                bytes_uploaded: bytes,
-                full_upload: false,
-            };
-        } else {
-            // Instance count changed — full upload required
-            buffer.upload(queue, &self.compact_instance_buffer)?;
-
-            self.delta_tracker.stats = DeltaUploadStats {
-                total_instances: count as u32,
-                dirty_instances: count as u32,
-                bytes_uploaded: count as u64 * instance_size,
-                full_upload: true,
-            };
-        }
-
-        // Store current frame for next frame's comparison (O(1) pointer swap)
-        std::mem::swap(&mut self.delta_tracker.previous, &mut self.compact_instance_buffer);
-
-        Ok(count)
+        // Upload compact instances to GPU
+        // TODO: Re-enable delta tracking (Phase 11) after verifying Phase 15 correctness
+        buffer.upload(queue, &self.compact_instance_buffer)
     }
 
     /// Scales text instances for HiDPI and uploads to the GPU buffer.

@@ -1728,14 +1728,12 @@ impl Compositor {
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 let poly_sync = resources.polygons.sync(&device, &queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let style_sync = resources.styles.sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
                 // Only rebuild bind group if any buffer was reallocated
+                // Note: style sync is deferred until after quad upload populates the style buffer
                 if mat_sync.needs_bind_group_rebuild()
                     || grad_sync.needs_bind_group_rebuild()
                     || poly_sync.needs_bind_group_rebuild()
-                    || style_sync.needs_bind_group_rebuild()
                 {
                     resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
                         &device,
@@ -1811,6 +1809,24 @@ impl Compositor {
                     Some(render_data.min_z),
                     Some(render_data.max_z),
                 ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            }
+
+            // Sync styles to GPU after quad upload populated them
+            {
+                let device = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+                let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        &device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+                }
             }
 
             // =========================================================================
@@ -2902,6 +2918,7 @@ impl Compositor {
         }
 
         // Sync materials, gradients, and polygons to GPU (registered during convert_quads)
+        // Note: style sync is deferred until after quad upload populates the style buffer
         {
             let device = self.state.stored_device.as_ref().ok_or(CompositorError::NotInitialized)?;
             let queue = self.state.stored_queue.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -2912,12 +2929,9 @@ impl Compositor {
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 let poly_sync = resources.polygons.sync(device, queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let style_sync = resources.styles.sync(device, queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 if mat_sync.needs_bind_group_rebuild()
                     || grad_sync.needs_bind_group_rebuild()
                     || poly_sync.needs_bind_group_rebuild()
-                    || style_sync.needs_bind_group_rebuild()
                 {
                     resources.materials_gradients_bind_group =
                         resources.sdf_pipeline.create_materials_gradients_bind_group(
@@ -2967,7 +2981,6 @@ impl Compositor {
             }
         }
 
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
         let queue = &queue_arc;
 
@@ -3046,17 +3059,47 @@ impl Compositor {
             });
         }
 
-        // Single upload of all instance data
-        if !self.state.scaled_quad_buffer.is_empty() {
-            trace_quad_upload(&self.state.scaled_quad_buffer, group_ranges.len() as u32, "background");
-            queue.write_buffer(
-                resources.background_buffer.raw_buffer(),
-                0,
-                bytemuck::cast_slice(&self.state.scaled_quad_buffer),
-            );
+        // Convert QuadInstances to CompactInstances + populate style buffer
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            self.state.compact_instance_buffer.clear();
+            self.state.compact_instance_buffer.extend(self.state.scaled_quad_buffer.iter().map(|q| {
+                let style = crate::backend::buffers::InstanceStyle::from_quad(q);
+                let style_id = resources.styles.add_or_get(style);
+                crate::backend::buffers::CompactInstance::from_quad(q, style_id)
+            }));
+        }
+
+        // Upload compact instances and sync styles to GPU
+        {
+            let device = self.state.stored_device.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            if !self.state.compact_instance_buffer.is_empty() {
+                trace_quad_upload(&self.state.scaled_quad_buffer, group_ranges.len() as u32, "background");
+                queue.write_buffer(
+                    resources.background_buffer.raw_buffer(),
+                    0,
+                    bytemuck::cast_slice(&self.state.compact_instance_buffer),
+                );
+            }
+
+            // Sync styles to GPU after quad upload populated them
+            let style_sync = resources.styles.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            if style_sync.needs_bind_group_rebuild() {
+                resources.materials_gradients_bind_group =
+                    resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+            }
         }
 
         // Prepare frame uniforms
+        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let frame_uniforms = SdfFrameUniforms::without_cursor(
             [width as f32, height as f32],
             time,
@@ -3694,16 +3737,13 @@ impl Compositor {
                 });
             }
 
-            // Sync materials/polygons/styles
+            // Sync materials/polygons (style sync deferred until after compact conversion)
             if !coalesced_masks.is_empty() {
                 if let Some(resources) = self.resources.as_mut() {
                     let _ = resources.materials.sync(&device, &queue);
                     let _ = resources.gradients.sync(&device, &queue);
                     let poly_sync = resources.polygons.sync(&device, &queue);
-                    let style_sync = resources.styles.sync(&device, &queue);
-                    let needs_rebuild = poly_sync.as_ref().map_or(false, |s| s.needs_bind_group_rebuild())
-                        || style_sync.as_ref().map_or(false, |s| s.needs_bind_group_rebuild());
-                    if needs_rebuild {
+                    if poly_sync.as_ref().map_or(false, |s| s.needs_bind_group_rebuild()) {
                         resources.materials_gradients_bind_group =
                             resources.sdf_pipeline.create_materials_gradients_bind_group(
                                 &device,
@@ -3716,15 +3756,37 @@ impl Compositor {
                 }
             }
 
-            // Upload mask instances
+            // Convert mask QuadInstances to CompactInstances and upload
             if !all_mask_instances.is_empty() {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let compact_masks: Vec<crate::backend::buffers::CompactInstance> = all_mask_instances.iter().map(|q| {
+                    let style = crate::backend::buffers::InstanceStyle::from_quad(q);
+                    let style_id = resources.styles.add_or_get(style);
+                    crate::backend::buffers::CompactInstance::from_quad(q, style_id)
+                }).collect();
                 trace_quad_upload(&all_mask_instances, 1, "foreground");
+                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                 queue.write_buffer(
                     resources.foreground_buffer.raw_buffer(),
                     0,
-                    bytemuck::cast_slice(&all_mask_instances),
+                    bytemuck::cast_slice(&compact_masks),
                 );
+
+                // Sync styles after mask conversion populated them
+                let device_ref = self.state.stored_device.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(device_ref, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group =
+                        resources.sdf_pipeline.create_materials_gradients_bind_group(
+                            device_ref,
+                            resources.materials.gpu_buffer(),
+                            resources.gradients.gpu_buffer(),
+                            resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
+                        );
+                }
             }
         }
 

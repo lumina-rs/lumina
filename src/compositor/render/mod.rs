@@ -73,14 +73,12 @@ impl Compositor {
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let style_sync = resources.styles.sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Only rebuild SDF bind group if any buffer was reallocated
+            // Note: style sync is deferred until after quad upload populates the style buffer
             if mat_sync.needs_bind_group_rebuild()
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
-                || style_sync.needs_bind_group_rebuild()
             {
                 resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
                     device,
@@ -205,14 +203,12 @@ impl Compositor {
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             let poly_sync = resources.polygons.sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let style_sync = resources.styles.sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Only rebuild bind group if any buffer was reallocated
+            // Note: style sync is deferred until after quad upload populates the style buffer
             if mat_sync.needs_bind_group_rebuild()
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
-                || style_sync.needs_bind_group_rebuild()
             {
                 resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
                     device,
@@ -588,6 +584,22 @@ impl Compositor {
                 ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
+            // Sync styles to GPU after quad upload populated them
+            {
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+                }
+            }
+
             // =========================================================================
             // PRE-PASS: Accumulate ALL text glyph instances using shared helpers
             // =========================================================================
@@ -908,6 +920,22 @@ impl Compositor {
                     Some(render_data.min_z),
                     Some(render_data.max_z),
                 ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            }
+
+            // Sync styles to GPU after quad upload populated them
+            {
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+                }
             }
 
             // PRE-PASS: Accumulate ALL text glyph instances using shared helpers
@@ -1330,6 +1358,22 @@ impl Compositor {
             ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
         }
 
+        // Sync styles to GPU after quad upload populated them
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let style_sync = resources.styles.sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            if style_sync.needs_bind_group_rebuild() {
+                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                    device,
+                    resources.materials.gpu_buffer(),
+                    resources.gradients.gpu_buffer(),
+                    resources.polygons.gpu_buffer(),
+                    resources.styles.gpu_buffer(),
+                );
+            }
+        }
+
         // =========================================================================
         // Prepare material uniforms for all regions (must complete before execution)
         // =========================================================================
@@ -1569,6 +1613,22 @@ impl Compositor {
                 let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                 self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &mut resources.styles, &solid_quads)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            }
+
+            // Sync styles to GPU after quad upload populated them
+            {
+                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources.styles.sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+                }
             }
 
             // Accumulate text using shared helpers
