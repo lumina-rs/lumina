@@ -218,6 +218,9 @@ impl App {
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
                 eprintln!("Surface error: {:?}", other);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
                 return;
             }
         };

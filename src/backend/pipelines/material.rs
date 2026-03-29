@@ -508,7 +508,7 @@ impl MaterialPipeline {
         // Create default polygon buffer (single PolygonData::DEFAULT for initialization)
         let default_polygon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Material Default Polygon Buffer"),
-            size: 144, // size_of::<PolygonData>()
+            size: std::mem::size_of::<crate::backend::polygon_buffer::PolygonData>() as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

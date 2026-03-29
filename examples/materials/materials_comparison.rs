@@ -496,9 +496,19 @@ impl ApplicationHandler for ComparisonApp {
                     wgpu::CurrentSurfaceTexture::Lost => {
                         let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
                         gpu.resize(w, h);
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
                         return;
                     }
-                    _ => return,
+                    _ => {
+                        // Surface may be occluded (e.g., window not yet visible).
+                        // Request another redraw so we retry once visible.
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
                 };
 
                 let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());

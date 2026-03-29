@@ -595,10 +595,16 @@ impl ApplicationHandler for GameHudApp {
                     wgpu::CurrentSurfaceTexture::Lost => {
                         let (pw, ph) = (gpu.surface_config.width, gpu.surface_config.height);
                         gpu.resize(pw, ph);
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
                         return;
                     }
                     other => {
                         eprintln!("Surface error: {other:?}");
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
                         return;
                     }
                 };

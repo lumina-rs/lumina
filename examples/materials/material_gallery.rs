@@ -1119,9 +1119,17 @@ impl ApplicationHandler for MaterialGalleryApp {
                     wgpu::CurrentSurfaceTexture::Lost => {
                         let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
                         gpu.resize(w, h);
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
                         return;
                     }
-                    _ => return,
+                    _ => {
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
                 };
 
                 let view = output
