@@ -1497,6 +1497,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let max_radius = min(half_size.x, half_size.y);
     let radii = min(in.radii, vec4<f32>(max_radius));
 
+    // -------------------------------------------------------------------------
+    // Texture sample — MUST be in uniform control flow (before any early
+    // return). Hoisted ahead of the SDF to enable interior fill elision.
+    // -------------------------------------------------------------------------
+    let tex_uv = in.uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
+    let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
+
     // Main shape SDF - dispatches to appropriate SDF based on shape_type
     let dist = calculate_shape_sdf(
         skewed_pos,
@@ -1514,12 +1521,79 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let aa_width = max(fwidth(dist), 0.5);
 
     // -------------------------------------------------------------------------
+    // 2. Base color, texture, and gradient
+    // -------------------------------------------------------------------------
+    var fill_color = in.color;
+
+    if mat.texture_id > 0u {
+        if mat.texture_is_template != 0u {
+            fill_color = vec4<f32>(fill_color.rgb, fill_color.a * tex_color.a);
+        } else {
+            fill_color = mix(fill_color, tex_color, mat.texture_blend);
+        }
+    }
+
+    if mat.gradient_id > 0u {
+        let grad = gradients[mat.gradient_id];
+        let gradient_color = gradient_evaluate(grad, in.local_pos, in.size);
+        fill_color = blend_over(fill_color, gradient_color);
+    } else if mat.gradient_start.a > 0.0 || mat.gradient_end.a > 0.0 {
+        let local_uv = in.local_pos / in.size;
+        var grad_t: f32;
+        if mat.gradient_type > 0.5 {
+            grad_t = compute_conic_gradient_t(local_uv, mat.gradient_angle);
+        } else {
+            grad_t = compute_gradient_t(local_uv, mat.gradient_angle);
+        }
+        let gradient_color = mix(mat.gradient_start, mat.gradient_end, grad_t);
+        fill_color = blend_over(fill_color, gradient_color);
+    }
+
+    // =====================================================================
+    // Interior Fill Elision
+    // =====================================================================
+    // For pixels deep inside a shape, the SDF guarantees:
+    //   shape_alpha = 1.0  (smoothstep saturated — fully inside)
+    //   shadow      = 0.0  (shadow lives outside the shape boundary)
+    //   border      = 0.0  (border is at the edge band)
+    //   specular    = 0.0  (specular depends on edge proximity)
+    //
+    // When no interior-dependent effects are active (inset, ripple, reveal,
+    // surface), the output is just the premultiplied fill color — skipping
+    // the shadow SDF, border compositing, and every conditional effect
+    // evaluation.
+    //
+    // The threshold accounts for inset_spread so inset contributions near
+    // the inner edge are never incorrectly elided. The opaque-fill check
+    // ensures shadow behind semi-transparent fills is not lost.
+    // =====================================================================
+    let inset_reach = mat.inset_spread * step(0.001, mat.inset_intensity);
+    let interior_threshold = -(aa_width * 2.0 + inset_reach);
+
+    if dist < interior_threshold
+        && (fill_color.a > 0.999 || mat.shadow_softness <= 0.0)
+        && mat.ripple_count == 0u
+        && mat.reveal.z <= 0.001
+        && mat.surface_effect_intensity <= 0.0
+        && mat.specular_intensity <= 0.0
+        && mat.fresnel_intensity <= 0.0
+        && mat.lighting_mode == 0u
+        && frame.debug_mode == 0u {
+        // Premultiplied alpha output — identical to what the full pipeline
+        // produces for shape_alpha=1.0, no shadow, and no overlay effects.
+        var elided = vec4<f32>(fill_color.rgb * fill_color.a, fill_color.a);
+        if in.exposure != 0.0 {
+            elided = vec4<f32>(elided.rgb * exp2(in.exposure), elided.a);
+        }
+        return elided;
+    }
+
+    // -------------------------------------------------------------------------
     // 1. Shadow (rendered first, behind everything)
     // -------------------------------------------------------------------------
     var result = vec4<f32>(0.0);
 
     if mat.shadow_softness > 0.0 {
-        // Offset the position for shadow, then apply skew
         var shadow_pos = in.local_pos - vec2<f32>(mat.shadow_offset_x, mat.shadow_offset_y);
         if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
             shadow_pos = vec2<f32>(
@@ -1527,7 +1601,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 shadow_pos.y - mat.skew_y * shadow_pos.x
             );
         }
-        // Shadow uses the same shape SDF
         let shadow_dist = calculate_shape_sdf(
             shadow_pos,
             half_size,
@@ -1538,59 +1611,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             mat.corner_smoothing
         );
 
-        // Soft shadow using smoothstep with configurable softness
         var shadow_alpha = 1.0 - smoothstep(-mat.shadow_softness, mat.shadow_softness * 0.5, shadow_dist);
 
-        // For backdrop/glass materials, mask out shadow inside the shape boundary.
-        // Without this, the shadow bleeds through the transparent glass fill,
-        // darkening the backdrop content visible through the glass.
         if mat.backdrop_blur_enabled != 0u {
             let inside = 1.0 - smoothstep(-aa_width, aa_width, dist);
             shadow_alpha *= (1.0 - inside);
         }
 
         let shadow_color = vec4<f32>(mat.shadow_color.rgb, mat.shadow_color.a * shadow_alpha);
-
-        // Shadow is behind everything
         result = shadow_color;
-    }
-
-    // -------------------------------------------------------------------------
-    // 2. Base color, texture, and gradient
-    // -------------------------------------------------------------------------
-    var fill_color = in.color;
-
-    // Apply texture if texture_id > 0 (blends over base color)
-    // Sample unconditionally to satisfy WebGPU uniform control flow requirement.
-    let tex_uv = in.uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
-    let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
-    if mat.texture_id > 0u {
-        if mat.texture_is_template != 0u {
-            // Template mode: texture alpha acts as stencil for fill color
-            fill_color = vec4<f32>(fill_color.rgb, fill_color.a * tex_color.a);
-        } else {
-            // Normal mode: blend between vector color and texture
-            fill_color = mix(fill_color, tex_color, mat.texture_blend);
-        }
-    }
-
-    // Apply gradient: advanced (gradient_id > 0) or simple (2-color)
-    if mat.gradient_id > 0u {
-        // Advanced gradient from gradient buffer
-        let grad = gradients[mat.gradient_id];
-        let gradient_color = gradient_evaluate(grad, in.local_pos, in.size);
-        fill_color = blend_over(fill_color, gradient_color);
-    } else if mat.gradient_start.a > 0.0 || mat.gradient_end.a > 0.0 {
-        // Simple 2-color gradient
-        let local_uv = in.local_pos / in.size; // Normalize to [-0.5, 0.5]
-        var grad_t: f32;
-        if mat.gradient_type > 0.5 {
-            grad_t = compute_conic_gradient_t(local_uv, mat.gradient_angle);
-        } else {
-            grad_t = compute_gradient_t(local_uv, mat.gradient_angle);
-        }
-        let gradient_color = mix(mat.gradient_start, mat.gradient_end, grad_t);
-        fill_color = blend_over(fill_color, gradient_color);
     }
 
     // -------------------------------------------------------------------------

@@ -225,3 +225,72 @@ fn no_memory_leaks_on_repeated_renders() {
 
     // If we got here without OOM, the test passed
 }
+
+/// Benchmark: render 50 large cards (200×150) to measure fill-rate performance.
+///
+/// This is the `bench_large_card_fill` scenario from the performance plan.
+/// Interior fill elision should reduce fragment shader cost by skipping the
+/// full SDF + effects pipeline for ~90% of pixels in each card.
+///
+/// Run with: cargo test --features testing --release --test performance bench_large_card_fill -- --ignored --nocapture
+#[test]
+#[ignore = "requires GPU backend - run with --ignored --nocapture for timing output"]
+fn bench_large_card_fill() {
+    use lumina::backend::buffers::QuadInstance;
+    use web_time::Instant;
+
+    let config = HeadlessConfig::new(1280, 960);
+    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+        .expect("Failed to create HeadlessContext");
+
+    // Build a 10×5 grid of 200×150 cards with 12px corner radii
+    let mut quads = Vec::with_capacity(50);
+    let card_w = 200.0f32;
+    let card_h = 150.0f32;
+    let gap = 16.0f32;
+
+    let colors = [
+        lumina::api::Color::srgb(0.22, 0.49, 0.78),
+        lumina::api::Color::srgb(0.85, 0.32, 0.24),
+        lumina::api::Color::srgb(0.18, 0.72, 0.42),
+        lumina::api::Color::srgb(0.95, 0.68, 0.15),
+        lumina::api::Color::srgb(0.55, 0.27, 0.68),
+    ];
+
+    for row in 0..5 {
+        for col in 0..10 {
+            let x = gap + (card_w + gap) * col as f32;
+            let y = gap + (card_h + gap) * row as f32;
+            quads.push(
+                QuadInstance::new()
+                    .at(x, y)
+                    .size(card_w, card_h)
+                    .color(colors[(row * 10 + col) % colors.len()])
+                    .corner_radii([12.0; 4]),
+            );
+        }
+    }
+
+    // Warmup
+    for _ in 0..10 {
+        ctx.render(&quads, wgpu::Color::WHITE);
+    }
+
+    // Timed run
+    let iterations = 100;
+    let start = Instant::now();
+    for _ in 0..iterations {
+        ctx.render(&quads, wgpu::Color::WHITE);
+    }
+    let elapsed = start.elapsed();
+
+    let per_frame_us = elapsed.as_micros() as f64 / iterations as f64;
+    let total_pixels = 50.0 * card_w as f64 * card_h as f64;
+
+    eprintln!("--- Interior Fill Elision Benchmark ---");
+    eprintln!("Cards: 50 × {}×{} (12px radii)", card_w, card_h);
+    eprintln!("Iterations: {iterations}");
+    eprintln!("Per-frame: {per_frame_us:.0}µs");
+    eprintln!("Fill pixels/frame: {total_pixels:.0}");
+    eprintln!("---------------------------------------");
+}

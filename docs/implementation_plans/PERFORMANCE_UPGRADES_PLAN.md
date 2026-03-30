@@ -1,6 +1,6 @@
 # Performance Upgrades Plan
 
-> **Status:** Phases 1, 2, 3, 4, 5, 6, 8, 9, 11, and 15 complete. Phase 7 (parity) and 10, 12–14 (frontier) not started. Phases 16–23 (experiential quality) not started.
+> **Status:** Phases 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, and 15 complete. Phase 7 (parity) and 12–14 (frontier) not started. Phases 16–23 (experiential quality) not started.
 >
 > **Goal:** Close the remaining performance gaps between Lumina and production toolkits (Flutter, Qt, Chrome compositor), then push past the frontier with SDF-specific optimizations (Phases 10–15), and finally address the perceptual and systemic properties that determine how Lumina apps *feel* in sustained use (Phases 16–23). This plan addresses architectural gaps across layout, scene generation, GPU uploads, render pipeline efficiency, power management, jank elimination, and animation quality.
 
@@ -35,7 +35,7 @@
 | ~~**Blur recomputed every frame**~~ | ~~Backdrop blur re-executed even when content/geometry unchanged~~ | ~~Chrome (cached composited layer textures), Skia (cached image filters)~~ **→ Fixed in Phase 8** |
 | **Damage doesn't prevent uploads** | Damage tracking produces scissor rects only; CPU quad collection and GPU buffer writes still happen unconditionally | Chrome (damage skips quad generation + upload), Flutter (dirty layers skip repaint) |
 | ~~**Occlusion culling unwired**~~ | ~~`OcclusionTracker` built but never referenced during rendering; occluded content still drawn~~ | ~~Chrome (composited layer culling), Qt (QWidget occlusion events), macOS (CALayer occlusion)~~ **→ Fixed in Phase 9** |
-| **Interior fill waste** | Fragment shader runs full SDF + effects branch tree for every pixel; ~95% of a large shape's pixels are interior and produce identical results | *Nobody* — path renderers (Skia, Vello) tessellate edges separately by construction; SDF renderers haven't addressed this |
+| ~~**Interior fill waste**~~ | ~~Fragment shader runs full SDF + effects branch tree for every pixel; ~95% of a large shape's pixels are interior and produce identical results~~ | ~~*Nobody* — path renderers (Skia, Vello) tessellate edges separately by construction; SDF renderers haven't addressed this~~ **→ Fixed in Phase 10** |
 | ~~**Full instance buffer rewrite**~~ | ~~112 bytes × N instances uploaded from scratch every frame; no stable GPU-side buffer identity across frames~~ | ~~*Nobody at instance level* — Chrome caches layer textures, not individual quad slots~~ **→ Fixed in Phase 11** |
 | **Animation frames computed on demand** | Spring animations are deterministic pure functions, but each frame is computed reactively at vsync time | *Nobody* — Flutter/CSS animations depend on layout state; Lumina's springs are hermetic |
 | **Tile-level content caching** | Damage produces scissor rects (pixel-level savings only); draw calls still set up for the entire scene | WebRender (tile-based picture caching); no other UI toolkit |
@@ -57,7 +57,7 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 | ~~Blur recomputation~~ | ~~~0.5-2ms per backdrop blur region (multi-pass GPU)~~ | ~~Constant GPU cost per blur region even when static~~ **→ Fixed in Phase 8** |
 | Undamaged buffer uploads | Full quad+text collection and upload despite partial damage | CPU and bandwidth overhead proportional to total scene, not damage area |
 | ~~Occlusion overdraw~~ | ~~GPU renders fully occluded content (including blur passes)~~ | ~~Wasted GPU fill rate; wasted blur passes for invisible regions~~ **→ Fixed in Phase 9** |
-| Interior fragment waste | ~95% of pixels in a 200×200 rounded rect evaluate full SDF+effects for a result of solid fill | Fragment shader ALU cycles proportional to total filled area, not edge length |
+| ~~Interior fragment waste~~ | ~~~95% of pixels in a 200×200 rounded rect evaluate full SDF+effects for a result of solid fill~~ | ~~Fragment shader ALU cycles proportional to total filled area, not edge length~~ **→ Fixed in Phase 10** |
 | ~~Instance buffer churn~~ | ~~56KB upload (500 instances × 112 bytes) even when 1 instance changed~~ | ~~PCIe/bus bandwidth wasted; CPU memcpy of unchanged data~~ **→ Fixed in Phase 11** |
 | Reactive animation rendering | Each spring frame computed at vsync; ~0.5ms layout+scene+upload even when result is predictable | Latency floor = full pipeline time; no opportunity for vsync-gap pre-rendering |
 | Draw call waste on clean regions | All draw calls set up even for scissor-clipped (undamaged) regions | GPU command processor overhead; vertex shader invocations for clipped instances |
@@ -87,7 +87,7 @@ Phase 9:  Occlusion Culling           ← independent, infrastructure already ex
 
 ── Beyond the frontier (SDF-specific) ──────────────────────────────────
 
-Phase 10: Interior Fill Elision       ← independent, fragment shader optimization
+Phase 10: Interior Fill Elision       ← independent, fragment shader optimization    ✅
 Phase 11: Persistent Instance Buffer  ← independent, builds toward Phase 13       ✅
 Phase 12: Speculative Frame Rendering ← builds on Phase 11 for buffer identity
 Phase 13: Tile-Based Content Caching  ← builds on Phase 11 for per-tile tracking
@@ -1168,7 +1168,9 @@ The highest-value application: when a fullscreen opaque overlay (dialog, splash 
 
 ---
 
-## Phase 10: Interior Fill Elision
+## Phase 10: Interior Fill Elision ✅
+
+**Status:** Complete. Implemented as a fragment shader early-out rather than the originally planned two-instance split, because Lumina uses painter's algorithm (no depth testing) which makes the two-instance approach produce overdraw without savings.
 
 **Problem:** The SDF fragment shader evaluates the full branch tree — SDF distance, shadow, border, specular, inset, ripples, surface effects — for every pixel in the quad. For a 200×200px rounded rect with 8px corner radii, ~95% of pixels are deep interior where `dist << -aa_width`. These pixels produce `smoothstep() → 0.0` for every edge-dependent effect, but the GPU still evaluates every branch. The ALU cycles are wasted — the result is always just the fill color.
 
@@ -1217,6 +1219,22 @@ Only split instances larger than a threshold (e.g., 64×64 pixels). For small sh
 3. **Emit two instances** for shapes above the size threshold: original + inner rect with fill flag.
 4. **Add fast path** to fragment shader: check flag, return fill color immediately.
 5. **Benchmark:** Measure fragment shader time on a fullscreen card grid before/after.
+
+#### 10.5 Implementation (Actual)
+
+The two-instance split (steps 1-3) was not implemented because Lumina uses painter's algorithm with no depth buffer. Without depth testing, the interior instance's pixels would be overdrawn by the edge instance's full shader, producing zero net savings. Instead, the optimization was implemented as a **fragment shader early-out**:
+
+1. **Hoisted `textureSample`** before the SDF computation to maintain WebGPU uniform control flow compliance, allowing early returns after the SDF.
+2. **Moved fill color computation** (base + texture + gradient) before the effects pipeline, so the correct fill is available for the early return.
+3. **Added interior fill elision check** after SDF + fill_color: for pixels where `dist < -(aa_width * 2.0 + inset_reach)` and no interior-dependent effects are active (ripple, reveal, surface, specular, fresnel, dynamic lighting), returns the premultiplied fill color immediately — skipping shadow SDF, border compositing, and all conditional effect evaluations.
+4. **Opaque-fill safety check** ensures semi-transparent fills with shadow are not elided (shadow bleeds through transparency).
+
+**Files changed:**
+- `src/backend/shaders/sdf.wgsl` — fragment shader restructuring + interior fill elision block
+- `tests/visual/interior_fill.rs` — 5 correctness tests (opaque card, shadow card, transparent+shadow, specular, card grid)
+- `tests/performance.rs` — `bench_large_card_fill` benchmark (50 cards at 200×150)
+
+This approach achieves the same goal with simpler implementation: no additional instances, no flag infrastructure, no depth testing requirement. The early-out fires automatically for all qualifying shapes regardless of size.
 
 ---
 
