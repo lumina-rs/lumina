@@ -470,10 +470,19 @@ impl<'window> Renderer<'window> {
             .await
             .map_err(|_| RenderError::AdapterRequest)?;
 
+        // Request GPU features. When gpu-profiling is enabled, request TIMESTAMP_QUERY
+        // if the adapter supports it (graceful degradation if unavailable).
+        #[allow(unused_mut)]
+        let mut required_features = wgpu::Features::empty();
+        #[cfg(feature = "gpu-profiling")]
+        if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        }
+
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
-                required_features: wgpu::Features::empty(),
+                required_features,
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
@@ -2966,6 +2975,12 @@ impl<'r, 'window> Frame<'r, 'window> {
                 label: Some("Renderer Frame Encoder"),
             });
 
+        // Begin GPU timestamp profiling for this frame
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
+            timestamps.begin_frame();
+        }
+
         // Get effective quads (priority: accumulated > view_tree > explicit quads)
         // Accumulated quads from multiple sources must be sorted by z-index
         #[cfg(feature = "text")]
@@ -3217,6 +3232,12 @@ impl<'r, 'window> Frame<'r, 'window> {
                     },
                 },
             );
+        }
+
+        // Resolve GPU timestamps before finishing the encoder
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
+            timestamps.resolve(&mut encoder);
         }
 
         // Submit and present

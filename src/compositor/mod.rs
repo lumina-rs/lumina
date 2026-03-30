@@ -56,6 +56,8 @@ mod state;
 mod debug_overlay;
 mod diagnostics;
 mod frame_capture;
+#[cfg(feature = "gpu-profiling")]
+pub(crate) mod gpu_timestamps;
 pub(crate) mod texture_batching;
 #[cfg(feature = "text")]
 mod text_builder;
@@ -84,6 +86,8 @@ pub use state::VibrantTextConfig;
 pub use debug_overlay::DebugOverlayMode;
 pub use diagnostics::{trace_quad_upload, trace_text_upload, QuadUploadSummary, TextUploadSummary};
 pub use frame_capture::{CapturePhase, FrameCapture, FrameCaptureCallback, FrameCaptureTracker};
+#[cfg(feature = "gpu-profiling")]
+pub use gpu_timestamps::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
 #[cfg(feature = "text")]
 pub use text_builder::TextBuilder;
 
