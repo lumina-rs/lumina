@@ -11,9 +11,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use web_time::Instant;
 
+pub mod activity;
 mod damage;
 mod interpolation;
 
+pub use activity::ActivityState;
 pub use damage::{DamageRegion, DamageTracker};
 pub use interpolation::{InterpolatedQuad, InterpolatedState, QuadState};
 
@@ -356,6 +358,23 @@ impl Engine {
         let timers_active = state.tick_timers(dt);
         let animations_active = state.update_animations(dt);
         timers_active || animations_active
+    }
+
+    // ========================================================================
+    // Idle Frame Suppression
+    // ========================================================================
+
+    /// Resets timing state after an idle period.
+    ///
+    /// When the app has been idle (no frames rendered), the accumulator may
+    /// contain a large backlog of time. Call this when resuming from idle to
+    /// prevent a burst of catch-up ticks.
+    ///
+    /// Typically called when [`ActivityState::was_idle()`] returns `true`
+    /// at the start of a new frame.
+    pub fn reset_after_idle(&mut self) {
+        self.last_tick = Instant::now();
+        self.accumulator = Duration::ZERO;
     }
 }
 

@@ -45,7 +45,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::{AlignItems, Color, Computed, CursorStyle, JustifyContent, Renderer, Signal, View, ViewTree};
+use lumina::{ActivityState, AlignItems, Color, Computed, CursorStyle, JustifyContent, Renderer, Signal, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -431,6 +431,7 @@ struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer<'static>>,
     state: AppState,
+    activity: ActivityState,
     start_time: Instant,
     mouse_pos: (f32, f32),
     hovered_task: Option<u32>,
@@ -443,6 +444,7 @@ impl App {
             window: None,
             renderer: None,
             state: AppState::new(),
+            activity: ActivityState::new(),
             start_time: Instant::now(),
             mouse_pos: (0.0, 0.0),
             hovered_task: None,
@@ -610,6 +612,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
 
             WindowEvent::CursorMoved { position, .. } => {
+                self.activity.mark_input();
                 if let Some(ref renderer) = self.renderer {
                     // Convert physical to logical coordinates
                     self.mouse_pos = renderer.to_logical(position.x as f32, position.y as f32);
@@ -632,10 +635,12 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                self.activity.mark_input();
                 self.handle_click();
             }
 
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                self.activity.mark_input();
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => event_loop.exit(),
                     PhysicalKey::Code(KeyCode::KeyT) => self.state.toggle_theme(),
@@ -653,13 +658,11 @@ impl ApplicationHandler for App {
                 if let Some(ref mut renderer) = self.renderer {
                     renderer.resize(size.width, size.height);
                 }
+                self.activity.request_frame();
             }
 
             WindowEvent::RedrawRequested => {
                 self.render();
-                if let Some(ref window) = self.window {
-                    window.request_redraw();
-                }
             }
 
             _ => {}
@@ -667,8 +670,14 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
+        // Idle frame suppression: only request a redraw when there's
+        // actual activity. No animations or continuous animations in this
+        // example, so we pass false for both — frames are driven purely
+        // by input events and signal changes.
+        if self.activity.needs_frame(false, false) {
+            if let Some(ref window) = self.window {
+                window.request_redraw();
+            }
         }
     }
 }
@@ -679,7 +688,10 @@ impl ApplicationHandler for App {
 
 fn main() {
     let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    // Wait mode: the event loop sleeps when idle instead of busy-polling.
+    // ActivityState.needs_frame() wakes it via request_redraw() only when
+    // input arrives or signals change.
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = App::new();
     event_loop.run_app(&mut app).expect("Event loop error");
