@@ -873,91 +873,25 @@ pub struct BlurCacheEntry {
 // Delta upload tracking (Phase 11: Persistent Instance Buffer)
 // ---------------------------------------------------------------------------
 
-/// Maximum gap (in instances) between two dirty ranges before they are coalesced
-/// into a single write. The overhead of an extra `queue.write_buffer` call (~0.5-1µs)
-/// exceeds the cost of uploading a few unchanged instances (~0.05µs per 112 bytes),
-/// so merging ranges with small gaps reduces total upload latency.
-const COALESCE_GAP_THRESHOLD: usize = 4;
+// Re-export DeltaUploadStats from resources where the implementation lives.
+pub use super::resources::DeltaUploadStats;
 
-/// Statistics from the most recent delta upload.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DeltaUploadStats {
-    /// Total instances in the buffer this frame.
-    pub total_instances: u32,
-    /// Number of instances that changed since the previous frame.
-    pub dirty_instances: u32,
-    /// Bytes actually uploaded to the GPU this frame.
-    pub bytes_uploaded: u64,
-    /// Whether a full upload was required (e.g., instance count changed).
-    pub full_upload: bool,
-}
-
-/// Tracks previous frame's scaled instance data for delta uploads.
+/// Stores the most recent delta upload statistics for the public API.
 ///
-/// Instead of uploading the entire instance buffer every frame, this compares
-/// the current frame's scaled+z-normalized instances against the previous frame
-/// and uploads only the changed byte ranges. For a 500-view static UI this
-/// reduces GPU bandwidth from 56KB/frame to 0 bytes; a single hover change
-/// uploads just 112 bytes.
+/// The actual delta comparison and upload logic lives in [`InstanceBuffer::upload_delta`].
+/// This tracker simply holds the stats from the last upload so callers can query
+/// bandwidth usage via [`Compositor::delta_upload_stats()`].
 pub(crate) struct DeltaUploadTracker {
-    /// Previous frame's compact instances (the data most recently uploaded to GPU).
-    previous: Vec<CompactInstance>,
-    /// Upload statistics for the most recent frame.
+    /// Upload statistics from the most recent frame.
     pub stats: DeltaUploadStats,
 }
 
 impl DeltaUploadTracker {
     pub fn new() -> Self {
         Self {
-            previous: Vec::new(),
             stats: DeltaUploadStats::default(),
         }
     }
-}
-
-/// Compares two equal-length instance slices and returns contiguous dirty ranges.
-///
-/// Each range is `(start_index, count)` where `start_index` is the first changed
-/// instance and `count` is the number of consecutive changed instances. Adjacent
-/// dirty ranges separated by a gap of [`COALESCE_GAP_THRESHOLD`] or fewer clean
-/// instances are merged into a single range to reduce `write_buffer` call overhead.
-fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> Vec<(usize, usize)> {
-    debug_assert_eq!(prev.len(), curr.len());
-    let len = prev.len();
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut i = 0;
-
-    while i < len {
-        if prev[i] != curr[i] {
-            let start = i;
-            // Extend through consecutive dirty instances
-            i += 1;
-            while i < len && prev[i] != curr[i] {
-                i += 1;
-            }
-            ranges.push((start, i - start));
-        } else {
-            i += 1;
-        }
-    }
-
-    // Coalesce ranges with small gaps
-    if ranges.len() < 2 {
-        return ranges;
-    }
-    let mut coalesced: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    coalesced.push(ranges[0]);
-    for &(start, count) in &ranges[1..] {
-        let (prev_start, prev_count) = coalesced.last_mut().expect("coalesced is non-empty");
-        let prev_end = *prev_start + *prev_count;
-        if start - prev_end <= COALESCE_GAP_THRESHOLD {
-            // Merge: extend previous range to cover the gap and the new range
-            *prev_count = start + count - *prev_start;
-        } else {
-            coalesced.push((start, count));
-        }
-    }
-    coalesced
 }
 
 /// Mutable per-frame state owned by the compositor.
@@ -1143,10 +1077,10 @@ pub struct CompositorState {
     /// Written into `SdfFrameUniforms::debug_mode` each frame.
     pub debug_mode: u32,
 
-    /// Delta upload tracker for quad instance buffer (Phase 11).
+    /// Delta upload statistics for the most recent frame (Phase 7).
     ///
-    /// Compares each frame's scaled instances against the previous frame to
-    /// upload only changed byte ranges, reducing GPU bandwidth from O(N) to O(dirty).
+    /// Stats are forwarded from [`InstanceBuffer::upload_delta`] after each upload.
+    /// Query via [`Compositor::delta_upload_stats()`].
     pub(crate) delta_tracker: DeltaUploadTracker,
 }
 
@@ -1335,10 +1269,9 @@ impl CompositorState {
         global_max_z: Option<f32>,
     ) -> Result<usize, BufferCapacityError> {
         if quads.is_empty() {
-            self.delta_tracker.previous.clear();
-            self.delta_tracker.stats = DeltaUploadStats::default();
-            buffer.clear();
-            return Ok(0);
+            let (count, stats) = buffer.upload_delta(queue, &[])?;
+            self.delta_tracker.stats = stats;
+            return Ok(count);
         }
 
         // Use provided z range or compute from quads alone
@@ -1377,9 +1310,10 @@ impl CompositorState {
             CompactInstance::from_quad(q, style_id)
         }));
 
-        // Upload compact instances to GPU
-        // TODO: Re-enable delta tracking (Phase 11) after verifying Phase 15 correctness
-        buffer.upload(queue, &self.compact_instance_buffer)
+        // Delta upload: skip unchanged, partial-write dirty ranges, full-write on structural change
+        let (count, stats) = buffer.upload_delta(queue, &self.compact_instance_buffer)?;
+        self.delta_tracker.stats = stats;
+        Ok(count)
     }
 
     /// Scales text instances for HiDPI and uploads to the GPU buffer.
@@ -2186,147 +2120,6 @@ mod tests {
         assert!(!state.text_buffer_needs_growth);
     }
 
-    // =========================================================================
-    // Delta upload tests (Phase 11: Persistent Instance Buffer)
-    // =========================================================================
-
-    /// Helper to create a QuadInstance with a distinguishing color.
-    fn make_instance(x: f32, y: f32, z: f32) -> CompactInstance {
-        CompactInstance {
-            position: [x, y, z],
-            size: [100.0, 50.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            scale: [1.0, 1.0, 1.0],
-            style_id: 0,
-        }
-    }
-
-    #[test]
-    fn dirty_ranges_empty_slices() {
-        let ranges = compute_dirty_ranges(&[], &[]);
-        assert!(ranges.is_empty());
-    }
-
-    #[test]
-    fn dirty_ranges_identical_slices() {
-        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
-        let ranges = compute_dirty_ranges(&a, &a);
-        assert!(ranges.is_empty());
-    }
-
-    #[test]
-    fn dirty_ranges_single_difference() {
-        let a = vec![make_instance(0.0, 0.0, 1.0); 5];
-        let mut b = a.clone();
-        b[2].position[0] = 999.0;
-        let ranges = compute_dirty_ranges(&a, &b);
-        assert_eq!(ranges, vec![(2, 1)]);
-    }
-
-    #[test]
-    fn dirty_ranges_all_different() {
-        let a = vec![make_instance(0.0, 0.0, 1.0); 5];
-        let b = vec![make_instance(1.0, 1.0, 2.0); 5];
-        let ranges = compute_dirty_ranges(&a, &b);
-        assert_eq!(ranges, vec![(0, 5)]);
-    }
-
-    #[test]
-    fn dirty_ranges_scattered_changes() {
-        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
-        let mut b = a.clone();
-        b[2].position[0] = 1.0;   // dirty at 2
-        b[15].position[0] = 1.0;  // dirty at 15 (gap > COALESCE_GAP_THRESHOLD)
-        let ranges = compute_dirty_ranges(&a, &b);
-        assert_eq!(ranges, vec![(2, 1), (15, 1)]);
-    }
-
-    #[test]
-    fn dirty_ranges_coalesces_small_gaps() {
-        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
-        let mut b = a.clone();
-        b[3].position[0] = 1.0;  // dirty at 3
-        b[6].position[0] = 1.0;  // dirty at 6 — gap of 2 from end of range (4..6), ≤ threshold
-        let ranges = compute_dirty_ranges(&a, &b);
-        // Gap between index 3 (end=4) and index 6 (start=6) is 2, ≤ COALESCE_GAP_THRESHOLD (4)
-        assert_eq!(ranges, vec![(3, 4)]); // coalesced into (3, 4) covering indices 3..7
-    }
-
-    #[test]
-    fn dirty_ranges_does_not_coalesce_large_gaps() {
-        let a = vec![make_instance(0.0, 0.0, 1.0); 20];
-        let mut b = a.clone();
-        b[1].position[0] = 1.0;   // dirty at 1
-        b[10].position[0] = 1.0;  // dirty at 10 — gap of 8, > threshold
-        let ranges = compute_dirty_ranges(&a, &b);
-        assert_eq!(ranges, vec![(1, 1), (10, 1)]);
-    }
-
-    #[test]
-    fn dirty_ranges_consecutive_dirty() {
-        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
-        let mut b = a.clone();
-        b[3].position[0] = 1.0;
-        b[4].position[0] = 1.0;
-        b[5].position[0] = 1.0;
-        let ranges = compute_dirty_ranges(&a, &b);
-        assert_eq!(ranges, vec![(3, 3)]);
-    }
-
-    #[test]
-    fn dirty_ranges_first_and_last() {
-        let a = vec![make_instance(0.0, 0.0, 1.0); 10];
-        let mut b = a.clone();
-        b[0].position[0] = 1.0;
-        b[9].position[0] = 1.0;
-        let ranges = compute_dirty_ranges(&a, &b);
-        assert_eq!(ranges, vec![(0, 1), (9, 1)]);
-    }
-
-    #[test]
-    fn delta_tracker_first_frame_stores_previous() {
-        let mut tracker = DeltaUploadTracker::new();
-        assert!(tracker.previous.is_empty());
-
-        // Simulate what scale_and_upload does: populate previous via swap
-        let instances = vec![make_instance(0.0, 0.0, 1.0); 5];
-        let mut current = instances.clone();
-        std::mem::swap(&mut tracker.previous, &mut current);
-        assert_eq!(tracker.previous.len(), 5);
-    }
-
-    #[test]
-    fn delta_tracker_detects_no_change() {
-        let instances = vec![make_instance(0.0, 0.0, 1.0); 5];
-        let mut tracker = DeltaUploadTracker::new();
-        tracker.previous = instances.clone();
-
-        // Same data should produce empty dirty ranges
-        let ranges = compute_dirty_ranges(&tracker.previous, &instances);
-        assert!(ranges.is_empty());
-    }
-
-    #[test]
-    fn delta_tracker_detects_single_change() {
-        let instances = vec![make_instance(0.0, 0.0, 1.0); 100];
-        let mut tracker = DeltaUploadTracker::new();
-        tracker.previous = instances.clone();
-
-        let mut frame2 = instances;
-        frame2[42].position[0] = 999.0;
-
-        let ranges = compute_dirty_ranges(&tracker.previous, &frame2);
-        assert_eq!(ranges, vec![(42, 1)]);
-
-        // Verify stats calculation
-        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
-        let mut dirty_count: u32 = 0;
-        let mut bytes: u64 = 0;
-        for &(_start, count) in &ranges {
-            dirty_count += count as u32;
-            bytes += count as u64 * instance_size;
-        }
-        assert_eq!(dirty_count, 1);
-        assert_eq!(bytes, 52); // CompactInstance is 52 bytes
-    }
+    // Delta upload tests moved to resources.rs (Phase 7: Damage-Gated Buffer Uploads).
+    // The compute_dirty_ranges logic and InstanceBuffer::upload_delta live there now.
 }
