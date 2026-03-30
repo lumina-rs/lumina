@@ -4071,12 +4071,18 @@ impl Compositor {
                         for &content_gi in &coalesced.group_indices {
                             let content_gr = &group_ranges[content_gi];
 
-                            // Apply clip_rect as scissor within the RTT viewport
+                            // Apply clip_rect as scissor within the RTT viewport.
+                            // Pool textures may be larger than mask dimensions (power-of-2
+                            // rounding). The SDF shader maps NDC to the full attachment, so
+                            // mask-space coordinates must be scaled by pool/mask ratio to get
+                            // correct texture-space scissor positions.
                             if let Some([x, y, w, h]) = content_gr.clip_rect {
-                                let sx = ((x * scale) as f32 - coalesced.mask_x as f32).max(0.0) as u32;
-                                let sy = ((y * scale) as f32 - coalesced.mask_y as f32).max(0.0) as u32;
-                                let sw = (w * scale).ceil() as u32;
-                                let sh = (h * scale).ceil() as u32;
+                                let scale_x = tex_w as f32 / coalesced.mask_w as f32;
+                                let scale_y = tex_h as f32 / coalesced.mask_h as f32;
+                                let sx = (((x * scale) as f32 - coalesced.mask_x as f32) * scale_x).max(0.0) as u32;
+                                let sy = (((y * scale) as f32 - coalesced.mask_y as f32) * scale_y).max(0.0) as u32;
+                                let sw = ((w * scale) * scale_x).ceil() as u32;
+                                let sh = ((h * scale) * scale_y).ceil() as u32;
 
                                 if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(
                                     sx, sy, sw, sh, tex_w, tex_h,
