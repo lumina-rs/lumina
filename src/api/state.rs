@@ -137,6 +137,9 @@ impl<T: Clone> Signal<T> {
     }
 
     /// Sets a new value, notifying all observers if the value changed.
+    ///
+    /// Also marks the frame as needing a redraw via the activity tracking
+    /// system, so idle frame suppression wakes automatically.
     pub fn set(&self, value: T)
     where
         T: PartialEq,
@@ -148,6 +151,7 @@ impl<T: Clone> Signal<T> {
 
         if changed {
             *self.inner.value.borrow_mut() = value;
+            crate::engine::activity::mark_signals_dirty();
             self.notify_observers();
         }
     }
@@ -156,8 +160,12 @@ impl<T: Clone> Signal<T> {
     ///
     /// Use this when the value doesn't implement `PartialEq` or when you
     /// want to force a notification even if the value is the same.
+    ///
+    /// Also marks the frame as needing a redraw via the activity tracking
+    /// system.
     pub fn set_unchecked(&self, value: T) {
         *self.inner.value.borrow_mut() = value;
+        crate::engine::activity::mark_signals_dirty();
         self.notify_observers();
     }
 
@@ -171,6 +179,8 @@ impl<T: Clone> Signal<T> {
     }
 
     /// Updates the value using a function, notifying observers if changed.
+    ///
+    /// Also marks the frame as needing a redraw if the value changed.
     pub fn update<F>(&self, f: F)
     where
         F: FnOnce(&mut T),
@@ -183,6 +193,7 @@ impl<T: Clone> Signal<T> {
         drop(value);
 
         if changed {
+            crate::engine::activity::mark_signals_dirty();
             self.notify_observers();
         }
     }
