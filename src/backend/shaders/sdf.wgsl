@@ -1563,12 +1563,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // the shadow SDF, border compositing, and every conditional effect
     // evaluation.
     //
-    // The threshold accounts for inset_spread so inset contributions near
-    // the inner edge are never incorrectly elided. The opaque-fill check
+    // The threshold accounts for border_width (border extends inward from
+    // the edge) and inset_spread so neither border nor inset contributions
+    // near their inner edges are incorrectly elided. The opaque-fill check
     // ensures shadow behind semi-transparent fills is not lost.
     // =====================================================================
     let inset_reach = mat.inset_spread * step(0.001, mat.inset_intensity);
-    let interior_threshold = -(aa_width * 2.0 + inset_reach);
+    let interior_threshold = -(aa_width * 2.0 + inset_reach + mat.border_width);
 
     if dist < interior_threshold
         && (fill_color.a > 0.999 || mat.shadow_softness <= 0.0)
@@ -1579,9 +1580,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         && mat.fresnel_intensity <= 0.0
         && mat.lighting_mode == 0u
         && frame.debug_mode == 0u {
-        // Premultiplied alpha output — identical to what the full pipeline
+        // Non-premultiplied output — identical to what the full pipeline
         // produces for shape_alpha=1.0, no shadow, and no overlay effects.
-        var elided = vec4<f32>(fill_color.rgb * fill_color.a, fill_color.a);
+        // (blend_over returns non-premultiplied; the GPU blend state handles
+        // final alpha compositing.)
+        var elided = vec4<f32>(fill_color.rgb, fill_color.a);
         if in.exposure != 0.0 {
             elided = vec4<f32>(elided.rgb * exp2(in.exposure), elided.a);
         }

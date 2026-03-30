@@ -1226,7 +1226,7 @@ The two-instance split (steps 1-3) was not implemented because Lumina uses paint
 
 1. **Hoisted `textureSample`** before the SDF computation to maintain WebGPU uniform control flow compliance, allowing early returns after the SDF.
 2. **Moved fill color computation** (base + texture + gradient) before the effects pipeline, so the correct fill is available for the early return.
-3. **Added interior fill elision check** after SDF + fill_color: for pixels where `dist < -(aa_width * 2.0 + inset_reach)` and no interior-dependent effects are active (ripple, reveal, surface, specular, fresnel, dynamic lighting), returns the premultiplied fill color immediately — skipping shadow SDF, border compositing, and all conditional effect evaluations.
+3. **Added interior fill elision check** after SDF + fill_color: for pixels where `dist < -(aa_width * 2.0 + inset_reach + border_width)` and no interior-dependent effects are active (ripple, reveal, surface, specular, fresnel, dynamic lighting), returns the fill color immediately — skipping shadow SDF, border compositing, and all conditional effect evaluations. The threshold includes `border_width` because borders extend inward from the edge; without it, interior pixels in the border zone would be incorrectly elided. The output is non-premultiplied, matching `blend_over`'s output format — premultiplied output would cause semi-transparent fills (e.g. hover overlays) to appear nearly invisible due to double-multiplication by the GPU blend state.
 4. **Opaque-fill safety check** ensures semi-transparent fills with shadow are not elided (shadow bleeds through transparency).
 
 **Files changed:**
