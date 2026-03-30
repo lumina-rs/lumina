@@ -351,6 +351,7 @@ pub fn generate_clipped_positioned_text(
             alpha,
             state,
             1.0,
+            None,
         );
     }
     text_items
@@ -371,6 +372,7 @@ fn generate_clipped_text_recursive(
     alpha: f32,
     state: Option<&InteractionContext>,
     accumulated_scale: f32,
+    current_scroll_key: Option<&str>,
 ) {
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -447,7 +449,7 @@ fn generate_clipped_text_recursive(
     };
 
     // Determine clip rect for children (in transformed space, includes translation)
-    let child_clip = if view.style.overflow == Overflow::Hidden {
+    let child_clip = if view.style.overflow.clips() {
         let view_bounds = [x, y, width, height];
         Some(view_tree_render::intersect_clip_rects(inherited_clip, view_bounds))
     } else {
@@ -576,12 +578,24 @@ fn generate_clipped_text_recursive(
             font_features: tc.font_features.clone(),
             render_layer: Default::default(),
             text_scale: accumulated_scale,
-            scroll_container_key: None,
+            scroll_container_key: current_scroll_key.map(String::from),
         });
     }
 
     // Compute inherited text color for children
     let child_inherited = resolve_inherited_text_color(tree, view, state, inherited_text_color);
+
+    // Detect scroll containers: if this view has Overflow::Scroll and a key,
+    // its children belong to a cacheable scroll container (matches quad pipeline).
+    let child_scroll_key = if view.style.overflow == Overflow::Scroll {
+        if let Some(ref key) = view.key {
+            Some(key.as_ref())
+        } else {
+            current_scroll_key
+        }
+    } else {
+        current_scroll_key
+    };
 
     // Apply scroll offset and per-view translation to children's coordinates
     // Translation cascades to children (like CSS transform: translate), matching quad pipeline
@@ -613,6 +627,7 @@ fn generate_clipped_text_recursive(
             alpha,
             state,
             child_scale,
+            child_scroll_key,
         );
     }
 }
@@ -1342,6 +1357,187 @@ mod tests {
             (items[0].text_scale - 1.0).abs() < 0.001,
             "text_scale={}, expected 1.0 with no subtree_scale",
             items[0].text_scale
+        );
+    }
+
+    // === Scroll container key propagation ===
+
+    #[test]
+    fn text_inside_scroll_container_gets_scroll_key() {
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("Scrolled")
+            .font_size(14.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let scroller = View::new()
+            .key("scroller")
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .column()
+                    .overflow(Overflow::Scroll),
+            )
+            .child(child);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(scroller);
+        let tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].scroll_container_key.as_deref(),
+            Some("scroller"),
+            "text inside Overflow::Scroll should have scroll_container_key"
+        );
+    }
+
+    #[test]
+    fn text_outside_scroll_container_has_no_scroll_key() {
+        let header = View::new()
+            .style(Style::new().width(200.0).height(30.0))
+            .text("Header")
+            .font_size(14.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let scrolled = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("Scrolled")
+            .font_size(14.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let scroller = View::new()
+            .key("scroller")
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .column()
+                    .overflow(Overflow::Scroll),
+            )
+            .child(scrolled);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0).column())
+            .child(header)
+            .child(scroller);
+        let tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 2);
+        let header_text = items.iter().find(|t| t.text == "Header").unwrap();
+        let scrolled_text = items.iter().find(|t| t.text == "Scrolled").unwrap();
+        assert_eq!(
+            header_text.scroll_container_key, None,
+            "text outside scroll container should have no scroll_container_key"
+        );
+        assert_eq!(
+            scrolled_text.scroll_container_key.as_deref(),
+            Some("scroller"),
+        );
+    }
+
+    #[test]
+    fn overflow_scroll_clips_text() {
+        // Overflow::Scroll should produce clip bounds, just like Hidden
+        let child = View::new()
+            .style(Style::new().width(100.0).height(30.0))
+            .text("Clipped")
+            .font_size(14.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let container = View::new()
+            .key("clipper")
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(80.0)
+                    .overflow(Overflow::Scroll),
+            )
+            .child(child);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(container);
+        let tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        assert!(
+            items[0].clip_bounds.is_some(),
+            "Overflow::Scroll should clip text like Overflow::Hidden"
+        );
+        let clip = items[0].clip_bounds.unwrap();
+        assert!((clip[2] - 200.0).abs() < 0.1, "clip width should match container");
+        assert!((clip[3] - 80.0).abs() < 0.1, "clip height should match container");
+    }
+
+    #[test]
+    fn nested_scroll_containers_use_innermost_key() {
+        let text_child = View::new()
+            .style(Style::new().width(80.0).height(20.0))
+            .text("Deep")
+            .font_size(12.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let inner = View::new()
+            .key("inner-scroll")
+            .style(
+                Style::new()
+                    .width(150.0)
+                    .height(60.0)
+                    .overflow(Overflow::Scroll),
+            )
+            .child(text_child);
+        let outer = View::new()
+            .key("outer-scroll")
+            .style(
+                Style::new()
+                    .width(300.0)
+                    .height(200.0)
+                    .overflow(Overflow::Scroll),
+            )
+            .child(inner);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(outer);
+        let tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].scroll_container_key.as_deref(),
+            Some("inner-scroll"),
+            "text should use innermost scroll container key"
+        );
+    }
+
+    #[test]
+    fn scroll_without_key_inherits_parent_scroll_key() {
+        // A keyless Overflow::Scroll view should inherit current_scroll_key
+        let text_child = View::new()
+            .style(Style::new().width(80.0).height(20.0))
+            .text("Inherited")
+            .font_size(12.0)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let keyless_scroll = View::new()
+            .style(
+                Style::new()
+                    .width(150.0)
+                    .height(60.0)
+                    .overflow(Overflow::Scroll),
+            )
+            .child(text_child);
+        let outer = View::new()
+            .key("parent-scroll")
+            .style(
+                Style::new()
+                    .width(300.0)
+                    .height(200.0)
+                    .overflow(Overflow::Scroll),
+            )
+            .child(keyless_scroll);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(outer);
+        let tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].scroll_container_key.as_deref(),
+            Some("parent-scroll"),
+            "keyless Overflow::Scroll should inherit parent's scroll key"
         );
     }
 }
