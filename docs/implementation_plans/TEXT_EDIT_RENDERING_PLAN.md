@@ -70,12 +70,21 @@ pub struct TextEditInfo {
 pub struct CaretInfo {
     /// Byte offset in the text string.
     pub byte_offset: usize,
-    /// Caret color.
+    /// Caret color. Alpha channel controls visibility — animate it
+    /// with a spring or eased signal for smooth fade-in/fade-out
+    /// (e.g., Apple Spotlight-style pulse). No separate `visible`
+    /// bool; `color.a = 0.0` means invisible.
     pub color: Color,
-    /// Caret width in logical pixels.
+    /// Caret width in logical pixels (default: 2.0).
     pub width: f32,
-    /// Whether the caret is currently visible (blink state).
-    pub visible: bool,
+    /// Corner radius. `0.0` = sharp rectangle, `width / 2.0` = capsule
+    /// (stadium shape with fully rounded ends, like macOS Spotlight).
+    pub corner_radius: f32,
+    /// Extra logical pixels added above and below the line height.
+    /// The caret's total height = line_height + 2 * height_padding.
+    /// Use this to make the caret taller than the text glyphs
+    /// (e.g., 2.0 for Spotlight-style overshoot).
+    pub height_padding: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,11 +136,17 @@ The `edit_info` field passes through unchanged — no geometry computation until
 
 In `accumulate_text_instances()`, after creating the buffer and generating text instances, check `text.edit_info`:
 
-If `caret.visible`:
+If `caret.color.a > 0.0` (alpha drives visibility — no boolean flag):
 1. Call `text_renderer.get_cursor_pos(&buffer, caret.byte_offset)` — returns `(x, y, height)` in logical pixels relative to text origin
-2. Emit a solid-color quad at `(text.position[0] + x, text.position[1] + y, caret.width, height)`
-3. Set `z_index = text.z_index + 0.001` so the caret renders on top of text
-4. Apply the same `clip_bounds` as the text (for overflow clipping)
+2. Compute final rect:
+   - `x` = `text.position[0] + cursor_x`
+   - `y` = `text.position[1] + cursor_y - caret.height_padding`
+   - `w` = `caret.width`
+   - `h` = `cursor_height + 2.0 * caret.height_padding`
+3. Emit a **rounded rect SDF quad** (shape ID 0) — not a plain solid quad — with `corner_radius` applied uniformly to all four corners. This uses the existing instanced SDF pipeline; no new shader work. When `corner_radius = width / 2.0` the result is a capsule (stadium shape) matching macOS Spotlight.
+4. Set quad `color = caret.color` (including alpha for fade animation)
+5. Set `z_index = text.z_index + 0.001` so the caret renders on top of text
+6. Apply the same `clip_bounds` as the text (for overflow clipping)
 
 ### 2.2 Selection Quad Emission
 
@@ -235,12 +250,17 @@ Replace lines 598-710 (text splitting + cursor/selection rendering). Instead of 
 let edit_info = if focused && !disabled {
     let sel = state.with_field_ref(|f| f.selection());
     let has_selection = sel.anchor != sel.active;
+    // cursor_opacity is a spring-animated f32 (0.0..=1.0) that
+    // produces the smooth fade-in/fade-out pulse. The widget drives
+    // this with a repeating spring or eased signal — no boolean blink.
+    let caret_color = td.cursor_color.with_alpha(cursor_opacity);
     Some(TextEditInfo {
         caret: Some(CaretInfo {
             byte_offset: cursor_pos,
-            color: td.cursor_color,
+            color: caret_color,
             width: td.cursor_width,
-            visible: cursor_visible,
+            corner_radius: td.cursor_width / 2.0, // capsule by default
+            height_padding: 2.0,
         }),
         selection: if has_selection {
             Some(SelectionInfo {
@@ -295,6 +315,90 @@ input_view = input_view.on_pointer_down({
 
 ---
 
+## Phase 5: Drag-to-Select (lumina-ui)
+
+**Goal**: Click-and-drag to create a text selection using pointer capture and the hit-test cache from Phase 3.
+
+### 5.1 Selection State
+
+The text input widget already tracks selection via `anchor` and `active` byte offsets in its field state. Drag-to-select sets `anchor` on pointer-down and updates `active` on pointer-move.
+
+### 5.2 Pointer Handlers
+
+**File:** `lumina-ui/src/widgets/text_input.rs`
+
+Replace the `on_pointer_down` handler from Phase 4.3 and add `on_pointer_move` / `on_pointer_up`:
+
+```rust
+let text_key = format!("{}-text", key);
+
+// Pointer down: place anchor, capture pointer
+input_view = input_view.on_pointer_down({
+    let state = state.clone();
+    let text_key = text_key.clone();
+    move |e: &PointerEvent| {
+        let byte_idx = crate::text_hit_test(&text_key, e.x, e.y)
+            .unwrap_or_else(|| state.with_field_ref(|f| f.text().len()));
+
+        if e.modifiers.shift {
+            // Shift+click: extend existing selection
+            state.with_field(|f| f.set_selection_active(byte_idx));
+        } else {
+            // Plain click: set anchor = active (collapsed selection)
+            state.with_field(|f| f.set_cursor(byte_idx));
+        }
+        EventResult::ConsumeAndCapture
+    }
+});
+
+// Pointer move while captured: extend selection
+input_view = input_view.on_pointer_move({
+    let state = state.clone();
+    let text_key = text_key.clone();
+    move |e: &PointerEvent| {
+        if e.buttons_down & 1 != 0 {
+            // Left button held — update active end of selection
+            let byte_idx = crate::text_hit_test(&text_key, e.x, e.y)
+                .unwrap_or_else(|| state.with_field_ref(|f| f.text().len()));
+            state.with_field(|f| f.set_selection_active(byte_idx));
+        }
+        EventResult::Consume
+    }
+});
+
+// Pointer up: release capture
+input_view = input_view.on_pointer_up(|_| EventResult::Release);
+```
+
+This follows the same capture pattern used by `slider.rs`, `scroll_view.rs`, and `split_view.rs`.
+
+### 5.3 Double-Click Word Selection
+
+**File:** `lumina-ui/src/widgets/text_input.rs`
+
+Use `PointerEvent::click_count` (already tracked by the event system) to select by word or line:
+
+```rust
+input_view = input_view.on_double_click({
+    let state = state.clone();
+    let text_key = text_key.clone();
+    move |e: &PointerEvent| {
+        if let Some(byte_idx) = crate::text_hit_test(&text_key, e.x, e.y) {
+            let text = state.with_field_ref(|f| f.text().to_string());
+            let (start, end) = word_boundary_at(&text, byte_idx);
+            state.with_field(|f| {
+                f.set_selection(start, end);
+            });
+        }
+        EventResult::ConsumeAndCapture
+    }
+});
+```
+
+`word_boundary_at()` is a helper that walks backward/forward from a byte offset to find word boundaries (whitespace or punctuation). Triple-click (select line) can be added later by checking `click_count >= 3`.
+
+---
+
 ## Files Modified
 
 | File | Change |
@@ -310,13 +414,13 @@ input_view = input_view.on_pointer_down({
 | `lumina/src/lib.rs` | Re-export new types |
 | `lumina-ui/src/lib.rs` | Thread-local text hit-test cache ambient |
 | `lumina-ui/src/app.rs` | Set hit-test cache before event dispatch |
-| `lumina-ui/src/widgets/text_input.rs` | Replace text splitting with `TextEditInfo`; fix click-to-position |
+| `lumina-ui/src/widgets/text_input.rs` | Replace text splitting with `TextEditInfo`; click-to-position; drag-to-select; double-click word selection |
 
 ## Out of Scope (follow-up)
 
 - **Horizontal auto-scroll**: When text is wider than the field and cursor moves offscreen. The infrastructure enables this (we know the cursor x-position from the compositor), but it's a separate concern.
 - **IME preedit underline**: Can be added as an optional field on `TextEditInfo` later (`preedit_range: Option<(usize, usize)>`).
-- **Drag-to-select**: Requires pointer capture + hit-testing on move events. Same infrastructure, separate feature.
+- **Triple-click select line**: `click_count >= 3` selects the full line. Same infrastructure as double-click word selection, just different boundary logic.
 
 ## Verification
 
@@ -327,4 +431,9 @@ input_view = input_view.on_pointer_down({
    - Arrow keys move cursor without shifting text
    - Clicking in text places cursor at correct position
    - Selection highlight renders correctly behind text
+   - Click-and-drag creates a selection from anchor to pointer position
+   - Selection updates live as pointer moves (while button held)
+   - Releasing button ends selection without losing it
+   - Shift+click extends existing selection
+   - Double-click selects the word under the pointer
 4. Golden image tests — update baselines for text_input if needed
