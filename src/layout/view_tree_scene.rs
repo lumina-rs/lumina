@@ -140,41 +140,32 @@ fn generate_clipped_scene_recursive(
                 );
                 let (dx, dy) = (x - cached.position.0, y - cached.position.1);
 
-                // Emit cached output with position delta
+                // Emit cached output with position delta.
+                //
+                // Quad positions and text positions move with the keyed view.
+                // Clip rects, clip shapes, and alpha masks do NOT move — they
+                // are defined by ancestor overflow:Hidden containers whose
+                // bounds are fixed in viewport space regardless of where this
+                // keyed child sits. Only regeneration (dirty path) recomputes
+                // them from the current clip chain.
+                //
+                // When dx/dy is non-zero, the keyed view moved but its clipping
+                // context did not. Shifting clip/mask bounds would cause content
+                // to render outside the actual clip region — the progressive
+                // corruption bug that manifests in lumina-builder.
                 for cq in &cached.raw_quads {
                     let mut quad = cq.quad.clone();
                     quad.position[0] += dx;
                     quad.position[1] += dy;
-                    let adjusted_clip = cq.clip.map(|[cx, cy, cw, ch]| [cx + dx, cy + dy, cw, ch]);
-                    let adjusted_clip_shapes: Vec<ClipRegion> = cq.clip_shapes.iter().map(|cs| {
-                        ClipRegion {
-                            bounds: [cs.bounds[0] + dx, cs.bounds[1] + dy, cs.bounds[2], cs.bounds[3]],
-                            ..cs.clone()
-                        }
-                    }).collect();
-                    let adjusted_alpha_mask = cq.alpha_mask.as_ref().map(|am| {
-                        AlphaMaskRegion {
-                            bounds: [am.bounds[0] + dx, am.bounds[1] + dy, am.bounds[2], am.bounds[3]],
-                            ..am.clone()
-                        }
-                    });
-                    quads.push((cq.z + dy * 0.0 + dx * 0.0, adjusted_clip, adjusted_clip_shapes, adjusted_alpha_mask, quad, cq.scroll_key.clone()));
+                    quads.push((cq.z, cq.clip, cq.clip_shapes.clone(), cq.alpha_mask.clone(), quad, cq.scroll_key.clone()));
                 }
                 for mut text in cached.text.clone() {
                     text.x += dx;
                     text.y += dy;
-                    if let Some(ref mut cb) = text.clip_bounds {
-                        cb[0] += dx;
-                        cb[1] += dy;
-                    }
+                    // Text clip bounds are also from ancestor overflow — don't shift
                     text_items.push(text);
                 }
-                scroll_containers.extend(cached.scroll_containers.iter().map(|sc| {
-                    ScrollContainerInfo {
-                        key: sc.key.clone(),
-                        bounds: [sc.bounds[0] + dx, sc.bounds[1] + dy, sc.bounds[2], sc.bounds[3]],
-                    }
-                }));
+                scroll_containers.extend(cached.scroll_containers.clone().into_iter());
                 return; // Skip entire subtree
             }
         }

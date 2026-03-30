@@ -489,7 +489,7 @@ RTT caching handles scroll containers. Scene fragment caching handles everything
 1. **Add `SceneCache` to ViewTree.** Persistent across frames.
 2. **Compute `input_hash` during scene generation.** Hash the relevant fields at each keyed view.
 3. **Cache hit path in `generate_clipped_scene_recursive()`.** Skip subtree traversal, emit cached fragments.
-4. **Handle position changes.** Apply delta to cached quad positions and text positions (cheap vector addition).
+4. **Handle position changes.** Apply delta to cached quad positions and text positions (cheap vector addition). **Important:** Clip rects, clip shapes, and alpha mask bounds must NOT be shifted — they come from ancestor `overflow:Hidden` containers whose bounds are fixed in viewport space. Only quad positions and text positions move with the keyed view. Shifting clip/mask bounds causes content to render outside the actual clip region.
 5. **Invalidation:** Remove cache entries for removed keys (from Phase 1's diff). Invalidate ancestors when children change.
 6. **Benchmark:** 500-view dashboard, change one widget's value, measure scene generation time before and after.
 
