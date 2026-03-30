@@ -345,19 +345,6 @@ impl Spring1D {
             return false;
         }
 
-        // Sub-pixel convergence snap: when the spring is within half a pixel of
-        // its target and per-frame movement is below the sub-pixel threshold,
-        // the animation is visually indistinguishable from the target. Snap to
-        // eliminate the convergence tail where bouncy/gentle springs oscillate
-        // at imperceptible amplitudes for many extra frames.
-        let distance_to_target = (new_position - self.target).abs();
-        let per_frame_movement = (new_velocity * dt).abs();
-        if distance_to_target < 0.5 && per_frame_movement < 0.25 {
-            self.current = self.target;
-            self.velocity = 0.0;
-            return false;
-        }
-
         self.current = new_position;
         self.velocity = new_velocity;
         true
