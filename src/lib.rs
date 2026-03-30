@@ -158,6 +158,8 @@ pub use compositor::{
 };
 #[cfg(feature = "debug-overlay")]
 pub use compositor::DebugOverlayMode;
+#[cfg(feature = "gpu-profiling")]
+pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
 #[cfg(feature = "text")]
 pub use compositor::{TextBuilder, VibrantTextConfig};
 

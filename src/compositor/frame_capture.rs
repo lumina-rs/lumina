@@ -31,6 +31,12 @@ pub struct FrameCapture {
     pub text_region_count: u32,
     /// Number of render targets used (including offscreen).
     pub render_target_count: u32,
+    /// GPU timing from the previous frame (one frame delayed to avoid stalls).
+    ///
+    /// `None` when GPU profiling is unavailable or on the first frame.
+    /// Requires the `gpu-profiling` feature.
+    #[cfg(feature = "gpu-profiling")]
+    pub gpu_timing: Option<super::gpu_timestamps::GpuFrameTiming>,
 }
 
 /// One phase of the render pipeline.
@@ -44,6 +50,12 @@ pub struct CapturePhase {
     pub instances: u32,
     /// Render target dimensions for this phase.
     pub render_target_size: (u32, u32),
+    /// GPU execution time in microseconds (from previous frame's timestamps).
+    ///
+    /// `None` when GPU profiling is unavailable or for phases without timing data.
+    /// Requires the `gpu-profiling` feature.
+    #[cfg(feature = "gpu-profiling")]
+    pub gpu_us: Option<f64>,
 }
 
 /// Callback hook for frame capture — registered on Compositor.
@@ -61,6 +73,9 @@ pub struct FrameCaptureTracker {
     quad_count: u32,
     text_region_count: u32,
     render_target_count: u32,
+    /// GPU timing from the previous frame.
+    #[cfg(feature = "gpu-profiling")]
+    gpu_timing: Option<super::gpu_timestamps::GpuFrameTiming>,
 }
 
 impl FrameCaptureTracker {
@@ -73,6 +88,8 @@ impl FrameCaptureTracker {
             quad_count: 0,
             text_region_count: 0,
             render_target_count: 0,
+            #[cfg(feature = "gpu-profiling")]
+            gpu_timing: None,
         }
     }
 
@@ -89,6 +106,8 @@ impl FrameCaptureTracker {
             draw_calls,
             instances,
             render_target_size,
+            #[cfg(feature = "gpu-profiling")]
+            gpu_us: None,
         });
     }
 
@@ -107,6 +126,15 @@ impl FrameCaptureTracker {
         self.render_target_count = count;
     }
 
+    /// Attaches GPU timing data from the previous frame.
+    ///
+    /// Call this before `finish()` to include GPU timing in the capture.
+    /// Requires the `gpu-profiling` feature.
+    #[cfg(feature = "gpu-profiling")]
+    pub fn set_gpu_timing(&mut self, timing: super::gpu_timestamps::GpuFrameTiming) {
+        self.gpu_timing = Some(timing);
+    }
+
     /// Finalizes tracking and produces a [`FrameCapture`].
     pub fn finish(self) -> FrameCapture {
         FrameCapture {
@@ -116,6 +144,8 @@ impl FrameCaptureTracker {
             quad_count: self.quad_count,
             text_region_count: self.text_region_count,
             render_target_count: self.render_target_count,
+            #[cfg(feature = "gpu-profiling")]
+            gpu_timing: self.gpu_timing,
         }
     }
 }
@@ -123,6 +153,9 @@ impl FrameCaptureTracker {
 impl FrameCapture {
     /// Emits a structured tracing debug event summarizing this capture.
     pub fn trace_summary(&self) {
+        #[cfg(feature = "gpu-profiling")]
+        let gpu_total_us = self.gpu_timing.as_ref().map(|t| t.gpu_total_us);
+
         tracing::debug!(
             frame = self.frame_number,
             phases = self.phases.len(),
@@ -133,6 +166,33 @@ impl FrameCapture {
             total_instances = self.phases.iter().map(|p| p.instances).sum::<u32>(),
             "frame capture summary"
         );
+
+        // Emit per-pass GPU timing when available
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref timing) = self.gpu_timing {
+            for pass in &timing.passes {
+                tracing::debug!(
+                    gpu_us = pass.gpu_us,
+                    pass = pass.label,
+                    "GPU pass timing"
+                );
+            }
+            if let Some(total) = gpu_total_us {
+                tracing::debug!(
+                    gpu_total_us = total,
+                    passes = timing.passes.len(),
+                    "GPU frame timing"
+                );
+            }
+        }
+    }
+
+    /// Returns the GPU timing for the previous frame, if available.
+    ///
+    /// Requires the `gpu-profiling` feature.
+    #[cfg(feature = "gpu-profiling")]
+    pub fn gpu_timing(&self) -> Option<&super::gpu_timestamps::GpuFrameTiming> {
+        self.gpu_timing.as_ref()
     }
 }
 
@@ -165,6 +225,8 @@ mod tests {
             draw_calls: 5,
             instances: 200,
             render_target_size: (800, 600),
+            #[cfg(feature = "gpu-profiling")]
+            gpu_us: None,
         };
         assert_eq!(phase.name, "shape_pass");
         assert_eq!(phase.draw_calls, 5);
@@ -207,11 +269,15 @@ mod tests {
                     draw_calls: 1,
                     instances: 10,
                     render_target_size: (100, 100),
+                    #[cfg(feature = "gpu-profiling")]
+                    gpu_us: None,
                 },
             ],
             quad_count: 10,
             text_region_count: 2,
             render_target_count: 1,
+            #[cfg(feature = "gpu-profiling")]
+            gpu_timing: None,
         };
         capture.trace_summary();
     }

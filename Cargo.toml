@@ -191,6 +191,9 @@ testing = []
 hdr = ["image/hdr", "image/exr", "dep:half"]
 # Enable additional debug overlays and validation
 debug-overlay = []
+# GPU timestamp profiling (Phase 17) — per-pass GPU timing via TIMESTAMP_QUERY.
+# Feature-gated to avoid query set allocation overhead when not needed.
+gpu-profiling = []
 
 # Developer tooling features (hot-reload, inspector, physics recorder)
 # Enables runtime style editing and debugging tools
@@ -248,7 +251,7 @@ embedded = ["platform-drm", "text"]
 # Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
 embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "a11y", "text", "blur", "dev-tools", "platform-full", "text-sdf", "svg"]
+full = ["desktop", "a11y", "text", "blur", "dev-tools", "platform-full", "text-sdf", "svg", "gpu-profiling"]
 
 # Security-relevant Clippy lints
 [lints.clippy]

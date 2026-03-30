@@ -97,7 +97,7 @@ Phase 15: Style-Indexed Instancing    ← independent, bandwidth optimization   
 ── Experiential quality (user-perceptible) ─────────────────────────────
 
 Phase 16: Idle Frame Suppression      ← independent, highest battery impact    ✅
-Phase 17: GPU Timestamp Profiling     ← independent, enables measurement for all phases
+Phase 17: GPU Timestamp Profiling     ← independent, enables measurement for all phases ✅
 Phase 18: Shader Pipeline Warmup      ← independent, eliminates first-interaction jank
 Phase 19: Frame Budget Management     ← builds on Phase 17 for GPU timing
 Phase 20: Predictive Scroll Warming   ← independent, composes with Phase 12
@@ -684,11 +684,11 @@ Phase 16: Idle Frame Suppression      [independent] ✅
   ├── 16.3 Convergence-rate reduction (sub-pixel snap, 2D only)      ✅
   └── 16.4 lumina-ui integration (automatic for all apps)            ✅
 
-Phase 17: GPU Timestamp Profiling     [independent]
-  ├── 17.1 Timestamp query pool + readback
-  ├── 17.2 Per-pass instrumentation
-  ├── 17.3 Tracing integration
-  └── 17.4 Frame timeline visualization (MCP)
+Phase 17: GPU Timestamp Profiling     [independent]                    ✅
+  ├── 17.1 Timestamp query pool + readback                              ✅
+  ├── 17.2 Per-pass instrumentation                                     ✅
+  ├── 17.3 Tracing integration                                          ✅
+  └── 17.4 Frame timeline visualization (MCP)                           (deferred — downstream in lumina-devtools)
 
 Phase 18: Shader Pipeline Warmup      [independent]
   ├── 18.1 Pipeline variant enumeration
@@ -1628,7 +1628,7 @@ The snap threshold is configurable per-spring via `Transition`. Aggressive snapp
 
 ---
 
-## Phase 17: GPU Timestamp Profiling
+## Phase 17: GPU Timestamp Profiling ✅
 
 **Problem:** All performance measurements in the plan are CPU-side (`Instant::now()` around render calls). CPU-side timing measures *submission* time, not *execution* time. `queue.write_buffer()` returns immediately. `encoder.finish()` records commands but doesn't execute them. `queue.submit()` hands the command buffer to the driver, which may buffer it further. The actual GPU work happens asynchronously, potentially one or more frames later.
 

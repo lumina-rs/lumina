@@ -93,6 +93,14 @@ pub struct Compositor {
     /// Cache of content layers for scroll container RTT caching.
     /// Persists across frames — the rebuild counter determines validity.
     pub(crate) content_layer_cache: super::content_layer::ContentLayerCache,
+
+    /// GPU timestamp profiler for per-pass GPU execution timing.
+    ///
+    /// Created when the `gpu-profiling` feature is enabled AND the device
+    /// supports `wgpu::Features::TIMESTAMP_QUERY`. When `None`, profiling
+    /// falls back to CPU-side timing (existing behavior).
+    #[cfg(feature = "gpu-profiling")]
+    pub(crate) gpu_timestamps: Option<super::gpu_timestamps::GpuTimestamps>,
 }
 
 /// Metadata for a clipped quad group during rendering.
@@ -227,6 +235,8 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            #[cfg(feature = "gpu-profiling")]
+            gpu_timestamps: None,
         }
     }
 
@@ -540,7 +550,29 @@ impl Compositor {
             None
         };
 
-        Ok(Self { resources, state, frame_capture_callback: None, frame_number: 0, content_layer_cache: super::content_layer::ContentLayerCache::new() })
+        // Create GPU timestamp profiler when feature-enabled and device supports it
+        #[cfg(feature = "gpu-profiling")]
+        let gpu_timestamps = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            let period = queue.get_timestamp_period();
+            tracing::info!(
+                timestamp_period_ns = period,
+                "GPU timestamp profiling enabled"
+            );
+            Some(super::gpu_timestamps::GpuTimestamps::new(&device, period))
+        } else {
+            tracing::info!("GPU timestamp profiling unavailable — TIMESTAMP_QUERY not supported");
+            None
+        };
+
+        Ok(Self {
+            resources,
+            state,
+            frame_capture_callback: None,
+            frame_number: 0,
+            content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            #[cfg(feature = "gpu-profiling")]
+            gpu_timestamps,
+        })
     }
 
     /// Pre-warms the specified pipelines.
@@ -953,12 +985,27 @@ impl Compositor {
             view_tree_targets: ViewTreeTargetPool::new(format),
         };
 
+        #[cfg(feature = "gpu-profiling")]
+        let gpu_timestamps = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            let period = queue.get_timestamp_period();
+            tracing::info!(
+                timestamp_period_ns = period,
+                "GPU timestamp profiling enabled (from_device)"
+            );
+            Some(super::gpu_timestamps::GpuTimestamps::new(&device, period))
+        } else {
+            tracing::info!("GPU timestamp profiling unavailable — TIMESTAMP_QUERY not supported");
+            None
+        };
+
         Ok(Self {
             resources: Some(resources),
             state,
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            #[cfg(feature = "gpu-profiling")]
+            gpu_timestamps,
         })
     }
 
@@ -1057,6 +1104,28 @@ impl Compositor {
     /// Returns the current frame number (monotonically increasing).
     pub fn frame_number(&self) -> u64 {
         self.frame_number
+    }
+
+    /// Returns whether GPU timestamp profiling is active.
+    ///
+    /// True when the `gpu-profiling` feature is enabled AND the device
+    /// supports `TIMESTAMP_QUERY`.
+    pub fn has_gpu_profiling(&self) -> bool {
+        #[cfg(feature = "gpu-profiling")]
+        { self.gpu_timestamps.is_some() }
+        #[cfg(not(feature = "gpu-profiling"))]
+        { false }
+    }
+
+    /// Returns the previous frame's GPU timing results.
+    ///
+    /// Returns `None` if GPU profiling is not active or no readback has
+    /// completed yet (first frame after enabling).
+    ///
+    /// Requires the `gpu-profiling` feature.
+    #[cfg(feature = "gpu-profiling")]
+    pub fn gpu_frame_timing(&self) -> Option<super::gpu_timestamps::GpuFrameTiming> {
+        self.gpu_timestamps.as_ref()?.previous_frame_timing()
     }
 
     /// Sets the debug overlay mode.
@@ -4462,7 +4531,17 @@ impl Compositor {
             label: Some("Lumina Overlay Encoder"),
         });
 
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref mut timestamps) = self.gpu_timestamps {
+            timestamps.begin_frame();
+        }
+
         self.render_to_view(&mut encoder, target, quads, clear_color, time, None)?;
+
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref mut timestamps) = self.gpu_timestamps {
+            timestamps.resolve(&mut encoder);
+        }
 
         queue.submit(std::iter::once(encoder.finish()));
 
@@ -4471,6 +4550,15 @@ impl Compositor {
         if self.frame_capture_callback.is_some() {
             let mut tracker = crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number);
             tracker.add_quads(quads.len() as u32);
+
+            // Attach GPU timing from previous frame (if available)
+            #[cfg(feature = "gpu-profiling")]
+            if let Some(ref ts) = self.gpu_timestamps {
+                if let Some(timing) = ts.previous_frame_timing() {
+                    tracker.set_gpu_timing(timing);
+                }
+            }
+
             let capture = tracker.finish();
             capture.trace_summary();
             if let Some(ref cb) = self.frame_capture_callback {

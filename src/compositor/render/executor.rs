@@ -399,6 +399,18 @@ impl Compositor {
         let step_label = format!("lumina::step::{}", step.target.debug_label());
         encoder.push_debug_group(&step_label);
 
+        // GPU timestamp: record begin of step
+        #[cfg(feature = "gpu-profiling")]
+        let timestamp_label = step.effect.as_ref().map(|e| e.gpu_label()).unwrap_or(step.label);
+        #[cfg(feature = "gpu-profiling")]
+        let timestamp_query_index = self.gpu_timestamps.as_mut().and_then(|ts| ts.begin_pass(timestamp_label));
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(query_index) = timestamp_query_index {
+            if let Some(ref ts) = self.gpu_timestamps {
+                encoder.write_timestamp(ts.query_set(), query_index);
+            }
+        }
+
         // Resolve target texture view
         let target_view = self.resolve_target(&step.target, output)?;
 
@@ -446,6 +458,15 @@ impl Compositor {
         if step.content.is_none() && step.effect.is_none() {
             if let LoadOp::Clear(color) = step.load_op {
                 self.clear_target(encoder, &target_view, color)?;
+            }
+        }
+
+        // GPU timestamp: record end of step
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(query_index) = timestamp_query_index {
+            if let Some(ref mut ts) = self.gpu_timestamps {
+                encoder.write_timestamp(ts.query_set(), query_index + 1);
+                ts.end_pass();
             }
         }
 
