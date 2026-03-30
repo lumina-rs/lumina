@@ -88,6 +88,14 @@ pub enum RenderError {
     /// Surface texture acquisition failed
     #[error("surface texture acquisition failed: {0}")]
     SurfaceAcquire(String),
+    /// Surface is occluded (window not visible) — skip the frame, not a real error.
+    ///
+    /// Returned when the OS compositor reports the window is fully behind other
+    /// windows. This is cross-platform: macOS, Wayland, and Windows can all
+    /// report occlusion. The correct response is to stop rendering until the
+    /// next redraw request.
+    #[error("surface occluded (window not visible)")]
+    SurfaceOccluded,
     /// Failed to create surface
     #[error("failed to create surface: {0}")]
     CreateSurface(#[from] wgpu::CreateSurfaceError),
@@ -1512,7 +1520,7 @@ impl<'window> Renderer<'window> {
                 return Err(RenderError::SurfaceAcquire("lost".into()));
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(RenderError::SurfaceAcquire("occluded".into()));
+                return Err(RenderError::SurfaceOccluded);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err(RenderError::SurfaceAcquire("validation error".into()));

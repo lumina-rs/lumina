@@ -1269,7 +1269,7 @@ impl VisualizerApp {
                 return Err(RenderError::SurfaceAcquire("lost".into()));
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(RenderError::SurfaceAcquire("occluded".into()));
+                return Err(RenderError::SurfaceOccluded);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err(RenderError::SurfaceAcquire("validation error".into()));
@@ -1515,6 +1515,7 @@ impl ApplicationHandler for VisualizerApp {
                                 gpu.resize(w, h);
                             }
                         }
+                        RenderError::SurfaceOccluded => {}
                         _ => eprintln!("\nRender error: {e}"),
                     }
                 }

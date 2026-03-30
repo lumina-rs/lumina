@@ -282,7 +282,7 @@ impl App {
                 return Err(RenderError::SurfaceAcquire("lost".into()));
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(RenderError::SurfaceAcquire("occluded".into()));
+                return Err(RenderError::SurfaceOccluded);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err(RenderError::SurfaceAcquire("validation error".into()));
@@ -378,7 +378,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.render() {
-                    eprintln!("Render error: {e}");
+                    if !matches!(e, RenderError::SurfaceOccluded) {
+                        eprintln!("Render error: {e}");
+                    }
                 }
                 if let Some(ref window) = self.window {
                     window.request_redraw();
