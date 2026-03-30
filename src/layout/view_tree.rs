@@ -659,11 +659,10 @@ impl ViewTree {
 
     /// Returns the content size of a view after layout.
     ///
-    /// For views with `Overflow::Visible`, this is the total extent of child
-    /// content (which may exceed the view's own size). For `Overflow::Scroll`
-    /// or `Hidden`, taffy clamps this to the view's own size — use
-    /// [`computed_size()`](Self::computed_size) on child views instead to
-    /// determine the scrollable extent.
+    /// For views with `Overflow::Scroll`, this reports the total extent of
+    /// child content (which may exceed the view's own size), making it
+    /// suitable for computing scroll bounds. For `Overflow::Hidden` or
+    /// `Overflow::Visible`, behavior depends on Taffy's layout algorithm.
     ///
     /// Returns `None` if the view is not found or layout hasn't been computed.
     pub fn content_size(&self, id: ViewId) -> Option<(f32, f32)> {

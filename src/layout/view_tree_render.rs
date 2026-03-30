@@ -1167,6 +1167,7 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
         // clip-state boundaries would break z-sorted paint order.
         let can_merge = if let Some(last) = merged.last() {
             last.clip_rect == group.clip_rect
+                && last.scroll_container_key == group.scroll_container_key
                 && clip_shapes_match(&last.clip_shapes, &group.clip_shapes)
                 && alpha_masks_match(&last.alpha_mask, &group.alpha_mask)
         } else {
