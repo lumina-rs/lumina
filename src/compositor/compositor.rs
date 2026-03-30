@@ -2466,6 +2466,11 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::TextUniforms;
 
+        // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
+        // when text_buffer_needs_growth is set and growth hasn't happened yet)
+        let cap = self.state.text_buffer_capacity as u32;
+        let count = if start >= cap { 0 } else { count.min(cap - start) };
+
         if count == 0 {
             return Ok(());
         }
@@ -2545,6 +2550,11 @@ impl Compositor {
         height: u32,
     ) -> Result<(), CompositorError> {
         use crate::TextUniforms;
+
+        // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
+        // when text_buffer_needs_growth is set and growth hasn't happened yet)
+        let cap = self.state.text_buffer_capacity as u32;
+        let count = if start >= cap { 0 } else { count.min(cap - start) };
 
         if count == 0 {
             return Ok(());
@@ -2732,6 +2742,11 @@ impl Compositor {
         height: u32,
     ) -> Result<(), CompositorError> {
         use crate::backend::pipelines::VibrantTextUniforms;
+
+        // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
+        // when text_buffer_needs_growth is set and growth hasn't happened yet)
+        let cap = self.state.text_buffer_capacity as u32;
+        let count = if start >= cap { 0 } else { count.min(cap - start) };
 
         if count == 0 {
             return Ok(());

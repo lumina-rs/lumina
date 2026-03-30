@@ -653,6 +653,7 @@ impl Compositor {
                                     current_buffer,
                                     start,
                                     count,
+                                    self.state.text_buffer_capacity as u32,
                                     width,
                                     height,
                                 )?;
@@ -688,6 +689,7 @@ impl Compositor {
                                     current_buffer,
                                     start,
                                     count,
+                                    self.state.text_buffer_capacity as u32,
                                     width,
                                     height,
                                 )?;
@@ -736,6 +738,7 @@ impl Compositor {
                                     start,
                                     count,
                                     &config,
+                                    self.state.text_buffer_capacity as u32,
                                     width,
                                     height,
                                 )?;

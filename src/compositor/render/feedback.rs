@@ -82,9 +82,14 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     current_buffer: usize,
     start: u32,
     count: u32,
+    text_buffer_capacity: u32,
     width: u32,
     height: u32,
 ) -> Result<(), CompositorError> {
+    // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
+    // when text_buffer_needs_growth is set and growth hasn't happened yet)
+    let count = if start >= text_buffer_capacity { 0 } else { count.min(text_buffer_capacity - start) };
+
     if count == 0 {
         return Ok(());
     }
@@ -149,9 +154,14 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     current_buffer: usize,
     start: u32,
     count: u32,
+    text_buffer_capacity: u32,
     width: u32,
     height: u32,
 ) -> Result<(), CompositorError> {
+    // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
+    // when text_buffer_needs_growth is set and growth hasn't happened yet)
+    let count = if start >= text_buffer_capacity { 0 } else { count.min(text_buffer_capacity - start) };
+
     if count == 0 {
         return Ok(());
     }
@@ -219,9 +229,14 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     start: u32,
     count: u32,
     config: &VibrantTextConfig,
+    text_buffer_capacity: u32,
     width: u32,
     height: u32,
 ) -> Result<(), CompositorError> {
+    // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
+    // when text_buffer_needs_growth is set and growth hasn't happened yet)
+    let count = if start >= text_buffer_capacity { 0 } else { count.min(text_buffer_capacity - start) };
+
     if count == 0 {
         return Ok(());
     }
