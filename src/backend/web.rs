@@ -255,7 +255,7 @@ impl WebContext {
                 Err(WebError::SurfaceTexture("lost".into()))
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
-                Err(WebError::SurfaceTexture("occluded".into()))
+                Err(WebError::SurfaceOccluded)
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 Err(WebError::SurfaceTexture("validation error".into()))
@@ -318,6 +318,10 @@ pub enum WebError {
     /// Surface texture acquisition failed.
     #[error("Failed to acquire surface texture: {0}")]
     SurfaceTexture(String),
+
+    /// Surface is occluded (window/tab not visible) — skip the frame, not a real error.
+    #[error("surface occluded (not visible)")]
+    SurfaceOccluded,
 }
 
 #[cfg(test)]
