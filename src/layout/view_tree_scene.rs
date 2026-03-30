@@ -153,6 +153,15 @@ fn generate_clipped_scene_recursive(
                 // context did not. Shifting clip/mask bounds would cause content
                 // to render outside the actual clip region — the progressive
                 // corruption bug that manifests in lumina-builder.
+                // If this keyed view is a scroll container, determine its
+                // scroll key so we can re-tag cached items that were stored
+                // before text scroll key propagation was complete.
+                let replay_scroll_key = if view.style.overflow == Overflow::Scroll {
+                    view.key.as_deref()
+                } else {
+                    None
+                };
+
                 for cq in &cached.raw_quads {
                     let mut quad = cq.quad.clone();
                     quad.position[0] += dx;
@@ -163,6 +172,13 @@ fn generate_clipped_scene_recursive(
                     text.x += dx;
                     text.y += dy;
                     // Text clip bounds are also from ancestor overflow — don't shift
+                    // Re-tag text missing a scroll key when replaying inside
+                    // a scroll container — ensures text is routed to the RTT.
+                    if text.scroll_container_key.is_none() {
+                        if let Some(sk) = replay_scroll_key {
+                            text.scroll_container_key = Some(sk.to_string());
+                        }
+                    }
                     text_items.push(text);
                 }
                 scroll_containers.extend(cached.scroll_containers.clone().into_iter());

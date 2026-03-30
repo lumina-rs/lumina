@@ -6013,3 +6013,276 @@ fn scene_cache_delta_replay_does_not_shift_clip_rects() {
         target_quad_2.position[1]
     );
 }
+
+// =============================================================================
+// Scroll Container Overflow::Scroll Tests
+// =============================================================================
+
+#[test]
+fn scene_text_gets_scroll_container_key() {
+    // Text inside an Overflow::Scroll container should have scroll_container_key
+    // set by the scene generator, matching what the quad pipeline does.
+    let children: Vec<View> = (0..5)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .text(format!("Item {i}"))
+                .style(Style::new().width(200.0).height(40.0))
+        })
+        .collect();
+
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .overflow(Overflow::Scroll),
+        )
+        .children(children);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    let scene = gen_scene(&mut tree);
+
+    // All text items should have the scroll container key
+    assert!(!scene.text.is_empty(), "should have text items");
+    for text in &scene.text {
+        assert_eq!(
+            text.scroll_container_key.as_deref(),
+            Some("scroller"),
+            "text '{}' should have scroll_container_key='scroller'",
+            text.text
+        );
+    }
+}
+
+#[test]
+fn scene_text_outside_scroll_has_no_key() {
+    // Text outside a scroll container should NOT have scroll_container_key.
+    let header = View::new()
+        .key("header")
+        .text("Header")
+        .style(Style::new().width(200.0).height(40.0));
+
+    let scrolled = View::new()
+        .key("scrolled-item")
+        .text("Scrolled")
+        .style(Style::new().width(200.0).height(40.0));
+
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll),
+        )
+        .child(scrolled);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0).column())
+        .child(header)
+        .child(scroller);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    let scene = gen_scene(&mut tree);
+
+    let header_text = scene.text.iter().find(|t| t.text == "Header").unwrap();
+    let scrolled_text = scene.text.iter().find(|t| t.text == "Scrolled").unwrap();
+
+    assert_eq!(header_text.scroll_container_key, None);
+    assert_eq!(scrolled_text.scroll_container_key.as_deref(), Some("scroller"));
+}
+
+#[test]
+fn text_only_scroll_container_emits_scroll_info() {
+    // A scroll container with text-only content (no background quads) should
+    // still emit ScrollContainerInfo. This is critical for the compositor to
+    // create the RTT for text-only containers (bug #5).
+    let children: Vec<View> = (0..10)
+        .map(|i| {
+            View::new()
+                .key(format!("label-{i}"))
+                .text(format!("Label {i}"))
+                .style(Style::new().width(200.0).height(30.0))
+        })
+        .collect();
+
+    let scroller = View::new()
+        .key("text-scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll),
+        )
+        .children(children);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    let scene = gen_scene(&mut tree);
+
+    // No quad groups should have the scroll key (text-only content)
+    let has_scroll_quads = scene.quad_groups.iter().any(|g| {
+        g.scroll_container_key.as_deref() == Some("text-scroller")
+    });
+    assert!(
+        !has_scroll_quads,
+        "text-only container should have no quad groups with scroll key"
+    );
+
+    // But ScrollContainerInfo MUST still be present
+    let has_scroll_info = scene.scroll_containers.iter().any(|sc| sc.key == "text-scroller");
+    assert!(
+        has_scroll_info,
+        "text-only scroll container must still emit ScrollContainerInfo"
+    );
+
+    // And text should have scroll_container_key set
+    assert!(!scene.text.is_empty());
+    for text in &scene.text {
+        assert_eq!(
+            text.scroll_container_key.as_deref(),
+            Some("text-scroller"),
+            "text '{}' in text-only scroll container should have key",
+            text.text
+        );
+    }
+}
+
+#[test]
+fn scene_cache_replay_preserves_text_scroll_key() {
+    // When a keyed scroll container's scene fragment is replayed from cache,
+    // text items must retain their scroll_container_key (bug #1).
+    let children: Vec<View> = (0..3)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .text(format!("Item {i}"))
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(40.0)
+                        .background(Color::srgb(0.5, 0.5, 0.5)),
+                )
+        })
+        .collect();
+
+    let scroller = View::new()
+        .key("cached-scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .overflow(Overflow::Scroll),
+        )
+        .children(children);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    // First call: populates the scene cache
+    let scene1 = gen_scene(&mut tree);
+    let text_keys1: Vec<_> = scene1
+        .text
+        .iter()
+        .map(|t| t.scroll_container_key.clone())
+        .collect();
+
+    // Second call: should replay from cache (nothing changed)
+    let scene2 = gen_scene(&mut tree);
+    let text_keys2: Vec<_> = scene2
+        .text
+        .iter()
+        .map(|t| t.scroll_container_key.clone())
+        .collect();
+
+    assert_eq!(scene1.text.len(), scene2.text.len(), "text count should match across frames");
+    assert_eq!(text_keys1, text_keys2, "scroll_container_key must be preserved across cache replay");
+
+    // All should be Some("cached-scroller")
+    for (i, key) in text_keys2.iter().enumerate() {
+        assert_eq!(
+            key.as_deref(),
+            Some("cached-scroller"),
+            "text[{i}] scroll_container_key should survive cache replay"
+        );
+    }
+}
+
+#[test]
+fn scene_and_separate_text_scroll_keys_match() {
+    // The merged scene generator and the standalone text generator should
+    // produce identical scroll_container_key values.
+    let children: Vec<View> = (0..5)
+        .map(|i| {
+            View::new()
+                .key(format!("item-{i}"))
+                .text(format!("Item {i}"))
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(40.0)
+                        .background(Color::srgb(0.1 * i as f32, 0.5, 0.5)),
+                )
+        })
+        .collect();
+
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .overflow(Overflow::Scroll),
+        )
+        .children(children);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    let state = InteractionContext::new();
+
+    let separate_text = tree.generate_clipped_positioned_text(Some(&state), 0.0);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+
+    assert_eq!(
+        scene.text.len(),
+        separate_text.len(),
+        "text count should match between scene and separate paths"
+    );
+
+    for (i, (scene_t, sep_t)) in scene.text.iter().zip(separate_text.iter()).enumerate() {
+        assert_eq!(
+            scene_t.scroll_container_key, sep_t.scroll_container_key,
+            "scroll_container_key mismatch at index {i}: scene={:?}, separate={:?}",
+            scene_t.scroll_container_key, sep_t.scroll_container_key
+        );
+    }
+}

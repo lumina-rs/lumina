@@ -3380,37 +3380,40 @@ impl Compositor {
         // EXECUTE: Interleaved quad passes and text draw calls
         // =====================================================================
 
-        // Collect scroll container keys from quad groups (freshly generated containers)
-        // AND from the content layer cache (containers whose subtrees were skipped).
-        // Both sets need RTT handling: fresh ones need rendering, cached ones need
-        // their pool textures re-acquired for blitting.
+        // Collect scroll container keys from three sources:
+        // 1. Quad groups with scroll_container_key (fresh content with background quads)
+        // 2. scroll_containers from scene generation (always populated, even for
+        //    text-only containers that have no background quads)
+        // 3. Content layer cache (containers whose subtrees were skipped)
         let scroll_keys: Vec<String> = {
             let mut keys: std::collections::HashSet<String> = group_ranges
                 .iter()
                 .filter_map(|gr| gr.scroll_container_key.clone())
                 .collect();
+            for sc in scroll_containers {
+                keys.insert(sc.key.clone());
+            }
             keys.extend(self.content_layer_cache.valid_keys(rebuild_counter));
             keys.into_iter().collect()
         };
 
-        // Phase 0a: Render scroll container content to RTT when fresh groups exist.
+        // Phase 0a: Render scroll container content to RTT when fresh content exists.
         //
-        // If the scene generated fresh quad groups for a scroll container (the key
-        // appears in group_ranges), those groups reflect the current interaction
-        // state and must be rendered to the RTT. If no fresh groups exist (the
-        // subtree was skipped because cached_keys contained the key), the existing
-        // cached RTT is used as-is.
-        //
-        // This replaces a rebuild_counter-only check, which missed interaction
-        // state changes (hover/pressed springs) that don't increment the counter.
+        // A scroll container has fresh content if it has fresh quad groups in
+        // group_ranges OR fresh text in scroll_text_phases. Text-only containers
+        // (e.g. label-heavy scroll views with no background quads) must also
+        // trigger RTT rendering. If neither exists, the subtree was skipped and
+        // the existing cached RTT is used as-is.
         let surface_format = self.state.surface_format
             .ok_or(CompositorError::NotInitialized)?;
         let mut scroll_rtt_targets: Vec<(String, std::sync::Arc<crate::compositor::resources::ViewTreeTarget>)> = Vec::new();
         for key in &scroll_keys {
-            let has_fresh_groups = group_ranges.iter()
+            let has_fresh_quads = group_ranges.iter()
                 .any(|gr| gr.scroll_container_key.as_deref() == Some(key.as_str()));
+            let has_fresh_text = scroll_text_phases.iter()
+                .any(|(k, _, _, _)| k == key);
 
-            if has_fresh_groups {
+            if has_fresh_quads || has_fresh_text {
                 // Reuse the existing target texture if available to avoid
                 // GPU allocation churn during interaction animations.
                 let target = self.content_layer_cache.get(key)
@@ -3422,7 +3425,7 @@ impl Compositor {
                     ));
                 scroll_rtt_targets.push((key.clone(), target));
             }
-            // No fresh groups: subtree was skipped, cached RTT is still valid
+            // No fresh content: subtree was skipped, cached RTT is still valid
         }
 
         // Render each fresh scroll container to its RTT.
@@ -3430,15 +3433,41 @@ impl Compositor {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let key_ref = key.clone();
 
-            render_clipped_quad_groups_to_target(
-                resources,
-                &self.state.scaled_quad_buffer,
-                encoder, &target.view, &group_ranges,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                frame_uniforms_offset,
-                width, height, scale, textures,
-                |gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()),
-            )?;
+            let has_quads = group_ranges.iter()
+                .any(|gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()) && !gr.has_stencil);
+
+            if has_quads {
+                render_clipped_quad_groups_to_target(
+                    resources,
+                    &self.state.scaled_quad_buffer,
+                    encoder, &target.view, &group_ranges,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    frame_uniforms_offset,
+                    width, height, scale, textures,
+                    |gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()),
+                )?;
+            } else {
+                // Text-only container: clear the RTT explicitly since the quad
+                // pass is skipped (render_clipped_quad_groups_to_target returns
+                // early when no groups match). Without this, text renders into
+                // an uninitialized or stale texture.
+                let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Content Layer RTT Clear"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
 
             // Also render scroll container text to the same RTT
             #[cfg(feature = "text")]
