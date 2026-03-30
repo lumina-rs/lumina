@@ -5901,3 +5901,115 @@ fn scene_cache_large_tree_partial_update() {
     let scene = gen_scene(&mut tree);
     assert!(!scene.quad_groups.is_empty());
 }
+
+#[test]
+fn scene_cache_delta_replay_does_not_shift_clip_rects() {
+    // Regression test for 2c807cc: when a keyed view is clean but moves
+    // position (because a sibling changed height), the delta replay path
+    // must NOT shift clip rects or alpha masks. Those come from ancestor
+    // overflow:Hidden containers whose bounds are fixed in viewport space.
+    //
+    // Setup: overflow:Hidden container with two children in a column.
+    // Sibling A changes height → sibling B (clean) shifts vertically.
+    // The clip rect on B's quads must remain the container's bounds.
+
+    let container_bounds = [0.0, 0.0, 200.0, 200.0];
+
+    let root = View::new()
+        .key("root")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .overflow(Overflow::Hidden),
+        )
+        .child(
+            View::new()
+                .key("spacer")
+                .style(Style::new().width(200.0).height(50.0).background(Color::RED)),
+        )
+        .child(
+            View::new()
+                .key("target")
+                .style(Style::new().width(200.0).height(40.0).background(Color::BLUE)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).unwrap();
+
+    // First generation: populates cache. Target is at y=50.
+    let scene1 = gen_scene(&mut tree);
+
+    // Verify initial clip rect is the container bounds
+    let target_clip_1 = scene1
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(|q| q.size == [200.0, 40.0]))
+        .expect("should find target quad group")
+        .clip_rect;
+    assert_eq!(
+        target_clip_1,
+        Some(container_bounds),
+        "initial clip rect should match container bounds"
+    );
+
+    // Change spacer height: 50 → 80. This makes spacer dirty (and root as
+    // ancestor), but target stays clean. After re-layout, target moves from
+    // y=50 to y=80 — a dy=30 shift handled by the delta replay path.
+    let root2 = View::new()
+        .key("root")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .overflow(Overflow::Hidden),
+        )
+        .child(
+            View::new()
+                .key("spacer")
+                .style(Style::new().width(200.0).height(80.0).background(Color::RED)),
+        )
+        .child(
+            View::new()
+                .key("target")
+                .style(Style::new().width(200.0).height(40.0).background(Color::BLUE)),
+        );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(200.0, 200.0).unwrap();
+
+    // Confirm target is clean (cache hit with delta)
+    assert!(
+        !tree.scene_cache.is_dirty("target"),
+        "target should be clean — only spacer changed"
+    );
+
+    // Second generation: target hits cache, delta replay with dy=30
+    let scene2 = gen_scene(&mut tree);
+
+    let target_group_2 = scene2
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(|q| q.size == [200.0, 40.0]))
+        .expect("should find target quad group after delta replay");
+
+    // Clip rect must NOT have shifted — it's the container's viewport bounds
+    assert_eq!(
+        target_group_2.clip_rect,
+        Some(container_bounds),
+        "clip rect must not shift during delta replay (was the bug in 2c807cc)"
+    );
+
+    // Quad position SHOULD have shifted by dy=30
+    let target_quad_2 = target_group_2
+        .quads
+        .iter()
+        .find(|q| q.size == [200.0, 40.0])
+        .expect("should find target quad");
+    assert!(
+        (target_quad_2.position[1] - 80.0).abs() < 0.01,
+        "target quad should be at y=80 after spacer grew, got y={}",
+        target_quad_2.position[1]
+    );
+}
