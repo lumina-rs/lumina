@@ -3385,6 +3385,12 @@ impl Compositor {
         // 2. scroll_containers from scene generation (always populated, even for
         //    text-only containers that have no background quads)
         // 3. Content layer cache (containers whose subtrees were skipped)
+        //
+        // Sorted by bounds area descending so outer (larger) containers are
+        // rendered and blitted first. Inner containers blit on top, preventing
+        // an outer container's opaque background from covering inner content.
+        // Without deterministic ordering, HashSet iteration randomness causes
+        // nested scroll containers to flicker.
         let scroll_keys: Vec<String> = {
             let mut keys: std::collections::HashSet<String> = group_ranges
                 .iter()
@@ -3394,7 +3400,18 @@ impl Compositor {
                 keys.insert(sc.key.clone());
             }
             keys.extend(self.content_layer_cache.valid_keys(rebuild_counter));
-            keys.into_iter().collect()
+            let mut sorted: Vec<String> = keys.into_iter().collect();
+            sorted.sort_by(|a, b| {
+                let area = |key: &str| -> f32 {
+                    scroll_containers
+                        .iter()
+                        .find(|sc| sc.key == key)
+                        .map(|sc| sc.bounds[2] * sc.bounds[3])
+                        .unwrap_or(0.0)
+                };
+                area(b).partial_cmp(&area(a)).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            sorted
         };
 
         // Phase 0a: Render scroll container content to RTT when fresh content exists.
