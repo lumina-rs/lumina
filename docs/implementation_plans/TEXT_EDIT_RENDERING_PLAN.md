@@ -217,11 +217,146 @@ Looks up the `TextHitCache` by key, converts window coordinates to text-relative
 
 ---
 
-## Phase 4: Widget Integration (lumina-ui)
+## Phase 4: Text Edit Interaction (Lumina)
 
-**Goal**: Rewrite `text_input.rs` to use the new primitives.
+**Goal**: Provide a reusable interaction state machine that maps pointer gestures to selection state updates. Any framework built on lumina gets text selection behavior without reimplementing it.
 
-### 4.1 Thread-Local Hit-Test Cache
+### 4.1 `TextEditInteraction`
+
+**File:** `src/api/text_edit.rs`
+
+The interaction primitive is framework-agnostic. It takes byte offsets (already resolved via hit-test) and manages anchor/active state. The widget toolkit resolves coordinates to byte offsets using the hit-test cache, then delegates to this.
+
+```rust
+/// Maps pointer gestures to text selection state.
+///
+/// Framework-agnostic — any widget system built on lumina uses this
+/// instead of reimplementing click-to-place, drag-to-extend, shift-click,
+/// and double-click word selection.
+#[derive(Debug, Clone, Default)]
+pub struct TextEditInteraction {
+    /// Whether a drag selection is in progress (pointer captured).
+    dragging: bool,
+    /// Selection anchor byte offset.
+    anchor: usize,
+    /// Selection active (cursor) byte offset.
+    active: usize,
+}
+
+impl TextEditInteraction {
+    pub fn new() -> Self { Self::default() }
+
+    /// Pointer down at a resolved byte offset.
+    ///
+    /// - Plain click: collapses selection (anchor = active = offset).
+    /// - Shift-click: extends selection (moves active to offset, anchor unchanged).
+    ///
+    /// Returns `true` if the caller should capture the pointer.
+    pub fn pointer_down(&mut self, byte_offset: usize, shift: bool) -> bool {
+        self.dragging = true;
+        if shift {
+            self.active = byte_offset;
+        } else {
+            self.anchor = byte_offset;
+            self.active = byte_offset;
+        }
+        true
+    }
+
+    /// Pointer moved while dragging. Updates the active end of the selection.
+    pub fn pointer_move(&mut self, byte_offset: usize) {
+        if self.dragging {
+            self.active = byte_offset;
+        }
+    }
+
+    /// Pointer released. Ends the drag but preserves the selection.
+    pub fn pointer_up(&mut self) {
+        self.dragging = false;
+    }
+
+    /// Double-click: select the word containing `byte_offset`.
+    pub fn double_click(&mut self, text: &str, byte_offset: usize) {
+        let (start, end) = word_boundary_at(text, byte_offset);
+        self.anchor = start;
+        self.active = end;
+        self.dragging = true; // allow drag-extend from word selection
+    }
+
+    /// Triple-click: select the entire line containing `byte_offset`.
+    pub fn triple_click(&mut self, text: &str, byte_offset: usize) {
+        let (start, end) = line_boundary_at(text, byte_offset);
+        self.anchor = start;
+        self.active = end;
+        self.dragging = true;
+    }
+
+    /// Set cursor to a specific position (e.g., from arrow key navigation).
+    pub fn set_cursor(&mut self, byte_offset: usize) {
+        self.anchor = byte_offset;
+        self.active = byte_offset;
+        self.dragging = false;
+    }
+
+    /// Set selection range explicitly (e.g., Ctrl+A select-all).
+    pub fn set_selection(&mut self, anchor: usize, active: usize) {
+        self.anchor = anchor;
+        self.active = active;
+        self.dragging = false;
+    }
+
+    pub fn anchor(&self) -> usize { self.anchor }
+    pub fn active(&self) -> usize { self.active }
+    pub fn is_dragging(&self) -> bool { self.dragging }
+    pub fn has_selection(&self) -> bool { self.anchor != self.active }
+
+    /// Ordered selection range: `(start, end)` where `start <= end`.
+    pub fn selection_range(&self) -> (usize, usize) {
+        let lo = self.anchor.min(self.active);
+        let hi = self.anchor.max(self.active);
+        (lo, hi)
+    }
+}
+```
+
+### 4.2 Word and Line Boundary Helpers
+
+**File:** `src/api/text_edit.rs`
+
+Pure functions — no shaping or font data needed, just Unicode-aware boundary detection.
+
+```rust
+/// Find the word boundaries around `byte_offset`.
+///
+/// A "word" is a contiguous run of alphanumeric/underscore characters,
+/// or a contiguous run of non-whitespace punctuation. Whitespace is
+/// its own boundary class.
+///
+/// Returns `(start, end)` byte offsets. Both are clamped to valid
+/// char boundaries in `text`.
+pub fn word_boundary_at(text: &str, byte_offset: usize) -> (usize, usize) { ... }
+
+/// Find the line boundaries around `byte_offset`.
+///
+/// Returns `(start, end)` where `start` is the byte after the
+/// preceding newline (or 0) and `end` is the byte of the next
+/// newline (or `text.len()`).
+pub fn line_boundary_at(text: &str, byte_offset: usize) -> (usize, usize) { ... }
+```
+
+### 4.3 Re-exports
+
+**File:** `src/lib.rs`
+
+Re-export `TextEditInteraction`, `word_boundary_at`, `line_boundary_at` alongside the Phase 1 types.
+
+---
+
+## Phase 5: Widget Integration (lumina-ui)
+
+**Goal**: Rewrite `text_input.rs` to use the new lumina primitives. The widget handles event wiring and hit-test resolution; all selection logic delegates to `TextEditInteraction`.
+
+### 5.1 Thread-Local Hit-Test Cache
 
 **File:** `lumina-ui/src/lib.rs`
 
@@ -240,7 +375,7 @@ pub fn text_hit_test(key: &str, window_x: f32, window_y: f32) -> Option<usize> {
 
 Before event dispatch, clone the hit-test cache from the compositor and set the thread-local. The cache is small (one entry per focused text input) so cloning is cheap.
 
-### 4.2 Replace Text Splitting
+### 5.2 Replace Text Splitting
 
 **File:** `lumina-ui/src/widgets/text_input.rs`
 
@@ -248,24 +383,24 @@ Replace lines 598-710 (text splitting + cursor/selection rendering). Instead of 
 
 ```rust
 let edit_info = if focused && !disabled {
-    let sel = state.with_field_ref(|f| f.selection());
-    let has_selection = sel.anchor != sel.active;
+    let interaction = state.with_field_ref(|f| f.interaction());
     // cursor_opacity is a spring-animated f32 (0.0..=1.0) that
     // produces the smooth fade-in/fade-out pulse. The widget drives
     // this with a repeating spring or eased signal — no boolean blink.
     let caret_color = td.cursor_color.with_alpha(cursor_opacity);
     Some(TextEditInfo {
         caret: Some(CaretInfo {
-            byte_offset: cursor_pos,
+            byte_offset: interaction.active(),
             color: caret_color,
             width: td.cursor_width,
             corner_radius: td.cursor_width / 2.0, // capsule by default
             height_padding: 2.0,
         }),
-        selection: if has_selection {
+        selection: if interaction.has_selection() {
+            let (start, end) = interaction.selection_range();
             Some(SelectionInfo {
-                anchor: sel.anchor,
-                active: sel.active,
+                anchor: start,
+                active: end,
                 color: td.selection_color,
             })
         } else {
@@ -293,109 +428,68 @@ let children = vec![
 
 ~110 lines of text splitting collapses to ~25 lines of declarative specification.
 
-### 4.3 Fix Click-to-Position
-
-Replace the click handler (lines 877-884):
-
-```rust
-let text_key = format!("{}-text", key);
-input_view = input_view.on_pointer_down({
-    let state = state.clone();
-    move |e: &PointerEvent| {
-        if let Some(byte_idx) = crate::text_hit_test(&text_key, e.x, e.y) {
-            state.with_field(|f| f.set_cursor(byte_idx));
-        } else {
-            let len = state.with_field_ref(|f| f.text().len());
-            state.with_field(|f| f.set_cursor(len));
-        }
-        EventResult::Consume
-    }
-});
-```
-
----
-
-## Phase 5: Drag-to-Select (lumina-ui)
-
-**Goal**: Click-and-drag to create a text selection using pointer capture and the hit-test cache from Phase 3.
-
-### 5.1 Selection State
-
-The text input widget already tracks selection via `anchor` and `active` byte offsets in its field state. Drag-to-select sets `anchor` on pointer-down and updates `active` on pointer-move.
-
-### 5.2 Pointer Handlers
+### 5.3 Pointer Event Wiring
 
 **File:** `lumina-ui/src/widgets/text_input.rs`
 
-Replace the `on_pointer_down` handler from Phase 4.3 and add `on_pointer_move` / `on_pointer_up`:
+The widget resolves coordinates to byte offsets, then delegates to `TextEditInteraction`. All selection logic lives in lumina — the widget is pure wiring.
 
 ```rust
 let text_key = format!("{}-text", key);
 
-// Pointer down: place anchor, capture pointer
+// Resolve pointer position to byte offset (shared helper)
+fn resolve_offset(text_key: &str, e: &PointerEvent, fallback_len: usize) -> usize {
+    crate::text_hit_test(text_key, e.x, e.y).unwrap_or(fallback_len)
+}
+
+// Pointer down: delegate to TextEditInteraction
 input_view = input_view.on_pointer_down({
     let state = state.clone();
     let text_key = text_key.clone();
     move |e: &PointerEvent| {
-        let byte_idx = crate::text_hit_test(&text_key, e.x, e.y)
-            .unwrap_or_else(|| state.with_field_ref(|f| f.text().len()));
+        let len = state.with_field_ref(|f| f.text().len());
+        let byte_idx = resolve_offset(&text_key, e, len);
 
-        if e.modifiers.shift {
-            // Shift+click: extend existing selection
-            state.with_field(|f| f.set_selection_active(byte_idx));
-        } else {
-            // Plain click: set anchor = active (collapsed selection)
-            state.with_field(|f| f.set_cursor(byte_idx));
-        }
+        state.with_interaction(|i| {
+            if e.click_count >= 3 {
+                let text = state.with_field_ref(|f| f.text().to_string());
+                i.triple_click(&text, byte_idx);
+            } else if e.click_count == 2 {
+                let text = state.with_field_ref(|f| f.text().to_string());
+                i.double_click(&text, byte_idx);
+            } else {
+                i.pointer_down(byte_idx, e.modifiers.shift);
+            }
+        });
         EventResult::ConsumeAndCapture
     }
 });
 
-// Pointer move while captured: extend selection
+// Pointer move: delegate to TextEditInteraction
 input_view = input_view.on_pointer_move({
     let state = state.clone();
     let text_key = text_key.clone();
     move |e: &PointerEvent| {
         if e.buttons_down & 1 != 0 {
-            // Left button held — update active end of selection
-            let byte_idx = crate::text_hit_test(&text_key, e.x, e.y)
-                .unwrap_or_else(|| state.with_field_ref(|f| f.text().len()));
-            state.with_field(|f| f.set_selection_active(byte_idx));
+            let len = state.with_field_ref(|f| f.text().len());
+            let byte_idx = resolve_offset(&text_key, e, len);
+            state.with_interaction(|i| i.pointer_move(byte_idx));
         }
         EventResult::Consume
     }
 });
 
-// Pointer up: release capture
-input_view = input_view.on_pointer_up(|_| EventResult::Release);
-```
-
-This follows the same capture pattern used by `slider.rs`, `scroll_view.rs`, and `split_view.rs`.
-
-### 5.3 Double-Click Word Selection
-
-**File:** `lumina-ui/src/widgets/text_input.rs`
-
-Use `PointerEvent::click_count` (already tracked by the event system) to select by word or line:
-
-```rust
-input_view = input_view.on_double_click({
+// Pointer up: delegate to TextEditInteraction
+input_view = input_view.on_pointer_up({
     let state = state.clone();
-    let text_key = text_key.clone();
-    move |e: &PointerEvent| {
-        if let Some(byte_idx) = crate::text_hit_test(&text_key, e.x, e.y) {
-            let text = state.with_field_ref(|f| f.text().to_string());
-            let (start, end) = word_boundary_at(&text, byte_idx);
-            state.with_field(|f| {
-                f.set_selection(start, end);
-            });
-        }
-        EventResult::ConsumeAndCapture
+    move |_| {
+        state.with_interaction(|i| i.pointer_up());
+        EventResult::Release
     }
 });
 ```
 
-`word_boundary_at()` is a helper that walks backward/forward from a byte offset to find word boundaries (whitespace or punctuation). Triple-click (select line) can be added later by checking `click_count >= 3`.
+This follows the same capture pattern used by `slider.rs`, `scroll_view.rs`, and `split_view.rs`.
 
 ---
 
@@ -404,6 +498,7 @@ input_view = input_view.on_double_click({
 | File | Change |
 |------|--------|
 | `lumina/src/api/text_content.rs` | New `TextEditInfo`, `CaretInfo`, `SelectionInfo` types; new field on `TextContent` |
+| `lumina/src/api/text_edit.rs` | **New file.** `TextEditInteraction` state machine; `word_boundary_at`, `line_boundary_at` helpers |
 | `lumina/src/api/view.rs` | `text_edit_info()` builder method |
 | `lumina/src/layout/types.rs` | `edit_info` field on `PositionedText` |
 | `lumina/src/layout/view_tree_text.rs` | Propagate `edit_info` (~2 lines) |
@@ -411,21 +506,20 @@ input_view = input_view.on_double_click({
 | `lumina/src/compositor/render/text_helpers.rs` | Emit caret/selection quads after text shaping; populate hit-test cache |
 | `lumina/src/compositor/compositor.rs` | Propagate `edit_info` in `queue_positioned_text()`; clear hit cache per frame |
 | `lumina/src/backend/renderer.rs` | `text_hit_test()` public method |
-| `lumina/src/lib.rs` | Re-export new types |
+| `lumina/src/lib.rs` | Re-export `TextEditInfo`, `CaretInfo`, `SelectionInfo`, `TextEditInteraction`, `word_boundary_at`, `line_boundary_at` |
 | `lumina-ui/src/lib.rs` | Thread-local text hit-test cache ambient |
 | `lumina-ui/src/app.rs` | Set hit-test cache before event dispatch |
-| `lumina-ui/src/widgets/text_input.rs` | Replace text splitting with `TextEditInfo`; click-to-position; drag-to-select; double-click word selection |
+| `lumina-ui/src/widgets/text_input.rs` | Replace text splitting with `TextEditInfo`; pointer event wiring delegates to `TextEditInteraction` |
 
 ## Out of Scope (follow-up)
 
 - **Horizontal auto-scroll**: When text is wider than the field and cursor moves offscreen. The infrastructure enables this (we know the cursor x-position from the compositor), but it's a separate concern.
 - **IME preedit underline**: Can be added as an optional field on `TextEditInfo` later (`preedit_range: Option<(usize, usize)>`).
-- **Triple-click select line**: `click_count >= 3` selects the full line. Same infrastructure as double-click word selection, just different boundary logic.
 
 ## Verification
 
 1. `cargo check` in both `<workspace>/lumina` and `<workspace>/lumina-ui`
-2. `cargo test` in both repos
+2. `cargo test` in both repos — including unit tests for `word_boundary_at`, `line_boundary_at`, and `TextEditInteraction` state transitions
 3. Launch `form_demo` or `widgets_demo` via MCP, type text, verify:
    - Cursor doesn't displace text when blinking
    - Arrow keys move cursor without shifting text
@@ -436,4 +530,5 @@ input_view = input_view.on_double_click({
    - Releasing button ends selection without losing it
    - Shift+click extends existing selection
    - Double-click selects the word under the pointer
+   - Triple-click selects the line under the pointer
 4. Golden image tests — update baselines for text_input if needed
