@@ -16,6 +16,8 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 use crate::compositor::state::{CompositorState, QueuedText};
 
+use super::Viewport;
+
 /// Scales a plain glyph instance's position and size relative to a text origin.
 ///
 /// Glyph offsets from the origin are multiplied by `text_scale`, and glyph
@@ -107,8 +109,11 @@ pub(super) fn render_queued_text(
         return Ok(());
     }
 
-    let (width, height) = state.physical_size;
-    let scale = state.scale_factor;
+    let viewport = Viewport {
+        width: state.physical_size.0,
+        height: state.physical_size.1,
+        scale: state.scale_factor,
+    };
 
     // Take queued text to process (clears the queue)
     let queued = std::mem::take(&mut state.queued_text);
@@ -123,24 +128,24 @@ pub(super) fn render_queued_text(
 
     // Render raster text (non-scalable, non-vibrant)
     if !raster_text.is_empty() {
-        render_raster_text(state, resources, device, queue, encoder, output, &raster_text, width, height, scale)?;
+        render_raster_text(state, resources, device, queue, encoder, output, &raster_text, viewport)?;
     }
 
     // Render SDF text (scalable, non-vibrant)
     #[cfg(feature = "text-sdf")]
     if !sdf_text.is_empty() {
-        render_sdf_text(state, resources, device, queue, encoder, output, &sdf_text, width, height, scale)?;
+        render_sdf_text(state, resources, device, queue, encoder, output, &sdf_text, viewport)?;
     }
 
     // If text-sdf feature is not enabled, scalable text falls back to raster
     #[cfg(not(feature = "text-sdf"))]
     if !sdf_text.is_empty() {
-        render_raster_text(state, resources, device, queue, encoder, output, &sdf_text, width, height, scale)?;
+        render_raster_text(state, resources, device, queue, encoder, output, &sdf_text, viewport)?;
     }
 
     // Render vibrant text (backdrop-adaptive)
     if !vibrant_text.is_empty() {
-        render_vibrant_text(state, resources, device, queue, encoder, output, &vibrant_text, width, height, scale)?;
+        render_vibrant_text(state, resources, device, queue, encoder, output, &vibrant_text, viewport)?;
     }
 
     Ok(())
@@ -150,7 +155,6 @@ pub(super) fn render_queued_text(
 ///
 /// Text with style effects (shadow, outline) uses StyledTextPipeline.
 /// Plain text uses the standard TextPipeline.
-#[allow(clippy::too_many_arguments)]
 fn render_raster_text(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
@@ -159,9 +163,7 @@ fn render_raster_text(
     encoder: &mut wgpu::CommandEncoder,
     output: &wgpu::TextureView,
     text_items: &[QueuedText],
-    width: u32,
-    height: u32,
-    scale: f32,
+    viewport: Viewport,
 ) -> Result<(), CompositorError> {
     // Separate plain text from styled text
     let (plain_items, styled_items): (Vec<_>, Vec<_>) = text_items
@@ -170,12 +172,12 @@ fn render_raster_text(
 
     // Render plain text with TextPipeline
     if !plain_items.is_empty() {
-        render_plain_text(state, resources, device, queue, encoder, output, &plain_items, width, height, scale)?;
+        render_plain_text(state, resources, device, queue, encoder, output, &plain_items, viewport)?;
     }
 
     // Render styled text with StyledTextPipeline
     if !styled_items.is_empty() {
-        render_styled_text(state, resources, device, queue, encoder, output, &styled_items, width, height, scale)?;
+        render_styled_text(state, resources, device, queue, encoder, output, &styled_items, viewport)?;
     }
 
     Ok(())
@@ -186,7 +188,6 @@ fn render_raster_text(
 /// Text items are grouped by clip_bounds and rendered with per-draw scissor rects
 /// within a single render pass. All glyph instances are prepared into one buffer,
 /// then each clip_bounds group is drawn with its appropriate scissor rect.
-#[allow(clippy::too_many_arguments)]
 fn render_plain_text(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
@@ -195,10 +196,9 @@ fn render_plain_text(
     encoder: &mut wgpu::CommandEncoder,
     output: &wgpu::TextureView,
     text_items: &[&QueuedText],
-    width: u32,
-    height: u32,
-    scale: f32,
+    viewport: Viewport,
 ) -> Result<(), CompositorError> {
+    let Viewport { width, height, scale } = viewport;
     if text_items.is_empty() {
         return Ok(());
     }
@@ -414,7 +414,6 @@ fn render_plain_text(
 ///
 /// Like `render_plain_text`, styled text items are grouped by clip_bounds and
 /// rendered with per-draw scissor rects within a single render pass.
-#[allow(clippy::too_many_arguments)]
 fn render_styled_text(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
@@ -423,10 +422,9 @@ fn render_styled_text(
     encoder: &mut wgpu::CommandEncoder,
     output: &wgpu::TextureView,
     text_items: &[&QueuedText],
-    width: u32,
-    height: u32,
-    scale: f32,
+    viewport: Viewport,
 ) -> Result<(), CompositorError> {
+    let Viewport { width, height, scale } = viewport;
     if text_items.is_empty() {
         return Ok(());
     }
@@ -644,7 +642,6 @@ fn render_styled_text(
 /// exhausting the glyph atlas. Each glyph is cached only once regardless
 /// of the render size.
 #[cfg(feature = "text-sdf")]
-#[allow(clippy::too_many_arguments)]
 fn render_sdf_text(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
@@ -653,17 +650,16 @@ fn render_sdf_text(
     encoder: &mut wgpu::CommandEncoder,
     output: &wgpu::TextureView,
     text_items: &[QueuedText],
-    width: u32,
-    height: u32,
-    scale: f32,
+    viewport: Viewport,
 ) -> Result<(), CompositorError> {
+    let Viewport { width, height, scale } = viewport;
     use crate::backend::buffers::SdfTextInstance;
     use crate::backend::pipelines::SdfTextUniforms;
 
     // Check if SDF text support is available
     if !resources.has_sdf_text_support() {
         // Fall back to raster rendering if SDF not available
-        return render_raster_text(state, resources, device, queue, encoder, output, text_items, width, height, scale);
+        return render_raster_text(state, resources, device, queue, encoder, output, text_items, viewport);
     }
 
     // Collect SDF instances
@@ -818,7 +814,6 @@ fn render_sdf_text(
 /// VibrantTextConfig specifies primary/secondary colors and luminance thresholds.
 ///
 /// The scene texture is used as the backdrop for luminance sampling.
-#[allow(clippy::too_many_arguments)]
 fn render_vibrant_text(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
@@ -827,10 +822,9 @@ fn render_vibrant_text(
     encoder: &mut wgpu::CommandEncoder,
     output: &wgpu::TextureView,
     text_items: &[QueuedText],
-    width: u32,
-    height: u32,
-    scale: f32,
+    viewport: Viewport,
 ) -> Result<(), CompositorError> {
+    let Viewport { width, height, scale } = viewport;
     use crate::backend::buffers::TextInstance;
 
     if text_items.is_empty() {
@@ -844,7 +838,7 @@ fn render_vibrant_text(
              Text will render without backdrop adaptation. \
              Call renderer.enable_vibrant_text() or add Pipeline::VibrantText to your pipeline set."
         );
-        return render_raster_text(state, resources, device, queue, encoder, output, text_items, width, height, scale);
+        return render_raster_text(state, resources, device, queue, encoder, output, text_items, viewport);
     }
 
     // Scene texture is already populated by render_simple when vibrant text is queued.

@@ -6,11 +6,13 @@
 //! - [`PositionedText`]: Text data with computed position for rendering
 //! - [`SceneOutput`]: Combined quads + text from a single tree walk
 //! - [`LayoutError`]: Errors from layout operations
+//! - [`TraversalPosition`]: Accumulated position state for tree recursion
+//! - [`TraversalContext`]: Full inherited state for clipped/animated tree walks
 
 use taffy::NodeId;
 
 use crate::api::text_content::{TextOutline, TextOverflow, TextShadow};
-use crate::api::{Quad, Shape, ViewId};
+use crate::api::{Color, Quad, Shape, ViewId};
 use crate::compositor::VibrantTextConfig;
 
 /// A positioned clip shape for stencil-based clipping.
@@ -901,4 +903,60 @@ mod tests {
         assert_eq!(offset.y, 120.0);
         assert_eq!(offset.font_family, Some("Inter".to_string()));
     }
+}
+
+/// Accumulated position state threaded through recursive tree traversal.
+///
+/// Every layout traversal function accumulates parent position and scale as it
+/// descends the view tree. This struct replaces the `parent_x, parent_y, parent_z,
+/// accumulated_scale` parameter quartet that appeared in every recursive function.
+///
+/// `Copy` by design — recursive calls create modified copies cheaply:
+/// ```ignore
+/// let child_pos = TraversalPosition {
+///     parent_x: child_x,
+///     parent_y: child_y,
+///     parent_z: effective_z,
+///     accumulated_scale: child_scale,
+/// };
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct TraversalPosition {
+    /// Accumulated X position from root to current node (logical pixels, scaled).
+    pub parent_x: f32,
+    /// Accumulated Y position from root to current node (logical pixels, scaled).
+    pub parent_y: f32,
+    /// Accumulated Z-index (stacking context depth).
+    pub parent_z: f32,
+    /// Accumulated scale factor from `subtree_scale` cascade.
+    pub accumulated_scale: f32,
+}
+
+/// Full traversal context for clipped and animated scene generation.
+///
+/// Extends [`TraversalPosition`] with inherited visual state that propagates
+/// down the tree: clipping regions, alpha masks, text color, scroll tracking,
+/// and animation interpolation. Used by the complex traversal functions
+/// (`generate_clipped_scene_recursive`, `generate_animated_clipped_quads_recursive`,
+/// etc.) that need the full inherited state.
+///
+/// Output collectors (`&mut Vec<Quad>`, `&mut Vec<PositionedText>`) are intentionally
+/// kept as separate parameters — they are destinations, not traversal state.
+pub struct TraversalContext<'a> {
+    /// Core position and scale state.
+    pub pos: TraversalPosition,
+    /// Active clip rect from `Overflow::Hidden` ancestors `[x, y, width, height]`.
+    pub clip: Option<[f32; 4]>,
+    /// Stack of explicit clip shapes for stencil-based clipping.
+    pub clip_shapes: &'a [ClipRegion],
+    /// Alpha mask for antialiased rounded clipping.
+    pub alpha_mask: Option<&'a AlphaMaskRegion>,
+    /// Inherited text color cascading through ancestors.
+    pub inherited_text_color: Option<Color>,
+    /// Key of the nearest `Overflow::Scroll` ancestor.
+    pub scroll_key: Option<&'a str>,
+    /// Whether to apply render transforms (scale, opacity, translation).
+    pub apply_transform: bool,
+    /// Scroll offset interpolation factor (0.0–1.0 for frame-to-frame smoothing).
+    pub alpha: f32,
 }
