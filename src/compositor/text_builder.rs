@@ -596,6 +596,7 @@ impl<'c> TextBuilder<'c> {
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
+            edit_info: None,
         });
     }
 }

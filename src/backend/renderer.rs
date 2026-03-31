@@ -1212,6 +1212,27 @@ impl<'window> Renderer<'window> {
         &mut self.compositor
     }
 
+    /// Maps window coordinates to a byte offset in text with edit decorations.
+    ///
+    /// Convenience wrapper for [`Compositor::text_hit_test`].
+    ///
+    /// # Arguments
+    /// * `key` - The cache key (view key used in `.text_edit_info()`)
+    /// * `window_x` - X coordinate in logical pixels
+    /// * `window_y` - Y coordinate in logical pixels
+    #[cfg(feature = "text")]
+    pub fn text_hit_test(&self, key: &str, window_x: f32, window_y: f32) -> Option<usize> {
+        self.compositor.text_hit_test(key, window_x, window_y)
+    }
+
+    /// Returns a reference to the text hit-test caches.
+    ///
+    /// Convenience wrapper for [`Compositor::text_hit_caches`].
+    #[cfg(feature = "text")]
+    pub fn text_hit_caches(&self) -> &std::collections::HashMap<String, crate::TextHitCache> {
+        self.compositor.text_hit_caches()
+    }
+
     /// Returns a reference to the interaction state.
     ///
     /// The Renderer manages an [`InteractionContext`] internally for ViewTree

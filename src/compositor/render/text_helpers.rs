@@ -12,9 +12,12 @@
 
 use std::collections::HashMap;
 
+use crate::backend::buffers::QuadInstance;
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::TextBatchRange;
 use crate::compositor::resources::CompositorResources;
+#[cfg(feature = "text")]
+use crate::compositor::state::TextHitCache;
 use crate::compositor::state::{CompositorState, QueuedText};
 #[cfg(feature = "text")]
 use crate::text::instance_cache::{CachedInstances, ContentHashParams, compute_content_hash};
@@ -103,46 +106,7 @@ pub(crate) fn accumulate_text_instances(
     // Cache miss — generate instances via prepare_buffer
     state.text_upload_needed = true;
 
-    let needs_ellipsize = matches!(
-        text.overflow,
-        crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
-    );
-
-    let buffer = if needs_ellipsize {
-        let max_width = text.max_width.unwrap_or(f32::MAX);
-        text_renderer.create_buffer_ellipsized(
-            &text.content,
-            text.font_size,
-            text.line_height,
-            max_width,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.overflow,
-            text.font_features.as_ref(),
-        )
-    } else if let Some(max_width) = text.max_width {
-        text_renderer.create_buffer_with_width_family_weight_style(
-            &text.content,
-            text.font_size,
-            text.line_height,
-            max_width,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.font_features.as_ref(),
-        )
-    } else {
-        text_renderer.create_buffer_family_weight_style(
-            &text.content,
-            text.font_size,
-            text.line_height,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.font_features.as_ref(),
-        )
-    };
+    let buffer = create_text_buffer(text_renderer, text);
 
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
@@ -265,46 +229,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     // Cache miss
     state.text_upload_needed = true;
 
-    let needs_ellipsize = matches!(
-        text.overflow,
-        crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
-    );
-
-    let buffer = if needs_ellipsize {
-        let max_width = text.max_width.unwrap_or(f32::MAX);
-        text_renderer.create_buffer_ellipsized(
-            &text.content,
-            text.font_size,
-            text.line_height,
-            max_width,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.overflow,
-            text.font_features.as_ref(),
-        )
-    } else if let Some(max_width) = text.max_width {
-        text_renderer.create_buffer_with_width_family_weight_style(
-            &text.content,
-            text.font_size,
-            text.line_height,
-            max_width,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.font_features.as_ref(),
-        )
-    } else {
-        text_renderer.create_buffer_family_weight_style(
-            &text.content,
-            text.font_size,
-            text.line_height,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.font_features.as_ref(),
-        )
-    };
+    let buffer = create_text_buffer(text_renderer, text);
 
     let instances = text_renderer.prepare_buffer_spaced(
         &buffer,
@@ -393,6 +318,172 @@ fn append_styled_instances(
         i.z_index[0] = params.z_index;
         i
     }));
+}
+
+/// Creates a cosmic-text buffer for a queued text item.
+///
+/// Extracted from `accumulate_text_instances` so it can be reused for
+/// pre-computing edit decoration positions without duplicating buffer creation logic.
+#[cfg(feature = "text")]
+fn create_text_buffer(
+    text_renderer: &mut crate::text::TextRenderer,
+    text: &QueuedText,
+) -> cosmic_text::Buffer {
+    let needs_ellipsize = matches!(
+        text.overflow,
+        crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
+    );
+
+    if needs_ellipsize {
+        let max_width = text.max_width.unwrap_or(f32::MAX);
+        text_renderer.create_buffer_ellipsized(
+            &text.content,
+            text.font_size,
+            text.line_height,
+            max_width,
+            text.font_family.as_deref(),
+            text.font_weight,
+            text.font_style,
+            text.overflow,
+            text.font_features.as_ref(),
+        )
+    } else if let Some(max_width) = text.max_width {
+        text_renderer.create_buffer_with_width_family_weight_style(
+            &text.content,
+            text.font_size,
+            text.line_height,
+            max_width,
+            text.font_family.as_deref(),
+            text.font_weight,
+            text.font_style,
+            text.font_features.as_ref(),
+        )
+    } else {
+        text_renderer.create_buffer_family_weight_style(
+            &text.content,
+            text.font_size,
+            text.line_height,
+            text.font_family.as_deref(),
+            text.font_weight,
+            text.font_style,
+            text.font_features.as_ref(),
+        )
+    }
+}
+
+/// Generates caret and selection quads for text items with [`TextEditInfo`].
+///
+/// Called before `SortedRenderData::from_items()` so the decoration quads
+/// participate in z-sorting alongside regular quads and text. The cosmic-text
+/// buffer is created to compute cursor/selection positions; the text instance
+/// cache ensures this doesn't result in double shaping during `accumulate_text_instances`.
+///
+/// Also populates `state.text_hit_caches` with grapheme boundary positions
+/// for click-to-position support.
+///
+/// Returns `QuadInstance`s with:
+/// - Selection quads at `z_index - 0.001` (render behind text)
+/// - Caret quad at `z_index + 0.001` (render in front of text)
+#[cfg(feature = "text")]
+pub(crate) fn generate_edit_decoration_quads(
+    state: &mut CompositorState,
+    resources: &mut CompositorResources,
+    text_items: &[QueuedText],
+) -> Vec<QuadInstance> {
+    let text_renderer = match resources.text_renderer.as_mut() {
+        Some(tr) => tr,
+        None => return Vec::new(),
+    };
+
+    // Clear hit caches from previous frame
+    state.text_hit_caches.clear();
+
+    let mut quads = Vec::new();
+
+    for text in text_items {
+        let edit_info = match &text.edit_info {
+            Some(info) => info,
+            None => continue,
+        };
+
+        let buffer = create_text_buffer(text_renderer, text);
+
+        // Populate hit-test cache from grapheme boundaries
+        let inv_scale = 1.0 / text_renderer.scale_factor();
+        let mut positions = Vec::new();
+        let mut cumulative_offset = 0usize;
+        let mut line_byte_offsets: Vec<usize> = Vec::new();
+        for line in buffer.lines.iter() {
+            line_byte_offsets.push(cumulative_offset);
+            cumulative_offset += line.text().len() + 1;
+        }
+        for run in buffer.layout_runs() {
+            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
+            for glyph in run.glyphs.iter() {
+                positions.push((glyph.x * inv_scale, line_offset + glyph.start));
+            }
+            if let Some(last) = run.glyphs.last() {
+                positions.push(((last.x + last.w) * inv_scale, line_offset + last.end));
+            }
+        }
+        positions.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        positions.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
+
+        // Use the text content as the cache key (the widget provides a keyed view)
+        let cache_key = text.scroll_container_key.clone()
+            .unwrap_or_else(|| format!("edit-{:.0}-{:.0}", text.position[0], text.position[1]));
+
+        state.text_hit_caches.insert(
+            cache_key,
+            TextHitCache {
+                text_origin: text.position,
+                grapheme_positions: positions,
+                line_height: text.line_height,
+            },
+        );
+
+        // Selection quads (behind text)
+        if let Some(ref sel) = edit_info.selection {
+            let start = sel.anchor.min(sel.active);
+            let end = sel.anchor.max(sel.active);
+            if start != end {
+                let rects = text_renderer.get_selection_rects(&buffer, start, end);
+                for (sx, sy, sw, sh) in rects {
+                    quads.push(
+                        QuadInstance::at_size(
+                            text.position[0] + sx,
+                            text.position[1] + sy,
+                            sw,
+                            sh,
+                        )
+                        .z(text.z_index - 0.001)
+                        .color(sel.color),
+                    );
+                }
+            }
+        }
+
+        // Caret quad (in front of text)
+        if let Some(ref caret) = edit_info.caret {
+            if caret.color.a > 0.0 {
+                if let Some((cx, cy, ch)) = text_renderer.get_cursor_pos(&buffer, caret.byte_offset) {
+                    quads.push(
+                        QuadInstance::at_size(
+                            text.position[0] + cx - caret.width / 2.0,
+                            text.position[1] + cy - caret.height_padding,
+                            caret.width,
+                            ch + 2.0 * caret.height_padding,
+                        )
+                        .z(text.z_index + 0.001)
+                        .color(caret.color)
+                        .corner_radius(caret.corner_radius),
+                    );
+                }
+            }
+        }
+    }
+
+    quads
 }
 
 /// Converts old-style batch ranges to the unified TextBatchRange format.

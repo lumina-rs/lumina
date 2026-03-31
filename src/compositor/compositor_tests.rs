@@ -431,6 +431,7 @@ fn compositor_queue_positioned_text() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         PositionedText {
             view_id: view2.id(),
@@ -456,6 +457,7 @@ fn compositor_queue_positioned_text() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
     ];
 
@@ -536,6 +538,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        edit_info: None,
     }];
 
     compositor.queue_positioned_text(&positioned_text);

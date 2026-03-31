@@ -457,6 +457,10 @@ pub struct PositionedText {
     /// When set, the compositor can route this text through content layer
     /// caching (render to offscreen texture, blit with scroll offset).
     pub scroll_container_key: Option<String>,
+    /// Text editing decorations (caret, selection).
+    /// Propagated from [`TextContent::edit_info`] unchanged — geometry is
+    /// computed by the compositor using the shaped text buffer.
+    pub edit_info: Option<crate::api::text_content::TextEditInfo>,
 }
 
 impl PositionedText {
@@ -888,6 +892,7 @@ mod tests {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         };
 
         let offset = text.with_offset(50.0, 100.0);

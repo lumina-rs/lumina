@@ -32,6 +32,7 @@ mod state;
 mod style;
 pub mod text_content;
 pub mod text_decoration;
+pub mod text_edit;
 mod transition;
 mod view;
 mod view_pool;
@@ -64,10 +65,11 @@ pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureI
 pub(crate) use foreign_texture::ForeignTextureEntry;
 pub use transition::Transition;
 pub use text_content::{
-    FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SpanStyle, TextAlign, TextBody,
-    TextContent, TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE,
-    DEFAULT_LINE_HEIGHT_RATIO,
+    CaretInfo, FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SelectionInfo,
+    SpanStyle, TextAlign, TextBody, TextContent, TextEditInfo, TextOutline, TextOverflow,
+    TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
 };
+pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};
 pub use quad::Quad;
 pub use view::{ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler, View, ViewId};
 pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};

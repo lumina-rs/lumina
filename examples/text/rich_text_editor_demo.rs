@@ -50,7 +50,7 @@
 //!     Q/Escape      - Quit
 
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use lumina::api::shortcuts::Key;
 use lumina::api::AlignItems;
@@ -207,6 +207,9 @@ struct EditorState {
     preferred_x: Option<f32>,
     /// Undo manager for tracking text changes
     undo: UndoManager,
+    /// Timestamp of last cursor/text activity — cursor stays solid for
+    /// one blink cycle after this, then resumes blinking.
+    last_activity: Instant,
 }
 
 impl EditorState {
@@ -232,6 +235,7 @@ impl EditorState {
             content_height: 0.0,
             preferred_x: None,
             undo: UndoManager::new(100),
+            last_activity: Instant::now(),
         }
     }
 
@@ -285,6 +289,7 @@ impl EditorState {
 
         self.last_click_time = now;
         self.last_click_pos = (x, y);
+        self.last_activity = now;
 
         // Clear preferred_x on click - user is explicitly positioning cursor
         self.preferred_x = None;
@@ -355,6 +360,7 @@ impl EditorState {
         } else {
             self.selection = TextSelection::cursor(new_pos);
         }
+        self.last_activity = Instant::now();
     }
 
     /// Moves the cursor vertically, maintaining horizontal position affinity.
@@ -369,6 +375,7 @@ impl EditorState {
         } else {
             self.selection = TextSelection::cursor(new_index);
         }
+        self.last_activity = Instant::now();
         // Note: preferred_x is NOT cleared here - it's preserved for subsequent
         // vertical movements and only cleared by horizontal movements or clicks
     }
@@ -453,13 +460,28 @@ fn build_selection_quads(selection_rects: &[(f32, f32, f32, f32)]) -> Vec<Quad> 
         .collect()
 }
 
-fn build_cursor_quad(cursor_pos: Option<(f32, f32, f32)>, time: f32) -> Option<Quad> {
+fn cursor_blink_alpha(last_activity: Instant) -> f32 {
+    let elapsed_ms = last_activity.elapsed().as_millis() as u64;
+    const BLINK_MS: u64 = 500;
+    // Stay solid for one full blink cycle after activity, then alternate
+    if elapsed_ms < BLINK_MS {
+        1.0
+    } else if ((elapsed_ms - BLINK_MS) / BLINK_MS) % 2 == 0 {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn build_cursor_quad(cursor_pos: Option<(f32, f32, f32)>, last_activity: Instant) -> Option<Quad> {
+    const CARET_WIDTH: f32 = 2.0;
+    const CARET_PADDING: f32 = 1.0;
     cursor_pos.map(|(x, y, height)| {
-        // Blinking cursor (visible for 0.5s, hidden for 0.5s)
-        let alpha = if (time * 2.0) as i32 % 2 == 0 { 1.0 } else { 0.0 };
+        let alpha = cursor_blink_alpha(last_activity);
         Quad::new()
-            .at(TEXT_AREA_X + x, TEXT_AREA_Y + y)
-            .size(2.0, height)
+            .at(TEXT_AREA_X + x - CARET_WIDTH / 2.0, TEXT_AREA_Y + y - CARET_PADDING)
+            .size(CARET_WIDTH, height + 2.0 * CARET_PADDING)
+            .corner_radius(CARET_WIDTH / 2.0)
             .color(Color::srgba(0.4, 0.8, 1.0, alpha))
     })
 }
@@ -529,17 +551,20 @@ fn build_selection_quads_clipped(
 /// Build cursor quad with scroll offset and clipping applied.
 fn build_cursor_quad_clipped(
     cursor_pos: Option<(f32, f32, f32)>,
-    time: f32,
+    last_activity: Instant,
     scroll_offset: f32,
 ) -> Option<Quad> {
+    const CARET_WIDTH: f32 = 2.0;
+    const CARET_PADDING: f32 = 1.0;
     cursor_pos.and_then(|(x, y, height)| {
-        clip_rect_to_bounds(x, y, 2.0, height, scroll_offset, TEXT_AREA_HEIGHT)
+        let padded_h = height + 2.0 * CARET_PADDING;
+        clip_rect_to_bounds(x - CARET_WIDTH / 2.0, y - CARET_PADDING, CARET_WIDTH, padded_h, scroll_offset, TEXT_AREA_HEIGHT)
             .map(|(cx, cy, cw, ch)| {
-                // Blinking cursor
-                let alpha = if (time * 2.0) as i32 % 2 == 0 { 1.0 } else { 0.0 };
+                let alpha = cursor_blink_alpha(last_activity);
                 Quad::new()
                     .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
                     .size(cw, ch)
+                    .corner_radius(CARET_WIDTH / 2.0)
                     .color(Color::srgba(0.4, 0.8, 1.0, alpha))
             })
     })
@@ -832,6 +857,7 @@ impl App {
         }
         self.state.selection = TextSelection::cursor(cursor);
         self.state.preferred_x = None;
+        self.state.last_activity = Instant::now();
     }
 
     fn render(&mut self) {
@@ -911,7 +937,7 @@ impl App {
 
                 // Get cursor position
                 let cursor_pos = text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
-                if let Some(cursor_quad) = build_cursor_quad(cursor_pos, time) {
+                if let Some(cursor_quad) = build_cursor_quad(cursor_pos, self.state.last_activity) {
                     all_quads.push(cursor_quad);
                 }
 
@@ -984,7 +1010,7 @@ impl App {
                 // Get cursor position (in content space, before scroll)
                 let cursor_pos = text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
                 // Apply scroll offset and clipping
-                if let Some(cursor_quad) = build_cursor_quad_clipped(cursor_pos, time, self.state.scroll_offset) {
+                if let Some(cursor_quad) = build_cursor_quad_clipped(cursor_pos, self.state.last_activity, self.state.scroll_offset) {
                     all_quads.push(cursor_quad);
                 }
 
@@ -1432,6 +1458,7 @@ impl ApplicationHandler for App {
                                 // TODO: word/line deletion
                             }
                         }
+                        self.state.last_activity = Instant::now();
                         return;
                     }
                 }

@@ -1084,6 +1084,36 @@ impl View {
         self
     }
 
+    /// Sets text editing decorations (caret, selection).
+    ///
+    /// The compositor computes geometry from the shaped text buffer.
+    /// Requires `.text()` to have been called first.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{View, TextEditInfo, CaretInfo, Color};
+    ///
+    /// View::new()
+    ///     .text("hello world")
+    ///     .text_edit_info(Some(TextEditInfo {
+    ///         caret: Some(CaretInfo {
+    ///             byte_offset: 5,
+    ///             color: Color::WHITE,
+    ///             width: 2.0,
+    ///             corner_radius: 1.0,
+    ///             height_padding: 2.0,
+    ///         }),
+    ///         selection: None,
+    ///     }))
+    /// ```
+    #[inline]
+    pub fn text_edit_info(mut self, info: Option<crate::api::text_content::TextEditInfo>) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.edit_info = info;
+        self
+    }
+
     /// Sets the text color.
     ///
     /// If no text content exists, creates one with an empty string.

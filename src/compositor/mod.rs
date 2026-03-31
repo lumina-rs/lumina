@@ -81,7 +81,7 @@ pub use request::{
 };
 pub use state::DeltaUploadStats;
 #[cfg(feature = "text")]
-pub use state::VibrantTextConfig;
+pub use state::{TextHitCache, VibrantTextConfig};
 #[cfg(feature = "debug-overlay")]
 pub use debug_overlay::DebugOverlayMode;
 pub use diagnostics::{trace_quad_upload, trace_text_upload, QuadUploadSummary, TextUploadSummary};

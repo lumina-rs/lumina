@@ -69,6 +69,7 @@ fn isolation_text_only_no_quads() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -83,6 +84,7 @@ fn isolation_text_only_no_quads() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -97,6 +99,7 @@ fn isolation_text_only_no_quads() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
     ];
 
@@ -141,6 +144,7 @@ fn isolation_text_with_one_quad() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -155,6 +159,7 @@ fn isolation_text_with_one_quad() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -169,6 +174,7 @@ fn isolation_text_with_one_quad() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
     ];
 
@@ -222,6 +228,7 @@ fn isolation_text_with_three_quads() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -236,6 +243,7 @@ fn isolation_text_with_three_quads() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -250,6 +258,7 @@ fn isolation_text_with_three_quads() {
             letter_spacing: 0.0, render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
     ];
 
@@ -324,6 +333,7 @@ fn golden_text_occluded_by_quad() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        edit_info: None,
     }];
 
     // Scrim quad at z=500 (should occlude the text)
@@ -400,6 +410,7 @@ fn golden_text_above_quad() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        edit_info: None,
     }];
 
     // Scrim quad at z=0 (should be behind the text)
@@ -482,6 +493,7 @@ fn golden_modal_text_layering() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         // Modal title - should be fully visible above scrim
         PositionedText {
@@ -508,6 +520,7 @@ fn golden_modal_text_layering() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         // Modal body text
         PositionedText {
@@ -534,6 +547,7 @@ fn golden_modal_text_layering() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
     ];
 
@@ -624,6 +638,7 @@ fn golden_text_same_z_as_quad() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        edit_info: None,
     }];
 
     // Button quad at z=100
@@ -696,6 +711,7 @@ fn golden_complex_z_interleaving() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         // z=100 - positioned at (20, 200) which is OUTSIDE all quads
         // Should be visible since no quad covers this position
@@ -723,6 +739,7 @@ fn golden_complex_z_interleaving() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         // z=300 - above everything, positioned in blue quad area to test z
         PositionedText {
@@ -749,6 +766,7 @@ fn golden_complex_z_interleaving() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
     ];
 
@@ -849,6 +867,7 @@ fn golden_vibrant_text_interleaved_with_quads() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        edit_info: None,
     }];
 
     let quads = vec![
@@ -931,6 +950,7 @@ fn golden_vibrant_text_modal_layering() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
         // Modal title at z=1000 - should be fully visible
         PositionedText {
@@ -957,6 +977,7 @@ fn golden_vibrant_text_modal_layering() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            edit_info: None,
         },
     ];
 

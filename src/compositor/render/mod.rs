@@ -539,9 +539,20 @@ impl Compositor {
             // Include ALL text (vibrant and non-vibrant) in z-sorted batches
             let all_text = std::mem::take(&mut self.state.queued_text);
 
+            // Generate edit decoration quads (caret, selection) before sorting
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let edit_quads = text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
+            let all_quads: Vec<_> = if edit_quads.is_empty() {
+                instances.to_vec()
+            } else {
+                let mut q = instances.to_vec();
+                q.extend(edit_quads);
+                q
+            };
+
             // Sort all items by z-index and group into batches
             // Vibrant text will be separated into VibrantText batches by from_items()
-            let mut render_data = SortedRenderData::from_items(instances, all_text);
+            let mut render_data = SortedRenderData::from_items(&all_quads, all_text);
 
             // Inject pending RTT composites as TextureQuad batches (from Frame API)
             let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
@@ -878,8 +889,19 @@ impl Compositor {
             // Include ALL text (vibrant and non-vibrant) in z-sorted batches
             let all_text = std::mem::take(&mut self.state.queued_text);
 
+            // Generate edit decoration quads (caret, selection) before sorting
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let edit_quads = text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
+            let all_quads: Vec<_> = if edit_quads.is_empty() {
+                instances.to_vec()
+            } else {
+                let mut q = instances.to_vec();
+                q.extend(edit_quads);
+                q
+            };
+
             // Sort all items by z-index and group into batches
-            let mut render_data = SortedRenderData::from_items(instances, all_text);
+            let mut render_data = SortedRenderData::from_items(&all_quads, all_text);
 
             // Inject pending RTT composites as TextureQuad batches (from Frame API)
             let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
@@ -1228,6 +1250,11 @@ impl Compositor {
             // Get all text
             let all_text = std::mem::take(&mut self.state.queued_text);
 
+            // Generate edit decoration quads (caret, selection) before sorting
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let edit_quads = text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
+            all_quads.extend(edit_quads);
+
             // Create unified sorted render data
             let render_data = SortedRenderData::from_items(&all_quads, all_text);
 
@@ -1573,6 +1600,11 @@ impl Compositor {
 
             // Get all text
             let all_text = std::mem::take(&mut self.state.queued_text);
+
+            // Generate edit decoration quads (caret, selection) before sorting
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let edit_quads = text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
+            all_quads.extend(edit_quads);
 
             // Create unified sorted render data
             let render_data = SortedRenderData::from_items(&all_quads, all_text);

@@ -292,6 +292,7 @@ fn generate_text_recursive(
             render_layer: Default::default(),
             text_scale: accumulated_scale,
             scroll_container_key: None,
+            edit_info: None,
         });
     }
 
@@ -579,6 +580,7 @@ fn generate_clipped_text_recursive(
             render_layer: Default::default(),
             text_scale: accumulated_scale,
             scroll_container_key: current_scroll_key.map(String::from),
+            edit_info: None,
         });
     }
 

@@ -825,6 +825,68 @@ pub struct QueuedText {
     pub overflow: crate::api::TextOverflow,
     /// Key of the scroll container this text belongs to, if any.
     pub scroll_container_key: Option<String>,
+    /// Text editing decorations (caret, selection).
+    /// Propagated from the view tree; the compositor uses this to emit
+    /// caret and selection quads from the shaped text buffer.
+    pub edit_info: Option<crate::api::text_content::TextEditInfo>,
+}
+
+/// Cached grapheme boundary positions for text hit testing.
+///
+/// Populated during edit decoration quad generation for text items
+/// with [`TextEditInfo`]. Enables click-to-position by mapping window
+/// coordinates to byte offsets in the text string.
+#[cfg(feature = "text")]
+#[derive(Debug, Clone)]
+pub struct TextHitCache {
+    /// Absolute screen position of the text origin [x, y].
+    pub text_origin: [f32; 2],
+    /// Grapheme boundary x-positions (logical px, relative to text origin)
+    /// paired with byte offsets. Sorted by x.
+    pub grapheme_positions: Vec<(f32, usize)>,
+    /// Line height in logical pixels (for y-axis hit testing in multiline text).
+    pub line_height: f32,
+}
+
+#[cfg(feature = "text")]
+impl TextHitCache {
+    /// Maps window coordinates to a byte offset in the text string.
+    ///
+    /// Uses binary search on grapheme boundary x-positions to find the
+    /// nearest byte offset. Returns `None` if the cache is empty.
+    pub fn hit_test(&self, window_x: f32, window_y: f32) -> Option<usize> {
+        if self.grapheme_positions.is_empty() {
+            return None;
+        }
+
+        let rel_x = window_x - self.text_origin[0];
+        let _rel_y = window_y - self.text_origin[1];
+
+        // Binary search for the nearest grapheme boundary
+        let result = self.grapheme_positions.binary_search_by(|(gx, _)| {
+            gx.partial_cmp(&rel_x).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        match result {
+            Ok(idx) => Some(self.grapheme_positions[idx].1),
+            Err(idx) => {
+                if idx == 0 {
+                    Some(self.grapheme_positions[0].1)
+                } else if idx >= self.grapheme_positions.len() {
+                    Some(self.grapheme_positions.last().map(|(_, b)| *b).unwrap_or(0))
+                } else {
+                    // Pick the closer of the two neighboring boundaries
+                    let (left_x, left_byte) = self.grapheme_positions[idx - 1];
+                    let (right_x, right_byte) = self.grapheme_positions[idx];
+                    if (rel_x - left_x).abs() <= (right_x - rel_x).abs() {
+                        Some(left_byte)
+                    } else {
+                        Some(right_byte)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Default buffer capacity for quad instances
@@ -975,6 +1037,12 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub queued_text: Vec<QueuedText>,
 
+    /// Hit-test caches for text items with edit decorations.
+    /// Keyed by the text content's view key. Populated during edit decoration
+    /// quad generation, cleared at the start of each frame.
+    #[cfg(feature = "text")]
+    pub text_hit_caches: std::collections::HashMap<String, TextHitCache>,
+
     /// Cache for text instance generation results (Phase 5 optimization).
     /// Stores `Vec<TextInstance>` / `Vec<StyledTextInstance>` keyed by content hash,
     /// skipping `prepare_buffer()` on cache hits.
@@ -1119,6 +1187,8 @@ impl CompositorState {
             occlusion_tracker: None,
             #[cfg(feature = "text")]
             queued_text: Vec::new(),
+            #[cfg(feature = "text")]
+            text_hit_caches: std::collections::HashMap::new(),
             #[cfg(feature = "text")]
             text_instance_cache: crate::text::instance_cache::TextInstanceCache::new(),
             #[cfg(feature = "text")]
@@ -1608,6 +1678,7 @@ mod tests {
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
+                edit_info: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1657,6 +1728,7 @@ mod tests {
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
+                edit_info: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -1707,6 +1779,7 @@ mod tests {
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
+                edit_info: None,
             },
         ];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -2067,6 +2140,7 @@ mod tests {
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
+            edit_info: None,
         };
         let item = RenderItem::Text(text.clone());
         assert_eq!(item.render_layer(), RenderLayer::Background);

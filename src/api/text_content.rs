@@ -863,6 +863,61 @@ pub struct TextContent {
     /// during text layout. The font must support the requested features for
     /// them to have any visible effect.
     pub font_features: Option<FontFeatures>,
+    /// Editing decorations (caret, selection) for this text.
+    ///
+    /// When present, the compositor emits caret and selection quads
+    /// using the shaped text buffer. Declared by the widget; geometry
+    /// computed at render time using real text metrics.
+    pub edit_info: Option<TextEditInfo>,
+}
+
+// =============================================================================
+// Text Edit Decorations
+// =============================================================================
+
+/// Editing decorations for a text view (caret, selection).
+///
+/// Declared by the widget; geometry computed by the compositor using
+/// the shaped text buffer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextEditInfo {
+    /// Caret (insertion cursor) to render.
+    pub caret: Option<CaretInfo>,
+    /// Selection highlight range.
+    pub selection: Option<SelectionInfo>,
+}
+
+/// Caret (insertion cursor) rendering parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaretInfo {
+    /// Byte offset in the text string.
+    pub byte_offset: usize,
+    /// Caret color. Alpha channel controls visibility — animate it
+    /// with a spring or eased signal for smooth fade-in/fade-out
+    /// (e.g., Apple Spotlight-style pulse). No separate `visible`
+    /// bool; `color.a = 0.0` means invisible.
+    pub color: Color,
+    /// Caret width in logical pixels (default: 2.0).
+    pub width: f32,
+    /// Corner radius. `0.0` = sharp rectangle, `width / 2.0` = capsule
+    /// (stadium shape with fully rounded ends, like macOS Spotlight).
+    pub corner_radius: f32,
+    /// Extra logical pixels added above and below the line height.
+    /// The caret's total height = line_height + 2 * height_padding.
+    /// Use this to make the caret taller than the text glyphs
+    /// (e.g., 2.0 for Spotlight-style overshoot).
+    pub height_padding: f32,
+}
+
+/// Selection highlight rendering parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectionInfo {
+    /// Selection anchor byte offset.
+    pub anchor: usize,
+    /// Selection active (cursor) byte offset.
+    pub active: usize,
+    /// Selection highlight background color.
+    pub color: Color,
 }
 
 impl Default for TextContent {
@@ -882,6 +937,7 @@ impl Default for TextContent {
             weight: None,
             style: None,
             font_features: None,
+            edit_info: None,
         }
     }
 }

@@ -93,11 +93,13 @@ pub use api::{
     CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO,
     MAX_POLYGON_VERTICES,
     // Text content types
-    FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SpanStyle, TextAlign, TextBody,
-    TextContent, TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE,
-    DEFAULT_LINE_HEIGHT_RATIO,
+    CaretInfo, FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SelectionInfo,
+    SpanStyle, TextAlign, TextBody, TextContent, TextEditInfo, TextOutline, TextOverflow,
+    TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
     // IME (Input Method Editor) types
     ImeEvent, ImeHandler, ImeState, PreeditStyle, TextDecoration,
+    // Text editing interaction
+    TextEditInteraction, line_boundary_at, word_boundary_at,
 };
 
 // Backend re-exports - buffer types
@@ -161,7 +163,7 @@ pub use compositor::DebugOverlayMode;
 #[cfg(feature = "gpu-profiling")]
 pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
 #[cfg(feature = "text")]
-pub use compositor::{TextBuilder, VibrantTextConfig};
+pub use compositor::{TextBuilder, TextHitCache, VibrantTextConfig};
 
 // Pipeline pre-warming (always available)
 pub use backend::pipelines::{Pipeline, PipelineSet, PipelineSetBuilder};

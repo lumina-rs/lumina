@@ -1183,6 +1183,33 @@ impl Compositor {
         self.state.delta_tracker.stats
     }
 
+    /// Looks up the text hit-test cache for a given key and maps window
+    /// coordinates to a byte offset in the text string.
+    ///
+    /// Returns `None` if no cache exists for the key or if the coordinates
+    /// don't resolve to a valid position.
+    ///
+    /// # Arguments
+    /// * `key` - The cache key (typically the view's key from the widget)
+    /// * `window_x` - X coordinate in logical pixels
+    /// * `window_y` - Y coordinate in logical pixels
+    #[cfg(feature = "text")]
+    pub fn text_hit_test(&self, key: &str, window_x: f32, window_y: f32) -> Option<usize> {
+        self.state
+            .text_hit_caches
+            .get(key)
+            .and_then(|cache| cache.hit_test(window_x, window_y))
+    }
+
+    /// Returns a reference to the text hit-test caches.
+    ///
+    /// Useful for frameworks that need to clone or inspect the cache
+    /// (e.g., lumina-ui's thread-local ambient).
+    #[cfg(feature = "text")]
+    pub fn text_hit_caches(&self) -> &std::collections::HashMap<String, super::state::TextHitCache> {
+        &self.state.text_hit_caches
+    }
+
     /// Converts physical coordinates to logical coordinates.
     ///
     /// Use this for mouse/touch events, which are typically reported in
@@ -4718,6 +4745,7 @@ impl Compositor {
                 text_scale: item.text_scale,
                 overflow: item.overflow,
                 scroll_container_key: item.scroll_container_key.clone(),
+                edit_info: item.edit_info.clone(),
             });
         }
     }
@@ -5341,6 +5369,7 @@ impl Compositor {
                 text_scale: p.text_scale,
                 overflow: p.overflow,
                 scroll_container_key: None,
+                edit_info: None,
             }
         }).collect();
 
@@ -5526,6 +5555,7 @@ impl Compositor {
                 text_scale: p.text_scale,
                 overflow: p.overflow,
                 scroll_container_key: None,
+                edit_info: None,
             }
         }).collect();
 
